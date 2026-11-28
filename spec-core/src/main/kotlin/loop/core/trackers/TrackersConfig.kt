@@ -1,5 +1,6 @@
 package loop.core.trackers
 
+import loop.api.IssueTextTrust
 import loop.core.workflow.ConfigValue
 import java.nio.file.Path
 
@@ -22,6 +23,11 @@ data class TrackerEntry(
     val requiredLabels: List<String>,
     /** The `provider` map as written, whose `$NAME` values Loop redacts as secrets. */
     val provider: Map<String, ConfigValue> = emptyMap(),
+    /**
+     * Whether its tracker plugin declares the issue text it hands over trusted to give commands (m5-00), read by the
+     * loader with the settings. Untrusted unless declared.
+     */
+    val issueTextTrust: IssueTextTrust = IssueTextTrust.UNDECLARED,
 ) {
     /** True when [state] is one of [activeStates], compared trimmed and lowercase like every state (spec 4.2). */
     fun isActive(state: String): Boolean = activeStates.any { it.normalized() == state.normalized() }

@@ -198,6 +198,7 @@ import loop.core.workflow.ToolOutputTrim
 import loop.core.workflow.WorkflowDiff
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
+import loop.core.workflow.acceptanceCommandsUntrusted
 import loop.core.workflow.promptLimitFor
 import loop.core.workspace.CloneBase
 import loop.core.workspace.CloneStart
@@ -3139,7 +3140,7 @@ class Orchestrator(
          * fails the attempt: its verification freezes the same dispatched list, or parks the issue when it cannot.
          */
         private suspend fun freezeAtDispatch() {
-            if (!declaresAcceptanceCommands(kind?.config) || workflow.trackers.entryOf(issue.id).kind != FILES_TRACKER) return
+            if (!declaresAcceptanceCommands(kind?.config) || acceptanceCommandsUntrusted(workflow.trackers, issue.id) != null) return
             val commands = AcceptanceCriteria.of(issue.description).commands
             freezeAcceptanceCommands(issue.id, issue.identifier, commands) { definition, data -> record(definition, data = data) }
                 .onFailure { error ->

@@ -3,6 +3,7 @@ package loop.core.replay
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.FrozenCommands
+import loop.api.IssueTextTrust
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.SecretRedactor
@@ -61,6 +62,8 @@ class VerificationReplayTest {
             runner = commandRunner("./agent.sh"),
             pollingIntervalMs = 1_000,
             promptTemplate = "Work on {{ issue.identifier }}",
+            // m5-00: the files plugin declares its issue text trusted.
+            trackerIssueTextTrust = IssueTextTrust.Trusted,
         )
 
     private fun target(

@@ -1,5 +1,6 @@
 package loop.tracker.github
 
+import loop.api.IssueTextTrust
 import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.api.TrackerConfigException
@@ -64,5 +65,39 @@ class GitHubTrackerProviderTest {
         val dir = createTempDirectory("loop-github-provider")
         assertIs<GitHubTracker>(provider.create(settings, TrackerContext(dir, dir, requiredLabels = { listOf("ready") })))
         assertFailsWith<IllegalArgumentException> { provider.create(null, TrackerContext(dir, dir)) }
+    }
+
+    /** The settings of a provider whose `trusted_associations` is [associations], the default when null. */
+    private fun settings(associations: List<String>?): Any? =
+        provider.parse(
+            mapOf("repo" to "o/r", "token" to "\$TOKEN") + (associations?.let { mapOf("trusted_associations" to it) } ?: emptyMap()),
+            mapOf("TOKEN" to "ghp_provider0123456789"),
+        )
+
+    @Test
+    fun `m5-00 the default trusted_associations declare the issue text trusted`() {
+        assertEquals(IssueTextTrust.Trusted, provider.issueTextTrust(settings(null)))
+    }
+
+    @Test
+    fun `m5-00 trusted_associations of OWNER alone declare the issue text trusted`() {
+        assertEquals(IssueTextTrust.Trusted, provider.issueTextTrust(settings(listOf("OWNER"))))
+    }
+
+    @Test
+    fun `m5-00 trusted_associations with CONTRIBUTOR declare the issue text untrusted, naming it`() {
+        assertEquals(
+            IssueTextTrust.Untrusted("trusts CONTRIBUTOR"),
+            provider.issueTextTrust(settings(listOf("OWNER", "MEMBER", "COLLABORATOR", "contributor"))),
+        )
+    }
+
+    @Test
+    fun `m5-00 trusted_associations with NONE declare the issue text untrusted, naming it`() {
+        assertEquals(
+            IssueTextTrust.Untrusted("trusts FIRST_TIMER and NONE"),
+            provider.issueTextTrust(settings(listOf("OWNER", "FIRST_TIMER", "NONE"))),
+        )
+        assertEquals(IssueTextTrust.UNDECLARED, provider.issueTextTrust(null), "no settings, nothing to trust")
     }
 }

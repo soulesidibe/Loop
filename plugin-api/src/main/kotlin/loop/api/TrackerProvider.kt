@@ -35,6 +35,13 @@ public interface TrackerProvider {
         env: Map<String, String>,
     ): Any?
 
+    /**
+     * Whether the issue text this tracker hands over, read with the [settings] [parse] read, is trusted to give the
+     * commands of `acceptance_commands` (m5-00). Loop asks once per load of `WORKFLOW.md`, also when [settings] come from
+     * a stand in for a deferred secret (bl-70). A plugin that does not override it is never trusted.
+     */
+    public fun issueTextTrust(settings: Any?): IssueTextTrust = IssueTextTrust.UNDECLARED
+
     /** Builds the tracker from the [settings] [parse] read and what the host gives every tracker. */
     public fun create(
         settings: Any?,
