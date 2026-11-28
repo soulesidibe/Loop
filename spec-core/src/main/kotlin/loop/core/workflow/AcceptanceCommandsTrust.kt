@@ -52,9 +52,11 @@ fun untrustedAcceptanceCommands(workflow: WorkflowFile): String? {
         ?.named
         .orEmpty()
         .firstNotNullOfOrNull { (name, kind) ->
-            val index = kind.checks.indexOfFirst { it is CheckConfig.AcceptanceCommands }.takeIf { it >= 0 } ?: return@firstNotNullOfOrNull null
+            val index =
+                kind.checks.indexOfFirst { it is CheckConfig.AcceptanceCommands }.takeIf { it >= 0 } ?: return@firstNotNullOfOrNull null
             takenFrom(kind.match, trackers).firstNotNullOfOrNull { entry ->
-                (entry.issueTextTrust as? IssueTextTrust.Untrusted)?.let { "kinds.$name.verify.checks[$index] ${untrustedSentence(entry.id, it)}" }
+                val trust = entry.issueTextTrust as? IssueTextTrust.Untrusted ?: return@firstNotNullOfOrNull null
+                "kinds.$name.verify.checks[$index] ${untrustedSentence(entry.id, trust)}"
             }
         }
 }

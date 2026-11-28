@@ -14,12 +14,13 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 6. [Normalization](#normalization)
 7. [Comments](#comments)
 8. [Trusted authors](#trusted-authors)
-9. [Blockers](#blockers)
-10. [States](#states)
-11. [Writes](#writes)
-12. [Pull request delivery](#pull-request-delivery)
-13. [Errors](#errors)
-14. [Known gaps](#known-gaps)
+9. [Acceptance commands](#acceptance-commands)
+10. [Blockers](#blockers)
+11. [States](#states)
+12. [Writes](#writes)
+13. [Pull request delivery](#pull-request-delivery)
+14. [Errors](#errors)
+15. [Known gaps](#known-gaps)
 
 ## Configuration
 
@@ -189,6 +190,31 @@ GitHub gives each issue and each comment an `author_association`, the relation o
 - **Widening and narrowing.** A private repository whose contributors are all trusted can add `CONTRIBUTOR`; a solo project can keep only `OWNER`. Adding `NONE` trusts every GitHub account and brings the risk back.
 
 The tracker reads no pull request comments, so no check applies to them.
+
+## Acceptance commands
+
+Written in m5-00. A kind that declares `{ type: acceptance_commands }` runs the commands of an issue's [runnable criteria](../agents/issue-tracker.md#runnable-criteria) as checks, on the host, with `sh -lc`. So only issue text Loop trusts may give them: whoever can edit an issue body that Loop runs commands from can run a command on the operator's machine. Each tracker plugin declares whether the issue text it hands over is trusted (`TrackerProvider.issueTextTrust`), and the core reads that declaration, never the tracker's kind name.
+
+**The rule.** The `github` tracker declares its issue text trusted only when `tracker.provider.trusted_associations` holds nothing broader than `OWNER`, `MEMBER` and `COLLABORATOR`. The default list does, and so does `[OWNER]`. Adding `CONTRIBUTOR`, `NONE` or any other association makes it untrusted, and preflight then refuses every kind with `acceptance_commands` that can take this tracker's issues, with `invalid_config`: `kinds.code.verify.checks[2] acceptance_commands needs a tracker whose issue text is trusted, and tracker "gh" trusts CONTRIBUTOR`. A kind whose `match` names a trusted tracker alone passes beside it.
+
+**The reason.** An issue whose author is outside `trusted_associations` is never dispatched, see [trusted authors](#trusted-authors). Only the author of an issue, or someone with triage access or more, can edit its title and body. So with no association broader than `OWNER`, `MEMBER` and `COLLABORATOR` in the list, a dispatched issue was written by a trusted author, and every human who can edit it holds triage access or more on the repository.
+
+**What Loop does with it.**
+
+- **Frozen at the first dispatch.** The command list of a GitHub issue is frozen at its first dispatch, as a `files` issue's is. When the body later holds other commands, the next verification runs none of them and parks the issue `unverified` with `acceptance commands changed`, and `loop resume <number>` prints the new list and accepts it. `loop resume` on an issue of an extra tracker comes with bl-273.
+- **Keyed by the namespaced id.** The frozen list belongs to the namespaced issue id (m4-12), such as `gh:26`, so a GitHub issue and a `files` issue with the same number never share a list.
+- **The body only.** The criteria are read from the issue body like those of a `files` issue. The `## Comments` section the tracker appends never adds a criterion: only the first section whose heading opens with `Acceptance criteria` counts, and a comment's own lines are indented, so a heading in a comment opens no section.
+- **The issue's own tracker.** The freeze and the verification read the declaration of the tracker the issue came from. An issue id that names a tracker the workflow no longer has is refused, never read as the primary tracker's.
+
+**The limits.** An association is not a permission, and Loop does not read the edit history, so the rule leaves these open:
+
+- **A read only collaborator counts as `COLLABORATOR`.** Their issue is dispatched under the default list. With `[OWNER]` alone, a collaborator with triage access can still edit an owner's issue.
+- **The author can edit between labeling and the first dispatch.** The frozen list starts at the first dispatch, so an edit made after a maintainer reads and labels the issue, and before Loop takes it, runs.
+- **Apps and Actions with issues write can edit.** A GitHub App or a workflow token with `issues: write` on the repository can rewrite a body, whoever wrote it.
+- **The tracker token can edit.** An agent can still reach the token until the M5 sandbox, so it can rewrite the body of an issue not yet dispatched. This is the same hole the `files` tracker has, where an agent can edit `.loop/issues/` through the main checkout, see [Trust](../spec-decisions.md#acceptance-commands-extension-m2-09) in the spec decisions (m2-09).
+- **A transferred issue** keeps its author and association but may carry edits made in another repository, by people with no access to this one.
+
+After the first dispatch, the frozen list makes any of these edits park the issue instead of running.
 
 ## Blockers
 
