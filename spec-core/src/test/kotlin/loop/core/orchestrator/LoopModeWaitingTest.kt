@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.FrozenCommands
+import loop.api.IssueTextTrust
 import loop.api.ProjectId
 import loop.api.QueuedRetry
 import loop.api.Redactor
@@ -70,6 +71,8 @@ class LoopModeWaitingTest {
             runner = commandRunner("./agent.sh"),
             pollingIntervalMs = POLL_MS,
             promptTemplate = template,
+            // m5-00: the files plugin declares its issue text trusted.
+            trackerIssueTextTrust = IssueTextTrust.Trusted,
         )
 
     /** A check runner that suspends each run until [release] completes, then exits with [exitCode]. */

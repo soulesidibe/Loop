@@ -47,7 +47,7 @@ import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.TokenCounters
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
-import loop.core.workflow.acceptanceCommandsNeedFiles
+import loop.core.workflow.acceptanceCommandsUntrusted
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
 import loop.core.events.JudgmentCalls as JudgmentCallsEvent
@@ -113,8 +113,8 @@ class Verification(
         if (configured.any { it is CheckConfig.AcceptanceCommands }) AcceptanceCriteria.of(description) else null
 
     /**
-     * Why the commands of the criteria must not run, set by [prepare], null when they may (m2-09): the tracker
-     * is not `files`, the frozen list cannot be read, or the criteria differ from the list frozen at the first
+     * Why the commands of the criteria must not run, set by [prepare], null when they may (m2-09): the issue's
+     * tracker does not declare its issue text trusted (m5-00), the frozen list cannot be read, or the criteria differ from the list frozen at the first
      * dispatch. When set, the verification runs nothing and ends `unverified` with it as the reason.
      */
     private var refusal: String? = null
@@ -171,9 +171,9 @@ class Verification(
         // bl-32: no command of the criteria runs, so their gate has nothing to refuse.
         if (diffPolicyOnly) return
         val commands = criteria?.commands ?: return
-        val kind = workflow.trackers.entryOf(issueId).kind
-        if (kind != FILES_TRACKER) {
-            refusal = acceptanceCommandsNeedFiles(kind)
+        // m5-00: the declaration of the issue's own tracker, never its kind name.
+        acceptanceCommandsUntrusted(workflow.trackers, issueId)?.let {
+            refusal = it
             return
         }
         val digest = AcceptanceCriteria.digest(commands)
@@ -1114,9 +1114,6 @@ class Verification(
 
         /** The `unverified` reason of a list that differs from the frozen one (m2-09). */
         private const val ACCEPTANCE_COMMANDS_CHANGED_REASON = AcceptanceCriteria.CHANGED_REASON
-
-        /** The one tracker whose issue text Loop trusts to hold commands, until a trust check exists (m2-09). */
-        private const val FILES_TRACKER = "files"
 
         /** The operator log event of a delivery: an approval wait started, an approved result delivered (m2-24). */
         private const val DELIVERY = "delivery"

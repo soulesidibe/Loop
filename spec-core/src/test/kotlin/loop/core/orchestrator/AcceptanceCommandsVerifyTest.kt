@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.FrozenCommands
+import loop.api.IssueTextTrust
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
@@ -42,7 +43,8 @@ import kotlin.test.assertNull
 /**
  * m2-09: a kind's `acceptance_commands` check runs the commands of the issue's acceptance criteria as
  * `command` checks, in its place in the check list, with its timeout and the rerun rule of m2-08. The
- * criteria without a command are judgment calls, saved as evidence of their own and never passed.
+ * criteria without a command are judgment calls, saved as evidence of their own and never passed. Since m5-00 the
+ * commands run only when the issue's tracker declares its issue text trusted, whatever its kind name.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AcceptanceCommandsVerifyTest {
@@ -68,6 +70,7 @@ class AcceptanceCommandsVerifyTest {
         checks: List<CheckConfig>,
         trackerKind: String = "files",
         holdout: List<CheckConfig> = emptyList(),
+        trust: IssueTextTrust = IssueTextTrust.Trusted,
     ): WorkflowFile =
         WorkflowFile(
             config =
@@ -85,6 +88,7 @@ class AcceptanceCommandsVerifyTest {
             runner = commandRunner("./agent.sh"),
             pollingIntervalMs = 1000,
             promptTemplate = "Work on {{ issue.identifier }}",
+            trackerIssueTextTrust = trust,
         )
 
     /** A scripted check runner: exit codes in order (the last one repeats), every call recorded. */
@@ -617,12 +621,15 @@ class AcceptanceCommandsVerifyTest {
             val sink = FakeSink()
             val checks = ScriptedChecks(0)
 
-            orchestrator(tracker, checks, sink, workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github")).tick()
+            orchestrator(tracker, checks, sink, workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", trust = NONE)).tick()
 
             assertEquals(0, checks.calls.size)
             val verdict = sink.data("verdict").single()
             assertEquals("unverified", verdict["verdict"])
-            assertEquals("acceptance_commands needs tracker.kind files, not \"github\"", verdict["reason"])
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"default\" trusts NONE",
+                verdict["reason"],
+            )
             assertEquals(emptyMap(), frozen.records)
             assertEquals(emptyList(), tracker.moves)
         }
@@ -697,7 +704,7 @@ class AcceptanceCommandsVerifyTest {
             val sink = FakeSink()
             val checks = ScriptedChecks(0)
             val hidden = CheckConfig.Command("\$LOOP_HOLDOUT/acceptance.sh")
-            val workflow = workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", holdout = listOf(hidden))
+            val workflow = workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", holdout = listOf(hidden), trust = NONE)
 
             orchestrator(tracker, checks, sink, workflow).tick()
 
@@ -705,7 +712,68 @@ class AcceptanceCommandsVerifyTest {
             assertEquals("unverified", sink.data("verdict").single()["verdict"])
         }
 
+    @Test
+    fun `m5-00 a github tracker that declares its issue text trusted freezes and runs the commands like files`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description))),
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github"),
+            ).tick()
+
+            assertEquals(AcceptanceCriteria.digest(listOf("make lint", "npm test")), frozen.records.values.single().digest)
+            assertEquals(listOf("make lint", "npm test"), checks.calls.map { (it.first as CheckConfig.Command).run })
+            assertEquals("verified", sink.data("verdict").single()["verdict"])
+        }
+
+    @Test
+    fun `m5-00 a files tracker that declares nothing never freezes nor runs the commands, the kind name decides nothing`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+
+            orchestrator(
+                FakeTracker(listOf(issue("m2-09", description = description))),
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trust = IssueTextTrust.UNDECLARED),
+            ).tick()
+
+            assertEquals(0, checks.calls.size)
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"default\" does not declare its issue text trusted",
+                sink.data("verdict").single()["reason"],
+            )
+        }
+
+    @Test
+    fun `m5-00 an issue id naming a tracker outside the workflow is refused, never taken as the primary's`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description).copy(id = "gone:26"))),
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands())),
+            ).tick()
+
+            assertEquals(0, checks.calls.size)
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gone\" is not a tracker of the workflow",
+                sink.data("verdict").single()["reason"],
+            )
+        }
+
     private companion object {
+        val NONE: IssueTextTrust = IssueTextTrust.Untrusted("trusts NONE")
         /** Past the backoff of a first failure, so the retry is due. */
         const val RETRY_WAIT_MS = 600_000L
         const val FINGERPRINT = "git:0123456789abcdef0123456789abcdef01234567:1111111111111111:2222222222222222"
