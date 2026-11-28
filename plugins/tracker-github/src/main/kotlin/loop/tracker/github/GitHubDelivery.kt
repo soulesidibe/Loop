@@ -127,6 +127,9 @@ class GitHubDelivery(
     override suspend fun pullRequestReviews(number: Long): Result<PullRequestReviews> =
         github("Cannot read the reviews of pull request #$number on $repository") { pullRequests.reviews(number) }
 
+    /** GitHub reads the reviews of a pull request, so the auto merge gate reads them before a merge (bl-265). */
+    override val readsPullRequestReviews: Boolean = true
+
     /** Reads through [GitHubPullRequests.reviewComments] (m4-36). */
     override suspend fun pullRequestReviewComments(number: Long): Result<List<ReviewComment>> =
         github("Cannot read the review comments of pull request #$number on $repository") { pullRequests.reviewComments(number) }
