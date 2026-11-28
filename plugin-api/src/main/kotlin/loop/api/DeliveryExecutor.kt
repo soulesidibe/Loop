@@ -102,13 +102,20 @@ public interface DeliveryExecutor {
 
     /**
      * The reviews of the pull request [number] (m4-36), with the commit its head is at now, read by the
-     * `changes_requested` reaction. Every page of the listing, in the provider's order, oldest first. A refusal (401,
-     * 403, 404) is [DeliveryError.Rejected], a 403 or 404 naming the "Pull requests: read" permission; a network error,
-     * a 5xx answer or a rate limit hold is [DeliveryError.Unavailable]. Not supported by default, which no reaction
-     * passes.
+     * `changes_requested` reaction and, since bl-265, by the auto merge gate when [readsPullRequestReviews]. Every page
+     * of the listing, in the provider's order, oldest first. A refusal (401, 403, 404) is [DeliveryError.Rejected], a
+     * 403 or 404 naming the "Pull requests: read" permission; a network error, a 5xx answer or a rate limit hold is
+     * [DeliveryError.Unavailable]. Not supported by default, which no reaction passes.
      */
     public suspend fun pullRequestReviews(number: Long): Result<PullRequestReviews> =
         Result.failure(DeliveryError.Rejected("this delivery cannot read the reviews of a pull request"))
+
+    /**
+     * True when this delivery reads the reviews of its pull requests through [pullRequestReviews] (bl-265). The auto
+     * merge gate reads them before a merge only then, and fails closed on a read that fails; a delivery that reads no
+     * review, false by default, has no change request to veto a merge.
+     */
+    public val readsPullRequestReviews: Boolean get() = false
 
     /**
      * The review comments left on the diff of the pull request [number] (m4-36), newest first, one page of at most 100,

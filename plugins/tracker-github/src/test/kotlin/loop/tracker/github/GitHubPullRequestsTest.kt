@@ -777,6 +777,11 @@ class GitHubPullRequestsTest {
     private val reviewCommentsUrl = "${pullUrl(7)}/comments?sort=created&direction=desc&per_page=100"
 
     @Test
+    fun `bl-265, the github delivery says it reads the reviews of its pull requests, for the auto merge gate`() {
+        assertTrue(delivery().readsPullRequestReviews)
+    }
+
+    @Test
     fun `m4-36, the reviews read gives the head and each review of the recorded pull request 7, its author association included`() =
         runTest {
             github.on(pullUrl(7), FakeGitHub.recorded("pull-request-7-dirty"))
