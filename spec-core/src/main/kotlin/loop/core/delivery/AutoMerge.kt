@@ -3,7 +3,9 @@ package loop.core.delivery
 import loop.api.ActionsJobs
 import loop.api.ActionsRuns
 import loop.api.Mergeability
+import loop.api.PullRequestReviews
 import loop.core.events.IssueCommented
+import loop.core.reactions.ChangesRequestedReaction
 import loop.core.verify.DiffEntry
 import loop.core.verify.ProtectedPaths
 import loop.core.workflow.AutoMergeConfig
@@ -43,6 +45,13 @@ enum class AutoMergeCondition(
 
     /** No verification of the delivered attempt judged `diff_policy` against `guards.base` (`diff_base_unpinned`, bl-32). */
     DIFF_BASE_PINNED("diff_base_pinned"),
+
+    /**
+     * No change request of a trusted reviewer stands, on any head (bl-265): GitHub keeps one in force until its reviewer
+     * reviews again, whatever the agent pushed since. Read with CI, after the merge risk review, see
+     * [AutoMerge.changeRequestFailure].
+     */
+    NO_CHANGE_REQUEST("no_change_request"),
 }
 
 /** A [condition] that failed, with its [reason] in a line. */
@@ -109,12 +118,16 @@ object AutoMerge {
      */
     private val GREEN_STATES_CI_NONE = GREEN_STATES + "unstable"
 
+    /** The conditions read from the provider right before the merge, after the merge risk review. */
+    private val READ_LAST = setOf(AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST)
+
     /**
-     * Every condition but [AutoMergeCondition.CI] that fails on [facts], in the order of [AutoMergeCondition], each with
-     * its reason; empty when all hold. CI is read after the merge risk review, see [ciFailure].
+     * Every condition but [AutoMergeCondition.CI] and [AutoMergeCondition.NO_CHANGE_REQUEST] that fails on [facts], in
+     * the order of [AutoMergeCondition], each with its reason; empty when all hold. Those two are read after the merge
+     * risk review, see [ciFailure] and [changeRequestFailure].
      */
     fun failures(facts: AutoMergeFacts): List<FailedCondition> =
-        AutoMergeCondition.entries.filter { it != AutoMergeCondition.CI }.mapNotNull { condition ->
+        AutoMergeCondition.entries.filter { it !in READ_LAST }.mapNotNull { condition ->
             reason(condition, facts)?.let { FailedCondition(condition, it) }
         }
 
@@ -127,6 +140,35 @@ object AutoMerge {
      * mergeable, `unstable` included. Anything that cannot be read fails, closed.
      */
     fun ciFailure(facts: CiFacts): FailedCondition? = ciReason(facts)?.let { FailedCondition(AutoMergeCondition.CI, it) }
+
+    /**
+     * The [AutoMergeCondition.NO_CHANGE_REQUEST] condition on the [reviews] of pull request [number] (bl-265), null when
+     * it holds. Among the reviews of an author whose association is in [trusted], the latest decisive review of each
+     * reviewer counts, as the `changes_requested` reaction reads it: one that requests changes, on any head, fails the
+     * condition, naming the reviewer, the commit and the review. A later approval or a dismissal clears it, a comment
+     * does not, as on GitHub. Reviews that cannot be read fail it, closed.
+     */
+    fun changeRequestFailure(
+        number: Long,
+        reviews: Result<PullRequestReviews>,
+        trusted: Set<String>,
+    ): FailedCondition? {
+        val read =
+            reviews.getOrElse { error ->
+                val reason =
+                    "cannot read the reviews of pull request #$number, so a standing change request cannot be ruled out: " +
+                        firstLine(error)
+                return FailedCondition(AutoMergeCondition.NO_CHANGE_REQUEST, reason)
+            }
+        val standing =
+            ChangesRequestedReaction
+                .latestDecisive(read, trusted)
+                .filter { it.state.uppercase() == CHANGES_REQUESTED }
+                .sortedBy { it.id }
+        if (standing.isEmpty()) return null
+        val each = standing.map { "${it.reviewer} on ${it.commitId?.let(::short) ?: "an unknown commit"} (review ${it.id})" }
+        return FailedCondition(AutoMergeCondition.NO_CHANGE_REQUEST, "standing change request by ${shown(each)}")
+    }
 
     private fun ciReason(facts: CiFacts): String? {
         val number = facts.pullRequestNumber
@@ -207,7 +249,7 @@ object AutoMerge {
                             "not the checked ${short(facts.mergedHead)}"
                     else -> null
                 }
-            AutoMergeCondition.CI -> null
+            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST -> null
             AutoMergeCondition.NO_LOST_TESTS -> {
                 val missing = DenyGuard.entries.filter { it !in facts.denyGuards }
                 if (missing.isEmpty()) {
@@ -294,5 +336,6 @@ object AutoMerge {
     private fun short(sha: String): String = sha.take(SHORT_SHA)
 
     private const val SHOWN = 10
+    private const val CHANGES_REQUESTED = "CHANGES_REQUESTED"
     private const val SHORT_SHA = 12
 }

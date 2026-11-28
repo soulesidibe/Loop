@@ -33,6 +33,7 @@ import loop.core.events.DiffBaseUnpinned
 import loop.core.events.EventDefinition
 import loop.core.events.MergeRiskAssessed
 import loop.core.events.Verdict
+import loop.core.reactions.ReactionsConfig
 import loop.core.verify.CloneScope
 import loop.core.verify.DiffEntry
 import loop.core.waiting.Wait
@@ -172,9 +173,29 @@ internal class AutoMergeGate(
         }
         // Send back 5 of PR #75: CI is read after the review, so the checks of the head just pushed had time to register.
         val ci = AutoMerge.ciFailure(ciFacts(executor, number, mergedHead, delivery.pullRequest?.merge))
-        if (ci == null && risk.fallBack == null && risk.assessment != null) return GateOutcome.Merge(risk.assessment)
-        val reasons = listOfNotNull(ci?.let { "${it.condition.wire}: ${it.reason}" }, risk.fallBack)
-        return fallBack(listOfNotNull(ci), risk.assessment, risk.skipped, reasons.joinToString("; "))
+        // bl-265: read last too, so a change request sent while the reviewer ran still vetoes the merge.
+        val late = listOfNotNull(ci, changeRequest(executor, number, workflow))
+        if (late.isEmpty() && risk.fallBack == null && risk.assessment != null) return GateOutcome.Merge(risk.assessment)
+        val reasons = late.map { "${it.condition.wire}: ${it.reason}" } + listOfNotNull(risk.fallBack)
+        return fallBack(late, risk.assessment, risk.skipped, reasons.joinToString("; "))
+    }
+
+    /**
+     * The change request condition of pull request [number] (bl-265), null when it holds or when [executor] reads no
+     * review, as a delivery without pull request reviews. The trusted associations are those of
+     * `reactions.changes_requested`, else [ReactionsConfig.DEFAULT_TRUSTED_ASSOCIATIONS], so the veto does not depend on
+     * the reaction being configured.
+     */
+    private suspend fun changeRequest(
+        executor: DeliveryExecutor,
+        number: Long,
+        workflow: WorkflowFile,
+    ): FailedCondition? {
+        if (!executor.readsPullRequestReviews) return null
+        val trusted =
+            workflow.config.reactions.changesRequested
+                ?.trustedAssociations ?: ReactionsConfig.DEFAULT_TRUSTED_ASSOCIATIONS
+        return AutoMerge.changeRequestFailure(number, provider { executor.pullRequestReviews(number) }, trusted.toSet())
     }
 
     /**
