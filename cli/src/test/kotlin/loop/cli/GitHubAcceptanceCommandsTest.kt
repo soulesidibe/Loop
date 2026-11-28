@@ -227,7 +227,8 @@ class GitHubAcceptanceCommandsTest {
         val run = fixture.loop("run", fixture.workflow.toString(), "--once", env = env)
 
         assertEquals(0, run.exitCode, run.toString())
-        assertEquals("Hello-World-26", fixture.workspace("Hello-World-26").resolve("checked.txt").readText().trim(), run.toString())
+        val checked = fixture.workspace("Hello-World-26").resolve("checked.txt")
+        assertEquals("Hello-World-26", checked.readText().trim(), run.toString())
         assertTrue("needs-review" in labels, "the verified issue is handed off to review\n$run")
         val trace = fixture.inProcess("trace", "26", "--workflow", fixture.workflow.toString(), env = env)
         assertEquals(0, trace.exitCode, trace.toString())
@@ -353,6 +354,7 @@ class GitHubAcceptanceCommandsTest {
         val checks = fixture.query("SELECT data FROM events WHERE kind = 'check_finished'")
         assertEquals(1, checks.size, run.toString())
         assertContains(checks.single()["data"].orEmpty(), "test -f hello.txt")
-        assertContains(fixture.query("SELECT data FROM events WHERE kind = 'verdict'").single()["data"].orEmpty(), "\"verdict\":\"verified\"")
+        val verdict = fixture.query("SELECT data FROM events WHERE kind = 'verdict'").single()["data"].orEmpty()
+        assertContains(verdict, "\"verdict\":\"verified\"")
     }
 }

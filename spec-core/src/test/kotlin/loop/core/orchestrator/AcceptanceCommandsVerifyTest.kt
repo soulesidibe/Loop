@@ -621,7 +621,12 @@ class AcceptanceCommandsVerifyTest {
             val sink = FakeSink()
             val checks = ScriptedChecks(0)
 
-            orchestrator(tracker, checks, sink, workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", trust = NONE)).tick()
+            orchestrator(
+                tracker,
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", trust = NONE),
+            ).tick()
 
             assertEquals(0, checks.calls.size)
             val verdict = sink.data("verdict").single()
@@ -704,7 +709,8 @@ class AcceptanceCommandsVerifyTest {
             val sink = FakeSink()
             val checks = ScriptedChecks(0)
             val hidden = CheckConfig.Command("\$LOOP_HOLDOUT/acceptance.sh")
-            val workflow = workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", holdout = listOf(hidden), trust = NONE)
+            val workflow =
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", holdout = listOf(hidden), trust = NONE)
 
             orchestrator(tracker, checks, sink, workflow).tick()
 
@@ -725,7 +731,8 @@ class AcceptanceCommandsVerifyTest {
                 workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github"),
             ).tick()
 
-            assertEquals(AcceptanceCriteria.digest(listOf("make lint", "npm test")), frozen.records.values.single().digest)
+            val record = frozen.records.values.single()
+            assertEquals(AcceptanceCriteria.digest(listOf("make lint", "npm test")), record.digest)
             assertEquals(listOf("make lint", "npm test"), checks.calls.map { (it.first as CheckConfig.Command).run })
             assertEquals("verified", sink.data("verdict").single()["verdict"])
         }
@@ -774,6 +781,7 @@ class AcceptanceCommandsVerifyTest {
 
     private companion object {
         val NONE: IssueTextTrust = IssueTextTrust.Untrusted("trusts NONE")
+
         /** Past the backoff of a first failure, so the retry is due. */
         const val RETRY_WAIT_MS = 600_000L
         const val FINGERPRINT = "git:0123456789abcdef0123456789abcdef01234567:1111111111111111:2222222222222222"

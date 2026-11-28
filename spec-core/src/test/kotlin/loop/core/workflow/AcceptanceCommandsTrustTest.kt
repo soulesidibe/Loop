@@ -97,8 +97,9 @@ class AcceptanceCommandsTrustTest {
     private fun workflowFile(
         kind: String,
         extra: String = "",
-        kinds: String = "kinds:\n  code:\n    verify:\n      checks:\n        - { type: command, run: ./check.sh }\n" +
-            "        - { type: acceptance_commands }\n",
+        kinds: String =
+            "kinds:\n  code:\n    verify:\n      checks:\n        - { type: command, run: ./check.sh }\n" +
+                "        - { type: acceptance_commands }\n",
     ): Path =
         folder.resolve("WORKFLOW.md").also {
             it.writeText(

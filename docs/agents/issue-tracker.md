@@ -52,7 +52,7 @@ area: [spec-core/src/main/kotlin/loop/core/trackers, plugin-api/src/main/kotlin/
 
 ## Runnable criteria
 
-Loop runs the command of a criterion as a check when the kind declares `{ type: acceptance_commands }` (m2-09), with the `files` tracker only. A criterion is runnable when its line opens with one backticked command followed by the word `passes`:
+Loop runs the command of a criterion as a check when the kind declares `{ type: acceptance_commands }` (m2-09), on a tracker whose plugin declares its issue text trusted: the `files` tracker, and the GitHub tracker when its `trusted_associations` hold nothing broader than `OWNER`, `MEMBER` and `COLLABORATOR` (m5-00, see [the GitHub tracker profile](../plugins/tracker-github.md#acceptance-commands)). A criterion is runnable when its line opens with one backticked command followed by the word `passes`:
 
 ```markdown
 ## Acceptance criteria

@@ -114,8 +114,8 @@ class Verification(
 
     /**
      * Why the commands of the criteria must not run, set by [prepare], null when they may (m2-09): the issue's
-     * tracker does not declare its issue text trusted (m5-00), the frozen list cannot be read, or the criteria differ from the list frozen at the first
-     * dispatch. When set, the verification runs nothing and ends `unverified` with it as the reason.
+     * tracker does not declare its issue text trusted (m5-00), the frozen list cannot be read, or the criteria differ
+     * from the list frozen at the first dispatch. When set, the verification runs nothing and ends `unverified` with it as the reason.
      */
     private var refusal: String? = null
     private var prepared = false
