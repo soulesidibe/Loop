@@ -20,6 +20,8 @@ import loop.api.MergeMethod
 import loop.api.Mergeability
 import loop.api.ProjectId
 import loop.api.PullRequest
+import loop.api.PullRequestReview
+import loop.api.PullRequestReviews
 import loop.api.PullRequestState
 import loop.api.RecordedEvent
 import loop.api.Redactor
@@ -51,6 +53,9 @@ import loop.core.orchestrator.FakeWaitingIssues
 import loop.core.orchestrator.LedgerMeter
 import loop.core.orchestrator.SchedulerClock
 import loop.core.orchestrator.issue
+import loop.core.reactions.Reaction
+import loop.core.reactions.ReactionAction
+import loop.core.reactions.ReactionsConfig
 import loop.core.verify.DiffEntry
 import loop.core.verify.Fingerprinter
 import loop.core.verify.WorkspaceGit
@@ -88,6 +93,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Instant
 
 /**
  * bl-85: the merge module on its own, with no tick and no real git. The executor, the workspace git, the fingerprints,
@@ -159,6 +165,17 @@ class MergesTest {
 
         var mergeable: Result<Mergeability> = Result.success(Mergeability(true, "clean"))
         var runs: Result<ActionsRuns> = Result.success(ActionsRuns(0, emptyList()))
+
+        /** bl-265: the reviews of the pull request, null for a delivery that reads none, as the default one. */
+        var reviews: Result<PullRequestReviews>? = null
+        var reviewReads = 0
+
+        override val readsPullRequestReviews: Boolean get() = reviews != null
+
+        override suspend fun pullRequestReviews(number: Long): Result<PullRequestReviews> {
+            reviewReads++
+            return reviews ?: fail("this delivery reads no review")
+        }
 
         override suspend fun push(
             sha: String,
@@ -861,6 +878,147 @@ class MergesTest {
         }
 
     // m3-15's CI phase.
+
+    // bl-265: a standing change request by a trusted reviewer vetoes the auto merge, on any head.
+
+    private fun review(
+        id: Long,
+        reviewer: String,
+        state: String,
+        commit: String,
+        association: String? = "MEMBER",
+    ): PullRequestReview = PullRequestReview(id, reviewer, state, commit, "", Instant.fromEpochSeconds(1_800_000_000L + id), association)
+
+    /** The reviews of pull request #7, its head at the merged head the gate checked. */
+    private fun reviewed(vararg reviews: PullRequestReview): Result<PullRequestReviews> =
+        Result.success(PullRequestReviews(MERGED, URL, reviews.toList()))
+
+    @Test
+    fun `bl-265 a trusted change request on an older head vetoes the auto merge on the new head, ci green and band low`() =
+        runTest {
+            val setup = autoSetup()
+            assertNull(setup.workflow.config.reactions.changesRequested, "no reactions block, the default trusted list")
+            setup.remote.reviews = reviewed(review(11, "ada", "CHANGES_REQUESTED", VERIFIED))
+
+            val (data, comment) = fallBack(setup)
+
+            val reason = "standing change request by ada on ${VERIFIED.take(12)} (review 11)"
+            assertEquals("no_change_request", data[AutoMergeFallback.CONDITIONS])
+            assertContains(data.getValue(AutoMergeFallback.REASON), reason)
+            assertEquals("low", data[AutoMergeFallback.BAND], "the review still ran, so the fallback carries a band")
+            assertContains(comment, "- no_change_request: $reason")
+            assertEquals(1, setup.remote.reviewReads)
+        }
+
+    @Test
+    fun `bl-265 a later approval by the same reviewer clears the change request and the gate merges`() =
+        runTest {
+            val setup = autoSetup()
+            setup.remote.reviews =
+                reviewed(review(11, "ada", "CHANGES_REQUESTED", VERIFIED), review(12, "ada", "APPROVED", MERGED))
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(listOf(7L to MERGED), setup.remote.merges)
+            assertTrue(setup.kinds.none { it == AutoMergeFallback.name })
+        }
+
+    @Test
+    fun `bl-265 a dismissed change request never counts and the gate merges`() =
+        runTest {
+            val setup = autoSetup()
+            setup.remote.reviews = reviewed(review(11, "ada", "DISMISSED", VERIFIED))
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(listOf(7L to MERGED), setup.remote.merges)
+        }
+
+    @Test
+    fun `bl-265 a later comment review does not clear the change request, as on GitHub`() =
+        runTest {
+            val setup = autoSetup()
+            setup.remote.reviews =
+                reviewed(review(11, "ada", "CHANGES_REQUESTED", VERIFIED), review(12, "ada", "COMMENTED", MERGED))
+
+            val (data, _) = fallBack(setup)
+
+            assertContains(data.getValue(AutoMergeFallback.REASON), "standing change request by ada on ${VERIFIED.take(12)} (review 11)")
+        }
+
+    @Test
+    fun `bl-265 an untrusted reviewer's change request does not block`() =
+        runTest {
+            val setup = autoSetup()
+            setup.remote.reviews =
+                reviewed(
+                    review(11, "drive-by", "CHANGES_REQUESTED", MERGED, association = "CONTRIBUTOR"),
+                    review(12, "ghost", "CHANGES_REQUESTED", MERGED, association = null),
+                )
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(listOf(7L to MERGED), setup.remote.merges)
+        }
+
+    @Test
+    fun `bl-265 the trusted list of reactions changes_requested applies when written`() =
+        runTest {
+            val setup = autoSetup()
+            val owners = Reaction(ReactionAction.SendToAgent, trustedAssociations = listOf("OWNER", "CONTRIBUTOR"))
+            setup.workflow =
+                setup.workflow.copy(config = setup.workflow.config.copy(reactions = ReactionsConfig(changesRequested = owners)))
+            setup.remote.reviews =
+                reviewed(
+                    review(11, "member", "CHANGES_REQUESTED", MERGED, association = "MEMBER"),
+                    review(12, "outside", "CHANGES_REQUESTED", VERIFIED, association = "CONTRIBUTOR"),
+                )
+
+            val (data, _) = fallBack(setup)
+
+            val reason = data.getValue(AutoMergeFallback.REASON)
+            assertContains(reason, "standing change request by outside on ${VERIFIED.take(12)} (review 12)")
+            assertFalse("member" in reason, "MEMBER is not in the written list: $reason")
+        }
+
+    @Test
+    fun `bl-265 reviews that cannot be read fall back, naming the read error, and merge nothing`() =
+        runTest {
+            val setup = autoSetup()
+            setup.remote.reviews =
+                Result.failure(DeliveryError.Unavailable("Cannot read the reviews of pull request #7 on acme/widgets: 502 Bad Gateway"))
+
+            val (data, comment) = fallBack(setup)
+
+            assertEquals("no_change_request", data[AutoMergeFallback.CONDITIONS])
+            val reason = data.getValue(AutoMergeFallback.REASON)
+            assertContains(reason, "cannot read the reviews of pull request #7")
+            assertContains(reason, "502 Bad Gateway")
+            assertContains(comment, "502 Bad Gateway")
+        }
+
+    @Test
+    fun `bl-265 a delivery that reads no review is unaffected and merges`() =
+        runTest {
+            val setup = autoSetup()
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(0, setup.remote.reviewReads)
+            assertEquals(listOf(7L to MERGED), setup.remote.merges)
+        }
+
+    @Test
+    fun `bl-265 the ci condition and a change request both show in one fallback`() =
+        runTest {
+            val setup = autoSetup()
+            setup.remote.mergeable = Result.success(Mergeability(false, "dirty"))
+            setup.remote.reviews = reviewed(review(11, "ada", "CHANGES_REQUESTED", MERGED, association = "OWNER"))
+
+            val (data, _) = fallBack(setup)
+
+            assertEquals("ci,no_change_request", data[AutoMergeFallback.CONDITIONS])
+        }
 
     @Test
     fun `under ci actions a passing check pushes the merged head and leaves the wait in phase ci for the tick`() =
