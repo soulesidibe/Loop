@@ -301,7 +301,8 @@ class ChangesRequestedReaction(
         /**
          * Among the reviews of [read] whose author's association is in [trusted], the latest decisive review of each
          * reviewer, `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`, by submission time then id, on any head. A review of
-         * any other author, one with no association included, is dropped first. Shared with `approved_green` (m4-37).
+         * any other author, one with no association included, is dropped first. Shared with `approved_green` (m4-37)
+         * and the auto merge gate's `no_change_request` condition (bl-265).
          */
         fun latestDecisive(
             read: PullRequestReviews,
