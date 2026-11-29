@@ -299,7 +299,7 @@ class GitHubAcceptanceCommandsTest {
         assertContains(lines.line("acceptance_commands_changed", trace), "frozen=2 count=1")
         assertContains(lines.line("verdict", trace), "reason=\"acceptance commands changed\"")
 
-        val resume = fixture.inProcess("resume", "26", "--workflow", fixture.workflow.toString(), env = env)
+        val resume = fixture.inProcess("resume", "26", "--workflow", fixture.workflow.toString(), "--accept-commands", env = env)
 
         assertEquals(0, resume.exitCode, resume.toString())
         assertContains(resume.stdout, "Accepted the changed acceptance commands of Hello-World-26, checked from its next verification:\n")
