@@ -23,13 +23,13 @@ Like m3-29: the M5 issues are written from the plan and from what M4 taught, aft
 
 ## Acceptance criteria
 
-- [ ] The M4 spec is updated with what M4 changed, and the changes are listed in a comment here.
-- [ ] The M5 spec exists in `.loop/specs/`, with stories, implementation decisions and testing decisions.
+- [x] The M4 spec is updated with what M4 changed, and the changes are listed in a comment here.
+- [x] The M5 spec exists in `.loop/specs/`, with stories, implementation decisions and testing decisions.
 - [ ] The M5 issues exist in the tracker, sliced vertically, with checkable acceptance criteria, runnable ones where a command checks them, and blockers.
-- [ ] Each open M4 issue is carried into M5 or closed, with its reason in a comment on it.
-- [ ] Each `deferred` backlog issue waiting for M4 gets a keep, schedule or close line in a comment on it.
-- [ ] Kinds with their own runner are recorded as a gap in `docs/PLAN.md` sections 6.2 and 20 (judgment).
-- [ ] `docs/PLAN.md` (status line, section 17 M4 and M5, section 19 risks, section 20 open questions) matches (judgment).
+- [x] Each open M4 issue is carried into M5 or closed, with its reason in a comment on it.
+- [x] Each `deferred` backlog issue waiting for M4 gets a keep, schedule or close line in a comment on it.
+- [x] Kinds with their own runner are recorded as a gap in `docs/PLAN.md` sections 6.2 and 20 (judgment).
+- [x] `docs/PLAN.md` (status line, section 17 M4 and M5, section 19 risks, section 20 open questions) matches (judgment).
 
 ## Comments
 
@@ -101,3 +101,5 @@ No M4 issue was added mid milestone or canceled: m4-46 to m4-54 were split off i
 2026-11-29 soule: criterion 4. No M4 issue is left to carry: 54 of the 55 M4 issues are done, and the only open one is this issue. Nothing was canceled.
 
 2026-11-29 soule: criterion 6. Kinds with their own runner are recorded as a gap in `docs/PLAN.md` section 6.2 ("Gap after M4: kinds with their own runner are out of M4 (m4-45)"), in the glossary row of section 2, on the M4 line of section 17, and in section 20 ("Should a kind set its own runner? Open, a gap after M4").
+
+2026-11-29 soule: criterion 7. PLAN matches (29e68b0): the status line says M4 reached its exit and closes with this issue, section 17 M5 links the spec with the decisions and the tracker switch, section 19 adds the secrets, `sandbox-exec` and no direct push risks, section 20 records the M5 and tracker decisions. Criteria 1, 2 and 4 to 7 are ticked. Criterion 3 waits on m5-00, bl-266, bl-273 and the m5-01 switch, then m5-02 to m5-36 on GitHub.
