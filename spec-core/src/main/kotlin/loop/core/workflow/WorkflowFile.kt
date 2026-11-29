@@ -288,6 +288,9 @@ class WorkflowLoader(
 
         val terminalStates = tracker.terminalStates
         checkResourcesDeclared(kinds, resources)
+        // m2-26: a merged pull request is done, so its issue leaves the tracker's work for good. Checked for every kind
+        // since m4-18, against every tracker the kind can match since bl-266.
+        OnDeliveredCheck.refusal(kinds, TrackersConfig(tracker, extraTrackers))?.let { throw WorkflowError.InvalidConfig(it) }
         // m4-35: a ci_failed reaction reads the CI wait's verdict, so without one it never fires.
         CiFailedReaction
             .neverFires(
@@ -299,17 +302,6 @@ class WorkflowLoader(
                     ?.merge
                     ?.ci,
             )?.let { configWarnings += it }
-        // m2-26: a merged pull request is done, so its issue leaves the tracker's work for good. Checked for every kind
-        // since m4-18.
-        kinds?.named?.forEach { (name, kind) ->
-            val moveTo = kind.delivery.onDeliveredMoveTo ?: return@forEach
-            if (terminalStates.none { it.trim().equals(moveTo, ignoreCase = true) }) {
-                throw WorkflowError.InvalidConfig(
-                    "kinds.$name.delivery.on_delivered.move_to is \"$moveTo\", which is not a terminal state, " +
-                        "use one of ${terminalStates.joinToString(", ")}",
-                )
-            }
-        }
         return WorkflowFile(
             path = file,
             trackerKind = tracker.kind,
@@ -985,7 +977,7 @@ class WorkflowLoader(
             )
         }
         if (pullRequest?.merge != null) {
-            if (moveTo == null) {
+            if (moveTo == null || (moveTo.state == null && moveTo.byTracker.isEmpty())) {
                 throw WorkflowError.InvalidConfig(
                     "$kindKey.delivery.on_delivered.move_to is required with $kindKey.delivery.pull_request.merge",
                 )
@@ -997,7 +989,16 @@ class WorkflowLoader(
                 )
             }
         }
-        return DeliveryConfig(policy, pullRequest, moveTo, autoMerge, risk, attach, attachAuto)
+        return DeliveryConfig(
+            policy,
+            pullRequest,
+            moveTo?.state,
+            autoMerge,
+            risk,
+            attach,
+            attachAuto,
+            onDeliveredMoveToByTracker = moveTo?.byTracker.orEmpty(),
+        )
     }
 
     /** m4-22: the boolean under [key], null when absent; present, `true` or `false`, so a misspelled value is refused. */
@@ -1081,17 +1082,40 @@ class WorkflowLoader(
         return globs.map { it.trim().removePrefix("/") }
     }
 
-    /** m2-26: `kinds.<kind>.delivery.on_delivered.move_to`, null when absent; present, a map with a non blank `move_to`. */
+    /**
+     * m2-26: `kinds.<kind>.delivery.on_delivered.move_to`, null when absent; present, a map with a non blank `move_to`.
+     * Since bl-266 `move_to` is a string or a map of tracker id to a non blank state, whose ids and states the check of
+     * [OnDeliveredCheck] reads against the trackers once they are all known.
+     */
     private fun parseOnDelivered(
         kindKey: String,
         delivery: YamlMap,
-    ): String? {
+    ): OnDeliveredMove? {
         val prefix = "$kindKey.delivery.on_delivered"
         val entry = delivery.entries.entries.firstOrNull { it.key.content == "on_delivered" } ?: return null
         val onDelivered = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$prefix must be a map")
-        val moveTo = onDelivered.string("$prefix.move_to", "move_to") ?: return null
-        return moveTo.trim().takeIf { it.isNotEmpty() } ?: throw WorkflowError.InvalidConfig("$prefix.move_to must not be blank")
+        val name = "$prefix.move_to"
+        val byTracker = onDelivered.node("move_to") as? YamlMap
+        if (byTracker != null) {
+            val states =
+                byTracker.entries.keys.associate { key ->
+                    val id = key.content
+                    val state = byTracker.string("$name.$id", id)?.trim().orEmpty()
+                    if (state.isEmpty()) throw WorkflowError.InvalidConfig("$name.$id must not be blank")
+                    id to state
+                }
+            return OnDeliveredMove(null, states)
+        }
+        val moveTo = onDelivered.string(name, "move_to") ?: return null
+        val state = moveTo.trim().takeIf { it.isNotEmpty() } ?: throw WorkflowError.InvalidConfig("$name must not be blank")
+        return OnDeliveredMove(state, emptyMap())
     }
+
+    /** `on_delivered.move_to` as written (bl-266): a [state] for every tracker, or the states [byTracker] id. */
+    private class OnDeliveredMove(
+        val state: String?,
+        val byTracker: Map<String, String>,
+    )
 
     /**
      * m2-26: `kinds.<kind>.delivery.pull_request.merge`, null when absent. Present, a map whose `method` is `merge`, the

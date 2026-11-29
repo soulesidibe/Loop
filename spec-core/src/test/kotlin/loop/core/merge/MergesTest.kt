@@ -56,6 +56,8 @@ import loop.core.orchestrator.issue
 import loop.core.reactions.Reaction
 import loop.core.reactions.ReactionAction
 import loop.core.reactions.ReactionsConfig
+import loop.core.trackers.NamespacedId
+import loop.core.trackers.TrackerEntry
 import loop.core.verify.DiffEntry
 import loop.core.verify.Fingerprinter
 import loop.core.verify.WorkspaceGit
@@ -227,7 +229,8 @@ class MergesTest {
             method: MergeMethod,
         ): Result<String> {
             merges += number to sha
-            pulls["loop/t-1"] = pulls.getValue("loop/t-1").copy(state = PullRequestState.Merged, headSha = sha)
+            val (branch, pull) = pulls.entries.first { it.value.number == number }
+            pulls[branch] = pull.copy(state = PullRequestState.Merged, headSha = sha)
             return Result.success("feedface".repeat(5))
         }
 
@@ -410,11 +413,14 @@ class MergesTest {
     private fun listed(vararg runs: ActionsRun): Result<ActionsRuns> = Result.success(ActionsRuns(runs.size.toLong(), runs.toList()))
 
     /** The merge wait of pull request #7 in phase `check`, approved by [approvedBy], the result verified at [VERIFIED]. */
-    private fun mergeWait(approvedBy: String = "soule"): WaitingIssue =
+    private fun mergeWait(
+        approvedBy: String = "soule",
+        issueId: String = "id-t-1",
+    ): WaitingIssue =
         Wait
             .approval(
                 PROJECT,
-                "id-t-1",
+                issueId,
                 "t-1",
                 AttemptId("dead1"),
                 RunId("r0"),
@@ -553,6 +559,40 @@ class MergesTest {
                 listOf(BaseFetched.name, MergeCheckStarted.name, BranchPushed.name, MergeCheckFinished.name, PullRequestMerged.name),
                 setup.kinds.filter { it != "issue_moved" },
             )
+        }
+
+    /**
+     * bl-266: the primary `files` tracker `default` and a GitHub extra tracker `gh`, the code kind moving a delivered
+     * issue to `done` on the first and to `closed` on the second.
+     */
+    private fun twoTrackers(): WorkflowFile {
+        val base = workflow()
+        val code = checkNotNull(base.config.kinds).code
+        val delivery =
+            code.delivery.copy(onDeliveredMoveTo = null, onDeliveredMoveToByTracker = mapOf("default" to "done", "gh" to "closed"))
+        val gh = TrackerEntry("gh", "github", root, null, listOf("open"), listOf("closed"), emptyList())
+        return base.copy(config = base.config.copy(kinds = KindsConfig(code.copy(delivery = delivery))), extraTrackers = listOf(gh))
+    }
+
+    @Test
+    fun `bl-266 a merged issue moves to the state its own tracker has in the move map, done on files, closed on GitHub`() =
+        runTest {
+            val files = Setup(workflow = twoTrackers())
+
+            assertEquals(MergeWait.Ended, runOnce(files))
+            assertEquals(listOf("id-t-1" to "done"), files.tracker.moves)
+
+            val github = Setup(workflow = twoTrackers(), record = mergeWait(issueId = "gh:id-t-1"))
+            val ghIssue = issue("t-1", state = "open").copy(id = "gh:id-t-1")
+            github.tracker.issues += ghIssue
+            // The branch of a GitHub issue is named after its namespaced workspace key (m4-12).
+            val branch = "loop/" + NamespacedId.workspaceKey(ghIssue.id, ghIssue.identifier, "default").value
+            github.remote.pulls[branch] = checkNotNull(github.remote.pulls.remove("loop/t-1"))
+            val merges = with(github) { module() }
+
+            assertEquals(MergeWait.Ended, merges.run(github.current(), ghIssue))
+            assertEquals(listOf("gh:id-t-1" to "closed"), github.tracker.moves)
+            assertEquals("closed", github.one("issue_moved")["to"])
         }
 
     @Test

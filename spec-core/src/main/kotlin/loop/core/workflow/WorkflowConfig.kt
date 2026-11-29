@@ -224,7 +224,18 @@ data class DeliveryConfig(
     val attach: Boolean = false,
     /** `delivery.attach_auto.enabled` (m4-22): the opt in of `policy: auto` on a kind with [attach], off by default. */
     val attachAutoEnabled: Boolean = false,
-)
+    /**
+     * `delivery.on_delivered.move_to` written as a map (bl-266): the state by tracker id, empty when it is a string,
+     * which [onDeliveredMoveTo] then holds. The loader checks that every tracker the kind can match has an entry.
+     */
+    val onDeliveredMoveToByTracker: Map<String, String> = emptyMap(),
+) {
+    /**
+     * The state `on_delivered.move_to` names for an issue of the tracker [trackerId] (bl-266): the map's entry for it,
+     * else the string, null when neither is set.
+     */
+    fun onDeliveredMoveToOf(trackerId: String): String? = onDeliveredMoveToByTracker[trackerId] ?: onDeliveredMoveTo
+}
 
 /**
  * `delivery.auto_merge` (m2-28, story 100): [enabled] is the opt in every `policy: auto` on a `code` kind needs. With

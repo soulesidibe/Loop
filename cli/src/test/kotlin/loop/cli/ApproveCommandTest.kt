@@ -130,18 +130,21 @@ class ApproveCommandTest {
 
     /**
      * A github workflow on octocat/Hello-World at [apiUrl], delivery under policy human, and with [merge] the merge of
-     * the pull request then the move to `closed`. [extraKinds] are `kinds:` lines written after `code` (m4-18).
+     * the pull request then the move to [moveTo], `closed` by default. [extraKinds] are `kinds:` lines written after
+     * `code` (m4-18), [trackers] the `trackers:` lines (m4-11).
      */
     private fun githubWorkflow(
         apiUrl: String,
         merge: Boolean = false,
         extraKinds: String = "",
+        moveTo: String = "closed",
+        trackers: String = "",
     ) {
         val pullRequest =
             if (merge) {
                 "      pull_request:\n" +
                     "        merge: { method: squash, ci: none }\n" +
-                    "      on_delivered: { move_to: closed }\n"
+                    "      on_delivered: { move_to: $moveTo }\n"
             } else {
                 ""
             }
@@ -153,6 +156,7 @@ class ApproveCommandTest {
                 "    repo: octocat/Hello-World\n" +
                 "    token: \$GITHUB_TOKEN\n" +
                 "    api_url: \"$apiUrl\"\n" +
+                trackers +
                 "workspace:\n" +
                 "  root: ./workspaces\n" +
                 "runner:\n" +
@@ -178,13 +182,17 @@ class ApproveCommandTest {
      * Issue 26 of the github tracker waits for approval to move to review, as the store holds it since m4-12, under the
      * [kind] it was dispatched under when set (m4-18).
      */
-    private fun waitOnGitHub(kind: String? = null) {
+    private fun waitOnGitHub(
+        kind: String? = null,
+        issueId: String = "default:26",
+        identifier: String = "Hello-World-26",
+    ) {
         SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use {
             val wait =
                 WaitingIssue(
                     ProjectId(fixture.projectId()),
-                    "default:26",
-                    "Hello-World-26",
+                    issueId,
+                    identifier,
                     WaitReason.Approval,
                     AttemptId("a-1"),
                     null,
@@ -408,6 +416,29 @@ class ApproveCommandTest {
                 approved.toString(),
             )
             assertFalse("to review" in approved.stdout, approved.toString())
+        }
+    }
+
+    @Test
+    fun `bl-266 under merge loop approve names the state of the issue's own tracker in the move map`() {
+        github().use { api ->
+            githubWorkflow(
+                api.url,
+                merge = true,
+                moveTo = "{ default: closed, local: done }",
+                trackers = "trackers:\n  - { id: local, kind: files, provider: { dir: ./local-issues } }\n",
+            )
+            waitOnGitHub()
+            waitOnGitHub(issueId = "local:l-1", identifier = "l-1")
+
+            val github = approveOnGitHub("26")
+            // m4-47: an issue of an extra tracker is named by its namespaced id.
+            val local = approveOnGitHub("local:l-1")
+
+            assertEquals(0, github.exitCode, github.toString())
+            assertContains(github.stdout, "runs the merge check and merges it, then moves it to closed.")
+            assertEquals(0, local.exitCode, local.toString())
+            assertContains(local.stdout, "runs the merge check and merges it, then moves it to done.")
         }
     }
 
