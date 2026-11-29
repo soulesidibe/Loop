@@ -4,6 +4,7 @@ import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.options.default
+import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
 import loop.api.HumanTouch
@@ -31,15 +32,21 @@ import kotlin.time.Clock
  * be resumed. Records `issue_unparked` with reason `resume`, then a `human_touch` (m2-19). An issue parked because its
  * acceptance criteria no longer hold the commands frozen at its first dispatch (m2-09) has its changed list accepted as
  * the frozen one, recorded as `acceptance_commands_accepted`, only when the issue as read now still holds that
- * list; the accepted commands are printed, redacted. A resume of an issue parked for another reason leaves the
- * frozen list as it is. It refuses to run inside an attempt, see [insideAttempt] (m2-24). Exit codes: 1 startup,
- * 2 unknown issue, 3 store, 4 not parked, 5 inside an attempt.
+ * list; the accepted commands are printed, redacted. Since m5-00 such an issue resumes only with `--accept-commands`:
+ * without it the resume prints the commands the issue holds now and changes nothing, so an operator reads the list
+ * before it runs on the host. A resume of an issue parked for another reason leaves the frozen list as it is. It
+ * refuses to run inside an attempt, see [insideAttempt] (m2-24). Exit codes: 1 startup, 2 unknown issue, 3 store,
+ * 4 not parked, 5 inside an attempt, 6 changed acceptance commands not accepted.
  */
 class ResumeCommand(
     private val host: Host,
 ) : GuardedCommand("resume", host) {
     private val issue by argument(name = "issue", help = "The issue identifier")
     private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md").default("WORKFLOW.md")
+    private val acceptCommands by option(
+        "--accept-commands",
+        help = "Accept the changed acceptance commands of an issue parked for them, as the previous resume printed them",
+    ).flag()
 
     override fun help(context: Context): String = "Make a parked issue dispatchable again"
 
@@ -91,6 +98,8 @@ class ResumeCommand(
             if (record == null) fail("$identifier is not parked. Nothing changed", EXIT_NOT_PARKED)
             // m2-09: read before anything changes, so a store that cannot say why the issue parked changes nothing.
             val changedPark = parkedForChangedCommands(store, record, storeFile)
+            // m5-00: the commands run on the host, so an operator reads them before a resume accepts them.
+            if (changedPark && !acceptCommands) showChangedCommands(identifier, found)
             // Null when another process resumed it in between.
             val removed =
                 runBlocking { store.unpark(projectId, record.issueId) }
@@ -145,6 +154,34 @@ class ResumeCommand(
                 .getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
         val park = events.map { it.event }.lastOrNull { it.kind == IssueParked.name && it.ts >= record.parkedAt } ?: return false
         return park.data["reason"] == ParkReason.Unverified.wire && park.data["error"] == AcceptanceCriteria.CHANGED_REASON
+    }
+
+    /**
+     * Prints the commands the acceptance criteria of [found], the issue as read now, hold, redacted, and stops with
+     * nothing changed (m5-00): an issue parked because its commands changed resumes only with `--accept-commands`.
+     */
+    private fun showChangedCommands(
+        shown: String,
+        found: Issue?,
+    ): Nothing {
+        val listed =
+            when {
+                found == null -> "Cannot read the acceptance criteria of $shown in the tracker to show its changed acceptance commands."
+                else -> {
+                    val commands = AcceptanceCriteria.of(found.description).commands
+                    if (commands.isEmpty()) {
+                        "$shown parked because its acceptance commands changed. Its acceptance criteria hold no command now."
+                    } else {
+                        "$shown parked because its acceptance commands changed. Its acceptance criteria now hold:\n" +
+                            commands.withIndex().joinToString("\n") { (index, command) -> "  ${index + 1}. $command" }
+                    }
+                }
+            }
+        echo(redact(listed))
+        fail(
+            "run loop resume $shown --accept-commands to accept its changed acceptance commands and resume it. Nothing changed",
+            EXIT_COMMANDS_NOT_ACCEPTED,
+        )
     }
 
     /**
@@ -218,5 +255,6 @@ class ResumeCommand(
         const val EXIT_STORE = 3
         const val EXIT_NOT_PARKED = 4
         const val EXIT_IN_ATTEMPT = 5
+        const val EXIT_COMMANDS_NOT_ACCEPTED = 6
     }
 }
