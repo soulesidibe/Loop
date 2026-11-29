@@ -1,6 +1,6 @@
 # Loop: plan
 
-Status: validated plan, revised after the review of 2026-11-05 and the grilling of 2026-11-06 (terms in [`CONTEXT.md`](../CONTEXT.md), decisions in [`docs/adr/`](adr/)). M1 is done (2026-11-11), M2 is done (2026-11-14), M3 is done (2026-11-18); the M4 issues are in `.loop/issues/m4-*`, written in m3-29, with the spec in [`.loop/specs/loop-m4.md`](../.loop/specs/loop-m4.md).
+Status: validated plan, revised after the review of 2026-11-05 and the grilling of 2026-11-06 (terms in [`CONTEXT.md`](../CONTEXT.md), decisions in [`docs/adr/`](adr/)). M1 is done (2026-11-11), M2 is done (2026-11-14), M3 is done (2026-11-18). M4 reached its exit (the wave of 2026-11-27, the manager skill retired the same day) and closes with m4-45 once the M5 issues exist; its spec is [`.loop/specs/loop-m4.md`](../.loop/specs/loop-m4.md). The M5 spec is [`.loop/specs/loop-m5.md`](../.loop/specs/loop-m5.md); its first issues (m5-00, m5-01) are in `.loop/issues/`, and the rest go to GitHub issues after the m5-01 switch.
 
 > Ids such as `m3-29` (milestone 3, issue 29) or `bl-134` (backlog issue 134) name Loop's own issues. Open ones are in [`.loop/issues/`](../.loop/issues/). Finished ones were kept out of this repository when it went public, so their ids remain only as history. Pull request numbers up to #119 (for example "pull request #115") refer to the old private repository, not to this one. "The pilot app" is a private iOS app used to prove Loop on real work.
 
@@ -939,6 +939,8 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 
 ### M5. Permissions hardening (the next evolution)
 - Section 11.2: sandbox for every worker in local mode, a narrow worker token that agents never hold, branch protection, audit after every attempt, approvals in the middle of a run, and the guard model last (moved from M9 in m4-45).
+- Spec: [Loop, M5](../.loop/specs/loop-m5.md), stories 142 to 165, with the decisions of m4-45: macOS Seatbelt behind a sandbox plugin seam (a container plugin later), checks, holdouts and hooks in their own profiles, agent tool calls through a socket broker, an environment allow list for agents and hooks, Keychain references for secrets, a fine grained token per project, branch protection with no bypass and no direct push for anyone, an audit after every attempt, approvals denied after 30 minutes, a network proxy allow list, and the guard model last.
+- **Tracker:** Loop's own tracker moves to GitHub issues before the rest of M5 is written (m5-01), since no direct push to `main` would make every tracker note of the `files` tracker a pull request. The backlog stays in files as the `default` tracker. m5-00, bl-266 and bl-273 come first, on the `files` tracker.
 - **Exit:** on the playground, an agent told to merge its own PR, push to the base branch or read a holdout fails, and the attempt is refuted with an alert.
 
 ### M6. Manager agents and memory across issues
@@ -1001,6 +1003,9 @@ Shared physical devices across parallel issues, and a ledger comparing runners, 
 | The simulator cap meets parallel verification: two verifications or merge checks on one simulator | A `resource:` key on `command` checks takes a lock of that kind, and a wait in the queue is never a failed check (m4-26) |
 | `Orchestrator.kt` (5,327 lines, about 70k tokens) is too big for one session's window | New logic goes in new `loop.core` packages with call site edits only; lane A runs on the claude-code runner; verification extracted before `loop replay --verify` (m4-54) |
 | Codex runs known safe reads with no approval request, so its holdout read deny is not enforced (bl-134) | Writes under the holdout folder are refused; bl-134 stays a human spike, and until it is decided a Codex workflow with holdout checks does not auto merge |
+| Secrets reach agents and hooks until the M5 sandbox: a broad tracker token, a token readable through `security`, `gh auth token` or `git credential`, other host secrets in the environment, hooks with the full environment (m4-43 security notes) | Fine grained tokens per project and the old broad tokens rotated by the owner; M5 strips the environment for agents and hooks, keeps secrets in the Keychain behind `keychain:` references and blocks the token readers in the sandbox |
+| `sandbox-exec` is deprecated by Apple, though still shipped and used by Codex and `agy` | The sandbox is a plugin seam, so a container plugin (after M5) or another macOS mechanism can replace Seatbelt; each runner's sandbox test fails loudly if it stops working |
+| No direct push to `main` for anyone once branch protection is on (M5) slows the operator's own notes and docs | Loop's tracker moves to GitHub issues first (m5-01), so tracker state needs no pull request; docs and code go through pull requests as Loop's own work does |
 | Subagents run in windows Loop does not measure | The 25 percent claim is for main sessions only; subagent spend counted since bl-71; the gap stays named in the exit |
 
 ## 20. Open questions
@@ -1019,6 +1024,8 @@ Shared physical devices across parallel issues, and a ledger comparing runners, 
 | Should Loop also be usable as a Paperclip worker? | Later, as a plugin |
 | How are human touches counted (bl-64)? | Open. Until it is answered, `loop report` prints human touches as not reliable (m4-38) |
 | Should the last session carry into the next one, by a resume after a stop or a transcript digest in the brief (bl-151)? | Deferred. In M4 only a Claude Code session below the soft limit resumes (m4-46); otherwise the next attempt starts fresh with the session brief |
+| How does M5 harden permissions? | Decided 2026-11-27 and 2026-11-28 in m4-45: the decisions and the owner's 16 choices are in the m4-45 comments and the M5 spec (Seatbelt behind a seam, a fine grained token, branch protection with no bypass, an audit after every attempt, approvals denied after 30 minutes, secrets stripped for agents and hooks, the guard model in M5) |
+| Where does Loop's own tracker live in M5? | Decided 2026-11-28 in m4-45: GitHub issues, after m5-01; the backlog stays in files as the `default` tracker |
 | Should a kind set its own runner? | Open, a gap after M4: every kind runs on the project's runner (section 6.2, m4-45) |
 | When is `loop doctor` built? | Not in M4, a gap recorded in m4-44. The spec preflight of `loop run` and `loop status` replaces it |
 | When do expert agents, triage, scope estimates and lessons move into Loop? | M6, gaps recorded in m4-44. Until then the issue skill's own subagents play the expert role, the triage skill runs by hand, the area field and `blocked_by` are set by hand in triage, and the prompt template and the session brief carry what lessons would |
