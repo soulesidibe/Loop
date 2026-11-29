@@ -141,6 +141,29 @@ class SqliteIssueIdFormsTest {
         }
 
     @Test
+    fun `m5-00 a writer adopts each bare frozen list as the primary tracker's namespaced one, once`() =
+        runTest {
+            writtenBefore()
+            open(IssueIdForms.AS_STORED).use { store ->
+                store.freeze(frozen("t-2", digest = "d3")).getOrThrow()
+                // Another project of the same Loop home keeps its own rows.
+                store.freeze(frozen("t-1").copy(projectId = ProjectId("bbbbbbbbbbbbbbbb"))).getOrThrow()
+                // A bare row whose namespaced id already has its own list: the namespaced one wins.
+                store.freeze(frozen("default:t-2", digest = "d4")).getOrThrow()
+            }
+            open(forms).use { store ->
+                assertEquals(1, store.adoptBareFrozenLists(project).getOrThrow())
+                assertEquals("d1", store.frozen(project, "default:t-1").getOrThrow()?.digest)
+                assertEquals("d4", store.frozen(project, "default:t-2").getOrThrow()?.digest)
+                assertEquals(0, store.adoptBareFrozenLists(project).getOrThrow(), "once")
+            }
+            assertEquals(listOf("default:t-1", "t-2", "t-1", "default:t-2"), issueIds("acceptance_commands"))
+            open(IssueIdForms.AS_STORED).use { store ->
+                assertEquals(0, store.adoptBareFrozenLists(project).getOrThrow(), "ids as stored name no tracker")
+            }
+        }
+
+    @Test
     fun `m4-12 an extra tracker's issue of the same native id never reads the primary's rows`() =
         runTest {
             writtenBefore()

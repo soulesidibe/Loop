@@ -147,7 +147,8 @@ class AcceptanceCommandsCommandTest {
             "acceptance criteria hold 1 command where 2 commands were frozen at the first dispatch, none runs until loop resume accepts them",
         )
 
-        val resume = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands")
+        val digest = AcceptanceCriteria.digest(listOf("test -f hello.txt"))
+        val resume = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", digest)
 
         assertEquals(0, resume.exitCode, resume.toString())
         assertContains(
@@ -162,7 +163,7 @@ class AcceptanceCommandsCommandTest {
         assertEquals(0, verified.exitCode, verified.toString())
         assertEquals("review", fixture.stateOf("t-1"), verified.toString())
         assertEquals(1, fixture.query("SELECT 1 FROM events WHERE kind = 'check_started'").size)
-        val again = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands")
+        val again = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", digest)
         assertFalse("Accepted" in again.stdout, again.toString())
     }
 
@@ -180,11 +181,11 @@ class AcceptanceCommandsCommandTest {
         assertEquals(6, shown.exitCode, shown.toString())
         assertContains(
             shown.stdout,
-            "t-1 parked because its acceptance commands changed. Its acceptance criteria now hold:\n  1. test -f hello.txt\n",
+            "t-1 parked because its acceptance commands changed. The list it parked on, $changed, holds:\n  1. test -f hello.txt\n",
         )
         assertContains(
             shown.stderr,
-            "loop resume: run loop resume t-1 --accept-commands to accept its changed acceptance commands and resume it. Nothing changed.",
+            "loop resume: run loop resume t-1 --accept-commands $changed to accept this list and resume it. Nothing changed.",
         )
         assertFalse("Resumed" in shown.stdout, shown.toString())
         assertEquals(
@@ -195,7 +196,18 @@ class AcceptanceCommandsCommandTest {
         assertEquals(changed, frozenRow()["changed_digest"], "nothing accepted")
         assertEquals(0, fixture.query("SELECT 1 FROM events WHERE kind = 'acceptance_commands_accepted'").size)
 
-        val accepted = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands")
+        val wrong = AcceptanceCriteria.digest(listOf("echo other"))
+        val refused = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", wrong)
+
+        assertEquals(6, refused.exitCode, refused.toString())
+        assertContains(
+            refused.stderr,
+            "loop resume: --accept-commands $wrong is not the digest of the list t-1 parked on. " +
+                "run loop resume t-1 --accept-commands $changed to accept this list and resume it. Nothing changed.",
+        )
+        assertEquals(changed, frozenRow()["changed_digest"], "nothing accepted")
+
+        val accepted = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", changed)
 
         assertEquals(0, accepted.exitCode, accepted.toString())
         assertContains(accepted.stdout, "Resumed t-1")
@@ -204,6 +216,29 @@ class AcceptanceCommandsCommandTest {
             "Accepted the changed acceptance commands of t-1, checked from its next verification:\n  1. test -f hello.txt\n",
         )
         assertEquals(changed, frozenRow()["digest"])
+    }
+
+    @Test
+    fun `m5-00 a list frozen under a bare id before m4-12 is adopted by loop run, an edit made since still parks`() {
+        fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.")
+        loopMode("{ type: acceptance_commands }")
+        // A Loop before m4-12 froze two commands under the bare id; the issue has been edited since.
+        SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
+            val digest = AcceptanceCriteria.digest(listOf("test -f hello.txt", "echo restored"))
+            runBlocking { store.freeze(FrozenCommands(ProjectId(fixture.projectId()), "t-1", "t-1", digest, 2, FROZEN_AT)).getOrThrow() }
+        }
+
+        val parked = fixture.loop("run", fixture.workflow.toString(), "--once")
+
+        assertEquals(0, parked.exitCode, parked.toString())
+        assertEquals(
+            listOf("unverified"),
+            fixture.query("SELECT reason FROM parked_issues WHERE issue_id = 'default:t-1'").map { it["reason"] },
+            parked.toString(),
+        )
+        assertEquals(0, fixture.query("SELECT 1 FROM events WHERE kind = 'check_started'").size, "no command ran")
+        assertEquals(listOf("default:t-1"), fixture.query("SELECT issue_id FROM acceptance_commands").map { it["issue_id"] })
+        assertEquals(AcceptanceCriteria.digest(listOf("test -f hello.txt")), frozenRow()["changed_digest"])
     }
 
     /** Freezes [commands] as the list of t-1 at its first dispatch, as an earlier run would have. */
@@ -303,18 +338,30 @@ class AcceptanceCommandsCommandTest {
         loopMode("{ type: acceptance_commands }")
         freeze("test -f hello.txt", "echo restored")
         fixture.loop("run", fixture.workflow.toString(), "--once")
-        assertEquals(AcceptanceCriteria.digest(listOf("test -f hello.txt")), frozenRow()["changed_digest"])
+        val parked = AcceptanceCriteria.digest(listOf("test -f hello.txt"))
+        assertEquals(parked, frozenRow()["changed_digest"])
         // The issue changed again after the park: the human would accept a list Loop never compared.
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.\n- [ ] `echo third` passes.")
 
-        val resume = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands")
+        val refused = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", parked)
+
+        assertEquals(6, refused.exitCode, refused.toString())
+        assertContains(refused.stdout, "The acceptance criteria of t-1 no longer hold the list it parked on, $parked.")
+        assertContains(refused.stderr, "nothing accepted. Run loop resume t-1 without --accept-commands to resume it")
+        assertEquals(
+            listOf("unverified"),
+            fixture.query("SELECT reason FROM parked_issues WHERE issue_id = 'default:t-1'").map { it["reason"] },
+            "still parked",
+        )
+
+        val resume = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString())
 
         assertEquals(0, resume.exitCode, resume.toString())
         assertContains(resume.stdout, "Resumed t-1")
         assertContains(
             resume.stdout,
-            "The acceptance criteria of t-1 no longer hold the changed list Loop found, nothing accepted. " +
-                "Its next verification compares them with the frozen list again.",
+            "The acceptance criteria of t-1 no longer hold the list it parked on, $parked.\n" +
+                "Nothing accepted: its next verification compares its acceptance criteria with the frozen list again.",
         )
         assertFalse("Accepted" in resume.stdout, resume.toString())
         assertEquals(AcceptanceCriteria.digest(listOf("test -f hello.txt", "echo restored")), frozenRow()["digest"])
@@ -333,7 +380,8 @@ class AcceptanceCommandsCommandTest {
         val env = mapOf("LOOP_TEST_SECRET" to secret)
         fixture.loop("run", fixture.workflow.toString(), "--once", env = env)
 
-        val resume = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", env = env)
+        val digest = AcceptanceCriteria.digest(listOf("test -f hello.txt && test $secret"))
+        val resume = fixture.inProcess("resume", "t-1", "--workflow", fixture.workflow.toString(), "--accept-commands", digest, env = env)
 
         assertEquals(0, resume.exitCode, resume.toString())
         assertContains(
