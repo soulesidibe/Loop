@@ -97,3 +97,7 @@ No M4 issue was added mid milestone or canceled: m4-46 to m4-54 were split off i
   - First, on the `files` tracker: m5-00 (acceptance commands on the GitHub tracker), bl-266 (a move map by tracker), bl-273 (`loop resume` on every tracker), then m5-01 (human: the switch, the files tracker kept as `default` for the backlog).
   - Then m5-02 to m5-36 are created on GitHub from the spec's "Slicing" section, `needs-triage` until the Fable 5.2 review of the spec and all M5 issues passes. Criterion 3 lands there.
   - The spec (`.loop/specs/loop-m5.md`) records it under "The tracker", and its slicing lists the 37 issues.
+
+2026-11-29 soule: criterion 4. No M4 issue is left to carry: 54 of the 55 M4 issues are done, and the only open one is this issue. Nothing was canceled.
+
+2026-11-29 soule: criterion 6. Kinds with their own runner are recorded as a gap in `docs/PLAN.md` section 6.2 ("Gap after M4: kinds with their own runner are out of M4 (m4-45)"), in the glossary row of section 2, on the M4 line of section 17, and in section 20 ("Should a kind set its own runner? Open, a gap after M4").

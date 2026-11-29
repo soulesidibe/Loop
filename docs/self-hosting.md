@@ -204,6 +204,7 @@ Since m3-15 the `code` kind merges with `ci: actions`: after a passing merge che
 - **Size.** `auto_merge.max_diff_lines` is 1000, added plus deleted, counted outside tests and docs since bl-96: Kotlin and Swift test files and the default `auto_merge.doc_paths` (Markdown and the like, and `docs/`) do not count. More than 1000 such lines always falls back, and more than 500 floors the merge risk `impact` at `medium`. m3-15 itself fell back here, at 2512 lines in all, and merged after `loop approve`.
 - **Review on every fallback.** Since bl-96 the merge risk reviewer runs even when a hard condition fails, so the fallback comment carries a band for the approval.
 - **Risk.** A merge risk band above `low`, or any dimension at its worst verdict.
+- **A standing change request.** Since bl-265 a change request by a trusted reviewer (`OWNER`, `MEMBER` or `COLLABORATOR` by default, or `reactions.changes_requested.trusted_associations`) that is still their latest decisive review falls back, on any head, even after the agent pushed a new one: the reason names the reviewer, the commit and the review, `standing change request by <login> on <short sha> (review <id>)`. The reviewer approving, or the review being dismissed, clears it; a comment does not. Reviews the token cannot read (it needs "Pull requests: read") fall back too.
 
 The default `auto_merge.protected_paths` also apply: a diff that touches `WORKFLOW.md`, `scripts/`, `.github/`, the Gradle files, `.loop/`, `docs/adr/`, `CONTEXT.md`, `AGENTS.md`, `CLAUDE.md` or `.claude/` never merges without approval.
 

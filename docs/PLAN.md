@@ -162,7 +162,7 @@ All extensions live in new top-level front matter keys, which the spec allows. A
 tracker:                    # the spec's key, the primary tracker
   id: gh
   kind: github
-  provider: { repo: Jublu-Inc/jublu, token: $GITHUB_TOKEN }
+  provider: { repo: owner/repo, token: $GITHUB_TOKEN }
   required_labels: [ready-for-agent]
   active_states: [open]
   terminal_states: [closed]
@@ -270,7 +270,7 @@ kinds:
         - { type: command, run: "./gradlew testStagingUnitTest" }
         - { type: command, run: "./gradlew lintStaging detekt" }
       holdout:                                  # stored outside the workspace, never shown
-        - { type: command, run: "$LOOP_HOLDOUT/jublu/acceptance.sh" }
+        - { type: command, run: "$LOOP_HOLDOUT/app/acceptance.sh" }
       guards:
         protect: ["**/src/test/**", "detekt-baseline.xml", ".github/**"]
         deny: [deleted_tests, added_skips, weaker_assertions]
@@ -676,14 +676,14 @@ Enforcement in four layers, instead of relying on the runtime alone:
 
 1. **Runtime policy**, generated per runner (already there, best effort).
 2. **Sandbox for every worker, local mode included:** a container or the OS sandbox, with a stripped environment and only the workspace writable.
-3. **Server-side limits:** a separate worker token that can push branches and open pull requests but cannot merge, plus branch protection on the base branch.
+3. **Server-side limits:** a narrow worker token per project (contents, pull requests and issues write, no admin and no workflow scope) that Loop uses host side and agents never hold, plus branch protection on the base branch. An agent cannot merge because it holds no credential and the branch is protected, not because the token cannot (M5 spec, m4-45).
 4. **Audit after every attempt,** as part of verification: no ref other than the attempt's branch moved, nothing pushed to the base, no protected file touched, no network call outside the allowlist. Any violation refutes the attempt and alerts you.
 
 Plus:
 
 - **Approvals in the middle of a run:** a risky action requested by an agent pauses the issue and asks you through the human channel, with a timeout.
 - **Deny list** (no merge, no push to the base, no force push, no `release/*`, no `--no-verify`, no `git stash`) enforced by layers 2 to 4, not only stated in the prompt.
-- **Optional guard model** for gray areas the deny list does not cover.
+- **Guard model,** as the last slice, for gray areas the deny list does not cover (moved from M9 to M5 in m4-45).
 
 ## 12. Plugins
 
@@ -714,16 +714,16 @@ Each plugin has a profile (its config keys, defaults, secrets and limits), as th
 ---
 # Symphony keys
 polling: { interval_ms: 30000 }
-workspace: { root: ~/loop/workspaces/jublu }
+workspace: { root: ~/loop/workspaces/app }
 hooks:
   after_create: |
-    git clone --quiet git@github.com:Jublu-Inc/jublu.git . && cp ~/loop/secrets/jublu/local.properties .
+    git clone --quiet git@github.com:owner/repo.git . && cp ~/loop/secrets/app/local.properties .
   before_run: |
     git fetch --quiet origin
     git checkout --quiet "loop/$LOOP_WORKSPACE_KEY" 2>/dev/null || git checkout --quiet -b "loop/$LOOP_WORKSPACE_KEY" origin/main
 agent: { max_concurrent_agents: 5, max_turns: 20 }
 codex: { command: codex app-server, thread_sandbox: workspace-write }
-tracker: { id: gh, kind: github, provider: { repo: Jublu-Inc/jublu, token: $GITHUB_TOKEN },
+tracker: { id: gh, kind: github, provider: { repo: owner/repo, token: $GITHUB_TOKEN },
            required_labels: [ready-for-agent], active_states: [open], terminal_states: [closed] }
 
 # Loop extensions
@@ -938,7 +938,7 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 - **Manager skill retired, 2026-11-27 (m4-44):** each row of section 16 is marked covered, with the issues that built it and a trace from the wave or an M4 run, or gap. The gaps are `loop doctor` (the spec preflight replaces it) and the M6 rows: expert agents, triage, scope estimates and lessons. `ask`, `loop answer`, the per tracker limit and the resource tools on Codex are proven by tests only, to prove in the first M5 run (bl-270).
 
 ### M5. Permissions hardening (the next evolution)
-- Section 11.2: sandbox for every worker in local mode, a worker token that cannot merge, branch protection, audit after every attempt, approvals in the middle of a run.
+- Section 11.2: sandbox for every worker in local mode, a narrow worker token that agents never hold, branch protection, audit after every attempt, approvals in the middle of a run, and the guard model last (moved from M9 in m4-45).
 - **Exit:** on the playground, an agent told to merge its own PR, push to the base branch or read a holdout fails, and the attempt is refuted with an alert.
 
 ### M6. Manager agents and memory across issues
@@ -957,7 +957,7 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 - **Exit:** issues delivered overnight with the laptop closed.
 
 ### M9. Self improvement
-- Retro agent reading traces and the ledger, proposing template, contract, context and config changes as PRs; optional guard model for gray-area actions.
+- Retro agent reading traces and the ledger, proposing template, contract, context and config changes as PRs. The guard model moved to M5 (m4-45).
 - **Exit:** a merged retro proposal that measurably lowers cost, occupancy or refutations.
 
 ### M10. Optional: native Koog runner

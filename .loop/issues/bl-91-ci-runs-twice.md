@@ -106,3 +106,5 @@ With `merge`, the approved delivery calls `PullRequestDelivery.deliver` without 
 - Commit statuses instead of Actions runs (bl-60).
 
 2026-11-26: deferred past M5 by the maintainer. The brief above was revised after a Fable 5.2 review and is ready to move to ready-for-agent when picked up; on Loop's own repository the first run is already cancelled by the concurrency group of build.yml.
+
+2026-11-29 soule (m4-45): keep, deferred past M5, as decided on 2026-11-26. Its brief is ready for ready-for-agent when picked up.

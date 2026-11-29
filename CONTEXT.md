@@ -81,7 +81,7 @@ What Loop does before it merges an approved pull request, opt in per kind with `
 _Avoid_: Rebase check, pre merge CI
 
 **Auto merge condition**:
-One hard veto of conditional auto merge (m2-28, story 100), read right before the merge of a pull request the `auto` policy approved: `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size` and `diff_base_pinned`. Any one failing falls back to the `human` policy, the comment naming it.
+One hard veto of conditional auto merge (m2-28, story 100), read right before the merge of a pull request the `auto` policy approved: `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned` and `no_change_request` (bl-265: no change request of a trusted reviewer stands, on any head, read with `ci` after the merge risk review). Any one failing falls back to the `human` policy, the comment naming it.
 _Avoid_: Merge gate (for one condition), rule, check (a check is part of the verify contract)
 
 **Merge risk assessment**:

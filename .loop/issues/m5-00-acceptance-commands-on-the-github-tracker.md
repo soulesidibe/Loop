@@ -74,3 +74,15 @@ Protected paths, which the diff must not touch: `scripts/`, `.github/`, `WORKFLO
 ## Comments
 
 2026-11-28 soule: written in m4-45. The owner chose to move M5 to GitHub issues before writing the rest of the M5 issues; this issue, bl-266, bl-273 and m5-01 run first, on the `files` tracker. Revised after the Fable 5.2 review of the spec and the switch issues.
+
+2026-11-28 15:03Z loop: Loop opened pull request #111 for this issue: https://github.com/soulesidibe/Loop/pull/111
+
+2026-11-28 15:07Z loop: Loop did not merge pull request #111 on its own: the delivery policy is auto, but the auto merge needs every condition and a low merge risk band, so it waits for an operator's approval.
+  Merge risk: band medium, score 1.27.
+  - alignment: aligned, The diff adds a tracker-declared trust (IssueTextTrust), the GitHub subset rule, core reads in preflight, freeze and verification, plus the docs and tests the issue lists, and no protected path is touched.
+  - impact: medium, It lets host-side sh -lc commands run from GitHub issue text, which is a security-sensitive trust boundary, and it changes the public plugin API and tracker parsing.
+  - verification: strong, Tests cover each listed case: fake-provider trust unit tests, provider declarations, and CLI end-to-end runs on recorded GitHub answers (frozen-list park and resume, namespaced separation, comment injection). I could only see part of the diff, since the core test and main files were cut.
+  - rollback_cost: two_way, The change is code and docs only, with no schema change. The frozen list rows are keyed by the namespaced id and a revert leaves them harmless.
+  - error_detection: loud, An untrusted tracker fails preflight with invalid_config, and a changed command list parks the issue as unverified with trace events. An undeclared plugin defaults to untrusted, so it fails closed.
+  - band floor medium: the reviewer's diff was cut to fit its prompt limit, 11 of 21 changed files left out in whole or in part
+  Once approved, Loop runs the merge check again and merges.

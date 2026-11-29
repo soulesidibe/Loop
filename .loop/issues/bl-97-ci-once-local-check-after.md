@@ -3,7 +3,7 @@ id: bl-97
 title: "CI proves the same build twice; count the local merge check after the first CI run"
 state: todo
 priority: 2
-labels: [deferred]
+labels: [needs-triage]
 blocked_by: []
 ---
 
@@ -30,3 +30,5 @@ To be written in triage.
 Filed from the 2026-11-16 run review.
 
 2026-11-18 soule: deferred in m3-29 triage until GitHub Actions billing returns, since the order of CI and the local merge check can only be measured then.
+
+2026-11-29 soule (m4-45): back to needs-triage. Actions run again, so the order of CI and the local merge check can be measured now. To triage outside M5.

@@ -3,7 +3,7 @@ id: bl-60
 title: "CI wait reads commit statuses too"
 state: todo
 priority: 3
-labels: [deferred]
+labels: [needs-triage]
 blocked_by: []
 ---
 
@@ -44,3 +44,5 @@ Stays needs-triage, blocked by m2-30. Decide it in the triage of m2-30. It is a 
 2026-11-14: approved in triage.
 
 2026-11-18 soule: deferred in m3-29 triage until GitHub Actions billing returns, since there is no CI wait to read statuses until the CI conditions run again.
+
+2026-11-29 soule (m4-45): back to needs-triage. Its condition is met: Loop is public, so GitHub Actions are free, and `ci: actions` runs on every merge. To triage outside M5.
