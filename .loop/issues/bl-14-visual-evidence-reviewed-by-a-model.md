@@ -47,3 +47,5 @@ Stays needs-triage. Decide with the M4 resources, after bl-52's simulator check 
 2026-11-14: approved in triage.
 
 2026-11-18 soule: deferred in m3-29 triage. Check the types after M4 resources, when the simulator provider has given the first real captures.
+
+2026-11-29 soule (m4-45): keep, deferred past M5. The iOS simulator now gives real captures, but M5 is permissions hardening only.

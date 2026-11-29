@@ -40,3 +40,5 @@ A check type, for example `{ type: ratchet, run: "<analyzer>", format: sarif }`,
 Stays `needs-triage`. An agent can add the check type (check types are a sealed `CheckConfig` run by the core check runner), but the design questions in the issue are open and need a grill session first: the report formats to read, how a finding is matched across commits when lines move, whether the base run is cached per base commit, and how it behaves when the merge check reruns the checks on current main. After that it can go to `ready-for-agent` with a brief.
 
 2026-11-18 soule: deferred in m3-29 triage. Check the types after M4. The design questions need a grill session first.
+
+2026-11-29 soule (m4-45): keep, deferred past M5. The design still needs a grill session first.

@@ -3,7 +3,7 @@ id: bl-90
 title: "An optional allow list of Actions workflows that gate the merge"
 state: todo
 priority: 3
-labels: [deferred]
+labels: [needs-triage]
 blocked_by: []
 ---
 
@@ -30,3 +30,5 @@ To be written in triage.
 Filed from m3-15's `followups` (attempt 9840728b).
 
 2026-11-18 soule: deferred in m3-29 triage until GitHub Actions billing returns, since it changes which workflows gate the merge.
+
+2026-11-29 soule (m4-45): back to needs-triage. Its condition is met: Loop is public, so GitHub Actions are free, and `ci: actions` runs on every merge. To triage outside M5.
