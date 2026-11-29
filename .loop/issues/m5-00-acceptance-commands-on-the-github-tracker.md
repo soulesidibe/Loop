@@ -1,7 +1,7 @@
 ---
 id: m5-00
 title: "Acceptance commands on the GitHub tracker, when the tracker declares its issue text trusted"
-state: todo
+state: done
 priority: 1
 labels: [ready-for-agent]
 blocked_by: []
