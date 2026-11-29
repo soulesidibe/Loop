@@ -55,19 +55,19 @@ class IssueIdCommandsTest {
         issueId: String = "default:t-1",
         data: Map<String, String> = mapOf("to" to "review"),
     ) = store {
-            val wait =
-                WaitingIssue(
-                    project(),
-                    issueId,
-                    "t-1",
-                    WaitReason.Approval,
-                    AttemptId(ATTEMPT),
-                    null,
-                    Clock.System.now(),
-                    data,
-                )
-            it.startWaiting(wait).getOrThrow()
-        }
+        val wait =
+            WaitingIssue(
+                project(),
+                issueId,
+                "t-1",
+                WaitReason.Approval,
+                AttemptId(ATTEMPT),
+                null,
+                Clock.System.now(),
+                data,
+            )
+        it.startWaiting(wait).getOrThrow()
+    }
 
     private fun park(
         issueId: String = "default:t-1",
