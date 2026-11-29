@@ -1,5 +1,6 @@
 package loop.cli
 
+import kotlinx.coroutines.runBlocking
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.SecretRedactor
@@ -130,13 +131,20 @@ class OpenedProject internal constructor(
 
     /**
      * Opens the machine store for this project, as a writer through [redactor] or as a reader with [Redactor.NONE]
-     * by [Access]. Its issue ids are read by [issueIdForms] (m4-12). A failure's message is the sentence `cannot open the store at <file>: <reason>`; the exit code is
-     * the command's.
+     * by [Access]. Its issue ids are read by [issueIdForms] (m4-12). A writer also adopts the project's frozen
+     * acceptance command lists still keyed by a bare id as the primary tracker's (m5-00, see
+     * [SqliteEventStore.adoptBareFrozenLists]). A failure's message is the sentence `cannot open the store at <file>:
+     * <reason>`; the exit code is the command's.
      */
     fun store(): Result<SqliteEventStore> =
         SqliteEventStore
             .open(loopHome, workflow.path.parent, if (access == Access.WRITE) redactor else Redactor.NONE, issueIdForms(workflow.trackerId))
-            .fold(
+            .mapCatching { store ->
+                if (access == Access.WRITE) {
+                    runBlocking { store.adoptBareFrozenLists(projectId) }.onFailure { store.close() }.getOrThrow()
+                }
+                store
+            }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { Result.failure(IllegalStateException("cannot open the store at $storeFile: ${it.sentence()}", it)) },
             )

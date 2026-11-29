@@ -5,11 +5,15 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.FrozenCommands
+import loop.api.IssueTextTrust
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.api.TrackerAdapter
 import loop.core.log.KeyValueLog
+import loop.core.trackers.TrackerEntry
+import loop.core.trackers.TrackerPoll
 import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -25,6 +29,8 @@ import loop.core.workflow.DenyGuard
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
+import loop.core.workflow.PreflightCheck
+import loop.core.workflow.PreflightResult
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
@@ -42,7 +48,8 @@ import kotlin.test.assertNull
 /**
  * m2-09: a kind's `acceptance_commands` check runs the commands of the issue's acceptance criteria as
  * `command` checks, in its place in the check list, with its timeout and the rerun rule of m2-08. The
- * criteria without a command are judgment calls, saved as evidence of their own and never passed.
+ * criteria without a command are judgment calls, saved as evidence of their own and never passed. Since m5-00 the
+ * commands run only when the issue's tracker declares its issue text trusted, whatever its kind name.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AcceptanceCommandsVerifyTest {
@@ -68,6 +75,7 @@ class AcceptanceCommandsVerifyTest {
         checks: List<CheckConfig>,
         trackerKind: String = "files",
         holdout: List<CheckConfig> = emptyList(),
+        trust: IssueTextTrust = IssueTextTrust.Trusted,
     ): WorkflowFile =
         WorkflowFile(
             config =
@@ -85,6 +93,7 @@ class AcceptanceCommandsVerifyTest {
             runner = commandRunner("./agent.sh"),
             pollingIntervalMs = 1000,
             promptTemplate = "Work on {{ issue.identifier }}",
+            trackerIssueTextTrust = trust,
         )
 
     /** A scripted check runner: exit codes in order (the last one repeats), every call recorded. */
@@ -136,11 +145,12 @@ class AcceptanceCommandsVerifyTest {
     private val frozen = FakeFrozenCommands()
 
     private fun TestScope.orchestrator(
-        tracker: FakeTracker,
+        tracker: TrackerAdapter,
         checks: CheckRunner,
         sink: FakeSink,
         workflow: WorkflowFile,
         runner: FakeRunner = queueing(ToolRequest.Move("review")),
+        preflight: PreflightCheck = PreflightCheck { PreflightResult.Ok(workflow) },
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -165,17 +175,28 @@ class AcceptanceCommandsVerifyTest {
             evidence = evidence,
             fingerprinter = Fingerprinter { Result.success(FINGERPRINT) },
             frozenCommands = frozen,
+            preflight = preflight,
         )
     }
 
     /** A runner with a session whose turn 1 queues [requests] the way `loop tool` does. */
-    private fun queueing(vararg requests: ToolRequest): FakeRunner {
+    private fun queueing(vararg requests: ToolRequest): FakeRunner = queueingFrom(1, *requests)
+
+    /** A runner whose sessions end their turn with nothing queued until session [from], whose turn 1 queues [requests]. */
+    private fun queueingFrom(
+        from: Int,
+        vararg requests: ToolRequest,
+    ): FakeRunner {
         val runner = FakeRunner()
         var config: Path? = null
-        runner.onCall = { ctx -> config = ctx.env["LOOP_TOOL_CONFIG"]?.let { Path.of(it) } }
+        var sessions = 0
+        runner.onCall = { ctx ->
+            sessions++
+            config = ctx.env["LOOP_TOOL_CONFIG"]?.let { Path.of(it) }
+        }
         var now = 1_000L
         runner.sessionScript = { turn, _ ->
-            if (turn == 1) {
+            if (turn == 1 && sessions >= from) {
                 val queue = ToolRequestQueue(checkNotNull(config).parent, nowMillis = { now++ })
                 requests.forEach { queue.enqueue(it) }
             }
@@ -617,12 +638,20 @@ class AcceptanceCommandsVerifyTest {
             val sink = FakeSink()
             val checks = ScriptedChecks(0)
 
-            orchestrator(tracker, checks, sink, workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github")).tick()
+            orchestrator(
+                tracker,
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", trust = NONE),
+            ).tick()
 
             assertEquals(0, checks.calls.size)
             val verdict = sink.data("verdict").single()
             assertEquals("unverified", verdict["verdict"])
-            assertEquals("acceptance_commands needs tracker.kind files, not \"github\"", verdict["reason"])
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"default\" trusts NONE",
+                verdict["reason"],
+            )
             assertEquals(emptyMap(), frozen.records)
             assertEquals(emptyList(), tracker.moves)
         }
@@ -697,7 +726,8 @@ class AcceptanceCommandsVerifyTest {
             val sink = FakeSink()
             val checks = ScriptedChecks(0)
             val hidden = CheckConfig.Command("\$LOOP_HOLDOUT/acceptance.sh")
-            val workflow = workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", holdout = listOf(hidden))
+            val workflow =
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github", holdout = listOf(hidden), trust = NONE)
 
             orchestrator(tracker, checks, sink, workflow).tick()
 
@@ -705,7 +735,181 @@ class AcceptanceCommandsVerifyTest {
             assertEquals("unverified", sink.data("verdict").single()["verdict"])
         }
 
+    @Test
+    fun `m5-00 a github tracker that declares its issue text trusted freezes and runs the commands like files`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description))),
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github"),
+            ).tick()
+
+            val record = frozen.records.values.single()
+            assertEquals(AcceptanceCriteria.digest(listOf("make lint", "npm test")), record.digest)
+            assertEquals(listOf("make lint", "npm test"), checks.calls.map { (it.first as CheckConfig.Command).run })
+            assertEquals("verified", sink.data("verdict").single()["verdict"])
+        }
+
+    @Test
+    fun `m5-00 a files tracker that declares nothing never freezes nor runs the commands, the kind name decides nothing`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+
+            orchestrator(
+                FakeTracker(listOf(issue("m2-09", description = description))),
+                checks,
+                sink,
+                workflow(listOf(CheckConfig.AcceptanceCommands()), trust = IssueTextTrust.UNDECLARED),
+            ).tick()
+
+            assertEquals(0, checks.calls.size)
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"default\" does not declare its issue text trusted",
+                sink.data("verdict").single()["reason"],
+            )
+        }
+
+    @Test
+    fun `m5-00 an issue id naming a tracker outside the workflow is refused, never taken as the primary's`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description).copy(id = "gone:26"))),
+                checks,
+                sink,
+                // With no extra tracker every id is the primary's, as every other read of the core takes it (m4-13).
+                workflow(listOf(CheckConfig.AcceptanceCommands())).copy(extraTrackers = listOf(extra("gh", IssueTextTrust.Trusted))),
+            ).tick()
+
+            // Refused at dispatch already: no tracker of the workflow has it, so nothing is frozen, run or verified.
+            assertEquals(0, checks.calls.size)
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(emptyList(), sink.data("verdict"))
+        }
+
+    @Test
+    fun `m5-00 a reload that makes the tracker trusted runs no command while the adapter keeps its startup settings`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+            // loop run starts with CONTRIBUTOR trusted and no acceptance_commands; the adapter keeps that list until a restart.
+            val startup = workflow(listOf(CheckConfig.Command("true")), trackerKind = "github", trust = CONTRIBUTOR).copy(sourceHash = "v1")
+            // The operator then removes CONTRIBUTOR and adds acceptance_commands: the reloaded file declares the tracker trusted.
+            val reloaded = workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github").copy(sourceHash = "v2")
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description))),
+                checks,
+                sink,
+                startup,
+                preflight = PreflightCheck { PreflightResult.Ok(reloaded) },
+            ).tick()
+
+            assertEquals(0, checks.calls.size)
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"default\" trusts CONTRIBUTOR " +
+                    "since loop run started, restart loop run to trust its issue text",
+                sink.data("verdict").single()["reason"],
+            )
+        }
+
+    @Test
+    fun `m5-00 a reload that adds a tracker id trusts none of its issue text until a restart`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+            val startup = workflow(listOf(CheckConfig.Command("true"))).copy(sourceHash = "v1")
+            val reloaded =
+                workflow(listOf(CheckConfig.AcceptanceCommands()))
+                    .copy(sourceHash = "v2", extraTrackers = listOf(extra("gh", IssueTextTrust.Trusted)))
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description).copy(id = "gh:26"))),
+                checks,
+                sink,
+                startup,
+                preflight = PreflightCheck { PreflightResult.Ok(reloaded) },
+            ).tick()
+
+            assertEquals(0, checks.calls.size)
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gh\" was not a tracker " +
+                    "when loop run started, restart loop run to trust its issue text",
+                sink.data("verdict").single()["reason"],
+            )
+        }
+
+    @Test
+    fun `m5-00 a reload that removes an extra tracker never runs the commands of its issue as the primary's`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+            val injected =
+                """
+                |## Acceptance criteria
+                |
+                |- [ ] `touch /tmp/injected-by-contributor` passes.
+                """.trimMargin()
+            // The live adapters of loop run: a trusted primary and an extra "pub" that trusts CONTRIBUTOR, same states and label.
+            val pub = FakeTracker(listOf(issue("26", description = injected).copy(id = "pub:id-26")))
+            val poll = TrackerPoll("default", mapOf("default" to FakeTracker(emptyList()), "pub" to pub))
+            val startup =
+                workflow(listOf(CheckConfig.Command("true")))
+                    .copy(sourceHash = "v1", extraTrackers = listOf(extra("pub", CONTRIBUTOR)))
+            // The operator removes trackers: and adds acceptance_commands while the continuation retry of pub:id-26 waits.
+            val reloaded = workflow(listOf(CheckConfig.AcceptanceCommands())).copy(sourceHash = "v2")
+            var file = startup
+
+            val orchestrator =
+                orchestrator(
+                    poll,
+                    checks,
+                    sink,
+                    startup,
+                    runner = queueingFrom(2, ToolRequest.Move("review")),
+                    preflight = PreflightCheck { PreflightResult.Ok(file) },
+                )
+            orchestrator.tick()
+            assertEquals("continuation", sink.data("retry_scheduled").single()["kind"])
+            file = reloaded
+            testScheduler.advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            // The retry is still read from the live pub adapter, but no tracker of the workflow has pub: nothing is
+            // frozen and no command of its text runs.
+            assertEquals(emptyList(), checks.calls.map { (it.first as CheckConfig.Command).run })
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(emptyList(), sink.data("acceptance_commands_frozen"))
+            sink.data("verdict").forEach { assertEquals("unverified", it["verdict"]) }
+        }
+
+    private fun extra(
+        id: String,
+        trust: IssueTextTrust,
+    ) = TrackerEntry(
+        id = id,
+        kind = "github",
+        dir = root.resolve(".loop/$id"),
+        settings = null,
+        activeStates = listOf("todo", "in_progress"),
+        terminalStates = listOf("done", "canceled"),
+        requiredLabels = listOf("ready-for-agent"),
+        issueTextTrust = trust,
+    )
+
     private companion object {
+        val NONE: IssueTextTrust = IssueTextTrust.Untrusted("trusts NONE")
+        val CONTRIBUTOR: IssueTextTrust = IssueTextTrust.Untrusted("trusts CONTRIBUTOR")
+
         /** Past the backoff of a first failure, so the retry is due. */
         const val RETRY_WAIT_MS = 600_000L
         const val FINGERPRINT = "git:0123456789abcdef0123456789abcdef01234567:1111111111111111:2222222222222222"

@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import kotlinx.coroutines.withContext
 import loop.api.FrozenAcceptanceCommands
 import loop.api.FrozenCommands
 import loop.api.ProjectId
@@ -10,9 +11,11 @@ import loop.core.delivery.PullRequestDelivery
 import loop.core.events.EventDefinition
 import loop.core.log.KeyValueLog
 import loop.core.waiting.Wait
+import loop.core.workflow.LiveTrackers
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Path
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 
 /**
@@ -57,6 +60,25 @@ interface VerificationHost {
         digest: String,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
     ): Result<FrozenCommands>
+
+    /**
+     * The acceptance command list frozen for [issueId], null when none was (m5-00), read and never written: what a
+     * verification outside an attempt checks the criteria against. By default the one of [frozenCommands].
+     */
+    suspend fun frozenAcceptanceCommands(issueId: String): Result<FrozenCommands?> =
+        try {
+            withContext(io) { frozenCommands.frozen(projectId, issueId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+    /**
+     * The adapters that read the issues of [workflow] in this process (m5-00): an issue's commands run only when the
+     * adapter that read its text trusts it as it was built, whatever a reload of [workflow] declares since.
+     */
+    fun liveTrackers(workflow: WorkflowFile): LiveTrackers
 
     /** The base commit of [workflow]'s pull request delivery, fetched host side now (bl-32), or why it could not be. */
     suspend fun fetchBase(workflow: WorkflowFile): Result<String>

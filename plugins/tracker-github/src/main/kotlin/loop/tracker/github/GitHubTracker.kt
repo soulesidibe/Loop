@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.IssueTextTrust
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import java.net.URI
@@ -421,7 +422,7 @@ class GitHubTracker(
             priority = priorities.minOrNull(),
             labels = labels,
             blockedBy = emptyList(),
-            blockedReason = if (isTrusted(association)) null else "untrusted_author (${association ?: "missing"})",
+            blockedReason = if (isTrusted(association)) null else "${IssueTextTrust.UNTRUSTED_AUTHOR} (${association ?: "missing"})",
             description = item.string("body")?.trim()?.takeIf { it.isNotEmpty() },
             createdAt = item.string("created_at")?.let { runCatching { Instant.parse(it) }.getOrNull() },
             nativeRef =

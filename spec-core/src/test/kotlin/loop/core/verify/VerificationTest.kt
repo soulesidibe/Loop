@@ -28,6 +28,7 @@ import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
+import loop.core.workflow.LiveTrackers
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
@@ -83,6 +84,8 @@ class VerificationTest {
 
         override suspend fun fetchBase(workflow: WorkflowFile): Result<String> = Result.failure(IllegalStateException("no base"))
 
+        override fun liveTrackers(workflow: WorkflowFile): LiveTrackers = LiveTrackers.of(workflow.trackers)
+
         override fun pullRequestDelivery(
             workflow: WorkflowFile,
             record: suspend (EventDefinition, Map<String, String>) -> Unit,
@@ -127,6 +130,7 @@ class VerificationTest {
             passing,
             { definition, data -> recorded += definition.name to data },
             { LogContext() },
+            blockedReason = null,
             host = host,
         )
 

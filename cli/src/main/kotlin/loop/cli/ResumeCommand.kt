@@ -30,16 +30,25 @@ import kotlin.time.Clock
  * identifier among the parked issues, so an issue the tracker no longer has can still
  * be resumed. Records `issue_unparked` with reason `resume`, then a `human_touch` (m2-19). An issue parked because its
  * acceptance criteria no longer hold the commands frozen at its first dispatch (m2-09) has its changed list accepted as
- * the frozen one, recorded as `acceptance_commands_accepted`, only when the issue as read now still holds that
- * list; the accepted commands are printed, redacted. A resume of an issue parked for another reason leaves the
- * frozen list as it is. It refuses to run inside an attempt, see [insideAttempt] (m2-24). Exit codes: 1 startup,
- * 2 unknown issue, 3 store, 4 not parked, 5 inside an attempt.
+ * the frozen one, recorded as `acceptance_commands_accepted`; the accepted commands are printed, redacted. Since m5-00
+ * such a list is accepted only with `--accept-commands <digest>`, the digest of the list the issue parked on, and only
+ * while the issue as read now holds that very list. Without the flag, a resume of an issue that still holds it prints
+ * the list and its digest and changes nothing, so an operator reads the commands before they run on the host; a resume
+ * of an issue that no longer holds it says so and resumes it with nothing accepted, so its next verification compares
+ * its criteria with the frozen list again. A resume of an issue parked for another reason leaves the frozen list as it is. It
+ * refuses to run inside an attempt, see [insideAttempt] (m2-24). Exit codes: 1 startup, 2 unknown issue, 3 store,
+ * 4 not parked, 5 inside an attempt, 6 changed acceptance commands not accepted.
  */
 class ResumeCommand(
     private val host: Host,
 ) : GuardedCommand("resume", host) {
     private val issue by argument(name = "issue", help = "The issue identifier")
     private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md").default("WORKFLOW.md")
+    private val acceptCommands by option(
+        "--accept-commands",
+        metavar = "DIGEST",
+        help = "Accept the changed acceptance commands of an issue parked for them, by the digest loop resume printed",
+    )
 
     override fun help(context: Context): String = "Make a parked issue dispatchable again"
 
@@ -91,6 +100,8 @@ class ResumeCommand(
             if (record == null) fail("$identifier is not parked. Nothing changed", EXIT_NOT_PARKED)
             // m2-09: read before anything changes, so a store that cannot say why the issue parked changes nothing.
             val changedPark = parkedForChangedCommands(store, record, storeFile)
+            // m5-00: the commands run on the host, so an operator reads the parked list before a resume accepts it.
+            val accepting = changedPark && parkedListDecision(store, record, identifier, found, storeFile)
             // Null when another process resumed it in between.
             val removed =
                 runBlocking { store.unpark(projectId, record.issueId) }
@@ -125,7 +136,7 @@ class ResumeCommand(
             )
             // m2-09: after the unpark, so a failure here only parks the issue again on its next verification.
             // A park written in between by another process is not the one read above: nothing is accepted.
-            if (changedPark && removed.parkedAt == record.parkedAt) acceptChangedCommands(store, removed, shown, found, storeFile)
+            if (accepting && removed.parkedAt == record.parkedAt) acceptChangedCommands(store, removed, shown, found, storeFile)
         }
     }
 
@@ -148,10 +159,67 @@ class ResumeCommand(
     }
 
     /**
+     * What the resume of [record], parked because its acceptance commands changed, does with the list it parked on
+     * (m5-00), decided before anything changes. True when it accepts that list after the unpark: `--accept-commands`
+     * names its digest and [found], the issue as read now, still holds it. False when the issue no longer holds it, or
+     * cannot be read, and the flag is absent: the resume says so and accepts nothing. Otherwise it prints what it can,
+     * redacted, and stops with nothing changed: the list and its digest when the issue holds it and the flag is absent
+     * or names another digest, why nothing can be accepted when the flag is given but the issue no longer holds it.
+     */
+    private fun parkedListDecision(
+        store: SqliteEventStore,
+        record: ParkedIssue,
+        shown: String,
+        found: Issue?,
+        storeFile: Path,
+    ): Boolean {
+        val parked =
+            runBlocking { store.frozen(record.projectId, record.issueId) }
+                .getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
+                ?.changedDigest
+        val commands = found?.let { AcceptanceCriteria.of(it.description).commands }
+        val holds = parked != null && commands != null && AcceptanceCriteria.digest(commands) == parked
+        val given = acceptCommands
+        if (!holds) {
+            val why =
+                when {
+                    parked == null -> "$shown parked because its acceptance commands changed, and Loop keeps no changed list for it now."
+                    found == null -> "Cannot read the acceptance criteria of $shown in the tracker to show the list it parked on, $parked."
+                    else -> "The acceptance criteria of $shown no longer hold the list it parked on, $parked."
+                }
+            echo(redact(why))
+            if (given != null) {
+                fail(
+                    "nothing accepted. Run loop resume $shown without --accept-commands to resume it, its next verification " +
+                        "compares its criteria with the frozen list again. Nothing changed",
+                    EXIT_COMMANDS_NOT_ACCEPTED,
+                )
+            }
+            echo("Nothing accepted: its next verification compares its acceptance criteria with the frozen list again.")
+            return false
+        }
+        if (given == parked) return true
+        val held = checkNotNull(commands) { "the issue holds the parked list" }
+        val listed =
+            if (held.isEmpty()) {
+                "$shown parked because its acceptance commands changed. The list it parked on, $parked, holds no command."
+            } else {
+                "$shown parked because its acceptance commands changed. The list it parked on, $parked, holds:\n" +
+                    held.withIndex().joinToString("\n") { (index, command) -> "  ${index + 1}. $command" }
+            }
+        echo(redact(listed))
+        val wrong = given?.let { "--accept-commands $it is not the digest of the list $shown parked on. " }.orEmpty()
+        fail(
+            "${wrong}run loop resume $shown --accept-commands $parked to accept this list and resume it. Nothing changed",
+            EXIT_COMMANDS_NOT_ACCEPTED,
+        )
+    }
+
+    /**
      * Accepts the changed acceptance command list of [removed] as its frozen list (m2-09), only when [found], the
-     * issue as read now, holds that very list, and prints the commands accepted, redacted. Otherwise nothing is
-     * accepted: the next verification compares the criteria with the frozen list again. [shown] names the issue in the
-     * lines printed (m4-47).
+     * issue as read now, holds that very list, and prints the commands accepted, redacted. [parkedListDecision] checked
+     * it before the unpark; the store checks it again, so a list changed in between is not accepted and the next
+     * verification compares the criteria with the frozen list again. [shown] names the issue in the lines printed (m4-47).
      */
     private fun acceptChangedCommands(
         store: SqliteEventStore,
@@ -218,5 +286,6 @@ class ResumeCommand(
         const val EXIT_STORE = 3
         const val EXIT_NOT_PARKED = 4
         const val EXIT_IN_ATTEMPT = 5
+        const val EXIT_COMMANDS_NOT_ACCEPTED = 6
     }
 }

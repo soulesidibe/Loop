@@ -3,12 +3,14 @@ package loop.core.replay
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.FrozenCommands
+import loop.api.IssueTextTrust
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.events.ReplayVerdict
 import loop.core.kinds.IssueKind
 import loop.core.orchestrator.FIXED_NOW
+import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
 import loop.core.verify.CoreCheckRunner
@@ -61,24 +63,29 @@ class VerificationReplayTest {
             runner = commandRunner("./agent.sh"),
             pollingIntervalMs = 1_000,
             promptTemplate = "Work on {{ issue.identifier }}",
+            // m5-00: the files plugin declares its issue text trusted.
+            trackerIssueTextTrust = IssueTextTrust.Trusted,
         )
 
     private fun target(
         kind: KindConfig,
         description: String? = "Some work",
-    ) = ReplayTarget(attempt, "t-1", "t-1", description, workflow(kind), IssueKind(KindsConfig.CODE, kind))
+        blockedReason: String? = null,
+    ) = ReplayTarget(attempt, "t-1", "t-1", description, workflow(kind), IssueKind(KindsConfig.CODE, kind), blockedReason)
 
-    private fun replay(checkRunner: CheckRunner = CoreCheckRunner()) =
-        VerificationReplay(
-            projectId = ProjectId("p"),
-            loopHome = root.resolve("home"),
-            redactor = SecretRedactor(),
-            checkRunner = checkRunner,
-            frozen = { issueId ->
-                frozenReads += issueId
-                Result.success(null)
-            },
-        )
+    private fun replay(
+        checkRunner: CheckRunner = CoreCheckRunner(),
+        frozenDigest: String? = null,
+    ) = VerificationReplay(
+        projectId = ProjectId("p"),
+        loopHome = root.resolve("home"),
+        redactor = SecretRedactor(),
+        checkRunner = checkRunner,
+        frozen = { issueId ->
+            frozenReads += issueId
+            Result.success(frozenDigest?.let { FrozenCommands(ProjectId("p"), issueId, "t-1", it, 1, FIXED_NOW) })
+        },
+    )
 
     private fun recorded(fingerprint: String) = RecordedVerdict("verified", fingerprint, diffBase = null, runId = RunId("r-1"))
 
@@ -177,7 +184,9 @@ class VerificationReplayTest {
             val kind = KindConfig(listOf(CheckConfig.AcceptanceCommands()))
             val description = "## Acceptance criteria\n\n- [ ] `test -f hello.txt` passes.\n"
 
-            val replayed = site(fingerprint).use { replay().run(target(kind, description), recorded(fingerprint), it) }
+            val frozenDigest = AcceptanceCriteria.digest(listOf("test -f hello.txt"))
+            val replayer = replay(frozenDigest = frozenDigest)
+            val replayed = site(fingerprint).use { replayer.run(target(kind, description), recorded(fingerprint), it) }
 
             assertEquals("verified", replayed.verdict)
             assertEquals(listOf("test -f hello.txt"), replayed.checks.map { it.command })
@@ -195,6 +204,48 @@ class VerificationReplayTest {
             assertEquals("unverified", refused.verdict)
             assertEquals("acceptance commands changed", refused.reason)
             assertTrue(refused.checks.isEmpty())
+        }
+
+    @Test
+    fun `m5-00 a replay with no frozen list refuses the commands of the issue as it reads now`() =
+        runTest {
+            val fingerprint = WorkspaceFingerprint.of(workspace).getOrThrow()
+            val kind = KindConfig(listOf(CheckConfig.AcceptanceCommands()))
+            val description = "## Acceptance criteria\n\n- [ ] `touch edited.txt` passes.\n"
+
+            val replayed = site(fingerprint).use { replay().run(target(kind, description), recorded(fingerprint), it) }
+
+            assertEquals("unverified", replayed.verdict)
+            assertEquals(
+                "no acceptance command list was frozen at a dispatch of the issue, so its commands do not run outside an attempt",
+                replayed.reason,
+            )
+            assertTrue(replayed.checks.isEmpty())
+        }
+
+    @Test
+    fun `m5-00 a replay of an issue blocked untrusted_author runs none of its commands, frozen or not`() =
+        runTest {
+            val fingerprint = WorkspaceFingerprint.of(workspace).getOrThrow()
+            val kind = KindConfig(listOf(CheckConfig.AcceptanceCommands()))
+            val description = "## Acceptance criteria\n\n- [ ] `touch edited.txt` passes.\n"
+            val frozenDigest = AcceptanceCriteria.digest(listOf("touch edited.txt"))
+
+            val replayed =
+                site(fingerprint).use {
+                    replay(frozenDigest = frozenDigest).run(
+                        target(kind, description, blockedReason = "untrusted_author (NONE)"),
+                        recorded(fingerprint),
+                        it,
+                    )
+                }
+
+            assertEquals("unverified", replayed.verdict)
+            assertEquals(
+                "acceptance_commands needs an issue by a trusted author, and the issue is blocked untrusted_author (NONE)",
+                replayed.reason,
+            )
+            assertTrue(replayed.checks.isEmpty())
         }
 
     @Test
