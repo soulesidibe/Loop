@@ -11,6 +11,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.log.KeyValueLog
+import loop.core.trackers.TrackerEntry
 import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -26,6 +27,8 @@ import loop.core.workflow.DenyGuard
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
+import loop.core.workflow.PreflightCheck
+import loop.core.workflow.PreflightResult
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
@@ -145,6 +148,7 @@ class AcceptanceCommandsVerifyTest {
         sink: FakeSink,
         workflow: WorkflowFile,
         runner: FakeRunner = queueing(ToolRequest.Move("review")),
+        preflight: PreflightCheck = PreflightCheck { PreflightResult.Ok(workflow) },
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -169,6 +173,7 @@ class AcceptanceCommandsVerifyTest {
             evidence = evidence,
             fingerprinter = Fingerprinter { Result.success(FINGERPRINT) },
             frozenCommands = frozen,
+            preflight = preflight,
         )
     }
 
@@ -768,19 +773,86 @@ class AcceptanceCommandsVerifyTest {
                 FakeTracker(listOf(issue("26", description = description).copy(id = "gone:26"))),
                 checks,
                 sink,
-                workflow(listOf(CheckConfig.AcceptanceCommands())),
+                // With no extra tracker every id is the primary's, as every other read of the core takes it (m4-13).
+                workflow(listOf(CheckConfig.AcceptanceCommands())).copy(extraTrackers = listOf(extra("gh", IssueTextTrust.Trusted))),
+            ).tick()
+
+            // Refused at dispatch already: no tracker of the workflow has it, so nothing is frozen, run or verified.
+            assertEquals(0, checks.calls.size)
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(emptyList(), sink.data("verdict"))
+        }
+
+    @Test
+    fun `m5-00 a reload that makes the tracker trusted runs no command while the adapter keeps its startup settings`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+            // loop run starts with CONTRIBUTOR trusted and no acceptance_commands; the adapter keeps that list until a restart.
+            val startup = workflow(listOf(CheckConfig.Command("true")), trackerKind = "github", trust = CONTRIBUTOR).copy(sourceHash = "v1")
+            // The operator then removes CONTRIBUTOR and adds acceptance_commands: the reloaded file declares the tracker trusted.
+            val reloaded = workflow(listOf(CheckConfig.AcceptanceCommands()), trackerKind = "github").copy(sourceHash = "v2")
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description))),
+                checks,
+                sink,
+                startup,
+                preflight = PreflightCheck { PreflightResult.Ok(reloaded) },
             ).tick()
 
             assertEquals(0, checks.calls.size)
             assertEquals(emptyMap(), frozen.records)
             assertEquals(
-                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gone\" is not a tracker of the workflow",
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"default\" trusts CONTRIBUTOR " +
+                    "since loop run started, restart loop run to trust its issue text",
                 sink.data("verdict").single()["reason"],
             )
         }
 
+    @Test
+    fun `m5-00 a reload that adds a tracker id trusts none of its issue text until a restart`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+            val startup = workflow(listOf(CheckConfig.Command("true"))).copy(sourceHash = "v1")
+            val reloaded =
+                workflow(listOf(CheckConfig.AcceptanceCommands()))
+                    .copy(sourceHash = "v2", extraTrackers = listOf(extra("gh", IssueTextTrust.Trusted)))
+
+            orchestrator(
+                FakeTracker(listOf(issue("26", description = description).copy(id = "gh:26"))),
+                checks,
+                sink,
+                startup,
+                preflight = PreflightCheck { PreflightResult.Ok(reloaded) },
+            ).tick()
+
+            assertEquals(0, checks.calls.size)
+            assertEquals(
+                "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gh\" was not a tracker " +
+                    "when loop run started, restart loop run to trust its issue text",
+                sink.data("verdict").single()["reason"],
+            )
+        }
+
+    private fun extra(
+        id: String,
+        trust: IssueTextTrust,
+    ) = TrackerEntry(
+        id = id,
+        kind = "github",
+        dir = root.resolve(".loop/$id"),
+        settings = null,
+        activeStates = listOf("todo", "in_progress"),
+        terminalStates = listOf("done", "canceled"),
+        requiredLabels = listOf("ready-for-agent"),
+        issueTextTrust = trust,
+    )
+
     private companion object {
         val NONE: IssueTextTrust = IssueTextTrust.Untrusted("trusts NONE")
+        val CONTRIBUTOR: IssueTextTrust = IssueTextTrust.Untrusted("trusts CONTRIBUTOR")
 
         /** Past the backoff of a first failure, so the retry is due. */
         const val RETRY_WAIT_MS = 600_000L

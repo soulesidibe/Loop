@@ -200,14 +200,55 @@ class AcceptanceCommandsTrustTest {
             "never taken as the primary's",
         )
         assertEquals(
-            IssueTextTrust.Untrusted("is not a tracker of the workflow"),
+            IssueTextTrust.Trusted,
             issueTextTrustOf(TrackersConfig(entry("main", IssueTextTrust.Trusted)), "gh:26"),
-            "with no extra tracker too",
+            "with no extra tracker every id is the primary's, as TrackersConfig.trackerOf reads it everywhere",
+        )
+        assertEquals(
+            "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gone\" is not a tracker of the workflow",
+            acceptanceCommandsUntrusted(trackers, "gone:26"),
         )
         assertEquals(
             "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gh\" trusts NONE",
             acceptanceCommandsUntrusted(trackers, "gh:26"),
         )
         assertNull(acceptanceCommandsUntrusted(trackers, "main:26"))
+    }
+
+    @Test
+    fun `m5-00 an issue blocked for its author is refused, whatever its tracker declares`() {
+        val trackers = TrackersConfig(entry("main", IssueTextTrust.Trusted))
+
+        assertEquals(
+            "acceptance_commands needs an issue by a trusted author, and the issue is blocked untrusted_author (CONTRIBUTOR)",
+            acceptanceCommandsUntrusted(trackers, "main:26", "untrusted_author (CONTRIBUTOR)"),
+        )
+        assertNull(acceptanceCommandsUntrusted(trackers, "main:26", "blocked_by main:25 (todo)"), "another blocker is not about trust")
+    }
+
+    @Test
+    fun `m5-00 a reloaded tracker is trusted only when the startup tracker of its id was, the one its adapter was built from`() {
+        val startup = TrackersConfig(entry("default", IssueTextTrust.Untrusted("trusts CONTRIBUTOR")), listOf(entry("gh", IssueTextTrust.Trusted)))
+        val reloaded =
+            parsed("github", listOf(CheckConfig.AcceptanceCommands()), IssueTextTrust.Trusted).copy(
+                extraTrackers = listOf(entry("gh", IssueTextTrust.Trusted), entry("new", IssueTextTrust.Trusted), entry("off", NOT_DECLARED)),
+            )
+
+        val bound = reloaded.withIssueTextTrustBoundBy(startup).trackers
+
+        assertEquals(
+            IssueTextTrust.Untrusted("trusts CONTRIBUTOR since loop run started, restart loop run to trust its issue text"),
+            bound.primary.issueTextTrust,
+        )
+        assertEquals(IssueTextTrust.Trusted, bound.entry("gh")?.issueTextTrust)
+        assertEquals(
+            IssueTextTrust.Untrusted("was not a tracker when loop run started, restart loop run to trust its issue text"),
+            bound.entry("new")?.issueTextTrust,
+        )
+        assertEquals(NOT_DECLARED, bound.entry("off")?.issueTextTrust, "an untrusted reload stays untrusted")
+    }
+
+    private companion object {
+        val NOT_DECLARED: IssueTextTrust = IssueTextTrust.UNDECLARED
     }
 }

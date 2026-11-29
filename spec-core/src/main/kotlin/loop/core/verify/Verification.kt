@@ -2,6 +2,7 @@ package loop.core.verify
 
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import loop.api.FrozenCommands
 import loop.api.AttemptId
 import loop.api.HumanTouch
 import loop.api.Issue
@@ -47,6 +48,7 @@ import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.TokenCounters
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
+import loop.core.workflow.NO_FROZEN_LIST
 import loop.core.workflow.acceptanceCommandsUntrusted
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
@@ -87,6 +89,18 @@ class Verification(
      * the merge check of a branch the fetched base is already in. No acceptance command gate, no judgment call.
      */
     val diffPolicyOnly: Boolean = false,
+    /**
+     * Why the tracker blocks the issue as read for this verification, null when nothing does (m5-00): one of an
+     * untrusted author ([loop.api.IssueTextTrust.UNTRUSTED_AUTHOR]) refuses the commands of its criteria, whatever its
+     * tracker declares. The attempt's issue as dispatched, the issue as read now for the others.
+     */
+    val blockedReason: String?,
+    /**
+     * True for the verification of an attempt, which freezes the list its dispatch should have frozen (m2-09). Any
+     * other, a restored wait, the merge check or a replay, runs outside the attempt: it only reads the frozen list and
+     * refuses the commands when there is none (m5-00).
+     */
+    val freezes: Boolean = false,
     /** The run this verification records in and the steps that stay with the orchestrator (m4-54). */
     private val host: VerificationHost,
 ) {
@@ -114,8 +128,8 @@ class Verification(
 
     /**
      * Why the commands of the criteria must not run, set by [prepare], null when they may (m2-09): the issue's
-     * tracker does not declare its issue text trusted (m5-00), the frozen list cannot be read, or the criteria differ
-     * from the list frozen at the first dispatch. When set, the verification runs nothing and ends `unverified` with it as the reason.
+     * tracker does not declare its issue text trusted or its author is not trusted (m5-00), the frozen list cannot be
+     * read, or is missing outside an attempt, or the criteria differ from the list frozen at the first dispatch. When set, the verification runs nothing and ends `unverified` with it as the reason.
      */
     private var refusal: String? = null
     private var prepared = false
@@ -163,7 +177,8 @@ class Verification(
      * before anything runs (m2-09); [verify] calls it when the caller did not. A list that differs records
      * `acceptance_commands_changed`, keeps it in the store as the changed list `loop resume` can accept, and
      * refuses the commands: the issue parks `unverified` with the reason `acceptance commands changed`. A list
-     * that matches forgets a changed list an earlier park left, so a later resume cannot accept it.
+     * that matches forgets a changed list an earlier park left, so a later resume cannot accept it. Outside an
+     * attempt ([freezes] false) the list is only read, and an issue with none runs no command (m5-00).
      */
     suspend fun prepare() {
         if (prepared) return
@@ -171,15 +186,24 @@ class Verification(
         // bl-32: no command of the criteria runs, so their gate has nothing to refuse.
         if (diffPolicyOnly) return
         val commands = criteria?.commands ?: return
-        // m5-00: the declaration of the issue's own tracker, never its kind name.
-        acceptanceCommandsUntrusted(workflow.trackers, issueId)?.let {
+        // m5-00: the declaration of the issue's own tracker, never its kind name, and the author of the issue as read.
+        acceptanceCommandsUntrusted(workflow.trackers, issueId, blockedReason)?.let {
             refusal = it
             return
         }
         val digest = AcceptanceCriteria.digest(commands)
+        val found: Result<FrozenCommands?> =
+            if (freezes) {
+                host.freezeAcceptanceCommands(issueId, identifier, commands, digest, record)
+            } else {
+                host.frozenAcceptanceCommands(issueId)
+            }
         val stored =
-            host.freezeAcceptanceCommands(issueId, identifier, commands, digest, record).getOrElse { error ->
+            found.getOrElse { error ->
                 refusal = redactor.redact("cannot read the frozen acceptance commands: ${error.describe()}").take(REASON_MAX)
+                return
+            } ?: run {
+                refusal = NO_FROZEN_LIST
                 return
             }
         if (stored.digest == digest) {

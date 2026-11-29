@@ -45,6 +45,8 @@ data class ReplayTarget(
     val workflow: WorkflowFile,
     /** The issue's kind in the current workflow, whose checks run; null in Symphony mode. */
     val kind: IssueKind?,
+    /** Why the tracker blocks the issue as read now, null when nothing does: an untrusted author refuses its commands (m5-00). */
+    val blockedReason: String?,
 )
 
 /**
@@ -104,7 +106,7 @@ data class ReplayedVerdict(
  * Runs the verification of `loop.core.verify` again on a [ReplaySite] (m4-41), outside any run: the checks of the current
  * workflow for the issue's kind, through the same check runner as `loop run`. It writes nothing anywhere: the events the
  * verification records are kept in memory and only read for the result, no evidence is saved, no base is fetched, the
- * frozen acceptance command list is only read through [frozen] (null standing for the list the issue holds now), and the
+ * frozen acceptance command list is only read through [frozen] (null for none, which refuses the commands, m5-00), and the
  * result is never delivered, so the tracker, the issue and the attempt's records stay as they were.
  */
 class VerificationReplay(
@@ -140,6 +142,7 @@ class VerificationReplay(
                 record = { definition, data -> recordedEvents += definition to data },
                 logContext = { LogContext(projectId = projectId, issueId = target.issueId, issueIdentifier = target.identifier) },
                 diffBase = recorded.diffBase,
+                blockedReason = target.blockedReason,
                 host = host,
             )
         verification.verify()
@@ -199,8 +202,9 @@ class VerificationReplay(
             commands: List<String>,
             digest: String,
             record: suspend (EventDefinition, Map<String, String>) -> Unit,
-        ): Result<FrozenCommands> =
-            frozen(issueId).map { stored -> stored ?: FrozenCommands(projectId, issueId, identifier, digest, commands.size, clock.now()) }
+        ): Result<FrozenCommands> = Result.failure(IllegalStateException(NO_WRITE))
+
+        override suspend fun frozenAcceptanceCommands(issueId: String): Result<FrozenCommands?> = frozen(issueId)
 
         override suspend fun fetchBase(workflow: WorkflowFile): Result<String> = Result.failure(IllegalStateException(NO_WRITE))
 

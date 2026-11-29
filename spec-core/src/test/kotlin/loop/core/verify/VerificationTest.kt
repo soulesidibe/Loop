@@ -127,6 +127,7 @@ class VerificationTest {
             passing,
             { definition, data -> recorded += definition.name to data },
             { LogContext() },
+            blockedReason = null,
             host = host,
         )
 

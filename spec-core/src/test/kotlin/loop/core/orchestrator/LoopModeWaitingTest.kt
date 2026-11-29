@@ -281,8 +281,10 @@ class LoopModeWaitingTest {
             val sink = FakeSink()
             workspaceOf("m2-04")
             val workflow = workflow(checks = listOf(CheckConfig.AcceptanceCommands(5000)))
+            // m5-00: the dispatch of the dead process froze the list, outside an attempt nothing is frozen.
+            val frozen = FakeFrozenCommands(FrozenCommands(PROJECT, "id-m2-04", "m2-04", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW))
 
-            orchestrator(tracker, FakeRunner(), checks, FakeWaitingIssues(leftBehind()), sink, workflow).tick()
+            orchestrator(tracker, FakeRunner(), checks, FakeWaitingIssues(leftBehind()), sink, workflow, frozen = frozen).tick()
 
             assertEquals(listOf<CheckConfig>(CheckConfig.Command("make lint", 5000)), checks.checks)
             assertEquals("1", sink.events.single { it.kind == "judgment_calls" }.data["count"])
@@ -324,6 +326,54 @@ class LoopModeWaitingTest {
             val record = frozen.records.values.single()
             assertEquals(first, record.digest)
             assertEquals(AcceptanceCriteria.digest(listOf("make lint")), record.changedDigest)
+            assertEquals(emptyList(), tracker.moves)
+        }
+
+    @Test
+    fun `m5-00 a restored wait with no frozen list refuses the commands, never freezes them outside an attempt`() =
+        runTest {
+            val description = "## Acceptance criteria\n\n- [ ] `./edited.sh` passes."
+            val tracker = FakeTracker(listOf(issue("m2-04", description = description)))
+            val checks = HeldChecks().also { it.release.complete(Unit) }
+            val sink = FakeSink()
+            val frozen = FakeFrozenCommands()
+            workspaceOf("m2-04")
+            val workflow = workflow(checks = listOf(CheckConfig.AcceptanceCommands(5000)))
+
+            orchestrator(tracker, FakeRunner(), checks, FakeWaitingIssues(leftBehind()), sink, workflow, frozen = frozen).tick()
+
+            assertEquals(emptyList(), checks.checks)
+            assertEquals(emptyMap(), frozen.records)
+            val verdict = sink.events.single { it.kind == "verdict" }.data
+            assertEquals("unverified", verdict["verdict"])
+            assertEquals(
+                "no acceptance command list was frozen at a dispatch of the issue, so its commands do not run outside an attempt",
+                verdict["reason"],
+            )
+            assertEquals(emptyList(), tracker.moves)
+        }
+
+    @Test
+    fun `m5-00 a restored wait of an issue whose author is no longer trusted runs none of its commands`() =
+        runTest {
+            val description = "## Acceptance criteria\n\n- [ ] `make lint` passes."
+            val blocked = issue("m2-04", description = description, blockedReason = "untrusted_author (CONTRIBUTOR)")
+            val tracker = FakeTracker(listOf(blocked))
+            val checks = HeldChecks().also { it.release.complete(Unit) }
+            val sink = FakeSink()
+            val frozen = FakeFrozenCommands(FrozenCommands(PROJECT, "id-m2-04", "m2-04", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW))
+            workspaceOf("m2-04")
+            val workflow = workflow(checks = listOf(CheckConfig.AcceptanceCommands(5000)))
+
+            orchestrator(tracker, FakeRunner(), checks, FakeWaitingIssues(leftBehind()), sink, workflow, frozen = frozen).tick()
+
+            assertEquals(emptyList(), checks.checks)
+            val verdict = sink.events.single { it.kind == "verdict" }.data
+            assertEquals("unverified", verdict["verdict"])
+            assertEquals(
+                "acceptance_commands needs an issue by a trusted author, and the issue is blocked untrusted_author (CONTRIBUTOR)",
+                verdict["reason"],
+            )
             assertEquals(emptyList(), tracker.moves)
         }
 
