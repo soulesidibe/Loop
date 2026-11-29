@@ -977,7 +977,7 @@ class WorkflowLoader(
             )
         }
         if (pullRequest?.merge != null) {
-            if (moveTo == null || (moveTo.state == null && moveTo.byTracker.isEmpty())) {
+            if (moveTo == null) {
                 throw WorkflowError.InvalidConfig(
                     "$kindKey.delivery.on_delivered.move_to is required with $kindKey.delivery.pull_request.merge",
                 )
@@ -1084,8 +1084,8 @@ class WorkflowLoader(
 
     /**
      * m2-26: `kinds.<kind>.delivery.on_delivered.move_to`, null when absent; present, a map with a non blank `move_to`.
-     * Since bl-266 `move_to` is a string or a map of tracker id to a non blank state, whose ids and states the check of
-     * [OnDeliveredCheck] reads against the trackers once they are all known.
+     * Since bl-266 `move_to` is a string or a non empty map of tracker id to a non blank state, whose ids and states the
+     * check of [OnDeliveredCheck] reads against the trackers once they are all known.
      */
     private fun parseOnDelivered(
         kindKey: String,
@@ -1097,6 +1097,7 @@ class WorkflowLoader(
         val name = "$prefix.move_to"
         val byTracker = onDelivered.node("move_to") as? YamlMap
         if (byTracker != null) {
+            if (byTracker.entries.isEmpty()) throw WorkflowError.InvalidConfig("$name must not be an empty map")
             val states =
                 byTracker.entries.keys.associate { key ->
                     val id = key.content

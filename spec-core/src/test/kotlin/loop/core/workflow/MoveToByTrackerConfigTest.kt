@@ -169,6 +169,11 @@ class MoveToByTrackerConfigTest {
     }
 
     @Test
+    fun `an empty move map is refused, so it never switches the move off silently`() {
+        assertEquals("kinds.code.delivery.on_delivered.move_to must not be an empty map", refusal(write(code("{}"))))
+    }
+
+    @Test
     fun `a kind matching one tracker is checked against that tracker only`() {
         val path = write(research("done"), extraId = "local")
 
