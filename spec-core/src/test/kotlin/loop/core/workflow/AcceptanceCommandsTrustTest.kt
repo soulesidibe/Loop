@@ -224,7 +224,10 @@ class AcceptanceCommandsTrustTest {
             "acceptance_commands needs an issue by a trusted author, and the issue is blocked untrusted_author (CONTRIBUTOR)",
             acceptanceCommandsUntrusted(trackers, "main:26", LiveTrackers.of(trackers), "untrusted_author (CONTRIBUTOR)"),
         )
-        assertNull(acceptanceCommandsUntrusted(trackers, "main:26", LiveTrackers.of(trackers), "blocked_by main:25 (todo)"), "another blocker is not about trust")
+        assertNull(
+            acceptanceCommandsUntrusted(trackers, "main:26", LiveTrackers.of(trackers), "blocked_by main:25 (todo)"),
+            "another blocker is not about trust",
+        )
     }
 
     @Test
