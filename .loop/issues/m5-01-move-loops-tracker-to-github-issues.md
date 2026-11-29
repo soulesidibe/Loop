@@ -86,3 +86,5 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
 ## Comments
 
 2026-11-28 soule: written in m4-45, after the owner chose to move M5 to GitHub issues first. Revised after the Fable 5.2 review of the spec and the switch issues: the files tracker keeps the id `default`, one `code` kind with a move map, `loop resume` first (bl-273), priority labels.
+
+2026-11-29 soule: from the m5-00 round 2 review. Before the switch, check `acceptance_commands` in the store for rows whose id has no `:` (written before m4-12). m5-00 reads the frozen list by namespaced id only, so such rows are ignored once the primary moves to GitHub; migrate them to `default:<id>` or confirm m5-00 already did.
