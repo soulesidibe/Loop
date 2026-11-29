@@ -1,7 +1,7 @@
 ---
 id: bl-265
 title: "A standing change request by a trusted reviewer blocks the auto merge on any head"
-state: todo
+state: done
 priority: 2
 labels: [ready-for-agent]
 blocked_by: []
@@ -46,3 +46,12 @@ Decision: a standing change request by a trusted reviewer vetoes the auto merge 
 - Changing how the reaction itself sends a review to the agent.
 
 ## Comments
+2026-11-28 15:22Z agent 9eb36cf9: Done in eb4c0c4 and 7b18cb3.
+  - New auto merge condition `no_change_request`, read with `ci` after the merge risk review. The gate keeps each trusted reviewer's latest decisive review, using `ChangesRequestedReaction.latestDecisive` like the reaction does. If any of those requests changes, on any commit, the gate falls back to an approval wait. The reason reads like `standing change request by ada on aaaaaaaaaaaa (review 11)` and appears in `auto_merge_fallback` and in the issue comment.
+  - Trusted list: `reactions.changes_requested.trusted_associations`, else the default `OWNER`, `MEMBER`, `COLLABORATOR`.
+  - If the reviews cannot be read, the gate falls back and names the read error.
+  - New `DeliveryExecutor.readsPullRequestReviews`, false by default and true for GitHub. A delivery that reads no reviews is not affected.
+  - Decision: a later COMMENTED review does not clear a change request. That is how GitHub and the reaction behave, and it is the fail closed choice. The issue text suggested a comment clears it. A test pins this behavior.
+  - Follow up for a human: CONTEXT.md lists the auto merge conditions but is a protected path, so it does not name `no_change_request` yet.
+
+2026-11-28 15:34Z loop: Loop opened pull request #112 for this issue: https://github.com/soulesidibe/Loop/pull/112
