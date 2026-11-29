@@ -1,3 +1,9 @@
+/*
+ * m2-09, m5-00: the commands of an issue's acceptance criteria run on the host with `sh -lc`, so only a tracker whose
+ * plugin declares its issue text trusted ([TrackerEntry.issueTextTrust]) may give them. The core reads that
+ * declaration, never the tracker's kind name: the `files` tracker declares it, the GitHub tracker only under the rule of
+ * `docs/plugins/tracker-github.md`, "Acceptance commands".
+ */
 package loop.core.workflow
 
 import loop.api.IssueTextTrust
@@ -5,12 +11,7 @@ import loop.core.trackers.NamespacedId
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackersConfig
 
-/**
- * m2-09, m5-00: the commands of an issue's acceptance criteria run on the host with `sh -lc`, so only a tracker whose
- * plugin declares its issue text trusted ([TrackerEntry.issueTextTrust]) may give them. The core reads that
- * declaration, never the tracker's kind name: the `files` tracker declares it, the GitHub tracker only under the rule of
- * `docs/plugins/tracker-github.md`, "Acceptance commands".
- */
+/** The start of the sentence of an issue whose tracker's issue text is not trusted. */
 private const val NEEDS_TRUSTED_TRACKER = "acceptance_commands needs a tracker whose issue text is trusted"
 
 /** The reason of an issue id whose tracker part names no tracker of the workflow. */
@@ -30,32 +31,75 @@ const val NO_FROZEN_LIST: String =
     "no acceptance command list was frozen at a dispatch of the issue, so its commands do not run outside an attempt"
 
 /**
- * The trust of the issue text of [issueId], its own tracker's declaration, the tracker [TrackersConfig.trackerOf] finds
- * like every other read of the core: a bare id is the primary tracker's (m4-12), and with no extra tracker every id is.
- * An id that names a tracker the workflow does not have, as after a reload removed it, is untrusted, never taken as the
- * primary's.
+ * The trust of the issue text of [issueId] as [trackers] declare it: the declaration of the tracker its namespace
+ * names, a bare id being the primary tracker's (m4-12). An id whose namespace is not a tracker of the workflow, as after
+ * a reload removed it, is untrusted, even when no extra tracker is left: it is never taken as the primary's.
  */
 fun issueTextTrustOf(
     trackers: TrackersConfig,
     issueId: String,
-): IssueTextTrust = trackers.trackerOf(issueId)?.issueTextTrust ?: IssueTextTrust.Untrusted(NOT_A_TRACKER)
+): IssueTextTrust = trackers.entry(issueTrackerOf(trackers, issueId))?.issueTextTrust ?: IssueTextTrust.Untrusted(NOT_A_TRACKER)
 
 /**
- * Why the commands of the criteria of [issueId] must not run, null when they may (m2-09, m5-00): its tracker's issue
- * text is not trusted, or [blockedReason], why the tracker blocks the issue as read now, says its author is not trusted
- * ([IssueTextTrust.UNTRUSTED_AUTHOR]). The `unverified` reason of a verification that refuses them.
+ * m5-00: the trackers the adapters of the process were built from, [startup], and the tracker id each issue id is read
+ * from, [routeOf], as `TrackerPoll.trackerOf` routes it. The adapters keep the settings they were built with, such as
+ * GitHub's `trusted_associations`, until a restart, so the issue text an adapter hands over is trusted only as far as its
+ * startup entry declares.
+ */
+class LiveTrackers(
+    private val startup: TrackersConfig,
+    private val routeOf: (String) -> String,
+) {
+    /**
+     * The trust of the adapter that reads [issueId], whose own tracker id in the workflow in effect is [tracker]: the
+     * declaration of its startup entry. An issue read by the adapter of another tracker, as when no adapter has its
+     * tracker, is untrusted.
+     */
+    fun trustOf(
+        issueId: String,
+        tracker: String,
+    ): IssueTextTrust {
+        val routed = routeOf(issueId)
+        if (routed != tracker) return IssueTextTrust.Untrusted("is read by the adapter of tracker \"$routed\" in loop run, $UNTIL_RESTART")
+        return when (val live = startup.entry(routed)?.issueTextTrust) {
+            IssueTextTrust.Trusted -> IssueTextTrust.Trusted
+            is IssueTextTrust.Untrusted -> IssueTextTrust.Untrusted("${live.reason} since loop run started, $UNTIL_RESTART")
+            null -> IssueTextTrust.Untrusted("has no adapter in loop run, $UNTIL_RESTART")
+        }
+    }
+
+    companion object {
+        /** The adapters of a process built from [trackers] itself, such as `loop replay`'s: each id read from its namespace. */
+        fun of(trackers: TrackersConfig): LiveTrackers = LiveTrackers(trackers) { issueTrackerOf(trackers, it) }
+    }
+}
+
+/**
+ * Why the commands of the criteria of [issueId] must not run, null when they may (m2-09, m5-00): [blockedReason], why
+ * the tracker blocks the issue as read now, says its author is not trusted ([IssueTextTrust.UNTRUSTED_AUTHOR]), or the
+ * tracker its namespace names in [trackers], the workflow in effect, is missing or does not declare its issue text
+ * trusted, or the adapter of [live] that reads it does not. The `unverified` reason of a verification that refuses them.
  */
 fun acceptanceCommandsUntrusted(
     trackers: TrackersConfig,
     issueId: String,
+    live: LiveTrackers,
     blockedReason: String? = null,
 ): String? {
     val untrustedAuthor = blockedReason?.startsWith(IssueTextTrust.UNTRUSTED_AUTHOR) == true
     if (untrustedAuthor) return "$NEEDS_TRUSTED_AUTHOR, and the issue is blocked $blockedReason"
-    val trust = issueTextTrustOf(trackers, issueId) as? IssueTextTrust.Untrusted ?: return null
-    val tracker = trackers.trackerOf(issueId)?.id ?: NamespacedId.read(issueId, trackers.primary.id).tracker
-    return untrustedSentence(tracker, trust)
+    val tracker = issueTrackerOf(trackers, issueId)
+    val declared = issueTextTrustOf(trackers, issueId) as? IssueTextTrust.Untrusted
+    if (declared != null) return untrustedSentence(tracker, declared)
+    val adapter = live.trustOf(issueId, tracker) as? IssueTextTrust.Untrusted ?: return null
+    return untrustedSentence(tracker, adapter)
 }
+
+/** The tracker id the namespace of [issueId] names, the primary's for a bare id (m4-12), whether or not [trackers] has it. */
+private fun issueTrackerOf(
+    trackers: TrackersConfig,
+    issueId: String,
+): String = NamespacedId.read(issueId, trackers.primary.id).tracker
 
 /**
  * m5-00: this reloaded workflow with the trust of each tracker bound by [startup], the trackers `loop run` built its
