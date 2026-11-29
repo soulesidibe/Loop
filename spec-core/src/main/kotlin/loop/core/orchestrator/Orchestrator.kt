@@ -3152,7 +3152,8 @@ class Orchestrator(
          * fails the attempt: its verification freezes the same dispatched list, or parks the issue when it cannot.
          */
         private suspend fun freezeAtDispatch() {
-            if (!declaresAcceptanceCommands(kind?.config) || acceptanceCommandsUntrusted(workflow.trackers, issue.id, liveTrackers) != null) return
+            if (!declaresAcceptanceCommands(kind?.config)) return
+            if (acceptanceCommandsUntrusted(workflow.trackers, issue.id, liveTrackers) != null) return
             val commands = AcceptanceCriteria.of(issue.description).commands
             freezeAcceptanceCommands(issue.id, issue.identifier, commands) { definition, data -> record(definition, data = data) }
                 .onFailure { error ->
