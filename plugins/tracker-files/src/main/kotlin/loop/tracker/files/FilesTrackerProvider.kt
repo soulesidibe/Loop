@@ -1,5 +1,6 @@
 package loop.tracker.files
 
+import loop.api.IssueTextTrust
 import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
@@ -46,6 +47,12 @@ class FilesTrackerProvider : TrackerProvider {
         }
         return FilesTrackerSettings(prefix)
     }
+
+    /**
+     * m5-00: trusted. The issues are files of the project, written by the people who can write `WORKFLOW.md` and by
+     * agents through the main checkout, which the frozen list of m2-09 covers, see `docs/spec-decisions.md` "Trust".
+     */
+    override fun issueTextTrust(settings: Any?): IssueTextTrust = IssueTextTrust.Trusted
 
     override fun create(
         settings: Any?,

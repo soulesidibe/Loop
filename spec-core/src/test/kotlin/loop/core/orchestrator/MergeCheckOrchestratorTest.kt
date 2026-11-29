@@ -20,6 +20,9 @@ import loop.api.ActionsRuns
 import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.FrozenCommands
+import loop.api.Issue
+import loop.api.IssueTextTrust
 import loop.api.MergeMethod
 import loop.api.ProjectId
 import loop.api.PullRequest
@@ -40,6 +43,7 @@ import loop.core.events.MergeRoundSkipped
 import loop.core.events.PullRequestMerged
 import loop.core.log.KeyValueLog
 import loop.core.machine.MachineLimits
+import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
 import loop.core.verify.CoreCheckRunner
@@ -57,6 +61,7 @@ import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
 import loop.core.workflow.MergeConfig
+import loop.core.workflow.NO_FROZEN_LIST
 import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
@@ -399,6 +404,7 @@ class MergeCheckOrchestratorTest {
         machine: FakeMachine = FakeMachine(),
         parked: FakeParkedIssues = FakeParkedIssues(),
         logLines: MutableList<String> = mutableListOf(),
+        frozen: FakeFrozenCommands = FakeFrozenCommands(),
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -425,6 +431,7 @@ class MergeCheckOrchestratorTest {
             deliveryFor = { remote },
             workspaceGit = workspaceGit,
             machine = machine,
+            frozenCommands = frozen,
         )
     }
 
@@ -1049,6 +1056,64 @@ class MergeCheckOrchestratorTest {
 
             assertContains(runner.calls.single().second, "boom")
             assertEquals(head, git(workspace, "rev-parse", "HEAD"))
+        }
+
+    /** A merge check of t-1 whose kind runs `acceptance_commands`, on a tracker that declares its issue text trusted. */
+    private suspend fun TestScope.acceptanceMergeCheck(
+        issue: Issue,
+        frozen: FakeFrozenCommands,
+        checks: Counting,
+        sink: FakeSink,
+    ): FakeRemote {
+        val verified = verifiedWorktree()
+        val remote = FakeRemote().apply { bases += baseCommit() }
+        val workflow = workflow(listOf(CheckConfig.AcceptanceCommands())).copy(trackerIssueTextTrust = IssueTextTrust.Trusted)
+        orchestrator(
+            FakeTracker(listOf(issue)),
+            remote,
+            FakeWaitingIssues(approvedWait(clean(verified))),
+            sink,
+            workflow = workflow,
+            checks = checks,
+            frozen = frozen,
+        ).tick()
+        return remote
+    }
+
+    @Test
+    fun `m5-00 the merge check runs no acceptance command of an issue no dispatch froze a list for`() =
+        runTest {
+            val checks = Counting()
+            val sink = FakeSink()
+            val frozen = FakeFrozenCommands()
+
+            val remote = acceptanceMergeCheck(issue("t-1", description = CRITERIA), frozen, checks, sink)
+
+            assertEquals(0, checks.runs)
+            assertEquals(emptyMap(), frozen.records, "a merge check never freezes a list")
+            assertEquals(MergeCheck.REFUTED, sink.data(MergeCheckFinished.name)["outcome"])
+            assertEquals(NO_FROZEN_LIST, sink.all("verdict").single()["reason"])
+            assertEquals(emptyList(), remote.merges)
+        }
+
+    @Test
+    fun `m5-00 the merge check runs no acceptance command of an issue now blocked for its author`() =
+        runTest {
+            val checks = Counting()
+            val sink = FakeSink()
+            val frozen =
+                FakeFrozenCommands(FrozenCommands(PROJECT, "id-t-1", "t-1", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW))
+            val blocked = issue("t-1", description = CRITERIA, blockedReason = "untrusted_author (CONTRIBUTOR)")
+
+            val remote = acceptanceMergeCheck(blocked, frozen, checks, sink)
+
+            assertEquals(0, checks.runs)
+            assertEquals(MergeCheck.REFUTED, sink.data(MergeCheckFinished.name)["outcome"])
+            assertEquals(
+                "acceptance_commands needs an issue by a trusted author, and the issue is blocked untrusted_author (CONTRIBUTOR)",
+                sink.all("verdict").single()["reason"],
+            )
+            assertEquals(emptyList(), remote.merges)
         }
 
     @Test
@@ -2916,6 +2981,9 @@ class MergeCheckOrchestratorTest {
 
     private companion object {
         val PROJECT = ProjectId("p1")
+
+        /** Acceptance criteria with one command, `make lint` (m2-09). */
+        val CRITERIA = "## Acceptance criteria\n\n- [ ] `make lint` passes.\n"
         const val HUMAN_TOUCH_MOVE = "move"
         const val MERGE_CALLED = "merge_called"
         const val BRANCH_PUSH_FAILED = "branch_push_failed"

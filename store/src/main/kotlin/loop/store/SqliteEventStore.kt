@@ -623,7 +623,7 @@ class SqliteEventStore private constructor(
             val written =
                 connection.prepareStatement(INSERT_FROZEN).use { st ->
                     st.setString(1, commands.projectId.value)
-                    st.setString(2, storedId(FROZEN_TABLE, commands.projectId, commands.issueId))
+                    st.setString(2, ids.read(commands.issueId))
                     st.setString(3, redactor.redact(commands.identifier))
                     st.setString(4, commands.digest)
                     st.setInt(5, commands.count)
@@ -643,7 +643,7 @@ class SqliteEventStore private constructor(
             st.setString(1, digest)
             st.setInt(2, count)
             st.setString(3, projectId.value)
-            st.setIssue(4, issueId)
+            st.setString(4, ids.read(issueId))
         }
 
     override suspend fun clearChanged(
@@ -652,7 +652,7 @@ class SqliteEventStore private constructor(
     ): Result<Unit> =
         update(CLEAR_FROZEN_CHANGED) { st ->
             st.setString(1, projectId.value)
-            st.setIssue(2, issueId)
+            st.setString(2, ids.read(issueId))
         }
 
     override suspend fun acceptChanged(
@@ -664,20 +664,52 @@ class SqliteEventStore private constructor(
             val accepted =
                 connection.prepareStatement(ACCEPT_FROZEN_CHANGED).use { st ->
                     st.setString(1, projectId.value)
-                    st.setIssue(2, issueId)
-                    st.setString(4, digest)
+                    st.setString(2, ids.read(issueId))
+                    st.setString(3, digest)
                     st.executeUpdate() == 1
                 }
             if (accepted) selectFrozen(projectId, issueId) else null
         }
 
-    /** The frozen list of [issueId] in [projectId], null when the issue has none (m2-09, read by `loop resume`). */
-    suspend fun frozen(
+    /**
+     * The frozen list of [issueId] in [projectId], null when the issue has none (m2-09, read by `loop resume`, by
+     * `loop replay --verify` and, since m5-00, by a verification outside an attempt).
+     */
+    override suspend fun frozen(
         projectId: ProjectId,
         issueId: String,
     ): Result<FrozenCommands?> =
         withContext(Dispatchers.IO) {
             sql { synchronized(connection) { selectFrozen(projectId, issueId) } }
+        }
+
+    /**
+     * m5-00: renames each frozen acceptance command list of [projectId] still keyed by a bare id written before m4-12 to
+     * the namespaced id the store's [IssueIdForms] reads it as, the primary tracker's issue, since a frozen list is read
+     * by its namespaced id alone. A row whose namespaced id already has a list keeps its bare id and is never read. A
+     * writer of the project runs it when it opens the store, while the primary tracker is still the one that wrote the
+     * bare rows, so an issue edited since its first dispatch still parks. The number of rows renamed.
+     */
+    suspend fun adoptBareFrozenLists(projectId: ProjectId): Result<Int> =
+        transaction {
+            val bare =
+                connection.prepareStatement(SELECT_BARE_FROZEN).use { st ->
+                    st.setString(1, projectId.value)
+                    st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+                }
+            bare
+                .map { it to ids.read(it) }
+                .filter { (stored, namespaced) -> namespaced != stored }
+                .count { (stored, namespaced) ->
+                    connection.prepareStatement(ADOPT_BARE_FROZEN).use { st ->
+                        st.setString(1, namespaced)
+                        st.setString(2, projectId.value)
+                        st.setString(3, stored)
+                        st.setString(4, projectId.value)
+                        st.setString(5, namespaced)
+                        st.executeUpdate() == 1
+                    }
+                }
         }
 
     /** The frozen list of one issue, read on the caller's connection lock. */
@@ -687,7 +719,7 @@ class SqliteEventStore private constructor(
     ): FrozenCommands? =
         connection.prepareStatement(SELECT_FROZEN).use { st ->
             st.setString(1, projectId.value)
-            st.setIssue(2, issueId)
+            st.setString(2, ids.read(issueId))
             st.executeQuery().use { rs -> if (rs.next()) rs.toFrozenCommands(ids) else null }
         }
 
@@ -990,7 +1022,6 @@ class SqliteEventStore private constructor(
         private const val CLAIMS_TABLE = "claims"
         private const val RETRY_TABLE = "retry_states"
         private const val WAITING_TABLE = "waiting_issues"
-        private const val FROZEN_TABLE = "acceptance_commands"
 
         private const val PARKED_COLUMNS = "project_id, issue_id, identifier, reason, state, labels, parked_at, run_id"
         private const val UPSERT_PARKED =
@@ -1084,14 +1115,22 @@ class SqliteEventStore private constructor(
         private const val INSERT_FROZEN =
             "INSERT INTO acceptance_commands (project_id, issue_id, identifier, digest, count, frozen_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, issue_id) DO NOTHING"
-        private const val SELECT_FROZEN = "SELECT $FROZEN_COLUMNS FROM acceptance_commands WHERE project_id = ? AND issue_id IN (?, ?)"
+
+        // m5-00: a frozen list is keyed by the namespaced id alone, never by a bare id of before m4-12, so no two
+        // issues share one, even after the primary tracker changes (m5-01).
+        private const val SELECT_FROZEN = "SELECT $FROZEN_COLUMNS FROM acceptance_commands WHERE project_id = ? AND issue_id = ?"
+        private const val SELECT_BARE_FROZEN =
+            "SELECT issue_id FROM acceptance_commands WHERE project_id = ? AND instr(issue_id, ':') = 0 ORDER BY rowid"
+        private const val ADOPT_BARE_FROZEN =
+            "UPDATE acceptance_commands SET issue_id = ? WHERE project_id = ? AND issue_id = ? AND NOT EXISTS " +
+                "(SELECT 1 FROM acceptance_commands WHERE project_id = ? AND issue_id = ?)"
         private const val MARK_FROZEN_CHANGED =
-            "UPDATE acceptance_commands SET changed_digest = ?, changed_count = ? WHERE project_id = ? AND issue_id IN (?, ?)"
+            "UPDATE acceptance_commands SET changed_digest = ?, changed_count = ? WHERE project_id = ? AND issue_id = ?"
         private const val CLEAR_FROZEN_CHANGED =
-            "UPDATE acceptance_commands SET changed_digest = NULL, changed_count = NULL WHERE project_id = ? AND issue_id IN (?, ?)"
+            "UPDATE acceptance_commands SET changed_digest = NULL, changed_count = NULL WHERE project_id = ? AND issue_id = ?"
         private const val ACCEPT_FROZEN_CHANGED =
             "UPDATE acceptance_commands SET digest = changed_digest, count = changed_count, " +
-                "changed_digest = NULL, changed_count = NULL WHERE project_id = ? AND issue_id IN (?, ?) AND changed_digest = ?"
+                "changed_digest = NULL, changed_count = NULL WHERE project_id = ? AND issue_id = ? AND changed_digest = ?"
 
         private val SCHEMA =
             listOf(

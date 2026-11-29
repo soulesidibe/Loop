@@ -1,5 +1,6 @@
 package loop.core.trackers
 
+import loop.api.IssueTextTrust
 import loop.api.ProfileProblem
 import loop.api.TrackerConfigException
 import loop.api.TrackerProvider
@@ -92,7 +93,15 @@ internal class TrackerParser(
             }
         val section = "$name.provider"
         val provider = map.child("provider", section)
-        val settings = plugin?.let { read(name, section, it, provider.orEmpty()) }
+        val read = plugin?.let { read(name, section, it, provider.orEmpty()) }
+        // m5-00: with no tracker check only `files` loads, and the loader stands in for its plugin, which declares trust.
+        // Any other tracker with no declaration read is untrusted, so a path that skips the plugin never fails open.
+        val issueTextTrust =
+            when {
+                read != null -> read.trust
+                kind == FILES_TRACKER -> IssueTextTrust.Trusted
+                else -> IssueTextTrust.UNDECLARED
+            }
         val dir = resolveDir("$section.dir", provider.string("$section.dir", "dir"))
         val activeStates = map.strings("$name.active_states", "active_states") ?: plugin?.defaultActiveStates ?: DEFAULT_ACTIVE_STATES
         val terminalStates =
@@ -106,21 +115,31 @@ internal class TrackerParser(
             id = id,
             kind = kind,
             dir = dir,
-            settings = settings,
+            settings = read?.settings,
             activeStates = activeStates,
             terminalStates = terminalStates,
             requiredLabels = map.strings("$name.required_labels", "required_labels") ?: emptyList(),
             provider = provider.orEmpty().mapValues { it.value.toConfigValue() },
+            issueTextTrust = issueTextTrust,
         )
     }
 
-    /** What [plugin] reads from [provider], the section at [section] of the tracker [name], checked against its profile first. */
+    /** What a tracker plugin read from its `provider`: its [settings], and the [trust] it declares with them (m5-00). */
+    private class Read(
+        val settings: Any?,
+        val trust: IssueTextTrust,
+    )
+
+    /**
+     * What [plugin] reads from [provider], the section at [section] of the tracker [name], checked against its profile
+     * first, with the trust of its issue text it declares on what it read (m5-00).
+     */
     private fun read(
         name: String,
         section: String,
         plugin: TrackerProvider,
         provider: Map<String, Any?>,
-    ): Any? {
+    ): Read {
         val checkEnv = secretCheckEnv(env, deferSecrets, plugin.profile, section, provider, deferred)
         warnings +=
             checkPluginProfile(plugin.profile, section, provider, "the ${plugin.kind} tracker", checkEnv) { problem ->
@@ -129,8 +148,10 @@ internal class TrackerParser(
                 WorkflowError.TrackerConfig(if (missing) MISSING_TRACKER_SECRET else INVALID_TRACKER_CONFIG, problem.message)
             }
         return try {
-            // bl-70: the plugin checks the rest of its section with a stand in, whose settings are dropped.
-            plugin.parse(provider, checkEnv).takeIf { checkEnv === env }
+            val parsed = plugin.parse(provider, checkEnv)
+            // bl-70: the plugin checks the rest of its section with a stand in, whose settings are dropped. The trust is
+            // declared first, so a load with a deferred secret keeps it (m5-00).
+            Read(parsed.takeIf { checkEnv === env }, plugin.issueTextTrust(parsed))
         } catch (e: TrackerConfigException) {
             throw WorkflowError.TrackerConfig(e.category, rename(name, e.message.orEmpty()))
         } catch (e: WorkflowError) {

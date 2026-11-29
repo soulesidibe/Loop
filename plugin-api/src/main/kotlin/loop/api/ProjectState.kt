@@ -372,6 +372,15 @@ public interface FrozenAcceptanceCommands {
     /** Writes [commands] when the issue has no record yet. Returns the record in the store and whether this call wrote it. */
     public suspend fun freeze(commands: FrozenCommands): Result<Freeze>
 
+    /**
+     * The record of the issue, null when it has none, written by nothing (m5-00): a verification outside an attempt reads
+     * the list and never freezes one. A store that does not implement it fails, so such a verification runs no command.
+     */
+    public suspend fun frozen(
+        projectId: ProjectId,
+        issueId: String,
+    ): Result<FrozenCommands?> = Result.failure(UnsupportedOperationException("this store cannot read a frozen list"))
+
     /** Records [digest] and [count] as the changed list of the issue, waiting for `loop resume`; nothing when it has no record. */
     public suspend fun markChanged(
         projectId: ProjectId,
@@ -401,10 +410,18 @@ public interface FrozenAcceptanceCommands {
     ): Result<FrozenCommands?>
 
     public companion object {
-        /** Keeps nothing: every freeze writes, so a list always matches itself; nothing is ever changed. */
+        /**
+         * Keeps nothing: every freeze writes, so a list always matches itself; nothing is ever changed, and a read finds
+         * no list.
+         */
         public val NONE: FrozenAcceptanceCommands =
             object : FrozenAcceptanceCommands {
                 override suspend fun freeze(commands: FrozenCommands): Result<Freeze> = Result.success(Freeze(commands, written = true))
+
+                override suspend fun frozen(
+                    projectId: ProjectId,
+                    issueId: String,
+                ): Result<FrozenCommands?> = Result.success(null)
 
                 override suspend fun markChanged(
                     projectId: ProjectId,

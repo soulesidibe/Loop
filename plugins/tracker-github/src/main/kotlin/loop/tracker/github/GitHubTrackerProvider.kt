@@ -1,5 +1,6 @@
 package loop.tracker.github
 
+import loop.api.IssueTextTrust
 import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
@@ -53,6 +54,20 @@ class GitHubTrackerProvider : TrackerProvider {
             throw if (error is GitHubConfigError) TrackerConfigException(error.category, error.message.orEmpty()) else error
         }
 
+    /**
+     * m5-00: trusted only when `trusted_associations` holds nothing broader than `OWNER`, `MEMBER` and `COLLABORATOR`.
+     * An issue by another author is never dispatched (bl-157), and only its author or someone with triage access can
+     * edit its title and body, so every human who can edit a dispatched issue holds triage access or more. The limits of
+     * that rule are in `docs/plugins/tracker-github.md`, "Acceptance commands". Untrusted without settings.
+     */
+    override fun issueTextTrust(settings: Any?): IssueTextTrust {
+        if (settings !is GitHubTrackerSettings) return IssueTextTrust.UNDECLARED
+        val broader = settings.trustedAssociations.filter { it !in EDITOR_ASSOCIATIONS }
+        if (broader.isEmpty()) return IssueTextTrust.Trusted
+        val names = if (broader.size == 1) broader.single() else broader.dropLast(1).joinToString(", ") + " and " + broader.last()
+        return IssueTextTrust.Untrusted("trusts $names")
+    }
+
     /** The tracker of [settings], over its own GitHub clients, so its rate limit hold is its own. */
     override fun create(
         settings: Any?,
@@ -76,5 +91,13 @@ class GitHubTrackerProvider : TrackerProvider {
             clients = clients,
             onWarning = context.onWarning,
         )
+    }
+
+    private companion object {
+        /**
+         * The author associations a dispatched issue's author may hold for its text to be trusted (m5-00); anyone else
+         * who can edit the issue holds triage access or more.
+         */
+        val EDITOR_ASSOCIATIONS = setOf("OWNER", "MEMBER", "COLLABORATOR")
     }
 }

@@ -83,7 +83,7 @@ class Preflight(
     private fun check(source: WorkflowSource): PreflightResult {
         val workflow = loader.parse(source).getOrElse { return workflowFailure(it) }
         trackerCheck(workflow)?.let { return PreflightResult.Failed(INVALID_CONFIG, it) }
-        // m2-09: no remote issue text runs a command until Loop checks who wrote it.
+        // m2-09, m5-00: only the issue text of a tracker that declares it trusted runs a command.
         untrustedAcceptanceCommands(workflow)?.let { return PreflightResult.Failed(INVALID_CONFIG, it) }
         val warnings = linkedSetOf<String>()
         for (prompt in prompts(workflow)) {

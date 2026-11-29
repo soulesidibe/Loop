@@ -7,6 +7,7 @@ import com.charleskorn.kaml.YamlNode
 import com.charleskorn.kaml.YamlNull
 import com.charleskorn.kaml.YamlScalar
 import com.charleskorn.kaml.YamlTaggedNode
+import loop.api.IssueTextTrust
 import loop.api.MergeMethod
 import loop.api.PluginProfile
 import loop.api.ProfileProblem
@@ -83,6 +84,11 @@ data class WorkflowFile(
      * the folder to the hooks; [WorkspaceGitMode.Clone] makes each new workspace a `git clone --shared` of the project.
      */
     val workspaceGit: WorkspaceGitMode = WorkspaceGitMode.Hooks,
+    /**
+     * m5-00: whether the primary tracker's plugin declares the issue text it hands over trusted to give commands, see
+     * [TrackerEntry.issueTextTrust]. Untrusted unless declared, so a workflow built by hand must say so.
+     */
+    val trackerIssueTextTrust: IssueTextTrust = IssueTextTrust.UNDECLARED,
 ) {
     /** m4-11: every tracker of the workflow, the primary one built from the `tracker*` fields above. */
     val trackers: TrackersConfig
@@ -98,6 +104,7 @@ data class WorkflowFile(
                         terminalStates = terminalStates,
                         requiredLabels = requiredLabels,
                         provider = config.trackerProvider,
+                        issueTextTrust = trackerIssueTextTrust,
                     ),
                 extras = extraTrackers,
             )
@@ -306,6 +313,7 @@ class WorkflowLoader(
         return WorkflowFile(
             path = file,
             trackerKind = tracker.kind,
+            trackerIssueTextTrust = tracker.issueTextTrust,
             trackerDir = tracker.dir,
             activeStates = tracker.activeStates,
             terminalStates = terminalStates,
