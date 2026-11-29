@@ -1125,11 +1125,11 @@ internal class Merges(
     }
 
     /**
-     * Delivers a merged pull request (m2-26): moves [issue] to `on_delivered.move_to`, unless it is there already,
-     * records it with `merged`, a human touch when [humanMerge], ends the wait and removes the workspace, whose
-     * `before_remove` hook keeps the local branch. Loop never deletes the remote branch. A move that fails keeps the
-     * wait, so the next tick finds the merged pull request and tries the move again; the human touch is recorded once,
-     * with the move.
+     * Delivers a merged pull request (m2-26): moves [issue] to `on_delivered.move_to`, the state for its own tracker
+     * since bl-266, unless it is there already, records it with `merged`, a human touch when [humanMerge], ends the
+     * wait and removes the workspace, whose `before_remove` hook keeps the local branch. Loop never deletes the remote
+     * branch. A move that fails keeps the wait, so the next tick finds the merged pull request and tries the move
+     * again; the human touch is recorded once, with the move.
      */
     private suspend fun finishMerged(
         wait: Wait.Merge,
@@ -1137,12 +1137,13 @@ internal class Merges(
         humanMerge: Boolean,
     ) {
         val context = waitContext(wait)
+        // bl-266: the state for the issue's own tracker.
+        val workflow = workflow()
         val moveTo =
-            workflow()
-                .config.kinds
+            workflow.config.kinds
                 ?.code
                 ?.delivery
-                ?.onDeliveredMoveTo
+                ?.onDeliveredMoveToOf(workflow.trackers.entryOf(wait.issueId).id)
         if (moveTo != null && issue.state.normalized() != moveTo.normalized()) {
             val failure =
                 try {
