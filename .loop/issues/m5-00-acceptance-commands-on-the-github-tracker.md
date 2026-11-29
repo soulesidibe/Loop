@@ -98,3 +98,27 @@ Protected paths, which the diff must not touch: `scripts/`, `.github/`, `WORKFLO
   8. Low, docs. `docs/plugins/tracker-github.md`, "The body only" (about line 205): a comment's first line is prefixed by its date and login, not indented. Reword.
   9. Low, docs. `docs/spec-decisions.md` about line 2892 (the m4-18 bullet) says "for `code` their sentences are unchanged"; the preflight sentence changed in m5-00. Add "until m5-00".
   Out of scope here, filed by the operator: the "issue text trust" term in `CONTEXT.md`, a protected path.
+
+2026-11-29 14:22Z agent e7baa481: All nine points of the send back are fixed. 1 and 2 have tests that failed before the fix.
+  1. Reload: a reloaded tracker counts as trusted only when the startup entry (the one the live adapter was built from) and the reloaded entry both declare it trusted. A tracker id added by a reload stays untrusted until a restart.
+  2. Verification outside an attempt (restored wait, merge check, loop replay --verify) only reads the frozen list and never freezes one. With no list it refuses. It also refuses an issue that is now blocked untrusted_author.
+  3. TrackerParser treats a tracker as Trusted only when its kind is files and no plugin was read. Every other case is UNDECLARED.
+  4. issueTextTrustOf reuses TrackersConfig.trackerOf, and null counts as untrusted.
+  5. The store reads the frozen list by its namespaced id only. A bare row written before m4-12 is never read, so the next dispatch of that issue freezes the list the issue holds at that point. The docs say so, and the m5-01 checklist should mention it too (it is under .loop/specs/, a protected path).
+  6. On a changed list park, loop resume now prints the new list, changes nothing and exits 6. loop resume <id> --accept-commands accepts the list and resumes the issue.
+  7 to 9. Docs: tracker-github.md now covers the organization MEMBER limit, a narrowed list waiting for a restart, the reload bound, verification outside an attempt, and the fact that a comment's first line is prefixed by its date and login. spec-decisions.md has the m4-18 "until m5-00" note and the m2-09 resume and trust updates.
+  Also fixed: the S5 store change had broken four cli tests in AcceptanceCommandsCommandTest whose fixtures seeded bare id rows. They now seed the namespaced id. Lint left by the previous commit is fixed as well.
+
+2026-11-29 14:58Z agent e7baa481: The full build failed on two cli tests that wait on child processes with 30 s deadlines: ClaudeCodeRunCommandTest (the m3-12 rotation test) and StopCommandTest (the m4-10 stop during a drain test). Run alone, ClaudeCodeRunCommandTest passed, and StopCommandTest failed once and then passed 9 of 9. The load average on the machine was between 485 and 750 while they ran, with other Loop runs and Gradle builds going. Neither test touches acceptance commands, resume or tracker trust, so I changed no code and am moving the issue back to review.
+
+2026-11-29 15:05Z loop: Loop updated pull request #111 for this issue: https://github.com/soulesidibe/Loop/pull/111
+
+2026-11-29 15:09Z loop: Loop did not merge pull request #111 on its own: the delivery policy is auto, but the auto merge needs every condition and a low merge risk band, so it waits for an operator's approval.
+  Merge risk: band medium, score 1.53, at its worst verdict: impact.
+  - alignment: aligned, The diff implements the tracker-declared trust, core reads, docs and tests the issue lists, and addresses all nine send-back points without touching protected paths.
+  - impact: high, It lets host-side sh -lc commands run from GitHub issue text, a security trust boundary, and changes the plugin API, the store's frozen-list read and the resume CLI contract (new exit code 6 and a required flag).
+  - verification: strong, Tests cover the declaration, the reload bound, verification outside an attempt, namespaced separation, comment injection, and the park and resume flow end to end, but the full build had two load-related flaky cli failures and I could not read most of the diff.
+  - rollback_cost: two_way, The change is code and docs only with no schema change, and a revert leaves the namespaced frozen rows harmless.
+  - error_detection: loud, An untrusted or undeclared tracker fails preflight with invalid_config, a changed list parks as unverified with trace events, and a missing frozen list refuses, so the design fails closed.
+  - band floor medium: the reviewer's diff was cut to fit its prompt limit, 26 of 32 changed files left out in whole or in part
+  Once approved, Loop runs the merge check again and merges.
