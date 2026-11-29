@@ -30,6 +30,7 @@ import loop.core.verify.VerificationHost
 import loop.core.verify.VerifyFindings
 import loop.core.verify.WorkspaceFingerprint
 import loop.core.waiting.Wait
+import loop.core.workflow.LiveTrackers
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Path
 import kotlin.coroutines.CoroutineContext
@@ -207,6 +208,9 @@ class VerificationReplay(
         override suspend fun frozenAcceptanceCommands(issueId: String): Result<FrozenCommands?> = frozen(issueId)
 
         override suspend fun fetchBase(workflow: WorkflowFile): Result<String> = Result.failure(IllegalStateException(NO_WRITE))
+
+        /** The replay reads the issue with an adapter built from the workflow it verifies, so its declaration is the adapter's. */
+        override fun liveTrackers(workflow: WorkflowFile): LiveTrackers = LiveTrackers.of(workflow.trackers)
 
         override fun pullRequestDelivery(
             workflow: WorkflowFile,

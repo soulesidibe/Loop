@@ -10,8 +10,10 @@ import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.api.TrackerAdapter
 import loop.core.log.KeyValueLog
 import loop.core.trackers.TrackerEntry
+import loop.core.trackers.TrackerPoll
 import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -143,7 +145,7 @@ class AcceptanceCommandsVerifyTest {
     private val frozen = FakeFrozenCommands()
 
     private fun TestScope.orchestrator(
-        tracker: FakeTracker,
+        tracker: TrackerAdapter,
         checks: CheckRunner,
         sink: FakeSink,
         workflow: WorkflowFile,
@@ -178,13 +180,23 @@ class AcceptanceCommandsVerifyTest {
     }
 
     /** A runner with a session whose turn 1 queues [requests] the way `loop tool` does. */
-    private fun queueing(vararg requests: ToolRequest): FakeRunner {
+    private fun queueing(vararg requests: ToolRequest): FakeRunner = queueingFrom(1, *requests)
+
+    /** A runner whose sessions end their turn with nothing queued until session [from], whose turn 1 queues [requests]. */
+    private fun queueingFrom(
+        from: Int,
+        vararg requests: ToolRequest,
+    ): FakeRunner {
         val runner = FakeRunner()
         var config: Path? = null
-        runner.onCall = { ctx -> config = ctx.env["LOOP_TOOL_CONFIG"]?.let { Path.of(it) } }
+        var sessions = 0
+        runner.onCall = { ctx ->
+            sessions++
+            config = ctx.env["LOOP_TOOL_CONFIG"]?.let { Path.of(it) }
+        }
         var now = 1_000L
         runner.sessionScript = { turn, _ ->
-            if (turn == 1) {
+            if (turn == 1 && sessions >= from) {
                 val queue = ToolRequestQueue(checkNotNull(config).parent, nowMillis = { now++ })
                 requests.forEach { queue.enqueue(it) }
             }
@@ -834,6 +846,50 @@ class AcceptanceCommandsVerifyTest {
                     "when loop run started, restart loop run to trust its issue text",
                 sink.data("verdict").single()["reason"],
             )
+        }
+
+    @Test
+    fun `m5-00 a reload that removes an extra tracker never runs the commands of its issue as the primary's`() =
+        runTest {
+            val sink = FakeSink()
+            val checks = ScriptedChecks(0)
+            val injected =
+                """
+                |## Acceptance criteria
+                |
+                |- [ ] `touch /tmp/injected-by-contributor` passes.
+                """.trimMargin()
+            // The live adapters of loop run: a trusted primary and an extra "pub" that trusts CONTRIBUTOR, same states and label.
+            val pub = FakeTracker(listOf(issue("26", description = injected).copy(id = "pub:id-26")))
+            val poll = TrackerPoll("default", mapOf("default" to FakeTracker(emptyList()), "pub" to pub))
+            val startup =
+                workflow(listOf(CheckConfig.Command("true")))
+                    .copy(sourceHash = "v1", extraTrackers = listOf(extra("pub", CONTRIBUTOR)))
+            // The operator removes trackers: and adds acceptance_commands while the continuation retry of pub:id-26 waits.
+            val reloaded = workflow(listOf(CheckConfig.AcceptanceCommands())).copy(sourceHash = "v2")
+            var file = startup
+
+            val orchestrator =
+                orchestrator(
+                    poll,
+                    checks,
+                    sink,
+                    startup,
+                    runner = queueingFrom(2, ToolRequest.Move("review")),
+                    preflight = PreflightCheck { PreflightResult.Ok(file) },
+                )
+            orchestrator.tick()
+            assertEquals("continuation", sink.data("retry_scheduled").single()["kind"])
+            file = reloaded
+            testScheduler.advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            // The retry is still read from the live pub adapter, but no tracker of the workflow has pub: nothing is
+            // frozen and no command of its text runs.
+            assertEquals(emptyList(), checks.calls.map { (it.first as CheckConfig.Command).run })
+            assertEquals(emptyMap(), frozen.records)
+            assertEquals(emptyList(), sink.data("acceptance_commands_frozen"))
+            sink.data("verdict").forEach { assertEquals("unverified", it["verdict"]) }
         }
 
     private fun extra(

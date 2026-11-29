@@ -185,6 +185,7 @@ import loop.core.workflow.FilledPrompt
 import loop.core.workflow.GuardsConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
+import loop.core.workflow.LiveTrackers
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.PromptBudget
@@ -605,6 +606,9 @@ class Orchestrator(
     /** m5-00: the trackers the run's adapters were built from, which bind the trust of every reloaded tracker. */
     private val startTrackers = workflow.trackers
 
+    /** m5-00: the run's adapters, as [trackers] routes each issue id to one, with the trust they were built with. */
+    private val liveTrackers by lazy { LiveTrackers(startTrackers, trackers::trackerOf) }
+
     /** The version of the last rejected file, [UNREADABLE] for a file that could not be read, so each is recorded once. */
     private var rejectedVersion: String? = null
 
@@ -762,6 +766,8 @@ class Orchestrator(
             ): Result<FrozenCommands> = this@Orchestrator.freezeAcceptanceCommands(issueId, identifier, commands, digest, record)
 
             override suspend fun fetchBase(workflow: WorkflowFile): Result<String> = deliveryStep { executorFor(workflow).fetchBase() }
+
+            override fun liveTrackers(workflow: WorkflowFile): LiveTrackers = this@Orchestrator.liveTrackers
 
             override suspend fun projectCommit(
                 workflow: WorkflowFile,
@@ -3146,7 +3152,7 @@ class Orchestrator(
          * fails the attempt: its verification freezes the same dispatched list, or parks the issue when it cannot.
          */
         private suspend fun freezeAtDispatch() {
-            if (!declaresAcceptanceCommands(kind?.config) || acceptanceCommandsUntrusted(workflow.trackers, issue.id) != null) return
+            if (!declaresAcceptanceCommands(kind?.config) || acceptanceCommandsUntrusted(workflow.trackers, issue.id, liveTrackers) != null) return
             val commands = AcceptanceCriteria.of(issue.description).commands
             freezeAcceptanceCommands(issue.id, issue.identifier, commands) { definition, data -> record(definition, data = data) }
                 .onFailure { error ->

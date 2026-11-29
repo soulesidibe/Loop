@@ -11,6 +11,7 @@ import loop.core.delivery.PullRequestDelivery
 import loop.core.events.EventDefinition
 import loop.core.log.KeyValueLog
 import loop.core.waiting.Wait
+import loop.core.workflow.LiveTrackers
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Path
 import kotlin.coroutines.CoroutineContext
@@ -72,6 +73,12 @@ interface VerificationHost {
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    /**
+     * The adapters that read the issues of [workflow] in this process (m5-00): an issue's commands run only when the
+     * adapter that read its text trusts it as it was built, whatever a reload of [workflow] declares since.
+     */
+    fun liveTrackers(workflow: WorkflowFile): LiveTrackers
 
     /** The base commit of [workflow]'s pull request delivery, fetched host side now (bl-32), or why it could not be. */
     suspend fun fetchBase(workflow: WorkflowFile): Result<String>

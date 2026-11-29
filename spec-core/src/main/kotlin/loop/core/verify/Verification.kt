@@ -128,8 +128,10 @@ class Verification(
 
     /**
      * Why the commands of the criteria must not run, set by [prepare], null when they may (m2-09): the issue's
-     * tracker does not declare its issue text trusted or its author is not trusted (m5-00), the frozen list cannot be
-     * read, or is missing outside an attempt, or the criteria differ from the list frozen at the first dispatch. When set, the verification runs nothing and ends `unverified` with it as the reason.
+     * tracker or the adapter that read it does not declare its issue text trusted, or its author is not trusted
+     * (m5-00), the frozen list cannot be read, or is missing outside an attempt, or the criteria differ from the list
+     * frozen at the first dispatch. When set, the verification runs nothing and ends `unverified` with it as the
+     * reason.
      */
     private var refusal: String? = null
     private var prepared = false
@@ -186,8 +188,9 @@ class Verification(
         // bl-32: no command of the criteria runs, so their gate has nothing to refuse.
         if (diffPolicyOnly) return
         val commands = criteria?.commands ?: return
-        // m5-00: the declaration of the issue's own tracker, never its kind name, and the author of the issue as read.
-        acceptanceCommandsUntrusted(workflow.trackers, issueId, blockedReason)?.let {
+        // m5-00: the declaration of the issue's own tracker and of the adapter that read it, never a kind name, and the
+        // author of the issue as read.
+        acceptanceCommandsUntrusted(workflow.trackers, issueId, host.liveTrackers(workflow), blockedReason)?.let {
             refusal = it
             return
         }

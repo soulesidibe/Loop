@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import loop.api.IssueTextTrust
 import loop.api.TrackerProvider
 import loop.core.template.TemplateEngine
+import loop.core.trackers.NamespacedId
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackersConfig
 import java.nio.file.Path
@@ -200,19 +201,19 @@ class AcceptanceCommandsTrustTest {
             "never taken as the primary's",
         )
         assertEquals(
-            IssueTextTrust.Trusted,
+            IssueTextTrust.Untrusted("is not a tracker of the workflow"),
             issueTextTrustOf(TrackersConfig(entry("main", IssueTextTrust.Trusted)), "gh:26"),
-            "with no extra tracker every id is the primary's, as TrackersConfig.trackerOf reads it everywhere",
+            "with no extra tracker left either, never taken as the primary's",
         )
         assertEquals(
             "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gone\" is not a tracker of the workflow",
-            acceptanceCommandsUntrusted(trackers, "gone:26"),
+            acceptanceCommandsUntrusted(trackers, "gone:26", LiveTrackers.of(trackers)),
         )
         assertEquals(
             "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"gh\" trusts NONE",
-            acceptanceCommandsUntrusted(trackers, "gh:26"),
+            acceptanceCommandsUntrusted(trackers, "gh:26", LiveTrackers.of(trackers)),
         )
-        assertNull(acceptanceCommandsUntrusted(trackers, "main:26"))
+        assertNull(acceptanceCommandsUntrusted(trackers, "main:26", LiveTrackers.of(trackers)))
     }
 
     @Test
@@ -221,9 +222,39 @@ class AcceptanceCommandsTrustTest {
 
         assertEquals(
             "acceptance_commands needs an issue by a trusted author, and the issue is blocked untrusted_author (CONTRIBUTOR)",
-            acceptanceCommandsUntrusted(trackers, "main:26", "untrusted_author (CONTRIBUTOR)"),
+            acceptanceCommandsUntrusted(trackers, "main:26", LiveTrackers.of(trackers), "untrusted_author (CONTRIBUTOR)"),
         )
-        assertNull(acceptanceCommandsUntrusted(trackers, "main:26", "blocked_by main:25 (todo)"), "another blocker is not about trust")
+        assertNull(acceptanceCommandsUntrusted(trackers, "main:26", LiveTrackers.of(trackers), "blocked_by main:25 (todo)"), "another blocker is not about trust")
+    }
+
+    @Test
+    fun `m5-00 an issue read by an adapter is trusted only as far as the startup entry of that adapter declares`() {
+        val startup =
+            TrackersConfig(entry("main", IssueTextTrust.Trusted), listOf(entry("pub", IssueTextTrust.Untrusted("trusts CONTRIBUTOR"))))
+        // TrackerPoll.trackerOf: its own adapter for each id of a startup tracker, the primary's for any other.
+        val live = LiveTrackers(startup) { id -> NamespacedId.read(id, "main").tracker.takeIf { startup.entry(it) != null } ?: "main" }
+        val reloaded = TrackersConfig(entry("main", IssueTextTrust.Trusted), listOf(entry("pub", IssueTextTrust.Trusted)))
+
+        assertNull(acceptanceCommandsUntrusted(reloaded, "main:26", live))
+        assertEquals(
+            "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"pub\" trusts CONTRIBUTOR " +
+                "since loop run started, restart loop run to trust its issue text",
+            acceptanceCommandsUntrusted(reloaded, "pub:26", live),
+        )
+        assertEquals(
+            "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"new\" is read by the adapter " +
+                "of tracker \"main\" in loop run, restart loop run to trust its issue text",
+            acceptanceCommandsUntrusted(
+                TrackersConfig(entry("main", IssueTextTrust.Trusted), listOf(entry("new", IssueTextTrust.Trusted))),
+                "new:26",
+                live,
+            ),
+        )
+        assertEquals(
+            "acceptance_commands needs a tracker whose issue text is trusted, and tracker \"pub\" is not a tracker of the workflow",
+            acceptanceCommandsUntrusted(TrackersConfig(entry("main", IssueTextTrust.Trusted)), "pub:26", live),
+            "a reload that removes every extra tracker never makes pub's issue the primary's",
+        )
     }
 
     @Test
