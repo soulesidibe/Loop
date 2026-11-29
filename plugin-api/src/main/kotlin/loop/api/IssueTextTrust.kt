@@ -20,5 +20,13 @@ public sealed interface IssueTextTrust {
     public companion object {
         /** The answer of a tracker plugin that declares nothing. */
         public val UNDECLARED: IssueTextTrust = Untrusted("does not declare its issue text trusted")
+
+        /**
+         * How an [Issue.blockedReason] starts when its tracker blocks the issue for its author, such as GitHub's
+         * `untrusted_author (CONTRIBUTOR)` (bl-157). A verification refuses the commands of such an issue as read now,
+         * whatever its tracker declares (m5-00).
+         */
+        public const val UNTRUSTED_AUTHOR: String = "untrusted_author"
+
     }
 }

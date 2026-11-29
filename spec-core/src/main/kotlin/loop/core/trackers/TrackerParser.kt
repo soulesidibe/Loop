@@ -95,7 +95,13 @@ internal class TrackerParser(
         val provider = map.child("provider", section)
         val read = plugin?.let { read(name, section, it, provider.orEmpty()) }
         // m5-00: with no tracker check only `files` loads, and the loader stands in for its plugin, which declares trust.
-        val issueTextTrust = read?.trust ?: IssueTextTrust.Trusted
+        // Any other tracker with no declaration read is untrusted, so a path that skips the plugin never fails open.
+        val issueTextTrust =
+            when {
+                read != null -> read.trust
+                kind == FILES_TRACKER -> IssueTextTrust.Trusted
+                else -> IssueTextTrust.UNDECLARED
+            }
         val dir = resolveDir("$section.dir", provider.string("$section.dir", "dir"))
         val activeStates = map.strings("$name.active_states", "active_states") ?: plugin?.defaultActiveStates ?: DEFAULT_ACTIVE_STATES
         val terminalStates =

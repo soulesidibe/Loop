@@ -200,6 +200,7 @@ import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workflow.acceptanceCommandsUntrusted
 import loop.core.workflow.promptLimitFor
+import loop.core.workflow.withIssueTextTrustBoundBy
 import loop.core.workspace.CloneBase
 import loop.core.workspace.CloneStart
 import loop.core.workspace.HookListener
@@ -600,6 +601,9 @@ class Orchestrator(
     // Plan D5: the one place the workflow is read from. An Ok preflight of a changed file swaps it (m1-15);
     // an attempt reads it once when it starts.
     private var effective: WorkflowFile = workflow
+
+    /** m5-00: the trackers the run's adapters were built from, which bind the trust of every reloaded tracker. */
+    private val startTrackers = workflow.trackers
 
     /** The version of the last rejected file, [UNREADABLE] for a file that could not be read, so each is recorded once. */
     private var rejectedVersion: String? = null
@@ -1563,7 +1567,7 @@ class Orchestrator(
             is PreflightResult.Ok -> {
                 rejectedVersion = null
                 rejected = null
-                val reloaded = result.workflow
+                val reloaded = result.workflow.withIssueTextTrustBoundBy(startTrackers)
                 if (reloaded.sourceHash == effective.sourceHash) return
                 val previous = effective
                 effective = reloaded
@@ -2692,6 +2696,8 @@ class Orchestrator(
                 { definition, data -> record(definition, data = data) },
                 ::logContext,
                 ::movedItTo,
+                blockedReason = issue.blockedReason,
+                freezes = true,
                 host = verificationHost,
             )
         }
@@ -5113,6 +5119,7 @@ class Orchestrator(
                 { context },
                 diffBase = base,
                 diffPolicyOnly = diffPolicyOnly,
+                blockedReason = issue.blockedReason,
                 host = verificationHost,
             )
         if (diffPolicyOnly) {
@@ -5304,6 +5311,7 @@ class Orchestrator(
                 checkRunnerFor(workflow),
                 record,
                 { context },
+                blockedReason = candidate?.blockedReason,
                 host = verificationHost,
             )
         waits.hold(wait)

@@ -667,6 +667,14 @@ class FakeFrozenCommands(
         return Result.success(Freeze(commands, written = true))
     }
 
+    override suspend fun frozen(
+        projectId: ProjectId,
+        issueId: String,
+    ): Result<FrozenCommands?> {
+        failure?.let { return Result.failure(it) }
+        return Result.success(records[projectId.value to issueId])
+    }
+
     override suspend fun markChanged(
         projectId: ProjectId,
         issueId: String,

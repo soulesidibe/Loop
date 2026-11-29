@@ -22,9 +22,9 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
@@ -122,7 +122,8 @@ class SqliteIssueIdFormsTest {
                 assertEquals(listOf("default:t-1"), store.claims(project).getOrThrow().map { it.issueId })
                 assertEquals(listOf("default:t-1"), store.retryStates(project).getOrThrow().map { it.issueId })
                 assertEquals(listOf("default:t-1"), store.waitingIssues(project).getOrThrow().map { it.issueId })
-                assertEquals("default:t-1", store.frozen(project, "default:t-1").getOrThrow()?.issueId)
+                // m5-00: a frozen list is read by its namespaced id alone, so a bare row is never shared (m5-01).
+                assertNull(store.frozen(project, "default:t-1").getOrThrow())
                 // A bare id given, as a command before m4-47 may, reads the same rows.
                 assertEquals(1, store.eventsForIssue(project, "t-1").getOrThrow().size)
             }
@@ -175,14 +176,15 @@ class SqliteIssueIdFormsTest {
                 store.saveRetryState(retry("default:t-1").copy(failures = 3)).getOrThrow()
                 store.park(parked("default:t-1").copy(state = "review")).getOrThrow()
                 store.startWaiting(waiting("default:t-1").copy(reason = WaitReason.Verify)).getOrThrow()
+                // m5-00: the frozen list is the exception, a bare row is never read, so the first freeze writes its own.
                 val freeze = store.freeze(frozen("default:t-1", digest = "d2")).getOrThrow()
-                assertFalse(freeze.written)
-                assertEquals("d1", freeze.stored.digest)
+                assertTrue(freeze.written)
+                assertEquals("d2", freeze.stored.digest)
                 assertEquals(listOf("t-1"), issueIds("claims"))
                 assertEquals(listOf("t-1"), issueIds("retry_states"))
                 assertEquals(listOf("t-1"), issueIds("parked_issues"))
                 assertEquals(listOf("t-1"), issueIds("waiting_issues"))
-                assertEquals(listOf("t-1"), issueIds("acceptance_commands"))
+                assertEquals(listOf("t-1", "default:t-1"), issueIds("acceptance_commands"))
                 assertEquals(
                     AttemptId("a-2"),
                     store

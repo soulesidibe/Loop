@@ -180,7 +180,7 @@ class ReplayCommand(
         val (kind, kindNote) = kindOf(workflow, started?.data?.get(AttemptStarted.KIND), issue, "checked")
         val identifier = first.issueIdentifier ?: issue.identifier
         val located = Workspaces(workflow.workspaceRoot).locate(NamespacedId.workspaceKey(issueId, identifier, workflow.trackerId))
-        val target = ReplayTarget(attemptId, issueId, identifier, issue.description, workflow, kind)
+        val target = ReplayTarget(attemptId, issueId, identifier, issue.description, workflow, kind, issue.blockedReason)
         val replay = VerificationReplay(projectId, host.loopHome, project.redactor, checkRunner(workflow), frozen = { frozen })
         val sites = ReplaySites(warn = { echo(redact("loop replay: $it."), err = true) })
         // The site is placed and checked under the shutdown hook, so a signal during the copy or a check still removes it.
