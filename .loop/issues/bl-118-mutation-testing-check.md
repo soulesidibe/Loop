@@ -38,3 +38,5 @@ An optional, slower check that runs mutation testing (for example Pitest) on the
 Stays `needs-triage`, priority lowered to 4. It is slow and depends on coverage data from bl-117 and bl-121. Revisit once Loop has run the coverage check on real results and the gap it leaves is measured.
 
 2026-11-18 soule: deferred in m3-29 triage. Check the types after M4. It depends on the coverage data of bl-117.
+
+2026-11-29 soule (m4-45): keep, deferred past M5. It depends on coverage data that does not exist yet: bl-121 (the coverage report) is still open, and bl-117 was never filed in this repository.

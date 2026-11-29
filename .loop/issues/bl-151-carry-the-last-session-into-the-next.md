@@ -25,3 +25,5 @@ A stop is not a rotation, though: the session was not full. Two options, not exc
 2026-11-18 soule: filed from the m3-27 session, to grill later.
 
 2026-11-18 soule: deferred in m3-29 triage, as the outline assumes. No M4 slice carries it. Grill it after M4.
+
+2026-11-29 soule (m4-45): keep, deferred past M5. m4-46 covers a Claude Code resume below the soft limit, and PLAN section 20 records the rest as deferred. Grill it after M5.
