@@ -228,10 +228,16 @@ class AcceptanceCommandsTrustTest {
 
     @Test
     fun `m5-00 a reloaded tracker is trusted only when the startup tracker of its id was, the one its adapter was built from`() {
-        val startup = TrackersConfig(entry("default", IssueTextTrust.Untrusted("trusts CONTRIBUTOR")), listOf(entry("gh", IssueTextTrust.Trusted)))
+        val startup =
+            TrackersConfig(entry("default", IssueTextTrust.Untrusted("trusts CONTRIBUTOR")), listOf(entry("gh", IssueTextTrust.Trusted)))
         val reloaded =
             parsed("github", listOf(CheckConfig.AcceptanceCommands()), IssueTextTrust.Trusted).copy(
-                extraTrackers = listOf(entry("gh", IssueTextTrust.Trusted), entry("new", IssueTextTrust.Trusted), entry("off", NOT_DECLARED)),
+                extraTrackers =
+                    listOf(
+                        entry("gh", IssueTextTrust.Trusted),
+                        entry("new", IssueTextTrust.Trusted),
+                        entry("off", NOT_DECLARED),
+                    ),
             )
 
         val bound = reloaded.withIssueTextTrustBoundBy(startup).trackers

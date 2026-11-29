@@ -124,7 +124,8 @@ class AcceptanceCommandsCommandTest {
         loopMode("{ type: acceptance_commands }")
         SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
             val first = AcceptanceCriteria.digest(listOf("test -f hello.txt", "./gradlew --no-daemon build"))
-            val frozen = FrozenCommands(ProjectId(fixture.projectId()), "default:t-1", "t-1", first, 2, Instant.parse("2026-11-12T09:00:00Z"))
+            val frozen =
+                FrozenCommands(ProjectId(fixture.projectId()), "default:t-1", "t-1", first, 2, Instant.parse("2026-11-12T09:00:00Z"))
             runBlocking { store.freeze(frozen).getOrThrow() }
         }
 
@@ -221,7 +222,9 @@ class AcceptanceCommandsCommandTest {
             )
         runBlocking {
             store.freeze(frozen).getOrThrow()
-            if (changed != null) store.markChanged(frozen.projectId, "default:t-1", AcceptanceCriteria.digest(changed), changed.size).getOrThrow()
+            if (changed != null) {
+                store.markChanged(frozen.projectId, "default:t-1", AcceptanceCriteria.digest(changed), changed.size).getOrThrow()
+            }
         }
     }
 

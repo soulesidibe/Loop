@@ -72,7 +72,7 @@ Loop runs the command of a criterion as a check when the kind declares `{ type: 
 - Only the opening span counts. A backticked path, name or config value anywhere else, or a command not followed by `passes`, is prose: `` `docs/x.md` is updated `` and `` the build passes: `./gradlew build` `` are judgment calls.
 - Write the command as you would type it in the workspace, between single backticks, with no backtick inside: a span between double backticks is a judgment call. It runs with `sh -lc`, and one that is not found or times out parks the Issue as `unverified`, so write only commands that run in every workspace.
 - One command per criterion. Split a criterion that needs two commands, or join them with `&&` inside the span.
-- Loop freezes the command list of an Issue at its first dispatch. When the criteria later hold other commands, the next verification runs none of them and parks the Issue as `unverified` with the reason `acceptance commands changed`. A human checks the change, then runs `loop resume <id>`, which prints the new commands and accepts them, only while the Issue still holds the list Loop found. A resume of an Issue parked for another reason accepts nothing.
+- Loop freezes the command list of an Issue at its first dispatch. When the criteria later hold other commands, the next verification runs none of them and parks the Issue as `unverified` with the reason `acceptance commands changed`. `loop resume <id>` prints the new commands and changes nothing. A human checks them, then runs `loop resume <id> --accept-commands`, which accepts them, only while the Issue still holds the list Loop found. A resume of an Issue parked for another reason accepts nothing.
 
 ## When a skill says "publish to the issue tracker"
 

@@ -50,7 +50,8 @@ fun acceptanceCommandsUntrusted(
     issueId: String,
     blockedReason: String? = null,
 ): String? {
-    if (blockedReason?.startsWith(IssueTextTrust.UNTRUSTED_AUTHOR) == true) return "$NEEDS_TRUSTED_AUTHOR, and the issue is blocked $blockedReason"
+    val untrustedAuthor = blockedReason?.startsWith(IssueTextTrust.UNTRUSTED_AUTHOR) == true
+    if (untrustedAuthor) return "$NEEDS_TRUSTED_AUTHOR, and the issue is blocked $blockedReason"
     val trust = issueTextTrustOf(trackers, issueId) as? IssueTextTrust.Untrusted ?: return null
     val tracker = trackers.trackerOf(issueId)?.id ?: NamespacedId.read(issueId, trackers.primary.id).tracker
     return untrustedSentence(tracker, trust)

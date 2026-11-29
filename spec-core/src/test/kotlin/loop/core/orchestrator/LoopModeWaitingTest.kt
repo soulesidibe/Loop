@@ -282,7 +282,10 @@ class LoopModeWaitingTest {
             workspaceOf("m2-04")
             val workflow = workflow(checks = listOf(CheckConfig.AcceptanceCommands(5000)))
             // m5-00: the dispatch of the dead process froze the list, outside an attempt nothing is frozen.
-            val frozen = FakeFrozenCommands(FrozenCommands(PROJECT, "id-m2-04", "m2-04", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW))
+            val frozen =
+                FakeFrozenCommands(
+                    FrozenCommands(PROJECT, "id-m2-04", "m2-04", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW),
+                )
 
             orchestrator(tracker, FakeRunner(), checks, FakeWaitingIssues(leftBehind()), sink, workflow, frozen = frozen).tick()
 
@@ -361,7 +364,10 @@ class LoopModeWaitingTest {
             val tracker = FakeTracker(listOf(blocked))
             val checks = HeldChecks().also { it.release.complete(Unit) }
             val sink = FakeSink()
-            val frozen = FakeFrozenCommands(FrozenCommands(PROJECT, "id-m2-04", "m2-04", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW))
+            val frozen =
+                FakeFrozenCommands(
+                    FrozenCommands(PROJECT, "id-m2-04", "m2-04", AcceptanceCriteria.digest(listOf("make lint")), 1, FIXED_NOW),
+                )
             workspaceOf("m2-04")
             val workflow = workflow(checks = listOf(CheckConfig.AcceptanceCommands(5000)))
 

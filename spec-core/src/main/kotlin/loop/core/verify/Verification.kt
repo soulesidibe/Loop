@@ -2,8 +2,8 @@ package loop.core.verify
 
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import loop.api.FrozenCommands
 import loop.api.AttemptId
+import loop.api.FrozenCommands
 import loop.api.HumanTouch
 import loop.api.Issue
 import loop.api.IssueComment
@@ -45,10 +45,10 @@ import loop.core.waiting.Wait
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
+import loop.core.workflow.NO_FROZEN_LIST
 import loop.core.workflow.TokenCounters
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
-import loop.core.workflow.NO_FROZEN_LIST
 import loop.core.workflow.acceptanceCommandsUntrusted
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException

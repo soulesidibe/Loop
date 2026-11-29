@@ -1086,6 +1086,7 @@ class SqliteEventStore private constructor(
         private const val INSERT_FROZEN =
             "INSERT INTO acceptance_commands (project_id, issue_id, identifier, digest, count, frozen_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, issue_id) DO NOTHING"
+
         // m5-00: a frozen list is keyed by the namespaced id alone, never by a bare id of before m4-12, so no two
         // issues share one, even after the primary tracker changes (m5-01).
         private const val SELECT_FROZEN = "SELECT $FROZEN_COLUMNS FROM acceptance_commands WHERE project_id = ? AND issue_id = ?"

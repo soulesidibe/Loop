@@ -185,7 +185,8 @@ class VerificationReplayTest {
             val description = "## Acceptance criteria\n\n- [ ] `test -f hello.txt` passes.\n"
 
             val frozenDigest = AcceptanceCriteria.digest(listOf("test -f hello.txt"))
-            val replayed = site(fingerprint).use { replay(frozenDigest = frozenDigest).run(target(kind, description), recorded(fingerprint), it) }
+            val replayer = replay(frozenDigest = frozenDigest)
+            val replayed = site(fingerprint).use { replayer.run(target(kind, description), recorded(fingerprint), it) }
 
             assertEquals("verified", replayed.verdict)
             assertEquals(listOf("test -f hello.txt"), replayed.checks.map { it.command })

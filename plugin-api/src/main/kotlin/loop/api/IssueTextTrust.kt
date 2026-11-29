@@ -27,6 +27,5 @@ public sealed interface IssueTextTrust {
          * whatever its tracker declares (m5-00).
          */
         public const val UNTRUSTED_AUTHOR: String = "untrusted_author"
-
     }
 }
