@@ -130,3 +130,25 @@ Protected paths, which the diff must not touch: `scripts/`, `.github/`, `WORKFLO
   4. Low, reasoned. No test covers the merge check refusing on `untrusted_author` or on a missing frozen list (`Orchestrator.kt:5122`). Add both.
   5. Low. `AcceptanceCommandsTrust.kt:12-37`: the file level KDoc sits on the wrong constant after the constants moved. Move it to the file header or to `untrustedAcceptanceCommands`. Wrap the very long KDoc line in `Verification.kt` near line 130.
   Filed by the operator, out of scope here: `RetryTarget.of` and `KindLookup` still dispatch a removed tracker's issue as the primary's (backlog), and the m5-01 checklist line on old bare rows (a protected path).
+
+2026-11-29 21:29Z agent ba526d92: All five points of the round 2 send back are fixed. Point 1 has a test that failed before the fix.
+    1. Trust of an issue comes from the namespace in its own id, which must be a tracker of the workflow even when no extra tracker is left. It is ANDed with the startup entry of the adapter TrackerPoll.trackerOf routes the issue to. An issue read by another tracker's adapter, or by none, is untrusted until a restart. AcceptanceCommandsVerifyTest runs the reload that removes the extra tracker: red before the fix, green after.
+    2. loop resume prints the parked list and its digest, and accepts it only with --accept-commands <digest>. When the issue no longer holds the parked list, it says so.
+    3. Bare frozen rows are migrated: a writer's store renames the project's bare rows to the primary tracker's namespaced id, unless that row already exists. Tests are in SqliteIssueIdFormsTest and AcceptanceCommandsCommandTest.
+    4. Two MergeCheckOrchestratorTest cases: the merge check refuses with no frozen list, and on an issue now blocked untrusted_author. It runs no command and never freezes a list.
+    5. The KDoc is now the file header of AcceptanceCommandsTrust.kt, and the long KDoc line in Verification.kt is wrapped.
+  Merged refs/loop/base/main at 8ff266c. Only tracker files came in. ktlintCheck and the focused suites pass.
+
+2026-11-29 21:47Z agent ba526d92: The full build failed on one spec-core test, VerificationReplayTest "a failing check refutes the replay, its rerun shown". It hit the 1 minute runTest timeout. The test runs a plain command check through the real check runner (sh -lc), with no acceptance commands, so the m5-00 changes do not reach it. The load average on the machine was about 200 during the build. Rerun alone it passed 3 of 3, in about 0.25 s each, and the whole spec-core test task passed: 2208 tests, 0 failures. I changed no code and am moving the issue back to review.
+
+2026-11-29 21:48Z loop: Loop updated pull request #111 for this issue: https://github.com/soulesidibe/Loop/pull/111
+
+2026-11-29 21:53Z loop: Loop did not merge pull request #111 on its own: the delivery policy is auto, but the auto merge needs every condition and a low merge risk band, so it waits for an operator's approval.
+  Merge risk: band medium, score 1.73, at its worst verdict: impact.
+  - alignment: aligned, The diff implements the tracker-declared trust, core reads, docs and tests the issue lists and the two send-back rounds, with no protected path touched.
+  - impact: high (floor medium: the diff changes 571 lines outside tests and docs, over half the limit of 1000), It lets host-side sh -lc commands run from GitHub issue text, a security trust boundary, and changes the plugin API, the store's frozen-list keys with a migration, and the resume CLI contract.
+  - verification: strong, Tests cover the declarations, the reload bound, verification outside an attempt, merge check refusals, namespaced separation, comment injection, the id migration and the park and resume flow end to end, though I could not read most of the diff.
+  - rollback_cost: costly, A writer's store now renames bare frozen-list rows to namespaced ids, so a revert leaves migrated rows that the old code does not read and it would refreeze them.
+  - error_detection: loud, Untrusted or undeclared trackers fail preflight with invalid_config, changed lists park as unverified with trace events, and a missing frozen list or an untrusted author refuses, so it fails closed.
+  - band floor medium: the reviewer's diff was cut to fit its prompt limit, 29 of 34 changed files left out in whole or in part
+  Once approved, Loop runs the merge check again and merges.
