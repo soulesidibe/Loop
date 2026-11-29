@@ -683,6 +683,35 @@ class SqliteEventStore private constructor(
             sql { synchronized(connection) { selectFrozen(projectId, issueId) } }
         }
 
+    /**
+     * m5-00: renames each frozen acceptance command list of [projectId] still keyed by a bare id written before m4-12 to
+     * the namespaced id the store's [IssueIdForms] reads it as, the primary tracker's issue, since a frozen list is read
+     * by its namespaced id alone. A row whose namespaced id already has a list keeps its bare id and is never read. A
+     * writer of the project runs it when it opens the store, while the primary tracker is still the one that wrote the
+     * bare rows, so an issue edited since its first dispatch still parks. The number of rows renamed.
+     */
+    suspend fun adoptBareFrozenLists(projectId: ProjectId): Result<Int> =
+        transaction {
+            val bare =
+                connection.prepareStatement(SELECT_BARE_FROZEN).use { st ->
+                    st.setString(1, projectId.value)
+                    st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+                }
+            bare
+                .map { it to ids.read(it) }
+                .filter { (stored, namespaced) -> namespaced != stored }
+                .count { (stored, namespaced) ->
+                    connection.prepareStatement(ADOPT_BARE_FROZEN).use { st ->
+                        st.setString(1, namespaced)
+                        st.setString(2, projectId.value)
+                        st.setString(3, stored)
+                        st.setString(4, projectId.value)
+                        st.setString(5, namespaced)
+                        st.executeUpdate() == 1
+                    }
+                }
+        }
+
     /** The frozen list of one issue, read on the caller's connection lock. */
     private fun selectFrozen(
         projectId: ProjectId,
@@ -1090,6 +1119,11 @@ class SqliteEventStore private constructor(
         // m5-00: a frozen list is keyed by the namespaced id alone, never by a bare id of before m4-12, so no two
         // issues share one, even after the primary tracker changes (m5-01).
         private const val SELECT_FROZEN = "SELECT $FROZEN_COLUMNS FROM acceptance_commands WHERE project_id = ? AND issue_id = ?"
+        private const val SELECT_BARE_FROZEN =
+            "SELECT issue_id FROM acceptance_commands WHERE project_id = ? AND instr(issue_id, ':') = 0 ORDER BY rowid"
+        private const val ADOPT_BARE_FROZEN =
+            "UPDATE acceptance_commands SET issue_id = ? WHERE project_id = ? AND issue_id = ? AND NOT EXISTS " +
+                "(SELECT 1 FROM acceptance_commands WHERE project_id = ? AND issue_id = ?)"
         private const val MARK_FROZEN_CHANGED =
             "UPDATE acceptance_commands SET changed_digest = ?, changed_count = ? WHERE project_id = ? AND issue_id = ?"
         private const val CLEAR_FROZEN_CHANGED =
