@@ -41,7 +41,7 @@ Steps, in this order:
    - Stop Loop's run with no claimed, waiting or queued issue and no open Loop pull request. `loop status` shows nothing in flight.
    - The install is machine wide (`~/.loop/install`), shared with the pilot apps' runs. `docs/self-hosting.md` forbids an install during a run with active attempts, so drain and stop those runs too, or install to another folder with `-PloopInstallDir` and point only Loop at it.
 2. **Reinstall first.** Install Loop from a `main` that holds m5-00, bl-266 and bl-273, before editing `WORKFLOW.md`. This is the reinstall lesson: a workflow edit that needs a newer build stops dispatch otherwise.
-   - Then, still before the `WORKFLOW.md` edit, run one write command that does not dispatch, `loop stop`. Its store open adopts every bare frozen acceptance list as the primary tracker's (m5-00, `OpenProject.store`), which is still `default` at this point. Not `loop run`: ready-for-agent backlog issues would dispatch.
+   - Then, still before the `WORKFLOW.md` edit, run one write command that opens the store and does not dispatch: `loop resume <id>` of an issue that is not parked, such as `loop resume bl-13` (exit 4, nothing changed). Not `loop stop`: with no live run it never opens the store. The store open adopts every bare frozen acceptance list as the primary tracker's (m5-00, `OpenProject.store`), which is still `default` at this point. Not `loop run`: ready-for-agent backlog issues would dispatch.
    - Confirm no bare row is left: `sqlite3 ~/.loop/store.db "select count(*) from acceptance_commands where project_id='6808d62a9d73e805' and instr(issue_id, ':') = 0"` prints 0. Skipped, the first write would come in step 8 with `gh` primary, and the 72 bare rows would become `gh:<id>` with nothing to undo it.
 3. **Labels on Loop's GitHub repository:**
    - The triage labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` and `deferred`.
@@ -76,9 +76,9 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
 
 ## Acceptance criteria
 
-- [ ] bl-13, bl-47 and bl-64 hold no kept workspace or branch, and the run was drained before the switch, with `loop status` showing nothing in flight (judgment, output in a comment here).
-- [ ] The reinstall came before the `WORKFLOW.md` edit, with no pilot app run holding active attempts on the same install (judgment, noted in a comment here).
-- [ ] After the reinstall and before the `WORKFLOW.md` edit, Loop's project holds no bare frozen acceptance list, the sqlite count of step 2 printing 0 (judgment, output in a comment here).
+- [x] bl-13, bl-47 and bl-64 hold no kept workspace or branch, and the run was drained before the switch, with `loop status` showing nothing in flight (judgment, output in a comment here).
+- [x] The reinstall came before the `WORKFLOW.md` edit, with no pilot app run holding active attempts on the same install (judgment, noted in a comment here).
+- [x] After the reinstall and before the `WORKFLOW.md` edit, Loop's project holds no bare frozen acceptance list, the sqlite count of step 2 printing 0 (judgment, output in a comment here).
 - [ ] The labels exist on Loop's GitHub repository (judgment, `gh label list` output in a comment here).
 - [ ] `grep -qE '^  kind: github' WORKFLOW.md && grep -qE 'id: default' WORKFLOW.md` passes.
 - [ ] `grep -q 'default: done' WORKFLOW.md` passes.
@@ -96,3 +96,12 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
 2026-11-29 soule: from the m5-00 round 2 review. Before the switch, check `acceptance_commands` in the store for rows whose id has no `:` (written before m4-12). m5-00 reads the frozen list by namespaced id only, so such rows are ignored once the primary moves to GitHub; migrate them to `default:<id>` or confirm m5-00 already did.
 
 2026-11-30 soule: step 1 checks, reviewed by Fable 5.2 (high effort). Loop's project holds no claim, wait, parked issue, retry, slot, lock or queue row; its last event is `run_drained` at 00:33Z; `workspaces/` is empty; the 107 remote `loop/*` branches all belong to done issues; no open pull request. Of Loop's 141 frozen acceptance lists, 72 have a bare id (38 of done issues, 34 with no file left), none with a changed list or a `default:` twin. The installed build (`4c23c6a`, 2026-11-28) predates m5-00, so they are not adopted yet: added the `loop stop` adoption and the check to step 2. The pilot apps' runs were live on the shared install (one claim, three waits): added the drain to step 1. Corrected "nothing is orphaned" for pre-m4-12 events. bl-13 closed as wontfix, bl-47 answered and deferred until step 8, bl-64 parked as deferred with its two non touch questions split into bl-280.
+
+2026-11-30 soule: steps 1 and 2 done. Step 1: bl-13 canceled, bl-47 and bl-64 deferred, none with a workspace or branch (`workspaces/` empty, no `loop/bl-13`, `loop/bl-47` or `loop/bl-64` on origin). The pilot apps' runs drained by themselves (`run_drained` at 15:03Z and 15:50Z), no claim and no wait left in the store; three `loop log --follow` viewers stayed open, which hold no attempt. Loop's `loop status`:
+
+    Project 6808d62a9d73e805   WORKFLOW.md
+    No run in progress.
+
+    Nothing running, retrying, waiting or parked.
+
+Step 2: `./gradlew installLoop` printed `Installed loop c9af60caa33f at ~/.loop/install.`, before any `WORKFLOW.md` edit. `loop stop` adopted nothing (no live run, so it never opened the store; the step now names `loop resume`). `loop resume bl-13` printed `bl-13 is not parked. Nothing changed.` and the bare count went from 72 to 0, with all 141 of Loop's frozen lists now `default:<id>` and none under another prefix.
