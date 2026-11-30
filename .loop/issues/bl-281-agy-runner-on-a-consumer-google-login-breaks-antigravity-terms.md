@@ -1,7 +1,7 @@
 ---
 id: bl-281
 title: "The agy runner on a consumer Google login breaks the Antigravity terms, warn and offer the API key path"
-state: todo
+state: canceled
 priority: 1
 labels: [needs-triage]
 blocked_by: []
@@ -45,3 +45,5 @@ Questions for triage:
 ## Comments
 
 2026-11-30 soule: filed as high priority after the ban reports.
+
+2026-11-30 soule: moved to M5 as m5-37, GitHub issue #150 (https://github.com/soulesidibe/Loop/issues/150), so agy users are alerted when they run it with Loop. Story 166 and slice 38 added to the M5 spec. Canceled here as moved; the work and its triage continue on GitHub.

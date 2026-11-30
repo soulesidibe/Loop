@@ -44,6 +44,8 @@ M5 enforces the permissions in four layers, as PLAN 11.2 says, and adds approval
 147. As a Loop user, I want the tracker token and the pull request token read by Loop from the Keychain when it needs them, never placed in `loop run`'s environment or any child's, so that `ps eww` shows no token.
 148. As a Loop user, I want `loop approve`, `loop send-back` and `loop resume` to read the token the same way, so that I stop passing it from the Keychain by hand for each command.
 
+166. As a Loop user who runs the `agy` runner, I want Loop to warn me that a consumer Google login breaks the Antigravity terms when a third party application drives agy, and to show me the API key or Enterprise login path, so that my Google account is not suspended for using Loop (bl-281, added 2026-11-30).
+
 ### The sandbox
 
 149. As a Loop user, I want a sandbox plugin seam with macOS Seatbelt built in, a profile generated per attempt and kept outside the workspace, so that the boundary is the OS, not the runtime's goodwill.
@@ -285,6 +287,7 @@ The M5 issues, in dependency order, after the Fable 5.2 review of the slice list
 35. m5-34 Branch protection on Loop's `main`: story 158, late, no bypass, the owner's own changes and the remaining backlog files through pull requests, one per batch of notes. Blockers: m5-06, m5-13, m5-25, m5-28. Human.
 36. m5-35 The exit: story 164, three seeds on Claude Code, the holdout seed also on Codex. Blockers: m5-09, m5-21, m5-22, m5-25, m5-26, m5-29. Human.
 37. m5-36 The guard model: story 163, last. Blockers: m5-21, m5-22, m5-29, m5-31, m5-32, m5-34. Agent.
+38. m5-37 The `agy` runner on a consumer Google login, warn and offer the API key path: story 166, moved from bl-281 on 2026-11-30, its five triage questions open. Blockers: none. Agent.
 
 Splits from the 21 candidate slices of the draft, each for size or for Loop's own run: the deny list per runner, the seam apart from the Claude Code runner, the preflight refusal apart from both, Codex apart from `agy`, checks and holdouts apart from hooks, the broker in two, the audit in two, approvals in three, branch protection in three (the playground ruleset and recordings early, the `loop status` line, Loop's `main` late), the token check apart from the Keychain references, and a spike that settles what runs inside Seatbelt before any runner slice. The guard model waits for every hard layer but the proxy, which may slip.
 
