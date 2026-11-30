@@ -26,8 +26,8 @@ import kotlin.time.Clock
  * `loop resume <issue> [--workflow WORKFLOW.md]`: unparks an issue Loop parked, whatever
  * the reason (`max_attempts`, `budget`, `max_continuations`, `unverified`, or `token_cap` stored by a
  * Loop before m2-20), so it can be dispatched again on the next tick (m1-07). Its counters start again from zero. The project is
- * resolved like `loop trace`. The issue is looked up in the tracker first, then by
- * identifier among the parked issues, so an issue the tracker no longer has can still
+ * resolved like `loop trace`. The issue is looked up first in the tracker its id names, any tracker of the project
+ * since bl-273, then by identifier among the parked issues, so an issue the tracker no longer has can still
  * be resumed. Records `issue_unparked` with reason `resume`, then a `human_touch` (m2-19). An issue parked because its
  * acceptance criteria no longer hold the commands frozen at its first dispatch (m2-09) has its changed list accepted as
  * the frozen one, recorded as `acceptance_commands_accepted`; the accepted commands are printed, redacted. Since m5-00
@@ -62,7 +62,8 @@ class ResumeCommand(
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
         val typed = ids.typed(issue).getOrElse { fail("${it.message}. Nothing changed", EXIT_ISSUE) }
         val workflow = project.workflow
-        val tracker = project.tracker()
+        // bl-273: every tracker of the project, so the issue is read from the tracker its id names, like loop answer.
+        val tracker = project.trackerPoll()
         val lookup =
             try {
                 runBlocking { tracker.fetchIssuesByIds(listOf(typed.value)) }
