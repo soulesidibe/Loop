@@ -1,9 +1,9 @@
 ---
 id: bl-13
 title: "Record workspace setup and first build time per attempt"
-state: needs_info
+state: canceled
 priority: 3
-labels: [needs-info]
+labels: [wontfix]
 blocked_by: []
 ---
 
@@ -55,3 +55,5 @@ Proposed shape, to settle in triage:
 2. If a ledger column is wanted anyway: is "first build time" the duration of the first run of the kind's first visible check? That is the only definition Loop can compute without a new hook, and it says nothing for a kind whose first check is not a build.
 
 2026-11-14: approved in triage.
+
+2026-11-30 soule: closed as wontfix, answering question 1 yes: a query over the stored events is enough, no ledger column. Measured on 2026-11-30 from `attempt_started` to the `PreparingWorkspace` event: median setup 1.4 s on Loop (331 attempts), 1.7 s on the pilot apps (133 attempts), max 10.7 s. Hooks and checks carry `duration_ms` on `hook_finished` and `check_finished`. The first `check_finished` is no build time (median 1.1 s on the pilot apps), and the agent's own first build is recorded nowhere, so first build time stays unmeasured. `loop report` (m4-38) exists now and prints no setup time. Nothing here calls for warm workspaces; reopen if setup grows.
