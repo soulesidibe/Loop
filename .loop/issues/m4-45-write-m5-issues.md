@@ -1,7 +1,7 @@
 ---
 id: m4-45
 title: "Write the M5 issues"
-state: todo
+state: done
 priority: 2
 labels: [ready-for-human]
 blocked_by: [m4-44]
@@ -25,7 +25,7 @@ Like m3-29: the M5 issues are written from the plan and from what M4 taught, aft
 
 - [x] The M4 spec is updated with what M4 changed, and the changes are listed in a comment here.
 - [x] The M5 spec exists in `.loop/specs/`, with stories, implementation decisions and testing decisions.
-- [ ] The M5 issues exist in the tracker, sliced vertically, with checkable acceptance criteria, runnable ones where a command checks them, and blockers.
+- [x] The M5 issues exist in the tracker, sliced vertically, with checkable acceptance criteria, runnable ones where a command checks them, and blockers.
 - [x] Each open M4 issue is carried into M5 or closed, with its reason in a comment on it.
 - [x] Each `deferred` backlog issue waiting for M4 gets a keep, schedule or close line in a comment on it.
 - [x] Kinds with their own runner are recorded as a gap in `docs/PLAN.md` sections 6.2 and 20 (judgment).
@@ -105,3 +105,5 @@ No M4 issue was added mid milestone or canceled: m4-46 to m4-54 were split off i
 2026-11-29 soule: criterion 7. PLAN matches (29e68b0): the status line says M4 reached its exit and closes with this issue, section 17 M5 links the spec with the decisions and the tracker switch, section 19 adds the secrets, `sandbox-exec` and no direct push risks, section 20 records the M5 and tracker decisions. Criteria 1, 2 and 4 to 7 are ticked. Criterion 3 waits on m5-00, bl-266, bl-273 and the m5-01 switch, then m5-02 to m5-36 on GitHub.
 
 2026-11-30 soule: criterion 3, the issues are created, not yet ticked. m5-02 to m5-36 exist as GitHub issues #115 to #149 on soulesidibe/Loop (https://github.com/soulesidibe/Loop/issues?q=is%3Aissue+m5-), from the spec's Slicing section: m5-02 #115, m5-03 #116, m5-04 #117, m5-05 #118, m5-06 #119, m5-07 #120, m5-08 #121, m5-09 #122, m5-10 #123, m5-11 #124, m5-12 #125, m5-13 #126, m5-14 #127, m5-15 #128, m5-16 #129, m5-17 #130, m5-18 #131, m5-19 #132, m5-20 #133, m5-21 #134, m5-22 #135, m5-23 #136, m5-24 #137, m5-25 #138, m5-26 #139, m5-27 #140, m5-28 #141, m5-29 #142, m5-30 #143, m5-31 #144, m5-32 #145, m5-33 #146, m5-34 #147, m5-35 #148, m5-36 #149. Each title opens with its id, each has `needs-triage` and a `priority:` label from its depth in the blocker graph, and the 62 blockers are native "blocked by" links, checked against the slicing. None needs a backlog blocker. Criterion 3 is ticked after the Fable 5.2 review of the spec and the issues passes and the spec moves to ready-for-agent.
+
+2026-11-30 soule: criterion 3 ticked, M4 closes with this issue. The Fable 5.2 review of the spec and the issues sent them back with 1 high and 11 medium findings. The owner decided five points: the deny list ids split into violations (`merge`, `push_base`, `force_push`, `release_branch`, `token_read`, `holdout_read`, a new `operator`) and evidence (`stash`, `no_verify`, `other`), with today's `gh` and `git push` rules mapped to them; preflight refuses `kind: seatbelt` with a runner whose `sandbox` capability is false; a late `loop approve` or `loop deny --request` clears an approval notice; m5-37 (#150) stays whole in `needs-triage`; m5-18 is split, the Seatbelt provider and the real probe becoming m5-38 (#151, blocked by #131, and blocking #132, #133 and #137 in its place). Two fix rounds followed, on the spec, `docs/PLAN.md` (stories 142 to 166) and the issues: among others the `deny:` key and entry shape, the `sandbox_denied` event that carries sandbox denials to the audit, the JVM proxy settings for Gradle, the clone default only on a git repository, the macOS job criteria, and the missing Area paths. The third review approved with three lows, fixed too. The issues are m5-02 to m5-37 as #115 to #150 and m5-38 as #151, all `needs-triage` with a `priority:` label, native blockers equal to the spec's Slicing. The spec moves to `ready-for-agent`; each issue gets `ready-for-agent` from the owner.
