@@ -33,8 +33,10 @@ import kotlin.test.assertEquals
  * that one bullet, rendered by this test. On 2026-11-18 the root template gained the rotation and session brief
  * blocks, which a first turn renders as blank lines, and the rule to commit after each passing step; the golden
  * file gained those, rendered by this test. On 2026-11-25 the root template gained the `loop.answer` block, which
- * a first turn renders as one more blank line; the golden file gained it, rendered by this test. The rest of the
- * golden file is still the prompt of fbf637a.
+ * a first turn renders as one more blank line; the golden file gained it, rendered by this test. On 2026-11-30
+ * (m5-01) the root template stopped naming the branch `loop/<identifier>`, since a backlog issue's branch changed with
+ * the move of Loop's tracker to GitHub, and named the parent spec for an issue of either tracker; the golden file
+ * gained those three lines, rendered by this test. The rest of the golden file is still the prompt of fbf637a.
  */
 class PromptRenderUnchangedTest {
     private val root: Path = createTempDirectory("loop-prompt-golden").toRealPath()

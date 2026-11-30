@@ -1,11 +1,26 @@
 ---
+# m5-01: Loop's own issues live on GitHub, so tracker state stays off the code branch. The backlog left in files keeps
+# the tracker id default, so its store rows (written as default:<id> since m4-12) stay its own.
 tracker:
-  kind: files
+  id: gh
+  kind: github
   provider:
-    dir: .loop/issues
-  active_states: [todo]
-  terminal_states: [done, canceled]
+    repo: soulesidibe/Loop
+    # The pull request token, which also needs issues read and write. One off commands need it in their environment.
+    token: $LOOP_PR_TOKEN
+    # The narrowest list: only the owner's issues and comments reach an agent, and acceptance commands stay trusted.
+    trusted_associations: [OWNER]
+  active_states: [open]
+  terminal_states: [closed]
   required_labels: [ready-for-agent]
+trackers:
+  - id: default
+    kind: files
+    provider:
+      dir: .loop/issues
+    active_states: [todo]
+    terminal_states: [done, canceled]
+    required_labels: [ready-for-agent]
 polling:
   interval_ms: 30000
 workspace:
@@ -98,7 +113,8 @@ kinds:
           # it has no paths-ignore, so a merged head always gets a run and the default ci_no_run: fail stays.
           ci: actions
       on_delivered:
-        move_to: done
+        # bl-266: the terminal state by tracker, closed on GitHub and done in files.
+        move_to: { gh: closed, default: done }
 ---
 You are working on issue {{ issue.identifier }} of Loop, an issue execution harness written in Kotlin. You work alone and nobody answers questions during this run. Do the work, prove it, commit it, hand it off.
 
@@ -143,10 +159,10 @@ You asked a human a question with `ask` in an earlier attempt. The question and 
 {% endif %}
 # Your workspace
 
-- The current directory is a git worktree on the branch `loop/{{ issue.identifier }}`, already checked out by Loop's workspace hooks. Work and commit on this branch only.
+- The current directory is a git worktree on the branch Loop checked out for this issue (`git branch --show-current`), already checked out by Loop's workspace hooks. Work and commit on this branch only.
 - Before you change anything, sync with `refs/loop/base/main`, which may have moved since this branch was created. Loop fetched it before this run. Run `git merge-base --is-ancestor refs/loop/base/main HEAD`. On a fresh branch it passes and there is nothing to do. If it fails, your branch is behind `refs/loop/base/main`: run `git merge refs/loop/base/main` first. Use `refs/loop/base/main` as it is, never fetch or pull. Resolve any conflict keeping the intent of both sides, commit the merge with a message that starts with `{{ issue.identifier }}: `, then run the focused tests of the code the merge touched before anything else.
-- The folder `.loop/issues/` is absent from this workspace by design. Never create it, recreate it or edit issue files anywhere. The issue text above is all you need.
-- Read the project docs before you change code: `AGENTS.md`, `CONTEXT.md` (the glossary), `docs/adr/`, `docs/spec-decisions.md` and the parent spec linked in the issue (under `.loop/specs/`).
+- The folder `.loop/issues/` is absent from this workspace by design, whichever tracker the issue comes from. Never create it, recreate it or edit issue files anywhere. The issue text above is all you need.
+- Read the project docs before you change code: `AGENTS.md`, `CONTEXT.md` (the glossary), `docs/adr/`, `docs/spec-decisions.md` and the parent spec the issue names under `## Parent`, a path under `.loop/specs/`. A GitHub issue names it the same way as a file issue.
 
 # How to work
 
@@ -168,7 +184,7 @@ You asked a human a question with `ask` in an earlier attempt. The question and 
 
 # Committing and handing off
 
-- Commit on `loop/{{ issue.identifier }}` with messages that start with `{{ issue.identifier }}: `. Commit after each step whose focused tests pass, so the work so far survives a rotation of your session.
+- Commit on the branch Loop checked out (`git branch --show-current`) with messages that start with `{{ issue.identifier }}: `. Commit after each step whose focused tests pass, so the work so far survives a rotation of your session.
 - Never create worktrees or branches, never switch branches, never push, never use `gh`, never rewrite history (no amend, rebase, reset or force).
 - Move the issue and comment on it with Loop's MCP tools (`mcp__loop__move` / `mcp_loop_move` and `mcp__loop__comment` / `mcp_loop_comment`) when they are available, else with `loop tool move` and `loop tool comment`.
 - When your focused tests and lint pass and every checklist row is PASS, commit, move the issue to `review` once (`mcp__loop__move` with state `review`, else `loop tool move review`), then end your turn.

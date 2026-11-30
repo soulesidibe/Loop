@@ -6,6 +6,7 @@ import loop.core.template.TemplateEngine
 import loop.core.workflow.AutoMergeConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
+import loop.core.workflow.ConfigValue
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.MergeConfig
@@ -13,7 +14,6 @@ import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.PromptVariables
 import loop.core.workflow.WorkflowFile
-import loop.core.workflow.WorkflowLoader
 import loop.runner.claudecode.ClaudeCodeSettings
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -39,10 +39,12 @@ class OwnWorkflowTest {
 
     /**
      * The real preflight of `loop run`, with an env that holds only the delivery token (m3-01): any other `$NAME`
-     * outside the hooks would fail it.
+     * outside the hooks would fail it. Since m5-01 the GitHub tracker reads its token from the same variable, so this
+     * env gives both.
      */
     private fun preflight(env: Map<String, String> = mapOf(TOKEN to "test-token")): PreflightResult {
-        val loader = WorkflowLoader(env = env, home = home)
+        // m5-01: the host's loader, with the classpath's tracker plugins, since the primary tracker is github.
+        val loader = workflowLoader(env = env, home = home)
         val check = Preflight(loader, workflowPath, TemplateEngine(), { trackerProblem(it) })
         return runBlocking { check.check() }
     }
@@ -123,7 +125,9 @@ class OwnWorkflowTest {
         assertEquals("main", pullRequest.base)
         assertEquals("origin", pullRequest.remote)
         assertEquals(MergeConfig(method = MergeMethod.Merge, ci = CiMode.Actions), pullRequest.merge)
-        assertEquals("done", delivery.onDeliveredMoveTo)
+        // m5-01, bl-266: the terminal state by tracker, closed on GitHub and done in files.
+        assertNull(delivery.onDeliveredMoveTo)
+        assertEquals(mapOf("gh" to "closed", "default" to "done"), delivery.onDeliveredMoveToByTracker)
     }
 
     @Test
@@ -146,14 +150,28 @@ class OwnWorkflowTest {
     }
 
     @Test
-    fun `the tracker dispatches only todo issues labelled ready-for-agent`() {
+    fun `m5-01 the primary tracker is GitHub, the backlog in files keeps the id default`() {
         val workflow = loaded()
 
-        assertEquals("files", workflow.trackerKind)
-        assertEquals(repoRoot.resolve(".loop/issues"), workflow.trackerDir)
-        assertEquals(listOf("todo"), workflow.activeStates)
-        assertEquals(listOf("done", "canceled"), workflow.terminalStates)
+        assertEquals("gh", workflow.trackerId)
+        assertEquals("github", workflow.trackerKind)
+        assertEquals(listOf("open"), workflow.activeStates)
+        assertEquals(listOf("closed"), workflow.terminalStates)
         assertEquals(listOf("ready-for-agent"), workflow.requiredLabels)
+        val provider = workflow.trackers.primary.provider
+        assertEquals(ConfigValue.Str("soulesidibe/Loop"), provider["repo"], provider.toString())
+        // The tracker token is the pull request token, kept as a name: OWNER only, so acceptance commands stay trusted.
+        assertEquals(ConfigValue.Str("\$$TOKEN"), provider["token"])
+        assertEquals(ConfigValue.ListValue(listOf(ConfigValue.Str("OWNER"))), provider["trusted_associations"])
+        assertEquals(1, workflow.extraTrackers.size, workflow.extraTrackers.toString())
+        val backlog = workflow.extraTrackers.single()
+        // The id store rows have carried since m4-12, so no frozen list, wait or ledger line is orphaned.
+        assertEquals("default", backlog.id)
+        assertEquals("files", backlog.kind)
+        assertEquals(repoRoot.resolve(".loop/issues"), backlog.dir)
+        assertEquals(listOf("todo"), backlog.activeStates)
+        assertEquals(listOf("done", "canceled"), backlog.terminalStates)
+        assertEquals(listOf("ready-for-agent"), backlog.requiredLabels)
         assertEquals(30_000L, workflow.pollingIntervalMs)
         assertEquals(repoRoot.resolve("workspaces"), workflow.workspaceRoot)
     }
@@ -207,7 +225,8 @@ class OwnWorkflowTest {
         assertNull(config.hooks.afterRun)
         assertEquals(60_000L, config.hooks.timeoutMs)
         // No path value is a bare $NAME, so the loader resolves nothing. The delivery token is the only bare $NAME
-        // (m3-01), kept as a name, so it is the only one kept out of the agent env.
+        // (m3-01), kept as a name, so it is the only one kept out of the agent env. The tracker token is the same
+        // variable since m5-01.
         assertEquals(emptyList(), config.envRefs)
         assertEquals(setOf(TOKEN), config.referencedEnvNames)
     }
@@ -221,7 +240,9 @@ class OwnWorkflowTest {
         val retry = template.render(PromptVariables.of(issue, 1)).getOrThrow()
 
         listOf(first, retry).forEach { prompt ->
-            assertContains(prompt, "loop/${issue.identifier}")
+            // m5-01: a backlog issue's branch is no longer loop/<identifier>, so the prompt names no branch.
+            assertContains(prompt, "the branch Loop checked out for this issue (`git branch --show-current`)")
+            assertTrue("loop/${issue.identifier}" !in prompt, prompt)
             assertContains(prompt, ".scratch/${issue.identifier}/progress.md")
             assertContains(prompt, "loop tool move review")
             assertContains(prompt, "loop tool move needs_info")
