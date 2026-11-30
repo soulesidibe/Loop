@@ -86,7 +86,7 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
 - [x] `grep -q 'default:bl-' docs/agents/issue-tracker.md` passes.
 - [x] `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` and `AGENTS.md` describe the two trackers (judgment).
 - [x] The restarted run polls both trackers, with the `loop status` output in a comment here (judgment).
-- [ ] m5-02 to m5-36 exist on GitHub, linked from a comment on m4-45 (judgment).
+- [x] m5-02 to m5-36 exist on GitHub, linked from a comment on m4-45 (judgment).
 - [x] `./gradlew --no-daemon build` passes.
 
 ## Comments
@@ -127,3 +127,5 @@ Step 2: `./gradlew installLoop` printed `Installed loop c9af60caa33f at ~/.loop/
     Run af899b59  pid 90236
 
     Nothing running, retrying, waiting or parked.
+
+2026-11-30 soule: step 9 done. m5-02 to m5-36 are GitHub issues #115 to #149, drafted from the spec's Slicing section and checked before posting (no private names, no dashes, one `## Parent`, one `## Acceptance criteria`, `Area:` lines with paths only). Labels `needs-triage` and `priority:1` to `priority:4`; the 62 blockers are native links, all 62 read back matching the slicing. Linked from a comment on m4-45. The run logged no warning for them. Every criterion here is ticked; the Fable 5.2 review of the spec and the M5 issues comes next, under m4-45.
