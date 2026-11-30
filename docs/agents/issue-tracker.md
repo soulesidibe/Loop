@@ -1,8 +1,33 @@
-# Issue tracker: Loop's files tracker
+# Issue tracker: GitHub issues and the files backlog
 
-Issues for this repo live in Loop's own `files` tracker, which Loop reads to dispatch agents.
+Since m5-01 (2026-11-30), Loop's own issues live in two trackers, both in `WORKFLOW.md`, and Loop polls both to dispatch agents:
 
-## Conventions
+- **`gh`, the primary tracker:** the GitHub issues of `soulesidibe/Loop`. Every new issue goes here, backlog ones included. The tracker state lives off the code branch, so no issue change has to reach `main` through a pull request.
+- **`default`, the files tracker:** `.loop/issues/`, the `bl-` backlog left in files and the closed milestone issues. It keeps the id `default`, the one its store rows have carried since m4-12. It only shrinks: no new issue is written there.
+
+Specs stay in `.loop/specs/` for both.
+
+## Issue ids
+
+Every issue has a namespaced id, `<tracker>:<id>`: `gh:12` for GitHub issue #12, `default:bl-47` for the file issue bl-47. Commands take the bare id of the primary tracker's issue, `loop trace 12`, and the namespaced id of a file issue, `loop trace default:bl-47` or `loop resume default:bl-47` (m4-47). A bare `bl-47` would be read as a GitHub issue and found nowhere.
+
+## GitHub issues (`gh`)
+
+- **Titles.** A milestone issue's title opens with its id, `m5-02: <title>`. A backlog issue has no id prefix: its number is its id.
+- **Body.** The same sections as a file issue: `## Parent` (a path to the spec under `.loop/specs/`, or "None. Backlog, not scheduled in a milestone."), `## What`, `## Acceptance criteria`. Comments are GitHub comments, not a `## Comments` section. The runnable criteria rule below applies, see [runnable criteria](#runnable-criteria): the tracker trusts only the owner's text (`trusted_associations: [OWNER]`), so acceptance commands run.
+- **Labels.** One triage label and one `priority:1` to `priority:4` label. An issue with no priority sorts last, behind the ready backlog. Only the owner applies labels, so `ready-for-agent` stays the dispatch gate.
+- **Blockers.** Native "blocked by" links replace `blocked_by`, see [the GitHub tracker profile](../plugins/tracker-github.md#blockers). To wait for a file issue, write a column 0 line in the body, `Blocked by default:bl-47`, see [blockers across trackers](#blockers-across-trackers).
+- **Area.** A column 0 `Area:` line with paths only replaces `area`, `Area: spec-core, docs`. A malformed line is ignored with a warning and the issue runs with no area, so check it, see [areas](#areas).
+- **Handoff and return path.** An agent's move to `review` or `needs_info` adds `needs-review` or `needs-info` and removes `ready-for-agent`. To send an issue back, a human restores `ready-for-agent` and removes the handoff label.
+- **Delivery.** The pull request says `Closes #<number>`, so the merge closes the issue, and Loop moves it to `closed`.
+- **No private names.** The rule of the repository applies to every issue body and comment before it is posted: "the pilot app", "the second pilot app", `owner/repo` in examples.
+
+## The files backlog (`default`)
+
+- **Delivery.** The pull request says `Refs <identifier>`, and Loop moves the issue to `done` once it is merged.
+- **Shrinking only.** A backlog issue is worked, closed or moved to GitHub by hand, never added to.
+
+The conventions of a file issue:
 
 - Pull request numbers up to #119 named in issues and specs (for example "pull request #115") belong to the old private repository, which this one replaced in November 2026. Do not look them up here.
 - One file per issue: `.loop/issues/<id>-<slug>.md`, in the main checkout, versioned in git.
@@ -77,9 +102,12 @@ Loop runs the command of a criterion as a check when the kind declares `{ type: 
 ## When a skill says "publish to the issue tracker"
 
 - A spec: create `.loop/specs/<slug>.md`.
-- An issue: create `.loop/issues/<id>-<slug>.md` with `state: todo`, the next free id, and its triage label. Publish blockers first so `blocked_by` uses real ids.
-- An issue not scheduled in any milestone: use the `bl-<nn>` id prefix (backlog) and write "None. Backlog, not scheduled in a milestone." under `## Parent`. Milestone issues use `m<n>-<nn>`.
+- An issue: create a GitHub issue, `gh issue create --repo soulesidibe/Loop --title "<title>" --body-file <file> --label needs-triage --label priority:<n>`, with the body sections above. Publish blockers first, then add the native "blocked by" links.
+- A milestone issue's title opens with `m<n>-<nn>: `. An issue not scheduled in any milestone has no prefix and writes "None. Backlog, not scheduled in a milestone." under `## Parent`.
+- Never write a new issue in `.loop/issues/`.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file in `.loop/issues/` (or `.loop/specs/`) with the given id or path.
+- A GitHub issue (a number, `#12` or `gh:12`): `gh issue view <number> --repo soulesidibe/Loop --comments`.
+- A file issue (`bl-<nn>`, `m<n>-<nn>` up to m5-01, or `default:<id>`): read the file in `.loop/issues/` with that id.
+- A spec: read the file in `.loop/specs/`.

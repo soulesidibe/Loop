@@ -80,14 +80,14 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
 - [x] The reinstall came before the `WORKFLOW.md` edit, with no pilot app run holding active attempts on the same install (judgment, noted in a comment here).
 - [x] After the reinstall and before the `WORKFLOW.md` edit, Loop's project holds no bare frozen acceptance list, the sqlite count of step 2 printing 0 (judgment, output in a comment here).
 - [x] The labels exist on Loop's GitHub repository (judgment, `gh label list` output in a comment here).
-- [ ] `grep -qE '^  kind: github' WORKFLOW.md && grep -qE 'id: default' WORKFLOW.md` passes.
-- [ ] `grep -q 'default: done' WORKFLOW.md` passes.
-- [ ] `./gradlew --no-daemon :cli:test --tests 'loop.cli.OwnWorkflowTest'` passes.
-- [ ] `grep -q 'default:bl-' docs/agents/issue-tracker.md` passes.
-- [ ] `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` and `AGENTS.md` describe the two trackers (judgment).
+- [x] `grep -qE '^  kind: github' WORKFLOW.md && grep -qE 'id: default' WORKFLOW.md` passes.
+- [x] `grep -q 'default: done' WORKFLOW.md` passes.
+- [x] `./gradlew --no-daemon :cli:test --tests 'loop.cli.OwnWorkflowTest'` passes.
+- [x] `grep -q 'default:bl-' docs/agents/issue-tracker.md` passes.
+- [x] `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` and `AGENTS.md` describe the two trackers (judgment).
 - [ ] The restarted run polls both trackers, with the `loop status` output in a comment here (judgment).
 - [ ] m5-02 to m5-36 exist on GitHub, linked from a comment on m4-45 (judgment).
-- [ ] `./gradlew --no-daemon build` passes.
+- [x] `./gradlew --no-daemon build` passes.
 
 ## Comments
 
@@ -118,3 +118,5 @@ Step 2: `./gradlew installLoop` printed `Installed loop c9af60caa33f at ~/.loop/
     priority:2       Priority 2
     priority:3       Priority 3
     priority:4       Priority 4, sorts last among prioritized issues
+
+2026-11-30 soule: steps 4 to 7 done. `WORKFLOW.md`: primary `tracker:` is `kind: github`, `id: gh`, `soulesidibe/Loop`, `token: $LOOP_PR_TOKEN`, `trusted_associations: [OWNER]`, `required_labels: [ready-for-agent]`; the files tracker is `trackers[0]` with `id: default` and today's states. The `code` kind has `on_delivered.move_to: { gh: closed, default: done }`, `acceptance_commands` kept. The prompt names the branch Loop checked out (`git branch --show-current`) instead of `loop/{{ issue.identifier }}`, keeps the `.loop/issues/` rule for every issue, and says a GitHub issue names its parent spec under `## Parent` as a file issue does. `Closes #n` and `Refs <identifier>` come from the delivery itself (`PullRequestDelivery`), so the prompt says nothing about them. `OwnWorkflowTest` uses the host's loader with the classpath's tracker plugins and checks both trackers, the move map and the prompt; the tracker token is the pull request token's variable, so its env gives both. The golden copy and its render (`PromptRenderUnchangedTest`) gained the three changed lines. Docs: `issue-tracker.md`, `triage-labels.md` and `AGENTS.md` describe the two trackers. `OwnWorkflowTest` 17 of 17, `PromptRenderUnchangedTest` passes, `./gradlew --no-daemon build` successful. The installed build loads the new workflow (`loop status` clean). Token: fine grained, expires 2027-02-13; a label POST on a missing issue answered 404 (not 403) with `x-accepted-github-permissions: issues=write`, so issues write is likely granted, confirmed at the first handoff move.

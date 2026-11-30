@@ -6,11 +6,11 @@ Loop is an issue execution harness written in Kotlin. The plan is in `docs/PLAN.
 
 ### Issue tracker
 
-Issues live as local files in Loop's own `files` tracker, `.loop/issues/`, and specs in `.loop/specs/`. See `docs/agents/issue-tracker.md`.
+Two trackers since m5-01. New issues, backlog ones included, are GitHub issues of `soulesidibe/Loop` (tracker `gh`, the primary). The backlog left in files, `.loop/issues/` (tracker `default`, issue ids such as `default:bl-47`), only shrinks. Specs stay in `.loop/specs/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-The five default labels, in each issue's `labels` front matter field. See `docs/agents/triage-labels.md`.
+The five default labels plus `deferred`: GitHub labels on `gh`, the `labels` front matter field on `default`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
