@@ -1,7 +1,7 @@
 ---
 id: m5-01
 title: "Human: move Loop's own tracker to GitHub issues, the backlog kept in files"
-state: todo
+state: done
 priority: 1
 labels: [ready-for-human]
 blocked_by: [m5-00, bl-266, bl-273]
@@ -129,3 +129,5 @@ Step 2: `./gradlew installLoop` printed `Installed loop c9af60caa33f at ~/.loop/
     Nothing running, retrying, waiting or parked.
 
 2026-11-30 soule: step 9 done. m5-02 to m5-36 are GitHub issues #115 to #149, drafted from the spec's Slicing section and checked before posting (no private names, no dashes, one `## Parent`, one `## Acceptance criteria`, `Area:` lines with paths only). Labels `needs-triage` and `priority:1` to `priority:4`; the 62 blockers are native links, all 62 read back matching the slicing. Linked from a comment on m4-45. The run logged no warning for them. Every criterion here is ticked; the Fable 5.2 review of the spec and the M5 issues comes next, under m4-45.
+
+2026-11-30 soule: closed, every criterion ticked.
