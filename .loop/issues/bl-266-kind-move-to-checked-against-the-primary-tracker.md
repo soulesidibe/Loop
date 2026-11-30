@@ -1,7 +1,7 @@
 ---
 id: bl-266
 title: "A kind's move_to can name a state per tracker, checked against each tracker the kind can match"
-state: todo
+state: done
 priority: 1
 labels: [ready-for-agent]
 blocked_by: [m5-00]
@@ -50,3 +50,9 @@ So a kind that takes issues of both trackers cannot move its delivered issues to
 ## Comments
 
 2026-11-28 soule: rewritten in m4-45 for the move of Loop's tracker to GitHub issues (a move map by tracker id instead of one kind per tracker, which cannot deliver a pull request). Blocks m5-01. Absorbed by M5 (spec "What M5 absorbs").
+
+2026-11-29 23:30Z agent 8a6a8725: bl-266 done on loop/bl-266 (d0db37a, 631a482, 459e190). on_delivered.move_to takes a string or a map of tracker id to state. At preflight a string is checked against every tracker the kind can match: only the one named by match.tracker, otherwise all of them. A map refuses an unknown tracker id, an entry that is not a terminal state of its tracker, a tracker the kind can match with no entry, and an empty map. The merge move, the attach delivery target and loop approve's message all resolve the state through the issue's own tracker. Decisions: on_verified.move_to is not a loader key (the handoff stays the agent's move to review), so only on_delivered gets the map. The string refusal names the tracker only when the workflow's trackers differ in their terminal states, so existing messages stay unchanged. Docs: new "Move map by tracker (extension, bl-266)" section in docs/spec-decisions.md.
+
+2026-11-29 23:42Z agent 8a6a8725: Build refutation fixed in ca320ec. AttachDeliveryRunTest's GitHub case ran a kind matching only the gh tracker with move_to: done, which the new check refuses as it should. The fixture now moves that issue to closed, gh's terminal state. The check itself is unchanged. Focused cli tests, the workflow and kinds tests and ktlintCheck pass.
+
+2026-11-29 23:47Z loop: Loop opened pull request #113 for this issue: https://github.com/soulesidibe/Loop/pull/113

@@ -52,9 +52,14 @@ class AttachDeliveryRunTest {
         Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
     }
 
-    /** The content kind, matched by [match], on a plain empty workspace, delivered by attach. */
-    private fun contentKind(match: String) =
-        """
+    /**
+     * The content kind, matched by [match], on a plain empty workspace, delivered by attach and moved to [moveTo], a
+     * terminal state of the tracker [match] names.
+     */
+    private fun contentKind(
+        match: String,
+        moveTo: String = "done",
+    ) = """
         |kinds:
         |  code:
         |    verify:
@@ -65,7 +70,7 @@ class AttachDeliveryRunTest {
         |    workspace: plain
         |    populate: empty
         |    deliverable: { files: [out/**/*.md] }
-        |    delivery: { attach: true, on_delivered: { move_to: done } }
+        |    delivery: { attach: true, on_delivered: { move_to: $moveTo } }
         |    verify:
         |      checks:
         |        - { type: command, run: "test -f out/post.md" }
@@ -144,7 +149,7 @@ class AttachDeliveryRunTest {
                     "    command: \"${fixture.agentScript.toAbsolutePath()}\"\n" +
                     "agent:\n" +
                     "  max_turns: 1\n" +
-                    contentKind("{ tracker: gh }") + "\n" +
+                    contentKind("{ tracker: gh }", moveTo = "closed") + "\n" +
                     "---\n" +
                     "Work on {{ issue.identifier }}\n",
             )
