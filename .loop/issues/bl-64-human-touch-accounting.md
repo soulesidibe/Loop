@@ -1,9 +1,9 @@
 ---
 id: bl-64
 title: "Count human touches once, the same way everywhere"
-state: needs_info
+state: todo
 priority: 3
-labels: [needs-info]
+labels: [deferred]
 blocked_by: []
 ---
 
@@ -56,3 +56,5 @@ To be written in triage, once the questions are answered.
 2026-11-14: approved in triage.
 
 2026-11-18 soule: m3-29: still needs-info. Until it is answered, `loop report` prints human touches as not reliable (m4-38).
+
+2026-11-30 soule: parked as deferred, not closed: `loop report` prints human touches as not reliable and points here (m4-38). No decision reads the count today (writers only, plus `LedgerReport`), bl-43 is deferred to M9, and the M5 spec does not depend on it. Questions 3 and 4 are not about touches and moved to bl-280. The "7 `human_touch` events" above is stale: 268 on 2026-11-30, 158 of them Loop's. Questions 1 and 2 stay open for when bl-43 is scheduled.
