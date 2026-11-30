@@ -46,7 +46,8 @@ class ApproveCommand(
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
         val typed = ids.typed(issue).getOrElse { fail("${it.message}. Nothing changed", EXIT_ISSUE) }
         val workflow = project.workflow
-        val tracker = project.tracker()
+        // bl-273: every tracker of the project, so the issue is read from the tracker its id names, like loop answer.
+        val tracker = project.trackerPoll()
         val lookup =
             try {
                 runBlocking { tracker.fetchIssuesByIds(listOf(typed.value)) }

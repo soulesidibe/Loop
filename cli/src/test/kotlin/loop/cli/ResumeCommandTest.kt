@@ -1,7 +1,18 @@
 package loop.cli
 
+import kotlinx.coroutines.runBlocking
+import loop.api.FrozenCommands
+import loop.api.ParkReason
+import loop.api.ParkedIssue
+import loop.api.ProjectId
+import loop.api.Redactor
+import loop.core.events.IssueParked
+import loop.core.verify.AcceptanceCriteria
+import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.moveTo
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -9,6 +20,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 /** `loop resume` and parking across processes, end to end through the installed launcher (m1-07). */
 class ResumeCommandTest {
@@ -238,9 +250,135 @@ class ResumeCommandTest {
         assertEquals(2, attemptsStarted(), "dispatched again after the resume")
     }
 
+    /** Adds the extra `files` tracker `local`, whose issues are in `other/`, so ids are shown namespaced. */
+    private fun withExtraTracker() {
+        fixture.projectDir.resolve("other").createDirectories()
+        fixture.writeWorkflow(extra = "trackers:\n  - id: local\n    kind: files\n    provider:\n      dir: ./other\n")
+    }
+
+    /** The issue [id] whose acceptance criteria hold the one command [CHANGED], in the tracker of [dir]. */
+    private fun changedIssue(
+        id: String,
+        dir: Path = fixture.issuesDir,
+    ) {
+        val file = fixture.issue(id, criteria = "- [ ] `$CHANGED` passes.")
+        if (dir != fixture.issuesDir) file.moveTo(dir.resolve(file.fileName))
+    }
+
+    /**
+     * Seeds the store as a verification of [issueId] that found its acceptance criteria changed leaves it (m2-09): the
+     * list frozen at its first dispatch, the changed list [CHANGED] it parked on, the `unverified` park and its
+     * `issue_parked` event with the error `acceptance commands changed`.
+     */
+    private fun parkForChangedCommands(
+        issueId: String,
+        identifier: String,
+    ) = SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
+        val project = ProjectId(fixture.projectId())
+        runBlocking {
+            val frozen = AcceptanceCriteria.digest(listOf("echo frozen", CHANGED))
+            store.freeze(FrozenCommands(project, issueId, identifier, frozen, 2, PARKED_AT)).getOrThrow()
+            store.markChanged(project, issueId, CHANGED_DIGEST, 1).getOrThrow()
+            store
+                .park(ParkedIssue(project, issueId, identifier, ParkReason.Unverified, "todo", setOf("ready-for-agent"), PARKED_AT))
+                .getOrThrow()
+            val parked =
+                IssueParked.event(
+                    ts = PARKED_AT,
+                    projectId = project,
+                    data = mapOf(IssueParked.REASON to IssueParked.UNVERIFIED, IssueParked.ERROR to AcceptanceCriteria.CHANGED_REASON),
+                    issueId = issueId,
+                    issueIdentifier = identifier,
+                )
+            store.record(parked).getOrThrow()
+        }
+    }
+
+    private fun frozenDigest(issueId: String): String? =
+        fixture.query("SELECT digest FROM acceptance_commands WHERE issue_id = '$issueId'").single()["digest"]
+
+    private fun resume(vararg args: String): LoopResult = fixture.inProcess("resume", *args, "--workflow", fixture.workflow.toString())
+
+    /** Resumes [typed], parked for its changed commands, and checks the changed list [CHANGED] is accepted as [shown]'s. */
+    private fun assertAcceptedOnResume(
+        typed: String,
+        shown: String,
+        issueId: String,
+    ) {
+        val listed = resume(typed)
+        assertEquals(6, listed.exitCode, listed.toString())
+        assertContains(
+            listed.stdout,
+            "$shown parked because its acceptance commands changed. The list it parked on, $CHANGED_DIGEST, holds:\n  1. $CHANGED\n",
+        )
+
+        val accepted = resume(typed, "--accept-commands", CHANGED_DIGEST)
+
+        assertEquals(0, accepted.exitCode, accepted.toString())
+        assertContains(accepted.stdout, "Resumed $shown, parked since ")
+        assertContains(
+            accepted.stdout,
+            "Accepted the changed acceptance commands of $shown, checked from its next verification:\n  1. $CHANGED\n",
+        )
+        assertEquals(emptyList(), fixture.query("SELECT 1 FROM parked_issues WHERE issue_id = '$issueId'"))
+        assertEquals(CHANGED_DIGEST, frozenDigest(issueId))
+        assertEquals(
+            listOf(issueId),
+            fixture.query("SELECT issue_id FROM events WHERE kind = 'acceptance_commands_accepted' AND issue_id = '$issueId'").map {
+                it["issue_id"]
+            },
+        )
+    }
+
+    @Test
+    fun `bl-273 loop resume reads an extra tracker's issue parked for changed acceptance commands and accepts its list`() {
+        withExtraTracker()
+        changedIssue("r-1", fixture.projectDir.resolve("other"))
+        parkForChangedCommands("local:r-1", "r-1")
+
+        assertAcceptedOnResume("local:r-1", "local:r-1", "local:r-1")
+    }
+
+    @Test
+    fun `bl-273 loop resume accepts the changed list of a primary tracker's issue by a bare or a namespaced id`() {
+        withExtraTracker()
+        changedIssue("t-1")
+        changedIssue("t-2")
+        parkForChangedCommands("default:t-1", "t-1")
+        parkForChangedCommands("default:t-2", "t-2")
+
+        assertAcceptedOnResume("t-1", "default:t-1", "default:t-1")
+        assertAcceptedOnResume("default:t-2", "default:t-2", "default:t-2")
+    }
+
+    @Test
+    fun `bl-273 loop resume refuses an id naming a tracker not in the workflow and changes nothing`() {
+        withExtraTracker()
+        changedIssue("r-1", fixture.projectDir.resolve("other"))
+        parkForChangedCommands("local:r-1", "r-1")
+        val parked = fixture.query("SELECT issue_id, reason, parked_at FROM parked_issues")
+        val frozen = fixture.query("SELECT * FROM acceptance_commands")
+        val events = fixture.query("SELECT seq FROM events").size
+
+        val refused = resume("gh:r-1", "--accept-commands", CHANGED_DIGEST)
+
+        assertEquals(2, refused.exitCode, refused.toString())
+        assertEquals(
+            "loop resume: no tracker \"gh\" in this project, its trackers are default and local. Nothing changed.",
+            refused.stderr.trim(),
+        )
+        assertEquals("", refused.stdout.trim())
+        assertEquals(parked, fixture.query("SELECT issue_id, reason, parked_at FROM parked_issues"))
+        assertEquals(frozen, fixture.query("SELECT * FROM acceptance_commands"))
+        assertEquals(events, fixture.query("SELECT seq FROM events").size)
+    }
+
     private fun attemptsStarted(): Int = fixture.query("SELECT 1 FROM events WHERE kind = 'attempt_started'").size
 
     private companion object {
         const val SECONDS_PREFIX = 19
+        const val CHANGED = "test -f hello.txt"
+        val CHANGED_DIGEST = AcceptanceCriteria.digest(listOf(CHANGED))
+        val PARKED_AT: Instant = Instant.parse("2026-11-28T09:00:00Z")
     }
 }

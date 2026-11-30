@@ -17,6 +17,7 @@ import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.moveTo
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -49,22 +50,24 @@ class IssueIdCommandsTest {
         SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { runBlocking { block(it) } }
     }
 
-    /** t-1 waits for approval to move to review, as the store holds it since m4-12. */
-    private fun waitForApproval(issueId: String = "default:t-1") =
-        store {
-            val wait =
-                WaitingIssue(
-                    project(),
-                    issueId,
-                    "t-1",
-                    WaitReason.Approval,
-                    AttemptId(ATTEMPT),
-                    null,
-                    Clock.System.now(),
-                    mapOf("to" to "review"),
-                )
-            it.startWaiting(wait).getOrThrow()
-        }
+    /** t-1 waits for approval to move to review, as the store holds it since m4-12, with the wait's own [data]. */
+    private fun waitForApproval(
+        issueId: String = "default:t-1",
+        data: Map<String, String> = mapOf("to" to "review"),
+    ) = store {
+        val wait =
+            WaitingIssue(
+                project(),
+                issueId,
+                "t-1",
+                WaitReason.Approval,
+                AttemptId(ATTEMPT),
+                null,
+                Clock.System.now(),
+                data,
+            )
+        it.startWaiting(wait).getOrThrow()
+    }
 
     private fun park(
         issueId: String = "default:t-1",
@@ -127,6 +130,23 @@ class IssueIdCommandsTest {
 
         assertEquals(0, result.exitCode, result.toString())
         assertTrue(result.stdout.startsWith("Approved local:t-1, waiting since "), result.toString())
+    }
+
+    @Test
+    fun `bl-273 loop approve reads an extra tracker's issue and refuses one a human moved since it waited`() {
+        withExtraTracker()
+        fixture.issue("t-1", state = "in_progress").moveTo(fixture.projectDir.resolve("other/t-1.md"))
+        waitForApproval("local:t-1", mapOf("to" to "review", "state" to "todo"))
+
+        val moved = command("approve", "local:t-1")
+
+        assertEquals(4, moved.exitCode, moved.toString())
+        assertEquals(
+            "loop approve: local:t-1 was moved by a human from todo to in_progress since it waited for approval, " +
+                "Loop dispatches it again. Nothing changed.",
+            moved.stderr.trim(),
+        )
+        assertTrue(fixture.query("SELECT 1 FROM events WHERE kind IN ('approval_given', 'human_touch')").isEmpty())
     }
 
     @Test
