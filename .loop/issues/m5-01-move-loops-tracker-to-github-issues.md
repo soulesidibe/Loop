@@ -79,7 +79,7 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
 - [x] bl-13, bl-47 and bl-64 hold no kept workspace or branch, and the run was drained before the switch, with `loop status` showing nothing in flight (judgment, output in a comment here).
 - [x] The reinstall came before the `WORKFLOW.md` edit, with no pilot app run holding active attempts on the same install (judgment, noted in a comment here).
 - [x] After the reinstall and before the `WORKFLOW.md` edit, Loop's project holds no bare frozen acceptance list, the sqlite count of step 2 printing 0 (judgment, output in a comment here).
-- [ ] The labels exist on Loop's GitHub repository (judgment, `gh label list` output in a comment here).
+- [x] The labels exist on Loop's GitHub repository (judgment, `gh label list` output in a comment here).
 - [ ] `grep -qE '^  kind: github' WORKFLOW.md && grep -qE 'id: default' WORKFLOW.md` passes.
 - [ ] `grep -q 'default: done' WORKFLOW.md` passes.
 - [ ] `./gradlew --no-daemon :cli:test --tests 'loop.cli.OwnWorkflowTest'` passes.
@@ -105,3 +105,16 @@ Out of this issue: moving the open backlog to GitHub, and the Keychain token (m5
     Nothing running, retrying, waiting or parked.
 
 Step 2: `./gradlew installLoop` printed `Installed loop c9af60caa33f at ~/.loop/install.`, before any `WORKFLOW.md` edit. `loop stop` adopted nothing (no live run, so it never opened the store; the step now names `loop resume`). `loop resume bl-13` printed `bl-13 is not parked. Nothing changed.` and the bare count went from 72 to 0, with all 141 of Loop's frozen lists now `default:<id>` and none under another prefix.
+
+2026-11-30 soule: step 3 done. Created on GitHub: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `deferred`, `needs-review`, `priority:1` to `priority:4`; `wontfix` already existed (GitHub default). The only collaborator is the owner (admin), so only the owner can apply labels. `gh label list` after the change, the ten new labels:
+
+    needs-triage     Maintainer needs to evaluate this issue
+    needs-info       Waiting for more information, also the needs_info handoff label
+    ready-for-agent  Fully specified, Loop may dispatch it
+    ready-for-human  Requires human implementation, Loop never dispatches it
+    deferred         Triaged, waits for the current milestone to close
+    needs-review     Handoff label, waiting for a human review
+    priority:1       Priority 1, sorts first
+    priority:2       Priority 2
+    priority:3       Priority 3
+    priority:4       Priority 4, sorts last among prioritized issues
