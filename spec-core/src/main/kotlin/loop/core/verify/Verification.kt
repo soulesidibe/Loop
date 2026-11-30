@@ -617,8 +617,10 @@ class Verification(
      */
     suspend fun deliver(to: String): String? {
         val delivery = kind?.config?.delivery ?: DeliveryConfig()
-        // m4-22: an attach delivery ends in on_delivered.move_to, its handoff state when absent.
-        val target = if (delivery.attach) delivery.onDeliveredMoveTo ?: to else to
+        // m4-22: an attach delivery ends in on_delivered.move_to, its handoff state when absent. bl-266: the state for
+        // the issue's own tracker.
+        val trackerId = workflow.trackers.entryOf(issueId).id
+        val target = if (delivery.attach) delivery.onDeliveredMoveToOf(trackerId) ?: to else to
         if (delivery.policy != DeliveryPolicy.Auto) return requestApproval(target)
         // The loader refuses attach under auto without its opt in; a config built past it waits for approval.
         if (delivery.attach) return if (delivery.attachAutoEnabled) deliverAttached(target) else requestApproval(target)

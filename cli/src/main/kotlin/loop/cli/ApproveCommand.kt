@@ -86,7 +86,7 @@ class ApproveCommand(
             val waiting = record ?: fail("$identifier is not waiting for approval. Nothing changed", EXIT_NOT_WAITING)
             val current = checkApproval(identifier, waiting, found)
             // bl-69: under `merge` the issue never stops at the wait's handoff state, it ends in `on_delivered.move_to`.
-            val mergeTo = mergeMoveTo(workflow, waiting.kind, found)
+            val mergeTo = mergeMoveTo(workflow, waiting.kind, waiting.issueId, found)
             if (current.approved) {
                 echo("$identifier is already approved, ${outcome(current.to.orEmpty(), mergeTo)}. Nothing changed.")
                 return
@@ -130,14 +130,16 @@ class ApproveCommand(
 
     /**
      * The state an approved issue ends in under `delivery.pull_request.merge` (bl-69): `delivery.on_delivered.move_to`,
-     * which the loader requires with `merge`. Null without `merge`, where the delivery moves it to the wait's own state.
-     * Since m4-18 the delivery is that of the kind [pinned] the issue was dispatched under, which the wait holds; for a
-     * wait stored without one, the kind [issue] matches now, the code kind's when the tracker did not give the issue. A
-     * kind that left the workflow is warned about: Loop keeps the wait until it is back.
+     * which the loader requires with `merge`, the state for the tracker of [issueId] since bl-266. Null without `merge`,
+     * where the delivery moves it to the wait's own state. Since m4-18 the delivery is that of the kind [pinned] the
+     * issue was dispatched under, which the wait holds; for a wait stored without one, the kind [issue] matches now, the
+     * code kind's when the tracker did not give the issue. A kind that left the workflow is warned about: Loop keeps the
+     * wait until it is back.
      */
     private fun mergeMoveTo(
         workflow: WorkflowFile,
         pinned: String?,
+        issueId: String,
         issue: Issue?,
     ): String? {
         val kind =
@@ -153,7 +155,7 @@ class ApproveCommand(
                 }
             }
         val delivery = kind?.config?.delivery ?: return null
-        return delivery.onDeliveredMoveTo.takeIf { delivery.pullRequest?.merge != null }
+        return delivery.onDeliveredMoveToOf(workflow.trackers.entryOf(issueId).id).takeIf { delivery.pullRequest?.merge != null }
     }
 
     /** What Loop does with the approved issue: the move to [to], or with [mergeTo] the pull request, merged, then that move. */
