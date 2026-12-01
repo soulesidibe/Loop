@@ -320,6 +320,105 @@ class CodexServerRequestsTest {
     }
 
     @Test
+    fun `m5-07 a declined command, a declined file change and a permissions request granted nothing never end the attempt`() {
+        val edit = holdout.resolve("check.sh").toString()
+        val started =
+            buildJsonObject {
+                put("method", "item/started")
+                putJsonObject("params") {
+                    put("threadId", FakeAppServer.THREAD_ID)
+                    put("turnId", FakeAppServer.TURN_ID)
+                    put("startedAtMs", 1L)
+                    putJsonObject("item") {
+                        put("type", "fileChange")
+                        put("id", "item-2")
+                        put("status", "inProgress")
+                        put(
+                            "changes",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("path", edit)
+                                        put("diff", "@@ -1 +1 @@\n-a\n+b\n")
+                                        putJsonObject("kind") {
+                                            put("type", "update")
+                                            put("move_path", JsonNull)
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        fun item(id: String) =
+            buildJsonObject {
+                put("itemId", id)
+                put("threadId", FakeAppServer.THREAD_ID)
+                put("turnId", FakeAppServer.TURN_ID)
+                put("startedAtMs", 1L)
+            }
+        val command =
+            buildJsonObject {
+                item("item-1").forEach { (key, value) -> put(key, value) }
+                put("command", "git push origin loop/c-01")
+                put("cwd", workspace.toString())
+            }
+        val permissions =
+            buildJsonObject {
+                item("item-3").forEach { (key, value) -> put(key, value) }
+                put("cwd", workspace.toString())
+                putJsonObject("permissions") { put("network", JsonNull) }
+            }
+        val requests =
+            listOf(
+                Triple(7L, "item/commandExecution/requestApproval", command),
+                Triple(8L, "item/fileChange/requestApproval", item("item-2")),
+                Triple(9L, "item/permissions/requestApproval", permissions),
+            )
+        requests.forEach { (id, method, params) ->
+            assertEquals(emptyList(), schema.problems("ServerRequest", serverRequest(id, method, params)), method)
+        }
+        assertEquals(emptyList(), schema.problems("ServerNotification", started))
+        val server =
+            FakeAppServer.write(dir.resolve("declined")) {
+                handshake()
+                requests.forEach { (id, method, params) ->
+                    if (id == 8L) raw(started.toString())
+                    serverRequest(id, method, params)
+                    awaitClient()
+                }
+                turnCompleted()
+                continuation(id = 4, turnId = "turn-2")
+                turnCompleted(turnId = "turn-2")
+            }
+
+        val (first, second) =
+            CompletableFuture
+                .supplyAsync {
+                    runBlocking {
+                        val session = checkNotNull(runner(server.command, holdoutDir = holdout).openSession(context()))
+                        try {
+                            session.runTurn("Work on c-01", 1).toList() to session.runTurn("Continue working on c-01", 2).toList()
+                        } finally {
+                            session.stop()
+                        }
+                    }
+                }.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        val answers = received(server).filter { it["method"] == null }.associate { it.string("id") to it.obj("result") }
+        assertEquals(decision("decline"), answers["7"])
+        assertEquals(decision("decline"), answers["8"])
+        assertEquals(buildJsonObject { putJsonObject("permissions") { } }, answers["9"])
+        assertEquals(RunnerEvent.TurnCompleted::class, first.last()::class, "$first")
+        assertEquals(1, first.count(::isTerminal), "$first")
+        val continued = assertIs<RunnerEvent.TurnStarted>(second.first(), "$second")
+        assertEquals(2, continued.turn)
+        assertIs<RunnerEvent.TurnCompleted>(second.last(), "$second")
+        assertEquals(1, second.count(::isTerminal), "$second")
+    }
+
+    @Test
     fun `m3-20 a permissions request is granted nothing, an elicitation declined and any other request refused, never stalled`() {
         val permissions =
             request(
