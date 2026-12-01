@@ -2,84 +2,212 @@ package loop.core.broker
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import loop.api.AttemptId
 import loop.api.EventSink
 import loop.api.Redactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.events.BrokerCall
 import loop.core.events.EventDefinition
+import loop.core.events.FollowupRequested
 import loop.core.events.IssueCommentRequested
 import loop.core.events.IssueMoveRequested
 import loop.core.events.ResultRequested
 import loop.core.events.Results
 import loop.core.events.Tracker
+import loop.core.orchestrator.QueuedRequest
+import loop.core.orchestrator.SavedToolOutput
+import loop.core.orchestrator.ToolOutputQueue
 import loop.core.orchestrator.ToolRequest
 import loop.core.orchestrator.ToolRequestQueue
+import loop.core.trackers.Followups
 import loop.core.verify.ResultFile
 import loop.core.verify.SubmittedResult
+import java.io.IOException
 import java.nio.file.NoSuchFileException
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Clock
 
 /**
- * The server side of the queued tools (m5-15): `move`, `comment` and `submit_result`, sent by `loop tool` over the
- * broker's socket instead of written by the tool process in the store and the attempt directory itself.
+ * The server side of the tools (m5-15, m5-16): sent by `loop tool` over the broker's socket instead of written by the
+ * tool process in the store and the attempt directory itself. m5-15 moved the queued tools, `move`, `comment` and
+ * `submit_result`; m5-16 the ones the tool process still answered from the store, `ask`, `file_followup`,
+ * `request_resource` and `release_resource` (through [resources]), and `tool_output`, the full text of a trimmed reply,
+ * so the tool process writes nothing under `LOOP_HOME`.
  *
  * The attempt, and so the issue, the project and the attempt directory, come from the request's token through
  * [grantOf], never from a field of the request: a token [grantOf] does not know, never given or revoked when its
- * attempt ended, is refused with exit 5 and queues nothing. A request is then checked like `loop tool` checks it (a
- * state the issue's tracker defines, a comment that is not empty once redacted and trimmed, a valid result of at most
- * 1 MiB), queued in the grant's attempt directory, where the drain takes it when the turn ends, and recorded through
- * [sink] as `issue_move_requested`, `issue_comment_requested` or `result_requested`, the events the tool process
- * recorded before. A failed record still queues the request and says so in the reply's warning.
+ * attempt ended, is refused with exit 5, changes nothing and is not recorded, since it names no attempt.
+ *
+ * Every request is hostile (m5-16), since the agent can reach the socket without the tool process. In order: the
+ * attempt's rate limit ([BrokerRules.RATE_LIMIT] requests in [BrokerRules.RATE_WINDOW]), a [BrokerRequest.requestId]
+ * whose replay gets the first reply back and changes nothing, every key known and belonging to the tool, the operator's
+ * tools ([BrokerRules.HUMAN_TOOLS]) refused as a human's call, a size cap per request ([BrokerRules.maxBytes]), the
+ * issue precondition, then the checks of the tool itself, among them a move only to [BrokerRules.AGENT_STATES]. Every
+ * call of a live attempt is recorded as [BrokerCall], a flood past the rate limit once per window.
+ *
+ * A queued request goes in the grant's attempt directory, where the drain takes it when the turn ends, and is recorded
+ * through [sink] as the tool process recorded it before (`issue_move_requested`, `issue_comment_requested`,
+ * `result_requested`, `followup_requested`). A failed record still queues the request and says so in the reply's
+ * warning.
  */
 class ToolBroker(
     private val grantOf: suspend (String) -> AttemptGrant?,
     private val sink: EventSink,
-    /** The run's redactor, applied to a comment before it is queued. */
+    /** The run's redactor, applied to every text before it is queued or answered. */
     private val redactor: Redactor,
     private val clock: Clock,
     private val io: CoroutineContext = Dispatchers.IO,
+    /** The resource calls (m5-16); null serves none, and `request_resource` and `release_resource` are refused. */
+    private val resources: BrokerResources? = null,
 ) {
+    private val ledgers = AttemptLedgers()
+
+    /** Drops what the broker kept of [attemptId], once its token is revoked. */
+    fun forget(attemptId: AttemptId) = ledgers.forget(attemptId)
+
     /** Answers one protocol [line], always with one reply line. */
     suspend fun answer(line: String): String {
-        val request =
+        val json =
             try {
-                brokerJson.decodeFromString(BrokerRequest.serializer(), line)
-            } catch (e: IllegalArgumentException) {
-                return encodeReply(BrokerReply.refused(NOT_A_REQUEST, BrokerReply.EXIT_REJECTED_ARGUMENT))
-            }
-        return encodeReply(handle(request))
+                brokerJson.parseToJsonElement(line) as? JsonObject
+            } catch (e: SerializationException) {
+                null
+            } ?: return encodeReply(BrokerReply.refused(NOT_A_REQUEST, BrokerReply.EXIT_REJECTED_ARGUMENT))
+        return encodeReply(handle(json, line.toByteArray().size))
     }
 
+    /** Answers [request] as if it came as its protocol line. */
     suspend fun handle(request: BrokerRequest): BrokerReply {
-        val grant = grantOf(request.token) ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
-        request.expectIssueIds?.let { expected ->
-            if (grant.issueId !in expected) return otherIssue(grant, request)
+        val line = encodeRequest(request)
+        return handle(brokerJson.parseToJsonElement(line) as JsonObject, line.toByteArray().size)
+    }
+
+    private suspend fun handle(
+        json: JsonObject,
+        bytes: Int,
+    ): BrokerReply {
+        val grant = json.string("token")?.let { grantOf(it) } ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
+        val ledger = ledgers.of(grant.attemptId)
+        val call = Call(grant, json, BrokerRules.label(json.string("tool").orEmpty()), json.string("request_id"))
+        when (val admission = ledger.admit(clock.now())) {
+            is AttemptLedger.Admission.Limited -> {
+                val outcome = refuse(RATE_LIMITED, "rate_limited", BrokerReply.EXIT_FAILURE)
+                if (admission.record) record(call, outcome)
+                return outcome.reply
+            }
+            AttemptLedger.Admission.Admitted -> Unit
         }
-        return when (request.tool) {
+        val requestId =
+            call.requestId?.takeIf(BrokerRules::isRequestId)
+                ?: return refuse(NO_REQUEST_ID, "invalid_request_id", BrokerReply.EXIT_REJECTED_ARGUMENT).also { record(call, it) }.reply
+        when (val replay = ledger.replayOf(requestId)) {
+            AttemptLedger.Replay.First -> Unit
+            AttemptLedger.Replay.Full ->
+                return refuse(TOO_MANY_IDS, "too_many_requests", BrokerReply.EXIT_FAILURE).also { record(call, it) }.reply
+            is AttemptLedger.Replay.Of -> {
+                record(call, Outcome(replay.reply, null), BrokerCall.REPLAYED)
+                return replay.reply
+            }
+        }
+        var outcome: Outcome? = null
+        try {
+            outcome = decide(grant, ledger, json, call.tool, bytes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            outcome = refuse("the broker failed: ${describe(e)}. $NOTHING_QUEUED", "failure", BrokerReply.EXIT_FAILURE)
+        } finally {
+            ledger.settle(requestId, outcome?.reply ?: BrokerReply.refused(STOPPED, BrokerReply.EXIT_FAILURE))
+        }
+        record(call, outcome)
+        return outcome.reply
+    }
+
+    /** The checks every request goes through, then its tool's. */
+    private suspend fun decide(
+        grant: AttemptGrant,
+        ledger: AttemptLedger,
+        json: JsonObject,
+        tool: String,
+        bytes: Int,
+    ): Outcome {
+        BrokerRules.unknownKey(json)?.let { key ->
+            return refuse(
+                "the field \"${BrokerRules.label(key)}\" is not one of the broker protocol: a request never names an issue, " +
+                    "an attempt or a project, its token does. $NOTHING_QUEUED",
+                "unknown_field",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
+        }
+        val name = json.string("tool")
+        if (name in BrokerRules.HUMAN_TOOLS) {
+            return refuse(
+                "$tool is a human's call, never an agent's. Ask with ask, or comment on the issue. $NOTHING_QUEUED",
+                "human_only",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
+        }
+        if (name == null || name !in BrokerTools.ALL) {
+            return refuse(
+                "the broker serves no tool \"$tool\", only ${BrokerTools.ALL.joinToString(", ")}. $NOTHING_QUEUED",
+                "unknown_tool",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
+        }
+        BrokerRules.foreignKey(name, json)?.let { key ->
+            return refuse("the field \"$key\" does not belong to a $name request. $NOTHING_QUEUED", "foreign_field", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        }
+        val max = BrokerRules.maxBytes(name)
+        if (bytes > max) {
+            return refuse("the $name request is larger than ${max shr KIB_SHIFT} KiB. $NOTHING_QUEUED", "too_large", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        }
+        val request =
+            try {
+                brokerJson.decodeFromJsonElement(BrokerRequest.serializer(), json)
+            } catch (e: SerializationException) {
+                return refuse(WRONG_TYPE, "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
+            } catch (e: IllegalArgumentException) {
+                return refuse(WRONG_TYPE, "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
+            }
+        request.expectIssueIds?.let { expected ->
+            if (grant.issueId !in expected) return Outcome(otherIssue(grant, request), "other_issue")
+        }
+        return when (name) {
             BrokerTools.MOVE -> move(grant, request)
             BrokerTools.COMMENT -> comment(grant, request)
             BrokerTools.SUBMIT_RESULT -> submit(grant, request)
-            else ->
-                BrokerReply.refused(
-                    "the broker serves no tool \"${request.tool.take(
-                        TOOL_NAME_MAX,
-                    )}\", only ${BrokerTools.ALL.joinToString(", ")}. $NOTHING_QUEUED",
-                    BrokerReply.EXIT_REJECTED_ARGUMENT,
-                )
+            BrokerTools.ASK -> ask(grant, ledger, request)
+            BrokerTools.FILE_FOLLOWUP -> followup(grant, ledger, request)
+            BrokerTools.REQUEST_RESOURCE, BrokerTools.RELEASE_RESOURCE -> resource(grant, request, name)
+            else -> toolOutput(grant, request)
         }
     }
 
     private suspend fun move(
         grant: AttemptGrant,
         request: BrokerRequest,
-    ): BrokerReply {
+    ): Outcome {
         val state = request.state ?: return missing("state")
         if (state !in grant.definedStates) {
-            return BrokerReply.refused(
+            return refuse(
                 "\"${redactor.redact(state.take(STATE_MAX))}\" is not a state of the issue's tracker. " +
                     "Valid states: ${grant.definedStates.joinToString(", ")}. $NOTHING_QUEUED",
+                "undefined_state",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
+        }
+        val legal = BrokerRules.AGENT_STATES.filter { it in grant.definedStates }
+        if (state !in legal) {
+            return refuse(
+                "an agent moves its issue to ${legal.joinToString(" or ")} only, never to \"$state\": every other move is a " +
+                    "human's or Loop's. $NOTHING_QUEUED",
+                "illegal_move",
                 BrokerReply.EXIT_REJECTED_ARGUMENT,
             )
         }
@@ -91,10 +219,10 @@ class ToolBroker(
     private suspend fun comment(
         grant: AttemptGrant,
         request: BrokerRequest,
-    ): BrokerReply {
+    ): Outcome {
         val text = request.text ?: return missing("text")
         val written = redactor.redact(text).trim()
-        if (written.isEmpty()) return BrokerReply.refused("the comment is empty. $NOTHING_QUEUED", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        if (written.isEmpty()) return refuse("the comment is empty. $NOTHING_QUEUED", "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
         val chars = written.length
         return queue(grant, request, ToolRequest.Comment(written), IssueCommentRequested, mapOf(Tracker.CHARS to chars.toString())) {
             BrokerReply(ok = true, issue = grant.issueIdentifier, chars = chars)
@@ -104,15 +232,16 @@ class ToolBroker(
     private suspend fun submit(
         grant: AttemptGrant,
         request: BrokerRequest,
-    ): BrokerReply {
+    ): Outcome {
         val text = request.result ?: return missing("result")
         if (text.toByteArray().size > ResultFile.MAX_BYTES) {
-            return BrokerReply.refused("the result is larger than 1 MiB. $NOTHING_QUEUED", BrokerReply.EXIT_REJECTED_ARGUMENT)
+            return refuse("the result is larger than 1 MiB. $NOTHING_QUEUED", "too_large", BrokerReply.EXIT_REJECTED_ARGUMENT)
         }
         val result =
             SubmittedResult.parse(text).getOrElse { error ->
-                return BrokerReply.refused(
+                return refuse(
                     "the result is invalid: ${error.message}. Fix it and call submit_result again. $NOTHING_QUEUED",
+                    "invalid",
                     BrokerReply.EXIT_REJECTED_ARGUMENT,
                 )
             }
@@ -122,53 +251,210 @@ class ToolBroker(
         }
     }
 
-    /** Queues [toolRequest] in the grant's attempt directory, records [definition] with [data], then answers [ok]. */
+    /**
+     * An `ask` (m4-31): its question and options redacted and trimmed, blank options dropped, queued like a comment. A
+     * second ask of the attempt, one already queued, is the structured failure `already_asked`.
+     */
+    private suspend fun ask(
+        grant: AttemptGrant,
+        ledger: AttemptLedger,
+        request: BrokerRequest,
+    ): Outcome {
+        val kind = request.kind ?: return missing("kind")
+        if (kind !in BrokerRules.ASK_KINDS) {
+            return refuse(
+                "kind must be one of ${BrokerRules.ASK_KINDS.joinToString(", ")}. $NOTHING_QUEUED",
+                "invalid",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
+        }
+        val question = redactor.redact(request.question ?: return missing("question")).trim()
+        if (question.isEmpty()) return refuse("the question is empty. $NOTHING_QUEUED", "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        val options = request.options.orEmpty().map { redactor.redact(it).trim() }.filter { it.isNotEmpty() }
+        val recommendation = request.recommendation?.let { redactor.redact(it).trim() }?.takeIf { it.isNotEmpty() }
+        return ledger.serial.withLock {
+            if (alreadyAsked(grant)) {
+                return@withLock structuredFailure(
+                    grant,
+                    "already_asked",
+                    "You already asked a question in this attempt, and Loop posts one question per attempt. End your turn now.",
+                )
+            }
+            queue(grant, request, ToolRequest.Ask(kind, question, options, recommendation), null, emptyMap()) {
+                answered(
+                    grant,
+                    STATUS_PENDING,
+                    "Queued your $kind question for ${grant.issueIdentifier}. End your turn now: when it ends, Loop posts the " +
+                        "question on the issue, ends this attempt without verification and keeps your workspace, and the issue " +
+                        "waits for a human's answer. Do not call ask again.",
+                )
+            }
+        }
+    }
+
+    /** True when the attempt's queue already holds an `ask`. A queue that cannot be read holds none. */
+    private suspend fun alreadyAsked(grant: AttemptGrant): Boolean =
+        try {
+            withContext(io) {
+                ToolRequestQueue(grant.attemptDir).pending().any { it is QueuedRequest.Valid && it.request is ToolRequest.Ask }
+            }
+        } catch (e: IOException) {
+            false
+        }
+
+    /**
+     * A `file_followup` (m4-33): its title and body redacted and trimmed, queued and recorded as `followup_requested`.
+     * Past [Followups.MAX_PER_ATTEMPT] in the attempt it is the structured failure `too_many_followups`.
+     */
+    private suspend fun followup(
+        grant: AttemptGrant,
+        ledger: AttemptLedger,
+        request: BrokerRequest,
+    ): Outcome {
+        val title = redactor.redact(request.title ?: return missing("title")).trim()
+        if (title.isEmpty()) return refuse("the title is empty. $NOTHING_QUEUED", "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        val body = redactor.redact(request.body.orEmpty()).trim()
+        return ledger.serial.withLock {
+            val filed = ledger.followups
+            if (Followups.refusal(filed) != null) {
+                return@withLock structuredFailure(
+                    grant,
+                    "too_many_followups",
+                    "You already filed $filed follow ups in this attempt, and Loop files at most ${Followups.MAX_PER_ATTEMPT} " +
+                        "per attempt. Go on with your issue.",
+                )
+            }
+            val chars = mapOf(Tracker.CHARS to title.length.toString())
+            queue(grant, request, ToolRequest.Followup(title, body), FollowupRequested, chars) {
+                answered(
+                    grant,
+                    STATUS_QUEUED,
+                    "Queued a follow up of ${grant.issueIdentifier}. When this turn ends, Loop files it labelled " +
+                        "${Followups.LABEL} and comments its id on ${grant.issueIdentifier}. Do not call file_followup again for it.",
+                )
+            }.also { if (it.reason == null) ledger.followups = filed + 1 }
+        }
+    }
+
+    private suspend fun resource(
+        grant: AttemptGrant,
+        request: BrokerRequest,
+        tool: String,
+    ): Outcome {
+        val resources =
+            resources ?: return refuse("loop run serves no resource. $NOTHING_QUEUED", "no_resources", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        val name = request.name ?: return missing("name")
+        val answer =
+            if (tool == BrokerTools.REQUEST_RESOURCE) resources.request(grant, name, redactor) else resources.release(grant, name, redactor)
+        return Outcome(
+            BrokerReply(ok = true, issue = grant.issueIdentifier, answer = answer.json, answerError = answer.error != null),
+            answer.error,
+        )
+    }
+
+    /** The full text of a reply the tool process trimmed (m3-14), kept for the attempt file. */
+    private suspend fun toolOutput(
+        grant: AttemptGrant,
+        request: BrokerRequest,
+    ): Outcome {
+        val tool = request.name ?: return missing("name")
+        if (BrokerRules.label(tool) != tool || tool.isEmpty()) {
+            return refuse("name must be the name of a tool. $NOTHING_QUEUED", "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        }
+        val text = request.text ?: return missing("text")
+        try {
+            withContext(io) { ToolOutputQueue(grant.attemptDir).save(SavedToolOutput(tool, redactor.redact(text))) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: NoSuchFileException) {
+            return notLive(grant)
+        } catch (e: Exception) {
+            return refuse("cannot keep the full reply of $tool: ${describe(e)}. $NOTHING_QUEUED", "queue_failed", BrokerReply.EXIT_FAILURE)
+        }
+        return Outcome(BrokerReply(ok = true, issue = grant.issueIdentifier), null)
+    }
+
+    /**
+     * Queues [toolRequest] in the grant's attempt directory, records [definition] with [data] when there is one, then
+     * answers [ok].
+     */
     private suspend fun queue(
         grant: AttemptGrant,
         request: BrokerRequest,
         toolRequest: ToolRequest,
-        definition: EventDefinition,
+        definition: EventDefinition?,
         data: Map<String, String>,
         ok: () -> BrokerReply,
-    ): BrokerReply {
+    ): Outcome {
         try {
             withContext(io) { ToolRequestQueue(grant.attemptDir).enqueue(toolRequest) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoSuchFileException) {
-            return BrokerReply.refused(
-                "attempt ${grant.attemptId.value.take(SHORT_ID)} is not live (its attempt directory is gone). $NOTHING_QUEUED",
-                BrokerReply.EXIT_NOT_LIVE,
-            )
+            return notLive(grant)
         } catch (e: Exception) {
-            return BrokerReply.refused(
+            return refuse(
                 "cannot queue the ${toolRequest.kind} of ${grant.issueIdentifier}: ${describe(e)}. $NOTHING_QUEUED",
+                "queue_failed",
                 BrokerReply.EXIT_FAILURE,
             )
         }
-        val event =
-            definition.event(
-                ts = clock.now(),
-                projectId = grant.projectId,
-                data = data,
-                runId = grant.runId,
-                issueId = grant.issueId,
-                issueIdentifier = grant.issueIdentifier,
-                attemptId = grant.attemptId,
-                sessionId = request.sessionId?.takeIf(::isLabel)?.let(::SessionId),
-                turnId = request.turnId?.takeIf(::isLabel)?.let(::TurnId),
-            )
-        val failure =
-            try {
-                sink.record(event).exceptionOrNull()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                e
-            }
         val reply = ok()
-        return if (failure == null) reply else reply.copy(warning = "the store did not record it: ${describe(failure)}")
+        definition ?: return Outcome(reply, null)
+        val failure = record(event(grant, request.sessionId, request.turnId, definition, data))
+        return Outcome(if (failure == null) reply else reply.copy(warning = "the store did not record it: ${describe(failure)}"), null)
     }
+
+    private fun notLive(grant: AttemptGrant): Outcome =
+        refuse(
+            "attempt ${grant.attemptId.value.take(SHORT_ID)} is not live (its attempt directory is gone). $NOTHING_QUEUED",
+            "not_live",
+            BrokerReply.EXIT_NOT_LIVE,
+        )
+
+    /** Records the [BrokerCall] of [call]: [outcome] accepted or refused with its reason, or [kind] when given. */
+    private suspend fun record(
+        call: Call,
+        outcome: Outcome,
+        kind: String? = null,
+    ) {
+        val data =
+            buildMap {
+                put(BrokerCall.TOOL, call.tool)
+                call.requestId?.let { put(BrokerCall.REQUEST_ID, BrokerRules.label(it, BrokerRules.REQUEST_ID_MAX)) }
+                put(BrokerCall.OUTCOME, kind ?: if (outcome.reason == null) BrokerCall.ACCEPTED else BrokerCall.REFUSED)
+                if (kind == null) outcome.reason?.let { put(BrokerCall.REASON, it) }
+            }
+        record(event(call.grant, call.json.string("session_id"), call.json.string("turn_id"), BrokerCall, data))
+    }
+
+    private fun event(
+        grant: AttemptGrant,
+        sessionId: String?,
+        turnId: String?,
+        definition: EventDefinition,
+        data: Map<String, String>,
+    ) = definition.event(
+        ts = clock.now(),
+        projectId = grant.projectId,
+        data = data,
+        runId = grant.runId,
+        issueId = grant.issueId,
+        issueIdentifier = grant.issueIdentifier,
+        attemptId = grant.attemptId,
+        sessionId = sessionId?.takeIf(::isLabel)?.let(::SessionId),
+        turnId = turnId?.takeIf(::isLabel)?.let(::TurnId),
+    )
+
+    /** Records [event]; the failure, null when it was recorded. */
+    private suspend fun record(event: loop.api.RecordedEvent): Throwable? =
+        try {
+            sink.record(event).exceptionOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e
+        }
 
     /** The refusal of a request whose client takes its issue for another one than the token's (m5-15). */
     private fun otherIssue(
@@ -183,8 +469,46 @@ class ToolBroker(
         )
     }
 
-    private fun missing(field: String): BrokerReply =
-        BrokerReply.refused("$field is required, a string. $NOTHING_QUEUED", BrokerReply.EXIT_REJECTED_ARGUMENT)
+    /** The answer of a tool that answers JSON (m4-31, m4-33), redacted: [status], then [message]. */
+    private fun answered(
+        grant: AttemptGrant,
+        status: String,
+        message: String,
+    ): BrokerReply = BrokerReply(ok = true, issue = grant.issueIdentifier, answer = json(status, message))
+
+    /** A structured failure of a tool that answers JSON: status `error`, its [code] and [message], nothing queued. */
+    private fun structuredFailure(
+        grant: AttemptGrant,
+        code: String,
+        message: String,
+    ): Outcome =
+        Outcome(
+            BrokerReply(
+                ok = true,
+                issue = grant.issueIdentifier,
+                answer = json(STATUS_ERROR, "$message $NOTHING_QUEUED", "error" to code),
+                answerError = true,
+            ),
+            code,
+        )
+
+    private fun json(
+        status: String,
+        message: String,
+        vararg fields: Pair<String, String>,
+    ): String {
+        val all = listOf("status" to status) + fields + ("message" to message)
+        return redactor.redact(JsonObject(all.associate { (key, value) -> key to JsonPrimitive(value) }).toString())
+    }
+
+    private fun missing(field: String): Outcome =
+        refuse("$field is required, a string. $NOTHING_QUEUED", "missing_field", BrokerReply.EXIT_REJECTED_ARGUMENT)
+
+    private fun refuse(
+        message: String,
+        reason: String,
+        exit: Int,
+    ): Outcome = Outcome(BrokerReply.refused(message, exit), reason)
 
     private fun describe(error: Throwable): String =
         redactor.redact((error.message ?: error::class.simpleName ?: "unknown error").trimEnd('.'))
@@ -193,14 +517,41 @@ class ToolBroker(
     private fun isLabel(value: String): Boolean =
         value.length <= LABEL_MAX && value.isNotEmpty() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
+    /** The reply to a request, and the reason of a refusal or structured failure, null when it was accepted. */
+    private data class Outcome(
+        val reply: BrokerReply,
+        val reason: String?,
+    )
+
+    /** One call of a live attempt, as it came: what its [BrokerCall] records. */
+    private class Call(
+        val grant: AttemptGrant,
+        val json: JsonObject,
+        val tool: String,
+        val requestId: String?,
+    )
+
+    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
     private companion object {
         const val NOTHING_QUEUED = "Nothing queued."
         const val NOT_A_REQUEST = "the request is not a broker request. $NOTHING_QUEUED"
         const val NOT_LIVE =
             "the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. $NOTHING_QUEUED"
+        val RATE_LIMITED =
+            "more than ${BrokerRules.RATE_LIMIT} requests in ${BrokerRules.RATE_WINDOW.inWholeSeconds} s from this attempt: " +
+                "wait, then call again. $NOTHING_QUEUED"
+        val NO_REQUEST_ID =
+            "request_id is required, letters, digits, - and _, at most ${BrokerRules.REQUEST_ID_MAX} characters. $NOTHING_QUEUED"
+        val TOO_MANY_IDS = "this attempt sent ${BrokerRules.REQUESTS_PER_ATTEMPT} requests already, the most it may. $NOTHING_QUEUED"
+        const val WRONG_TYPE = "a field of the request has the wrong type: every field is a string, expect_issue_ids and options lists of strings. $NOTHING_QUEUED"
+        const val STOPPED = "the broker stopped before it answered. $NOTHING_QUEUED"
+        const val STATUS_PENDING = "pending"
+        const val STATUS_QUEUED = "queued"
+        const val STATUS_ERROR = "error"
         const val SHORT_ID = 8
-        const val TOOL_NAME_MAX = 40
         const val STATE_MAX = 80
         const val LABEL_MAX = 128
+        const val KIB_SHIFT = 10
     }
 }

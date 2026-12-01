@@ -50,6 +50,8 @@ object EventDefinitions {
             FollowupRequested,
             FollowupFiled,
             QuestionAnswered,
+            // m5-16: every call to the broker of loop run, accepted, refused or replayed.
+            BrokerCall,
             // Results and their verification.
             ResultSubmitted,
             ResultInvalid,

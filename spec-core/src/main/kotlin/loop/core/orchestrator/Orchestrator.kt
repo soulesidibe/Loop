@@ -2260,7 +2260,7 @@ class Orchestrator(
                 }
                 brokerEnv =
                     broker
-                        ?.grant(AttemptGrant(projectId, runId, attemptId, issue.id, issue.identifier, directory, states))
+                        ?.grant(AttemptGrant(projectId, runId, attemptId, issue.id, issue.identifier, directory, states, workflow.config.resources))
                         .orEmpty()
                 null
             } catch (e: CancellationException) {

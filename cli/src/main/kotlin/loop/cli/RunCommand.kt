@@ -20,6 +20,7 @@ import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.broker.AttemptTokens
+import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
 import loop.core.broker.SocketBroker
 import loop.core.broker.ToolBroker
@@ -384,10 +385,22 @@ class RunCommand(
                         "so only the prompt limit and the turn cap (agent.max_turns) hold for it",
             )
         }
-        // m5-15: the broker of the queued tools. The tool process sends submit_result, move and comment over this
-        // socket with its attempt's token, and this process queues and records them, so no tool writes the store.
+        // m5-15: the broker of the tools. The tool process sends every call over this socket with its attempt's token,
+        // and this process queues and records them, so no tool writes the store. m5-16: the resource tools too, their
+        // locks in this run's store and the read only check of a release run here, with the commands of the end of an
+        // attempt; and every request is treated as hostile (BrokerRules).
         val tokens = AttemptTokens()
-        val toolBroker = ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock)
+        val brokerResources =
+            BrokerResources(
+                locks = { attemptRun ->
+                    ResourceLocks(store, sink, clock, attemptRun) { event, error ->
+                        log.log(LogLevel.WARN, "store", LogOutcome.FAILED, context.copy(attemptId = event.attemptId), reason = error.sentence())
+                    }
+                },
+                live = { project -> projectRunLive(host.loopHome, project) },
+                commands = resourceCommands,
+            )
+        val toolBroker = ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources)
         val brokerSocket =
             BrokerSocket
                 .open(brokerBase(host.rawEnv), toolBroker::answer)
@@ -478,7 +491,7 @@ class RunCommand(
                 resourceLockStore = store,
                 // m4-25: and each provider gives back what an attempt prepared before its locks go.
                 resourceGrants = resourceGrants,
-                broker = SocketBroker(brokerSocket.path, tokens),
+                broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget),
                 // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                 // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                 channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
