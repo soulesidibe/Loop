@@ -121,6 +121,41 @@ class KeychainSecretsTest {
     }
 
     @Test
+    fun `a security path that is not absolute is refused naming the service, never looked up on PATH`() {
+        val error =
+            KeychainSecrets(
+                security = Path.of("security"),
+                env = mapOf("PATH" to root.toString()),
+            ).read("loop-token").exceptionOrNull()
+
+        assertIs<KeychainError>(error)
+        assertEquals("the Keychain item loop-token could not be read, security must be an absolute path, got \"security\"", error.message)
+    }
+
+    @Test
+    fun `an interrupted read fails naming the service, stops security and keeps the interrupt flag`() {
+        val keychain = keychain()
+        var result: Result<String>? = null
+        var interrupted = false
+        val reader =
+            Thread {
+                result = keychain.read("loop-hang")
+                interrupted = Thread.currentThread().isInterrupted
+            }
+
+        reader.start()
+        Thread.sleep(500)
+        reader.interrupt()
+        reader.join(10_000)
+
+        assertFalse(reader.isAlive, "the read did not return once interrupted")
+        val error = result?.exceptionOrNull()
+        assertIs<KeychainError>(error)
+        assertEquals("the Keychain item loop-hang could not be read, the read was interrupted", error.message)
+        assertTrue(interrupted, "the interrupt flag was cleared")
+    }
+
+    @Test
     fun `security runs with the minimal environment only, never the host's`() {
         KeychainSecrets(
             security = fakeSecurity(),

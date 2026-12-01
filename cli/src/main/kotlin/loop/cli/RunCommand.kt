@@ -48,6 +48,7 @@ import loop.core.verify.EvidenceFiles
 import loop.core.verify.Holdouts
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.Preflight
+import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
@@ -146,9 +147,7 @@ class RunCommand(
         // m3-05: unknown keys under a plugin's section stay allowed, for forward compatibility, with a warning each.
         workflow.configWarnings.forEach { warn(redactor.redact(it)) }
         preflightWarnings.forEach { warn(redactor.redact(it)) }
-        shortSecretNames(workflow, host.rawEnv).forEach { name ->
-            warn("\$$name is under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it")
-        }
+        shortSecretNames(workflow, host.rawEnv).forEach { name -> warn(shortSecretWarning(name)) }
         // bl-06: the template is the only source of the prompt, so the issue body, and the answers under its comments,
         // reach the agent only through issue.description. A warning, never a failure: the run goes on.
         if (templates.parse(workflow.promptTemplate).getOrNull()?.uses("issue", "description") == false) {
@@ -395,7 +394,16 @@ class RunCommand(
                 loopHome = host.loopHome,
                 hostPath = host.path,
                 templates = templates,
-                preflight = preflight,
+                // m5-13: a reload can read a Keychain item and then fail, so every tick learns the values read, whatever its result,
+                // before the orchestrator logs or records it.
+                preflight =
+                    PreflightCheck {
+                        try {
+                            preflight.check()
+                        } finally {
+                            redactor.learn(keychainSecrets(host.keychain))
+                        }
+                    },
                 parked = store,
                 redactor = redactor,
                 secretsOf = { secretValues(it, host.rawEnv) },

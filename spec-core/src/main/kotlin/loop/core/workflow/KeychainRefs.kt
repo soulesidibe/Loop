@@ -39,20 +39,22 @@ internal class KeychainRefs(
     }
 
     /**
-     * [provider], the `provider` map at [section] as written, with each top level string value but [pathKeys] that is a
-     * reference replaced by its value, for the tracker plugin's check and parse only. A reference the load deferred
-     * reads as [standIn], and [Resolved.deferred] is true, so the settings parsed from it are dropped.
+     * [provider], the `provider` map at [section] as written, with the value of each key of [secretKeys], the secrets
+     * the tracker plugin declares, that is a reference replaced by its value, for the plugin's check and parse only. A
+     * reference under any other key is never read and stays as written, so a plugin that echoes a key it cannot use,
+     * such as `repo`, never shows a Keychain value. A reference the load deferred reads as [standIn], and
+     * [Resolved.deferred] is true, so the settings parsed from it are dropped.
      */
     fun provider(
         section: String,
         provider: Map<String, Any?>,
-        pathKeys: Set<String>,
+        secretKeys: Set<String>,
         standIn: String,
     ): Resolved {
         var anyDeferred = false
         val resolved =
             provider.mapValues { (key, value) ->
-                val service = (value as? String)?.takeIf { key !in pathKeys }?.let(KeychainReference::serviceOf) ?: return@mapValues value
+                val service = (value as? String)?.takeIf { key in secretKeys }?.let(KeychainReference::serviceOf) ?: return@mapValues value
                 resolve("$section.$key", service) ?: standIn.also { anyDeferred = true }
             }
         return Resolved(resolved, anyDeferred)

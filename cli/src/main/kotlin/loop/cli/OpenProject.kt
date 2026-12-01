@@ -42,8 +42,9 @@ internal const val EXIT_STARTUP = 1
 /**
  * Opens the project of the `WORKFLOW.md` at [path] for a command (bl-78), in the order every command needs: the path
  * made absolute, the host's loader, a redactor that learns the secrets of a best effort read of `tracker.provider`,
- * set in [scope] before the load so a load error is printed redacted, then the load, then the secrets of the loaded
- * workflow. [load] reads the workflow, the loader's own load by default; `loop run` passes its preflight. A load
+ * set in [scope] before the load so a load error is printed redacted, then the load, then the values the host's
+ * Keychain reader read whatever the load's outcome (m5-13), then the secrets of the loaded workflow. [load] reads the
+ * workflow, the loader's own load by default; `loop run` passes its preflight. A load
  * failure throws [StartupFailure], with the error's sentence unless it is already a [StartupFailure].
  */
 fun Host.openProject(
@@ -56,7 +57,14 @@ fun Host.openProject(
     val loader = workflowLoader(deferSecrets = access == Access.READ)
     val redactor = startupRedactor(file, loader, rawEnv)
     scope.redactor = redactor
-    val workflow = load(loader, file).getOrElse { throw it as? StartupFailure ?: StartupFailure(it.sentence()) }
+    val workflow =
+        try {
+            load(loader, file)
+        } finally {
+            // m5-13: every value the host's reader holds, this load's included, whether it passed, failed or threw, so
+            // a failure that echoes a value read before it is printed redacted.
+            redactor.learn(keychainSecrets(keychain))
+        }.getOrElse { throw it as? StartupFailure ?: StartupFailure(it.sentence()) }
     redactor.learn(secretValues(workflow, rawEnv))
     // The load selected the tracker through these plugins, so they were found.
     return OpenedProject(workflow, redactor, access, loopHome, trackerPlugins.getOrThrow())
