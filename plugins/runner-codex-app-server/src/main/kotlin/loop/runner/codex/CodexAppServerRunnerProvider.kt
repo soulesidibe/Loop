@@ -2,8 +2,10 @@ package loop.runner.codex
 
 import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
+import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.RunnerProvider
+import loop.runner.process.DeniedCommands
 import java.nio.file.Path
 
 /**
@@ -22,18 +24,27 @@ class CodexAppServerRunnerProvider : RunnerProvider {
         CodexAppServerSettings.of(config)
     }
 
+    /** The runner with the shared [DeniedCommands] list, for a host that does not hand over the deny list. */
+    override fun create(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        holdoutDir: Path?,
+    ): AgentRunner = create(config, env, holdoutDir, DeniedCommands.ENTRIES)
+
     /**
      * Builds the runner with [holdoutDir], the host's holdout folder (`loop run` always gives one), whose reads and
-     * edits the runner's approval rules refuse, beside `git push`, `gh` and the history rewrites (m3-20). Until m3-20
-     * it refused to build a runner for Loop's runs, since nothing guarded them.
+     * edits the runner's approval rules refuse (m3-20), and [denyList], the deny list the core hands over, whose
+     * commands they refuse and whose ids the `policy_denied` events name (m5-09). Until m3-20 it refused to build a
+     * runner for Loop's runs, since nothing guarded them.
      */
     override fun create(
         config: Map<String, Any?>,
         env: AgentEnvPolicy,
         holdoutDir: Path?,
+        denyList: List<DenyEntry>,
     ): AgentRunner =
         CodexAppServerRunner(
-            CodexAppServerSettings.of(config, holdoutDir),
+            CodexAppServerSettings.of(config, holdoutDir, denyList),
             hostEnv = env.hostEnv,
             allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,
