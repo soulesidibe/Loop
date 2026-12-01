@@ -77,7 +77,7 @@ class RunnerPluginsTest {
         val workflow = workflowLoader(emptyMap(), fixture.homeDir, plugins).load(fixture.workflow).getOrThrow()
         val holdout = root.resolve("holdout")
 
-        val runner = runnerFor(workflow, plugins, hostEnv = mapOf("A" to "1"), removedEnvNames = setOf("B"), holdoutDir = holdout)
+        val runner = runnerFor(workflow, plugins, hostEnv = mapOf("A" to "1"), allowedEnvNames = setOf("B"), holdoutDir = holdout)
 
         assertSame(fake.built, runner)
         assertEquals(mapOf("level" to "high"), fake.config)
@@ -94,7 +94,7 @@ class RunnerPluginsTest {
         val host = host()
         val workflow = host.workflowLoader().load(fixture.workflow).getOrThrow()
 
-        val runner = runnerFor(workflow, host.runnerPlugins.getOrThrow(), host.rawEnv, agentEnvRemovedNames(workflow))
+        val runner = runnerFor(workflow, host.runnerPlugins.getOrThrow(), host.rawEnv, agentEnvAllowedNames(workflow))
 
         assertIs<CommandRunner>(runner)
     }
@@ -105,7 +105,7 @@ class RunnerPluginsTest {
         val host = host()
         val workflow = host.workflowLoader().load(fixture.workflow).getOrThrow()
 
-        val runner = runnerFor(workflow, host.runnerPlugins.getOrThrow(), host.rawEnv, agentEnvRemovedNames(workflow))
+        val runner = runnerFor(workflow, host.runnerPlugins.getOrThrow(), host.rawEnv, agentEnvAllowedNames(workflow))
 
         assertEquals("loop.runner.codex.CodexAppServerRunner", runner.javaClass.name)
         val provider = host.runnerPlugins.getOrThrow().provider("codex-app-server")!!
@@ -125,7 +125,7 @@ class RunnerPluginsTest {
                 workflow,
                 host.runnerPlugins.getOrThrow(),
                 host.rawEnv,
-                agentEnvRemovedNames(workflow),
+                agentEnvAllowedNames(workflow),
                 holdoutDir = root.resolve("holdout"),
             )
 
@@ -147,7 +147,7 @@ class RunnerPluginsTest {
                 workflow,
                 host.runnerPlugins.getOrThrow(),
                 host.rawEnv,
-                agentEnvRemovedNames(workflow),
+                agentEnvAllowedNames(workflow),
                 holdoutDir = root.resolve("holdout"),
             )
 
@@ -183,7 +183,7 @@ class RunnerPluginsTest {
 
         val plugins = host.runnerPlugins.getOrThrow()
         val workflow = host.workflowLoader().load(fixture.workflow).getOrThrow()
-        val runner = runnerFor(workflow, plugins, host.rawEnv, agentEnvRemovedNames(workflow))
+        val runner = runnerFor(workflow, plugins, host.rawEnv, agentEnvAllowedNames(workflow))
 
         assertEquals(listOf("command", "claude-code", "codex-app-server", "acp", "jar-runner"), plugins.kinds)
         val provider = plugins.provider("jar-runner")!!
@@ -212,7 +212,7 @@ class RunnerPluginsTest {
 
         assertSame(PluginProfile.UNDECLARED, provider.profile)
         assertEquals(emptyList(), workflow.configWarnings)
-        assertIs<CommandRunner>(runnerFor(workflow, plugins, host.rawEnv, agentEnvRemovedNames(workflow)))
+        assertIs<CommandRunner>(runnerFor(workflow, plugins, host.rawEnv, agentEnvAllowedNames(workflow)))
     }
 
     @Test
