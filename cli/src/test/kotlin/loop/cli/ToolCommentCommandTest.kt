@@ -72,7 +72,10 @@ class ToolCommentCommandTest {
         val result = fixture.inProcess("tool", "comment", "hello", cwd = root, env = fixture.toolEnv(ATTEMPT, "t-1"))
 
         assertEquals(5, result.exitCode, result.toString())
-        assertEquals("loop tool comment: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", result.stderr.trim())
+        assertEquals(
+            "loop tool comment: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.",
+            result.stderr.trim(),
+        )
         assertContentEquals(before, file.readBytes())
         assertEquals(emptyList(), queued())
         assertEquals(0, requestedEvents())

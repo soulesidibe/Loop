@@ -279,7 +279,10 @@ class ToolMcpCommandTest {
 
         assertTrue(reply.isError(), "$reply")
         // m5-15: the broker of loop run revoked the attempt's token when it finished.
-        assertEquals("loop tool mcp: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", reply.text())
+        assertEquals(
+            "loop tool mcp: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.",
+            reply.text(),
+        )
         assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT))
     }
 
@@ -435,7 +438,10 @@ class ToolMcpCommandTest {
 
         listOf(move, comment).forEach { reply ->
             assertTrue(reply.isError(), "$reply")
-            assertEquals("loop tool mcp: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", reply.text())
+            assertEquals(
+                "loop tool mcp: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.",
+                reply.text(),
+            )
         }
         assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT))
         assertEquals(0, fixture.query("SELECT kind FROM events WHERE kind LIKE 'issue_%_requested'").size)

@@ -60,7 +60,9 @@ class ToolBroker(
             BrokerTools.SUBMIT_RESULT -> submit(grant, request)
             else ->
                 BrokerReply.refused(
-                    "the broker serves no tool \"${request.tool.take(TOOL_NAME_MAX)}\", only ${BrokerTools.ALL.joinToString(", ")}. $NOTHING_QUEUED",
+                    "the broker serves no tool \"${request.tool.take(
+                        TOOL_NAME_MAX,
+                    )}\", only ${BrokerTools.ALL.joinToString(", ")}. $NOTHING_QUEUED",
                     BrokerReply.EXIT_REJECTED_ARGUMENT,
                 )
         }
@@ -168,10 +170,12 @@ class ToolBroker(
     private fun missing(field: String): BrokerReply =
         BrokerReply.refused("$field is required, a string. $NOTHING_QUEUED", BrokerReply.EXIT_REJECTED_ARGUMENT)
 
-    private fun describe(error: Throwable): String = redactor.redact((error.message ?: error::class.simpleName ?: "unknown error").trimEnd('.'))
+    private fun describe(error: Throwable): String =
+        redactor.redact((error.message ?: error::class.simpleName ?: "unknown error").trimEnd('.'))
 
     /** A session or turn id the event can carry: short, letters, digits, `-` and `_` only. */
-    private fun isLabel(value: String): Boolean = value.length <= LABEL_MAX && value.isNotEmpty() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+    private fun isLabel(value: String): Boolean =
+        value.length <= LABEL_MAX && value.isNotEmpty() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
     private companion object {
         const val NOTHING_QUEUED = "Nothing queued."

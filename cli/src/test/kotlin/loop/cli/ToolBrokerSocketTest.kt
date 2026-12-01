@@ -73,7 +73,10 @@ class ToolBrokerSocketTest {
             assertTrue(Regex("[a-z0-9]{8}\\.sock").matches(socket.fileName.toString()), "$socket")
             assertTrue(attributes(socket).isOther, "$socket is not a socket")
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(socket, LinkOption.NOFOLLOW_LINKS)))
-            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(socket.parent, LinkOption.NOFOLLOW_LINKS)))
+            assertEquals(
+                "rwx------",
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(socket.parent, LinkOption.NOFOLLOW_LINKS)),
+            )
         } finally {
             release.writeText("go")
             val result = run.await(120)
@@ -109,7 +112,10 @@ class ToolBrokerSocketTest {
         val run = fixture.start("run", "--once", fixture.workflow.toString(), env = env())
         val socket =
             try {
-                Path.of(broker(run).socket).also { assertTrue(it.exists(LinkOption.NOFOLLOW_LINKS), "no socket at $it while the run lives") }
+                Path
+                    .of(
+                        broker(run).socket,
+                    ).also { assertTrue(it.exists(LinkOption.NOFOLLOW_LINKS), "no socket at $it while the run lives") }
             } finally {
                 release.writeText("go")
             }
@@ -212,7 +218,10 @@ class ToolBrokerSocketTest {
         assertContains(fixture.issueFile("t-1").readText(), "From the probe.")
         assertFalse("From the probe." in fixture.issueFile("t-2").readText(), fixture.issueFile("t-2").readText())
         val requested = fixture.query("SELECT attempt_id, issue_identifier, project_id FROM events WHERE kind = 'issue_comment_requested'")
-        assertEquals(listOf(mapOf("attempt_id" to broker.attempt, "issue_identifier" to "t-1", "project_id" to fixture.projectId())), requested)
+        assertEquals(
+            listOf(mapOf("attempt_id" to broker.attempt, "issue_identifier" to "t-1", "project_id" to fixture.projectId())),
+            requested,
+        )
     }
 
     // Helpers.
@@ -279,7 +288,8 @@ class ToolBrokerSocketTest {
         assertContains(reply.getValue("message").jsonPrimitive.content, "Nothing queued.")
     }
 
-    private fun attributes(path: Path): BasicFileAttributes = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    private fun attributes(path: Path): BasicFileAttributes =
+        Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
 
     private fun waitUntil(
         what: String,

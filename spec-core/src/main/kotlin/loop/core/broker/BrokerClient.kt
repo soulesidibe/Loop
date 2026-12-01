@@ -26,7 +26,9 @@ class BrokerClient(
             withTimeoutOrNull(timeout) {
                 runInterruptible(Dispatchers.IO) { exchange(encodeRequest(request)) }
             } ?: return Result.failure(IOException("loop run did not answer within ${timeout.inWholeSeconds} s"))
-        return line.mapCatching { text -> decodeReply(text) ?: throw IOException("loop run answered with a line that is not a broker reply") }
+        return line.mapCatching { text ->
+            decodeReply(text) ?: throw IOException("loop run answered with a line that is not a broker reply")
+        }
     }
 
     private fun exchange(request: String): Result<String> =
