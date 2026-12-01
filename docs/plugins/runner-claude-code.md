@@ -12,6 +12,7 @@ Written 2026-11-16 in issue m3-05. Terms follow [`CONTEXT.md`](../../CONTEXT.md)
 4. [Machine checks](#machine-checks)
 5. [Capabilities and telemetry](#capabilities-and-telemetry)
 6. [MCP servers](#mcp-servers)
+7. [Permission denials](#permission-denials)
 
 ## Configuration
 
@@ -98,3 +99,10 @@ Since bl-209 the runner also reports Claude Code's rate limits, as the Codex run
 The process runs under `--permission-mode bypassPermissions`, so the agent, and every subagent it spawns, calls any MCP tool of the session with no prompt. With `strict_mcp: true`, the default since bl-72, each spawn passes `--strict-mcp-config`: the session loads Loop's MCP server, passed with `--mcp-config` when the attempt has one, and nothing else. None of the operator's servers, none of the project's `.mcp.json`, none of the claude.ai connectors. Without Loop's config the flag alone loads no server.
 
 `strict_mcp: false` loads Loop's server beside every server Claude Code finds, the behavior from m2-16 to bl-72. Use it only when the workflow's agents need the operator's servers and the operator accepts that they call them with no prompt. The decision and the Codex runner's matching default are in [strict MCP](../spec-decisions.md#strict-mcp-extension-bl-72).
+
+## Permission denials
+
+Claude Code lists the tool calls it refused in the `permission_denials` of a turn's `result` line. A policy denial never fails the attempt (m5-07, bl-267):
+
+- **A turn that ended normally**, a `result` of subtype `success` that is not an error, such as one with `stop_reason: end_turn`, completes whatever it denied. Its `TurnCompleted` event names each denied call, a Bash command by its text and any other tool by its name and the path or pattern it was given. The next turn goes on in the same session, and its continuation guidance names those calls and tells the agent they are not allowed and must not be run again. A turn that is the attempt's last, at `agent.max_turns`, ends as any completed turn does.
+- **A turn that really asked for input**, a failed `result` whose denials hold one that is not a policy denial, ends with `turn_input_required` naming the tool, as before. A policy denial is a Bash command that holds a deny listed command (`ClaudeSettingsFile.isDenied`, bl-33) or a call that touches a hidden folder (`HiddenFolders`, m2-14); a failed turn whose only denials are policy denials ends with `turn_failed`.
