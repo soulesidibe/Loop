@@ -78,6 +78,12 @@ data class CodexAppServerSettings(
         /** The `runner.kind` of the Codex runner. */
         const val KIND = "codex-app-server"
 
+        /**
+         * The host names Codex's runtime needs beside the basic ones (m5-11), declared by the runner: the folder of its
+         * login, config and rules. The agent and the merge risk reviewer keep them, see [agentEnvironment].
+         */
+        val RUNTIME_ENV_NAMES: Set<String> = setOf("CODEX_HOME")
+
         /** The key of its section under `runners`, the spec's `codex` object (5.3.6). */
         const val SECTION = "codex"
 
@@ -264,15 +270,16 @@ data class CodexAppServerSettings(
  * exited during the turn) and `port_exit: the app server of this session is gone, ...`. Cancelling the collection
  * kills the process group.
  *
- * Env: [agentEnvironment], [hostEnv] minus [removedEnvNames], plus [addedEnv] (`agent.env`, each `{workspace}`
- * replaced by the workspace), plus the context env, always minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.
+ * Env: [agentEnvironment], of [hostEnv] only the basic names, [allowedEnvNames] and the runtime's
+ * [CodexAppServerSettings.RUNTIME_ENV_NAMES] (m5-11), plus [addedEnv] (`agent.env`, each `{workspace}` replaced by the
+ * workspace), plus the context env, always minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.
  *
  * Stop: stdin is closed, the app server gets [stopGrace] to exit, then its group is killed.
  */
 class CodexAppServerRunner internal constructor(
     internal val settings: CodexAppServerSettings,
     private val hostEnv: Map<String, String>,
-    private val removedEnvNames: Set<String>,
+    private val allowedEnvNames: Set<String>,
     private val addedEnv: Map<String, String>,
     private val launchProcess: (LaunchSpec) -> Flow<ProcessEvent>,
     /** Receives every frame read from stdout, in order; a seam for tests. */
@@ -288,9 +295,9 @@ class CodexAppServerRunner internal constructor(
     constructor(
         settings: CodexAppServerSettings,
         hostEnv: Map<String, String> = System.getenv(),
-        removedEnvNames: Set<String> = emptySet(),
+        allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
-    ) : this(settings, hostEnv, removedEnvNames, addedEnv, ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch)
+    ) : this(settings, hostEnv, allowedEnvNames, addedEnv, ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch)
 
     /**
      * Continuation on one thread (m3-19); Loop's tools as client tools the runner declares to the server, the Codex
@@ -425,7 +432,12 @@ class CodexAppServerRunner internal constructor(
 
         /** The env of the app server, and of `loop tool mcp` for a client tool call, see [CodexAppServerRunner]. */
         private fun agentEnv(): Map<String, String> =
-            agentEnvironment(ctx.env, removedEnvNames, hostEnv, resolveAddedEnv(addedEnv, ctx.workspace))
+            agentEnvironment(
+                ctx.env,
+                allowedEnvNames + CodexAppServerSettings.RUNTIME_ENV_NAMES,
+                hostEnv,
+                resolveAddedEnv(addedEnv, ctx.workspace),
+            )
 
         /** Kills the group of [process] at once; nothing more is read from it. */
         private suspend fun kill(process: LiveProcess) {

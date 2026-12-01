@@ -328,7 +328,7 @@ class AcpTelemetryAndInterruptTest {
                     readTimeout = FakeAcpServer.READ_TIMEOUT,
                 ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
         )
 

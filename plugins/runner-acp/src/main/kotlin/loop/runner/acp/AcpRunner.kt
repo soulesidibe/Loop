@@ -48,9 +48,11 @@ import kotlin.time.TimeSource
 
 /**
  * Runs an Agent Client Protocol (ACP) agent over JSON-RPC 2.0 on stdio, one long lived process per
- * session, launched in its own process group through [ProcessGroupLauncher] with no shell.
+ * session, launched in its own process group through [ProcessGroupLauncher] with no shell. Its env is the shared
+ * [agentEnvironment] policy: of [hostEnv] only the basic names and [allowedEnvNames] (m5-11), plus `agent.env` and
+ * the context env.
  *
- * Under `preset: agy`, strips Google API keys from the inherited host environment by default (an
+ * Under `preset: agy`, never takes the Google API keys from the host, even allowed (an
  * operator can still opt in through `agent.env`), enforces the pinned `agy` major version `1` on
  * `initialize`, pins `runners.acp.model` with `session/set_model`, and escapes leading `/` prompts.
  *
@@ -60,7 +62,7 @@ import kotlin.time.TimeSource
 class AcpRunner internal constructor(
     internal val settings: AcpSettings,
     private val hostEnv: Map<String, String>,
-    private val removedEnvNames: Set<String>,
+    private val allowedEnvNames: Set<String>,
     private val addedEnv: Map<String, String>,
     private val launchProcess: (LaunchSpec) -> Flow<ProcessEvent>,
     /** Receives every decoded stdout frame, in order; a seam for tests. */
@@ -80,12 +82,12 @@ class AcpRunner internal constructor(
     constructor(
         settings: AcpSettings,
         hostEnv: Map<String, String> = System.getenv(),
-        removedEnvNames: Set<String> = emptySet(),
+        allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
     ) : this(
         settings = settings,
         hostEnv = hostEnv,
-        removedEnvNames = removedEnvNames,
+        allowedEnvNames = allowedEnvNames,
         addedEnv = addedEnv,
         launchProcess = ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
     )
@@ -157,8 +159,8 @@ class AcpRunner internal constructor(
         )
 
     private fun agentEnv(ctx: AttemptContext): Map<String, String> {
-        val removed = if (settings.isAgyPreset) removedEnvNames + AGY_REMOVED_ENV_NAMES else removedEnvNames
-        return agentEnvironment(ctx.env, removed, hostEnv, resolveAddedEnv(addedEnv, ctx.workspace))
+        val allowed = if (settings.isAgyPreset) allowedEnvNames - AGY_REMOVED_ENV_NAMES else allowedEnvNames
+        return agentEnvironment(ctx.env, allowed, hostEnv, resolveAddedEnv(addedEnv, ctx.workspace))
     }
 
     private fun warn(
@@ -884,7 +886,10 @@ class AcpRunner internal constructor(
         private const val QUOTA_LIMIT_ID = "gemini"
         private const val QUOTA_REACHED = "quota_exhausted"
 
-        /** Google API env variables removed from the inherited host env by default under `preset: agy`. */
+        /**
+         * Google API env variables never taken from the host under `preset: agy`, even when `agent.env_allow` names
+         * them (m5-11): `agent.env` is the one opt in to API billing.
+         */
         val AGY_REMOVED_ENV_NAMES: Set<String> =
             setOf(
                 "GEMINI_API_KEY",

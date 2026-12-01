@@ -335,7 +335,7 @@ class AcpQuotaResetTest {
                     readTimeout = FakeAcpServer.READ_TIMEOUT,
                 ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
             clock = FixedClock(NOW),

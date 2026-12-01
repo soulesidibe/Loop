@@ -188,7 +188,7 @@ class CommandRunnerTest {
                         "ANTHROPIC_API_KEY" to "sk-host",
                         "ANTHROPIC_AUTH_TOKEN" to "token-host",
                     ),
-                removedEnvNames = setOf("LOOP_TEST_SECRET"),
+                allowedEnvNames = setOf("LOOP_TEST_ALLOWED"),
             )
 
         val events = runBlocking { withTimeout(timeout) { runner.run(context(), "").toList() } }

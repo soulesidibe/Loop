@@ -22,7 +22,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * The merge risk reviewer of Codex (bl-214), the twin of the Claude Code one: one turn of the Codex app server in the
  * issue workspace, run by [CodexAppServerRunner] with [settings], so the startup, the version check, strict MCP, the
- * exec policy rules check and the env policy ([hostEnv] minus [removedEnvNames]) are the runner's. Each review asks for
+ * exec policy rules check and the env policy (of [hostEnv] the basic names, [allowedEnvNames] and the runtime's, m5-11) are the runner's. Each review asks for
  * the model of the request and runs [CodexAppServerSettings.readOnly]: the thread is on the `read-only` sandbox, every
  * command and file change approval is declined, and the holdout folder of [settings] is refused by the runner's rules.
  * Codex still runs the commands it holds as known safe (`cat`, `rg`, `git diff`, `git show`) without asking, which is
@@ -37,7 +37,7 @@ import kotlin.time.Duration.Companion.milliseconds
 class CodexRiskReviewer(
     private val settings: CodexAppServerSettings,
     private val hostEnv: Map<String, String> = System.getenv(),
-    private val removedEnvNames: Set<String> = emptySet(),
+    private val allowedEnvNames: Set<String> = emptySet(),
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val reviewSettings =
@@ -46,7 +46,7 @@ class CodexRiskReviewer(
                 readOnly = true,
                 turnTimeout = request.timeoutMs.coerceIn(1, CodexAppServerSettings.MAX_TIMEOUT_MS).milliseconds,
             )
-        val runner = CodexAppServerRunner(reviewSettings, hostEnv, removedEnvNames)
+        val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames)
         val answer = Answer()
         val end =
             try {

@@ -184,7 +184,7 @@ class CodexAppServerRunnerProviderTest {
 
     @Test
     fun `the runner it builds has the section's command and no model`() {
-        val policy = AgentEnvPolicy(hostEnv = emptyMap(), removedEnvNames = emptySet(), addedEnv = emptyMap())
+        val policy = AgentEnvPolicy(hostEnv = emptyMap(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
 
         val runner = assertIs<CodexAppServerRunner>(provider.create(mapOf("command" to "codex app-server"), policy, holdoutDir = null))
 
@@ -200,7 +200,7 @@ class CodexAppServerRunnerProviderTest {
      */
     @Test
     fun `m3-18 it refuses to build a runner for Loop's runs, a holdout folder given, until m3-20 lands the guards`() {
-        val policy = AgentEnvPolicy(hostEnv = emptyMap(), removedEnvNames = emptySet(), addedEnv = emptyMap())
+        val policy = AgentEnvPolicy(hostEnv = emptyMap(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
         val holdouts = dir.resolve("holdouts")
 
         val runner = assertIs<CodexAppServerRunner>(provider.create(mapOf("command" to "codex app-server"), policy, holdoutDir = holdouts))
@@ -269,7 +269,7 @@ class CodexAppServerRunnerProviderTest {
                         "KEPT_VALUE" to "kept",
                         "GONE_SECRET" to "secret",
                     ),
-                removedEnvNames = setOf("GONE_SECRET"),
+                allowedEnvNames = setOf("KEPT_VALUE"),
                 addedEnv = mapOf("ADDED_VALUE" to "added"),
             )
         val runner = provider.create(mapOf("command" to server.command), policy, holdoutDir = null)
