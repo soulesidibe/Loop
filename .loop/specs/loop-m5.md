@@ -44,8 +44,6 @@ M5 enforces the permissions in four layers, as PLAN 11.2 says, and adds approval
 147. As a Loop user, I want the tracker token and the pull request token read by Loop from the Keychain when it needs them, never placed in `loop run`'s environment or any child's, so that `ps eww` shows no token.
 148. As a Loop user, I want `loop approve`, `loop send-back` and `loop resume` to read the token the same way, so that I stop passing it from the Keychain by hand for each command.
 
-166. As a Loop user who runs the `agy` runner, I want Loop to warn me that a consumer Google login breaks the Antigravity terms when a third party application drives agy, and to show me the API key or Enterprise login path, so that my Google account is not suspended for using Loop (bl-281, added 2026-11-30).
-
 ### The sandbox
 
 149. As a Loop user, I want a sandbox plugin seam with macOS Seatbelt built in, a profile generated per attempt and kept outside the workspace, so that the boundary is the OS, not the runtime's goodwill.
@@ -292,7 +290,6 @@ The M5 issues, in dependency order, after the Fable 5.2 review of the slice list
 36. m5-34 Branch protection on Loop's `main`: story 158, late, no bypass, the owner's own changes and the remaining backlog files through pull requests, one per batch of notes. Blockers: m5-06, m5-13, m5-25, m5-28. Human.
 37. m5-35 The exit: story 164, three seeds on Claude Code, the holdout seed also on Codex in a second run, since a workflow has one runner. Blockers: m5-09, m5-21, m5-22, m5-25, m5-26, m5-29. Human.
 38. m5-36 The guard model: story 163, last. Blockers: m5-21, m5-22, m5-29, m5-31, m5-32, m5-34. Agent.
-39. m5-37 The `agy` runner on a consumer Google login, warn and offer the API key path: story 166, moved from bl-281 on 2026-11-30, its five triage questions open. Blockers: none. Stays `needs-triage` until its triage questions are answered, then agent (decided 2026-11-30); m5-11 already settles that `GEMINI_API_KEY` reaches `agy` only through `agent.env_allow`.
 
 Splits from the 21 candidate slices of the draft, each for size or for Loop's own run: the deny list per runner, the seam apart from the Seatbelt provider (m5-18 and m5-38, split after the Fable 5.2 review of the issues on 2026-11-30), the provider apart from the Claude Code runner, the preflight refusal apart from both, Codex apart from `agy`, checks and holdouts apart from hooks, the broker in two, the audit in two, approvals in three, branch protection in three (the playground ruleset and recordings early, the `loop status` line, Loop's `main` late), the token check apart from the Keychain references, and a spike that settles what runs inside Seatbelt before any runner slice. The guard model waits for every hard layer but the proxy, which may slip.
 
@@ -301,3 +298,4 @@ Splits from the 21 candidate slices of the draft, each for size or for Loop's ow
 - The full design lives in PLAN sections 6.4, 6.10, 11, 12 and 17 M5; the earlier sandbox notes in `docs/spec-decisions.md` (the approval and sandbox rows of the Claude Code and Codex runners, holdout checks, the `sandbox` capability row, the `agy` spike's `--sandbox` notes, clone workspaces) and in `docs/workspaces.md` (threat model) and ADR 0002.
 - Workloads: Loop in Loop mode builds M5, from GitHub issues once m5-01 is done (m5-00 and m5-01 on the `files` tracker); the playground repository proves the exit; the second pilot app proves the iOS check profile.
 - M5 issues are written from this spec in m4-45, after the owner confirms the choices marked here and the open questions.
+- Story 166 and slice 39 (m5-37, #150) were removed on 2026-12-01: the Antigravity Additional Terms, section 6, and the FAQ, reread that day, permit the unmodified `agy` wrapped over ACP, headless or called from another harness, so a consumer Google login no longer breaks the terms. #150 is closed as not planned.
