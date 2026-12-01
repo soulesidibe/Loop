@@ -112,9 +112,9 @@ class StreamJsonMapperTest {
     }
 
     @Test
-    fun `a turn that really asked for input, failed on a denial outside the deny rules, ends with input required naming the tool`() {
+    fun `a denial of a tool outside the deny rules ends the turn with input required naming the tool`() {
         val result = lines("input_required").filterIsInstance<StreamLine.Result>().single()
-        assertTrue(result.isError, "the turn did not end normally")
+        assertTrue(result.isError, "a turn that really asked for input did not end normally")
 
         val required = assertIs<RunnerEvent.TurnInputRequired>(turnEvents("input_required").last())
 
