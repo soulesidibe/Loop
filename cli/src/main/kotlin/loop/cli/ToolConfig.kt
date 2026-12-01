@@ -163,8 +163,8 @@ private fun JsonObject.string(key: String): String =
  * credential `provider` fields with `dir` resolved to an absolute path. `tracker_kind`, `defined_states` and `provider`
  * are those of the issue's own tracker (m4-14); `tracker_id` stays the primary's, which bare ids are read by. A value
  * that is exactly `$NAME`, at any depth inside `provider` and other than the `dir` path key, is a credential and is
- * omitted, never replaced with a placeholder, and so is a `keychain:<service>` reference (m5-13). A literal value is copied as written. Written to a temp file, then moved
- * in place.
+ * omitted, never replaced with a placeholder, and so is a `keychain:<service>` reference (m5-13). A literal value is
+ * copied as written. Written to a temp file, then moved in place.
  */
 object ToolConfigSnapshotWriter : ToolConfigWriter {
     override fun write(
