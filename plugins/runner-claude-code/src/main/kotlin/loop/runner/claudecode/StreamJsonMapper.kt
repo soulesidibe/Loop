@@ -70,6 +70,18 @@ internal sealed interface StreamLine {
         val isDenyListed: Boolean
             get() = toolName == BASH && command?.let { ClaudeSettingsFile.isDenied(it) } == true
 
+        /**
+         * The denied call as the agent wrote it, for the next turn's guidance (m5-07): a Bash command's text, else the
+         * tool's name followed by its path or pattern when it had one.
+         */
+        val named: String
+            get() =
+                if (toolName == BASH && command != null) {
+                    command
+                } else {
+                    listOfNotNull(toolName, path ?: pattern).joinToString(" ")
+                }
+
         private companion object {
             const val BASH = "Bash"
         }
@@ -216,6 +228,11 @@ internal object StreamJsonMapper {
      * The events that end the turn [result] ends. [exitCode] is the process's, null while it still runs, as a long
      * lived process does at the end of a turn (m3-07): a completed turn then reports 0, a failed one null. [hidden]
      * holds the folders the generated settings deny reads and edits under (m2-14).
+     *
+     * A denial never fails a turn that ended normally (m5-07, bl-267): the agent was told the call was denied and went
+     * on, so the turn completes and names every denied call, which Loop repeats in the next turn's guidance. Only a
+     * failed turn reads the denials for input: one that is not a policy denial (bl-33, m2-14) means the turn really
+     * asked for input, and it ends with `turn_input_required` naming the tool.
      */
     fun turnEvents(
         result: StreamLine.Result,
@@ -227,7 +244,7 @@ internal object StreamJsonMapper {
         val failed = result.isError || result.subtype != SUCCESS
         // A denied deny-listed command, or a denial that touches a hidden folder, never needs input:
         // the agent saw the denial, and the result alone decides whether the turn failed.
-        val needingInput = result.permissionDenials.firstOrNull { !it.isDenyListed && !hidden.covers(it) }
+        val needingInput = if (failed) result.permissionDenials.firstOrNull { !it.isDenyListed && !hidden.covers(it) } else null
         val terminal =
             when {
                 needingInput != null -> RunnerEvent.TurnInputRequired(sessionId, turnId, reason = needingInput.toolName)
@@ -243,7 +260,7 @@ internal object StreamJsonMapper {
                         retryAfter = if (unavailable) RunnerAccess.retryAfter(result.text) else null,
                     )
                 }
-                else -> RunnerEvent.TurnCompleted(sessionId, turnId, exitCode ?: 0)
+                else -> RunnerEvent.TurnCompleted(sessionId, turnId, exitCode ?: 0, result.permissionDenials.map { it.named })
             }
         return listOfNotNull(result.usage?.let { usageEvent(it, sessionId, turnId) }, terminal)
     }

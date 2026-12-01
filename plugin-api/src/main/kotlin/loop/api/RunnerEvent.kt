@@ -146,11 +146,18 @@ public sealed interface RunnerEvent {
         public val wakeMessages: Int,
     ) : RunnerEvent
 
-    /** The turn ended normally with [exitCode]. */
+    /**
+     * The turn ended normally with [exitCode]. [deniedCommands] names each tool call the runtime denied by policy during
+     * the turn, as the agent wrote it: a shell command's text, else the tool's name with the path or pattern it was
+     * given (m5-07). A denial never fails a turn that ended normally: Loop names the denied calls in the next turn's
+     * continuation guidance, telling the agent they are not allowed. Empty when nothing was denied or the runtime does
+     * not report its denials.
+     */
     public data class TurnCompleted(
         public val sessionId: SessionId,
         public val turnId: TurnId,
         public val exitCode: Int,
+        public val deniedCommands: List<String> = emptyList(),
     ) : RunnerEvent
 
     /**
