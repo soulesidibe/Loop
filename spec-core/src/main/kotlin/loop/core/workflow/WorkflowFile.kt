@@ -413,8 +413,22 @@ class WorkflowLoader(
             onTokenThreshold = hooks.string("hooks.on_token_threshold", "on_token_threshold"),
             onBudgetWarning = hooks.string("hooks.on_budget_warning", "on_budget_warning"),
             onHumanNeeded = hooks.string("hooks.on_human_needed", "on_human_needed"),
+            envAllow = hooks.hookEnvAllow(),
         )
     }
+
+    /**
+     * m5-12: `hooks.env_allow`, a list of host variable names every hook keeps. An entry that is not a name fails here.
+     * A `LOOP_*` name is accepted, such as `LOOP_HOOK_LOCK_TIMEOUT`, since the `LOOP_*` variables Loop sets win over it.
+     */
+    private fun YamlMap?.hookEnvAllow(): Set<String> =
+        strings(HOOK_ENV_ALLOW, "env_allow")
+            ?.onEach { name ->
+                if (!ENV_NAME.matches(name)) {
+                    throw WorkflowError.InvalidConfig("$HOOK_ENV_ALLOW entry \"$name\" must be an environment variable name")
+                }
+            }?.toSet()
+            .orEmpty()
 
     /** m4-30: `channel:` is a map whose `kind` is one Loop knows, `terminal` when the key is absent. */
     private fun parseChannel(channel: YamlMap?): ChannelConfig {
@@ -1787,6 +1801,7 @@ class WorkflowLoader(
         val ENV_NAME = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
         val AGENT_ENV_NEVER_PASSED = setOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
         const val ENV_ALLOW = "agent.env_allow"
+        const val HOOK_ENV_ALLOW = "hooks.env_allow"
         const val POSITIVE = "a positive integer"
 
         /** m3-15: the keys of the CI wait under `merge`, in the order a refusal names them. */
