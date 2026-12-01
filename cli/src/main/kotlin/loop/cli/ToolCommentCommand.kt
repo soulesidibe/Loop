@@ -6,8 +6,9 @@ import kotlinx.coroutines.runBlocking
 
 /**
  * `loop tool comment <text>` (m1-10, m1-23). Same environment, authorization and exit codes as
- * `loop tool move`: it queues a comment only for the issue of a live attempt of this project, and
- * Loop adds it host side when the turn ends, redacted again with the run's full redactor. The text
+ * `loop tool move`: it queues a comment only for the issue of a live attempt of this project, through the
+ * broker of `loop run` since m5-15, and Loop adds it host side when the turn ends, redacted again with the
+ * run's full redactor. The text
  * is redacted (token patterns) before it is trimmed and queued, and `issue_comment_requested`
  * records the length of that text, never the text. A refusal queues and records nothing. The validation and
  * queueing are [queueComment], which the `comment` tool of `loop tool mcp` calls too (m2-17).

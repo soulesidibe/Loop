@@ -19,6 +19,10 @@ import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.broker.AttemptTokens
+import loop.core.broker.BrokerSocket
+import loop.core.broker.SocketBroker
+import loop.core.broker.ToolBroker
 import loop.core.channel.TerminalChannel
 import loop.core.events.DeliveryQueuePaused
 import loop.core.events.MergeCheckFinished
@@ -59,6 +63,8 @@ import loop.runner.process.agentEnvironment
 import loop.store.GzipAttemptRecords
 import loop.tracker.github.GitHubClients
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -379,6 +385,14 @@ class RunCommand(
                         "so only the prompt limit and the turn cap (agent.max_turns) hold for it",
             )
         }
+        // m5-15: the broker of the queued tools. The tool process sends submit_result, move and comment over this
+        // socket with its attempt's token, and this process queues and records them, so no tool writes the store.
+        val tokens = AttemptTokens()
+        val toolBroker = ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock)
+        val brokerSocket =
+            BrokerSocket
+                .open(brokerBase(host.rawEnv), toolBroker::answer)
+                .getOrElse { fail("cannot open the broker socket: ${it.sentence()}") }
         val orchestrator =
             Orchestrator(
                 workflow = workflow,
@@ -456,6 +470,7 @@ class RunCommand(
                 resourceLockStore = store,
                 // m4-25: and each provider gives back what an attempt prepared before its locks go.
                 resourceGrants = resourceGrants,
+                broker = SocketBroker(brokerSocket.path, tokens),
                 // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                 // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                 channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
@@ -510,40 +525,43 @@ class RunCommand(
             store.use {
                 // m4-42: the exporters take what their queues hold before the store closes, within about 2.5 s
                 // (ExportingSink.DRAIN_TIMEOUT and CLOSE_TIMEOUT), so a hanging collector never outlasts the stop grace.
+                // m5-15: the socket goes first, so no request comes in once the sink closes.
                 sink.use {
-                    try {
-                        // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
-                        orchestrator.removeTerminalWorkspaces()
-                        withResourceTicks(resourceGrants, resourcesAt::get, log, context) {
-                            if (once) {
-                                broken = printSummary(orchestrator.tick(), redactor)
-                            } else {
-                                orchestrator.runUntilCancelled()
-                                // m4-10: the daemon returns only once it drained after `loop drain`.
-                                stopReason = DRAINED
+                    brokerSocket.use {
+                        try {
+                            // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
+                            orchestrator.removeTerminalWorkspaces()
+                            withResourceTicks(resourceGrants, resourcesAt::get, log, context) {
+                                if (once) {
+                                    broken = printSummary(orchestrator.tick(), redactor)
+                                } else {
+                                    orchestrator.runUntilCancelled()
+                                    // m4-10: the daemon returns only once it drained after `loop drain`.
+                                    stopReason = DRAINED
+                                }
                             }
-                        }
-                    } catch (e: CancellationException) {
-                        // The attempts have unwound (each recorded canceled with this reason); the store is still open.
-                        val reason = cancelReason(runFiles)
-                        stopReason = reason
-                        withContext(NonCancellable) {
-                            val event =
-                                RunStopped.event(
-                                    ts = clock.now(),
-                                    projectId = projectId,
-                                    data =
-                                        mapOf(
-                                            RunStopped.REASON to reason,
-                                            RunStopped.ATTEMPTS_CANCELED to orchestrator.attemptsCanceled.toString(),
-                                        ),
-                                    runId = runId,
-                                )
-                            store.record(event).onFailure { error ->
-                                log.log(LogLevel.WARN, "store", LogOutcome.FAILED, context, reason = error.sentence())
+                        } catch (e: CancellationException) {
+                            // The attempts have unwound (each recorded canceled with this reason); the store is still open.
+                            val reason = cancelReason(runFiles)
+                            stopReason = reason
+                            withContext(NonCancellable) {
+                                val event =
+                                    RunStopped.event(
+                                        ts = clock.now(),
+                                        projectId = projectId,
+                                        data =
+                                            mapOf(
+                                                RunStopped.REASON to reason,
+                                                RunStopped.ATTEMPTS_CANCELED to orchestrator.attemptsCanceled.toString(),
+                                            ),
+                                        runId = runId,
+                                    )
+                                store.record(event).onFailure { error ->
+                                    log.log(LogLevel.WARN, "store", LogOutcome.FAILED, context, reason = error.sentence())
+                                }
                             }
+                            throw e
                         }
-                        throw e
                     }
                 }
             }
@@ -551,6 +569,17 @@ class RunCommand(
         // An attempt that broke on an internal error is a failure of Loop, not an attempt outcome.
         if (broken > 0) throw ProgramResult(EXIT_INTERNAL_ERROR)
     }
+
+    /**
+     * m5-15: the folder the broker's socket goes under, the `TMPDIR` of `loop run`, or `/tmp` when it is unset or not a
+     * folder. Read from the env, since the JVM's own temporary folder on macOS does not follow `TMPDIR`.
+     */
+    private fun brokerBase(env: Map<String, String>): Path =
+        env["TMPDIR"]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { Path.of(it) }
+            ?.takeIf { Files.isDirectory(it) }
+            ?: Path.of("/tmp")
 
     /**
      * m4-25: runs [block] while the resource grants tick every [RESOURCE_TICK_MS], in both modes, so a lock an agent

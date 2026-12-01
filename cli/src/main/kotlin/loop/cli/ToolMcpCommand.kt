@@ -4,11 +4,10 @@ import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
-import loop.core.events.ResultRequested
-import loop.core.events.Results
+import loop.core.broker.BrokerRequest
+import loop.core.broker.BrokerTools
 import loop.core.orchestrator.SavedToolOutput
 import loop.core.orchestrator.ToolOutputQueue
-import loop.core.orchestrator.ToolRequest
 import loop.core.verify.ResultFile
 import loop.core.verify.SubmittedResult
 import loop.core.workflow.TokenCounters
@@ -31,9 +30,9 @@ import loop.mcp.ToolReply
  *
  * Its `submit_result` tool takes the PLAN section 7 result. A call is validated like the result file
  * ([SubmittedResult.parse]) and refused at once when it is invalid or its attempt is not live, as a tool error that
- * ends with `Nothing queued.`, so the agent can fix it in the same turn. A valid one is queued in the attempt
- * directory and recorded as `result_requested`; Loop takes it host side when the turn ends, on the verdict path of
- * `.loop/result.json`.
+ * ends with `Nothing queued.`, so the agent can fix it in the same turn. A valid one is sent to the broker of
+ * `loop run` (m5-15), which queues it in the attempt directory and records `result_requested`; Loop takes it host side
+ * when the turn ends, on the verdict path of `.loop/result.json`.
  *
  * Its `move` and `comment` tools (m2-17) are `loop tool move` and `loop tool comment` over MCP: they call the same
  * [queueMove] and [queueComment], so they queue the same requests with the same refusals, replies and events, and
@@ -116,12 +115,9 @@ class ToolMcpCommand(
                     )
                 }
             val status = result.status.value
-            openStore(env).use { store ->
-                val started = liveAttempt(store, env)
-                enqueue(env, ToolRequest.Result(text), "the result of ${env.issueName}")
-                record(store, env, started, ResultRequested, mapOf(Results.STATUS to status), "queued")
-            }
-            "Queued a $status result for ${env.issueName}. ${appliedWhen(result.status)} Do not call submit_result again."
+            // m5-15: loop run queues it in the token's attempt directory and records result_requested.
+            val reply = send(env, BrokerRequest(token = "", tool = BrokerTools.SUBMIT_RESULT, result = text))
+            "Queued a $status result for ${reply.issue ?: env.issueName}. ${appliedWhen(result.status)} Do not call submit_result again."
         }
 
     /** The resource tools of the attempt (m4-25), null when its workflow declares no resource, so none is advertised. */
