@@ -248,7 +248,9 @@ class RunCommand(
                 } else {
                     null
                 }
-            WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, ShellHookRunner(), clones)
+            // m5-12: hooks keep of the host env only the basic names and hooks.env_allow, less the referenced names.
+            val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv)
+            WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, hookRunner, clones)
         }
         val launcher = host.launcher().getOrElse { fail(it.sentence()) }
         val store = project.store().getOrElse { fail(it.sentence()) }
