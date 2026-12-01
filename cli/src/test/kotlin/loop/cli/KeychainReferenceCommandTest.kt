@@ -13,6 +13,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.SQLException
 import java.time.Duration
 import java.util.Collections
 import java.util.zip.GZIPInputStream
@@ -407,20 +408,31 @@ class KeychainReferenceCommandTest {
                 }
         }
 
+    /**
+     * Polls [condition] for up to 60 seconds while [running] writes the store. A read of the store can meet the
+     * run's write (SQLITE_BUSY) or a store whose tables are not created yet, so a [SQLException] counts as not yet
+     * and the poll goes on; when the wait runs out, the failure names the last one.
+     */
     private fun awaitCondition(
         what: String,
         running: LoopFixture.RunningLoop,
         condition: () -> Boolean,
     ) {
         val deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos()
+        var lastError: SQLException? = null
         while (System.nanoTime() < deadline) {
-            if (condition()) return
+            try {
+                if (condition()) return
+            } catch (e: SQLException) {
+                lastError = e
+            }
             Thread.sleep(100)
         }
         running.process.descendants().forEach { it.destroyForcibly() }
         running.process.destroyForcibly()
+        val result = running.await(30)
         val events = if (fixture.storeFile.exists()) fixture.query("SELECT kind, data FROM events ORDER BY seq") else emptyList()
-        fail("$what never happened\n${running.await(30)}\n${events.joinToString("\n")}")
+        fail("$what never happened, last store error: ${lastError?.message}\n$result\n${events.joinToString("\n")}")
     }
 
     /** The value is in no output of [result] and no file under the loop home, the store, the log file and the attempt files included. */
