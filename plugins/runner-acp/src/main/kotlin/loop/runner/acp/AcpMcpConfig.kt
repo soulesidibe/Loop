@@ -16,7 +16,7 @@ internal object AcpMcpConfig {
     /** The server name in ACP `mcpServers`. */
     const val SERVER: String = "loop"
 
-    /** The 8 env vars passed to `loop tool mcp`, matching `ClaudeMcpConfig.PASSED`. */
+    /** The 10 env vars passed to `loop tool mcp`, matching `ClaudeMcpConfig.PASSED`, the broker's two included (m5-15). */
     val PASSED: List<String> =
         listOf(
             "LOOP_TOOL_CONFIG",
@@ -27,6 +27,8 @@ internal object AcpMcpConfig {
             "LOOP_HOME",
             "LOOP_SESSION_ID",
             "LOOP_TURN_ID",
+            "LOOP_BROKER_SOCKET",
+            "LOOP_BROKER_TOKEN",
         )
 
     private const val LAUNCHER = "LOOP_LAUNCHER"

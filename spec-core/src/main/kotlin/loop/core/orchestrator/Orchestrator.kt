@@ -59,6 +59,8 @@ import loop.api.TurnId
 import loop.api.TurnLedger
 import loop.api.WaitReason
 import loop.api.WaitingIssues
+import loop.core.broker.AttemptBroker
+import loop.core.broker.AttemptGrant
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.delivery.AutoMerge
@@ -455,6 +457,11 @@ class Orchestrator(
     private val resourceGrants: ResourceGrants? = null,
     /** m4-30: the channel through which a human is told that a run needs them; the cli gives the terminal channel. */
     private val channel: HumanChannel = HumanChannel.NONE,
+    /**
+     * m5-15: the broker of `loop run`, which gives each attempt a token when its directory exists and revokes it when
+     * the attempt ends. Null, for tests that run no tool, gives no broker env.
+     */
+    private val broker: AttemptBroker? = null,
 ) {
     /**
      * bl-253: the clone workspaces of the workflow in effect, read at each git call: with `workspace.git: clone`, every
@@ -1737,6 +1744,8 @@ class Orchestrator(
                         } catch (e: Throwable) {
                             log.log(LogLevel.WARN, "resource", LogOutcome.FAILED, attempt.logContext(), reason = e.describe())
                         }
+                        // m5-15: no request reaches the broker for this attempt from here on.
+                        broker?.revoke(attempt.attemptId)
                         // Whatever a canceled or failed turn queued is never applied (m1-23).
                         attempt.dropRequests()
                         attempt.deleteDirectory()
@@ -2231,6 +2240,9 @@ class Orchestrator(
         /** True once this attempt created [directory], so it only ever deletes its own. */
         private var directoryCreated = false
 
+        /** The broker's socket and this attempt's token (m5-15), given once [directory] exists. */
+        private var brokerEnv: Map<String, String> = emptyMap()
+
         /**
          * Creates [directory] and its requests folder with mode 0700, then writes the tool config
          * snapshot from the attempt's workflow. A failure gives its reason, null when all is in place.
@@ -2245,6 +2257,10 @@ class Orchestrator(
                     Files.createDirectory(directory.resolve(REQUESTS_DIR), ownerOnly())
                     toolConfigWriter.write(toolConfig, projectId, workflow, workflow.trackers.entryOf(issue.id), states)
                 }
+                brokerEnv =
+                    broker
+                        ?.grant(AttemptGrant(projectId, runId, attemptId, issue.id, issue.identifier, directory, states))
+                        .orEmpty()
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -4335,7 +4351,7 @@ class Orchestrator(
                     "LOOP_LAUNCHER" to launcher.toString(),
                     "LOOP_TOOL_CONFIG" to toolConfig.toString(),
                     "PATH" to if (hostPath.isNullOrEmpty()) launcherDir else "$launcherDir${File.pathSeparator}$hostPath",
-                )
+                ) + brokerEnv
         }
     }
 

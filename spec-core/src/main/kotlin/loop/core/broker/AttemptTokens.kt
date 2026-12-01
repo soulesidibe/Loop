@@ -1,0 +1,78 @@
+package loop.core.broker
+
+import loop.api.AttemptId
+import loop.api.ProjectId
+import loop.api.RunId
+import java.nio.file.Path
+import java.security.SecureRandom
+import java.util.HexFormat
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * What `loop run` knows of one live attempt (m5-15), the only source of the attempt and the issue a broker request
+ * acts on: [issueId] is the core id, [issueIdentifier] the one a reply names, [attemptDir] the attempt directory its
+ * requests are queued in, and [definedStates] the states of the issue's own tracker, which a `move` must name.
+ */
+data class AttemptGrant(
+    val projectId: ProjectId,
+    val runId: RunId,
+    val attemptId: AttemptId,
+    val issueId: String,
+    val issueIdentifier: String,
+    val attemptDir: Path,
+    val definedStates: List<String>,
+)
+
+/**
+ * What the orchestrator asks of the broker (m5-15): a token for an attempt when it starts, revoked when it ends.
+ * [grant] returns the env through which the attempt's processes reach the broker, [BrokerEnv.SOCKET] and
+ * [BrokerEnv.TOKEN].
+ */
+interface AttemptBroker {
+    fun grant(grant: AttemptGrant): Map<String, String>
+
+    fun revoke(attemptId: AttemptId)
+}
+
+/**
+ * The tokens of `loop run` (m5-15): one random token of [TOKEN_BYTES] bytes per live attempt, held in memory only,
+ * never written. A second grant of an attempt replaces its first token, and [revoke] forgets the attempt's token, so
+ * [of] gives null for it from then on, like for a token it never gave.
+ */
+class AttemptTokens(
+    private val random: SecureRandom = SecureRandom(),
+) {
+    private val grants = ConcurrentHashMap<String, AttemptGrant>()
+
+    /** A new token for [grant], its hex text. */
+    fun grant(grant: AttemptGrant): String {
+        revoke(grant.attemptId)
+        val bytes = ByteArray(TOKEN_BYTES).also(random::nextBytes)
+        val token = HexFormat.of().formatHex(bytes)
+        grants[token] = grant
+        return token
+    }
+
+    fun revoke(attemptId: AttemptId) {
+        grants.entries.removeIf { it.value.attemptId == attemptId }
+    }
+
+    /** The grant of [token], null when the token is unknown or revoked. */
+    fun of(token: String): AttemptGrant? = grants[token]
+
+    companion object {
+        /** 256 bits, over the 128 the spec asks for. */
+        const val TOKEN_BYTES = 32
+    }
+}
+
+/** The broker of `loop run` as the orchestrator sees it: [tokens] reached through the socket at [socket]. */
+class SocketBroker(
+    private val socket: Path,
+    private val tokens: AttemptTokens,
+) : AttemptBroker {
+    override fun grant(grant: AttemptGrant): Map<String, String> =
+        mapOf(BrokerEnv.SOCKET to socket.toString(), BrokerEnv.TOKEN to tokens.grant(grant))
+
+    override fun revoke(attemptId: AttemptId) = tokens.revoke(attemptId)
+}

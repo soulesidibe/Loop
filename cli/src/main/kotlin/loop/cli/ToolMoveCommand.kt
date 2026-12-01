@@ -8,9 +8,9 @@ import kotlinx.coroutines.runBlocking
  * `loop tool move <state>` (plan D11, U2, m1-23). Run by the agent process of an attempt: it reads
  * the attempt's tool config snapshot, never `WORKFLOW.md`, refuses a state the tracker does not
  * define or an attempt that is not live, then queues the move in the attempt directory and records
- * `issue_move_requested`. Loop applies the move host side when the turn ends. It writes nothing to
- * the tracker. A refusal queues and records nothing. The validation and queueing are [queueMove], which
- * the `move` tool of `loop tool mcp` calls too (m2-17).
+ * `issue_move_requested`, since m5-15 through the broker of `loop run`. Loop applies the move host side
+ * when the turn ends. It writes nothing to the tracker. A refusal queues and records nothing. The
+ * validation and queueing are [queueMove], which the `move` tool of `loop tool mcp` calls too (m2-17).
  */
 class ToolMoveCommand(
     private val host: Host,
