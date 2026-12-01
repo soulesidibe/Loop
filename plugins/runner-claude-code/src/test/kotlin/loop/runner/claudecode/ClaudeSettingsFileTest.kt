@@ -87,7 +87,7 @@ class ClaudeSettingsFileTest {
     }
 
     @Test
-    fun `without the deny list the denied commands are those of the shared DeniedCommands`() {
+    fun `denied commands come directly from shared DeniedCommands`() {
         assertEquals(DeniedCommands.commands, ClaudeSettingsFile.deniedCommands())
     }
 
