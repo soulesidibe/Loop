@@ -351,6 +351,7 @@ class CodexServerRequestsTest {
                     }
                 }
             }
+
         fun item(id: String) =
             buildJsonObject {
                 put("itemId", id)
