@@ -11,9 +11,10 @@ The `acp` runner drives an Agent Client Protocol (ACP) agent over JSON-RPC 2.0 o
 5. [Session startup and turns](#session-startup-and-turns)
 6. [Isolated folder lifetime](#isolated-folder-lifetime)
 7. [Guards and holdout protection](#guards-and-holdout-protection)
-8. [Merge risk reviewer](#merge-risk-reviewer)
-9. [Context limits and rotation](#context-limits-and-rotation)
-10. [Capabilities](#capabilities)
+8. [Deny list and policy denials](#deny-list-and-policy-denials)
+9. [Merge risk reviewer](#merge-risk-reviewer)
+10. [Context limits and rotation](#context-limits-and-rotation)
+11. [Capabilities](#capabilities)
 
 ## Configuration
 
@@ -110,13 +111,24 @@ Under `preset: agy`, the isolated `--gemini-dir` folder holds `agy`'s session st
 Every `session/request_permission` request is evaluated fail-closed in Kotlin using the shared matchers in `plugins/runner-process` (a guardrail, not an OS sandbox):
 
 - **Paths:** every path the policy reads, from `locations[].path`, `locations[].uri`, any `rawInput` or `args` path key and the working directory key, goes through one normalization before any check. A `file:` URI (`file:///x`, `file://localhost/x`, `file:/x`) becomes its absolute path with percent encoding decoded, and a plain path is unchanged. Any other URI scheme, a `file:` URI naming another host, one with no absolute path or one with broken percent encoding is declined with a `loop:` line naming the problem, never read as a workspace relative path.
-- **Commands (`run_command`, `kind: execute`):** fails closed when command text is missing; declines any command matching `DeniedCommands` (including `<LOOP_LAUNCHER> approve` and `<LOOP_LAUNCHER> resume`), naming `holdoutDir`, or targeting `.agents/`, `.agent/`, `_agents/`, or `_agent/`.
+- **Commands (`run_command`, `kind: execute`):** fails closed when command text is missing; declines any command matching the deny list (`DenyMatcher`, see [Deny list and policy denials](#deny-list-and-policy-denials)), including the operator commands through `<LOOP_LAUNCHER>`, naming `holdoutDir`, or targeting `.agents/`, `.agent/`, `_agents/`, or `_agent/`.
 - **File reads and searches (`read_file`, `kind: read`/`search`):** fails closed when paths are missing; declines any path under `holdoutDir` (absolute and real paths).
 - **File writes and edits (`write_file`, `edit_file`, `replace`, `kind: edit`/`delete`/`move`):** fails closed when paths are missing; declines any path under `holdoutDir`, under `.agents/`, `.agent/`, `_agents/`, or `_agent/`, or inside Loop's isolated `--gemini-dir` or attempt folder.
 - **Allow options:** accepts only `allow_once` (never falls back to `allow_always` or bare `allow`), declining when no `allow_once` option is offered.
 - **MCP tools:** allows Loop's own `mcp_loop_*` tools and declines any other MCP tool when `strict_mcp: true`.
 - **Human-input prompts:** unsupported human-input requests end the turn immediately with `turn_input_required` and stop the session; no later turn of it starts (see [Isolated folder lifetime](#isolated-folder-lifetime)).
 - **Protected workspace roots check (`preset: agy`):** before every session and before every `session/prompt`, inspects `.agents/`, `.agent/`, `_agents/`, and `_agent/` directly in directories between the workspace and the repository root (ignoring nested paths `agy` never loads). Any protected root that is a symbolic link (even if tracked) is refused on every turn. Every on-disk customization file (`hooks.json`, `mcp_config.json`, `skills.json`, `rules.json`, `plugins.json`, or any file under `plugins/`, `rules/`, or `hooks/`) is compared against the host-resolved base commit SHA (`git ls-tree` mode and `git hash-object` blob SHA, independent of the git index). When no base commit can be resolved from `AttemptContext.baseRef`, `main`, `master`, or `origin/HEAD`, the check fails closed naming `kinds.code.guards.base` and `kinds.code.delivery.pull_request.base`. Any mismatch fails the turn naming the path and ends the session: no later turn of it respawns `agy` (see [Isolated folder lifetime](#isolated-folder-lifetime)).
+
+## Deny list and policy denials
+
+Since m5-10 the permission policy (`AcpPermissionPolicy`) refuses commands from the deny list the core hands the runner when it creates it (`AcpRunnerProvider.create` with the list, from `runnerFor` in `Host.kt`), kept in `AcpSettings.denyList`, which is not a profile key. It matches through `DenyMatcher` of `plugins/runner-process`, as the Claude Code runner does:
+
+- **What it refuses.** Every command and executable of every entry, as a run of whole words anywhere in the command's text: the built in entries (`merge`, `push_base`, `force_push`, `release_branch`, `no_verify`, `stash`, `token_read`, `operator` and `other`, the rest of `gh` and the history rewrites) and the entries the workflow adds under `deny:`. The operator commands are also refused through the attempt's launcher path, `LOOP_LAUNCHER`. So the policy refuses all it refused before m5-10, and also `git stash`, `--no-verify`, the token readers and the added entries. The holdout folder, the protected workspace roots, Loop's internal folders, `strict_mcp`, the read only reviewer and every fail closed rule above are unchanged. A runner built without the list, by a host that calls the three argument `create`, refuses the shared `DeniedCommands` list instead.
+- **One `policy_denied` event per refusal.** Each declined `session/request_permission` reports `RunnerEvent.PolicyDenied` at once, while the turn runs and so before its terminal event, and Loop records `policy_denied` with the runner kind `acp`, the id and the call, redacted. The call is the command's text for a command tool (each distinct command of `rawInput` and `args`, one per line), else the tool's name with the paths it named for a file tool, else the tool's name (`session/request_permission` for a request with no tool call).
+- **The id.** For a command, a violation entry it matched (`DenyMatcher.idOf`) wins; else a command that names the holdout folder is `holdout_read`; else the evidence entry it matched; else `other`. A file read or write refused under the holdout folder is `holdout_read`. Every other refusal, a protected root, an internal Loop folder, a non Loop MCP tool, an unsupported tool, an unreadable request, a request with no allow option or the read only reviewer, is `other`, evidence only. For example `git push origin main` gives `push_base`, `git stash` gives `stash`, `gh pr view 12` gives `other`, a `read_file` of the holdout folder gives `holdout_read` and `make deploy` under an added entry `deploy` gives `deploy`. The `loop:` line of the refusal names the reason and the id, never the command.
+- **The turn goes on.** A refusal is answered with `reject_once` and the agent carries on in the same turn; it never ends the turn, never fails it and never asks for input (m5-07). Only a human input request ends a turn with `turn_input_required`, as above. A permission request cancelled after an interrupt and an unsupported client method are not policy refusals and report no event.
+
+The rules are a guardrail, not a sandbox (plan 11.1): a script written first and run next dodges them, and the sandbox (m5-18) and the audit (m5-27) enforce the list. The list, its classes and the `deny:` key are in [one deny list](../spec-decisions.md#one-deny-list-and-the-policy_denied-event-extension-m5-08).
 
 ## Merge risk reviewer
 
