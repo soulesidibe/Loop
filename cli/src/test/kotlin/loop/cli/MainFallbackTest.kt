@@ -1,9 +1,13 @@
 package loop.cli
 
 import com.github.ajalt.clikt.core.CliktCommand
+import loop.core.secrets.KeychainSecrets
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.readLines
+import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -111,5 +115,34 @@ class MainFallbackTest {
 
         assertEquals(listOf(1), outcome.exitCodes)
         assertEquals(listOf("loop trace: internal error: boom [redacted:LOOP_TEST_SECRET]"), outcome.stderr)
+    }
+
+    @Test
+    fun `m5-13 the fallback redacts a keychain value the host already read and never runs security again`() {
+        val value = "Kc7m513FallbackQ93xZ0vK2mN5"
+        val calls = root.resolve("security-calls.log")
+        val security = root.resolve("fake-security")
+        security.writeText("#!/bin/sh\necho \"${'$'}*\" >> \"$calls\"\nprintf '%s\\n' \"$value\"\n")
+        security.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        val workflow = root.resolve("WORKFLOW.md")
+        workflow.writeText("---\ntracker:\n  kind: files\n  provider:\n    token: keychain:loop-m513-token\n---\nbody\n")
+        val keychain = KeychainSecrets(security = security, env = emptyMap())
+        val outcome = Outcome()
+
+        runMain(
+            arrayOf("approve", "t-1"),
+            mapOf("LOOP_WORKFLOW" to workflow.toString()),
+            { outcome.exitCodes += it },
+            { outcome.stderr += it },
+            keychain = keychain,
+        ) {
+            // The command read the item, then crashed with the value in its message.
+            keychain.read("loop-m513-token").getOrThrow()
+            throw IllegalStateException("crashed holding $value")
+        }
+
+        assertEquals(listOf(1), outcome.exitCodes)
+        assertEquals(listOf("loop approve: internal error: crashed holding [redacted:keychain:loop-m513-token]"), outcome.stderr)
+        assertEquals(1, calls.readLines().count { it.isNotBlank() }, "security ran again")
     }
 }

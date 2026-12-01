@@ -165,22 +165,29 @@ class Host(
     }
 
     companion object {
-        fun current(): Host =
+        fun current(keychain: KeychainSecrets = keychain()): Host =
             Host(
                 env = System.getenv(),
                 launcherProperty = System.getProperty("loop.launcher"),
                 userHome = System.getProperty("user.home"),
                 loopVersion = BuildInfo.current(),
-                keychain =
-                    KeychainSecrets(
-                        security =
-                            System
-                                .getProperty(SECURITY_PROPERTY)
-                                ?.takeIf { it.isNotBlank() }
-                                ?.let(::Path)
-                                ?: KeychainSecrets.DEFAULT_SECURITY,
-                        env = System.getenv(),
-                    ),
+                keychain = keychain,
+            )
+
+        /**
+         * m5-13: the Keychain reader of this process, `/usr/bin/security` unless [SECURITY_PROPERTY] names another. [main]
+         * builds one and shares it between the [Host] and its internal error fallback, so a crash never runs `security`
+         * again and still redacts a value already read.
+         */
+        fun keychain(): KeychainSecrets =
+            KeychainSecrets(
+                security =
+                    System
+                        .getProperty(SECURITY_PROPERTY)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let(::Path)
+                        ?: KeychainSecrets.DEFAULT_SECURITY,
+                env = System.getenv(),
             )
 
         /**

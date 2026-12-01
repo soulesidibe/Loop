@@ -5,6 +5,7 @@ import com.github.ajalt.clikt.core.CliktError
 import com.github.ajalt.clikt.core.ProgramResult
 import loop.api.Redactor
 import loop.api.SecretRedactor
+import loop.core.secrets.KeychainSecrets
 
 /**
  * The redactor an internal error is printed through (m1-26). It starts as the fallback, which
@@ -35,7 +36,7 @@ abstract class GuardedCommand(
     protected fun redact(text: String): String = scope.redactor.redact(text)
 
     final override fun run() {
-        scope = RedactorScope(fallbackRedactor(host.rawEnv))
+        scope = RedactorScope(fallbackRedactor(host.rawEnv, host.keychain))
         try {
             body(scope)
         } catch (e: CliktError) {
@@ -69,8 +70,22 @@ abstract class GuardedCommand(
     }
 }
 
-/** The redactor used before a command has its own: the Anthropic keys and the token patterns. */
-internal fun fallbackRedactor(env: Map<String, String>): SecretRedactor = SecretRedactor().apply { learn(secretValues(emptyMap(), env)) }
+/**
+ * The redactor used before a command has its own: the Anthropic keys and the token patterns, and since m5-13 every value
+ * [keychain] already read, without running `security`.
+ */
+internal fun fallbackRedactor(
+    env: Map<String, String>,
+    keychain: KeychainSecrets? = null,
+): SecretRedactor =
+    SecretRedactor().apply {
+        learn(secretValues(emptyMap(), env))
+        keychain?.let { learn(keychainSecrets(it)) }
+    }
+
+/** m5-13: the values [keychain] already read, as the redactor learns them, `keychain:<service>`; it runs no `security`. */
+internal fun keychainSecrets(keychain: KeychainSecrets): Map<String, String> =
+    keychain.values().asSecrets().filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH }
 
 /** `LOOP_DEBUG=1` also prints the redacted stack trace of an internal error. */
 internal const val LOOP_DEBUG = "LOOP_DEBUG"
