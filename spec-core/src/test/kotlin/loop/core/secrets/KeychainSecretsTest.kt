@@ -2,6 +2,7 @@ package loop.core.secrets
 
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.time.Duration
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -39,6 +40,8 @@ class KeychainSecretsTest {
             |case "${'$'}3" in
             |  loop-token) printf '%s\n' "$value" ;;
             |  loop-empty) printf '\n' ;;
+            |  loop-crlf) printf '%s\r\n' "$value" ;;
+            |  loop-hang) sleep 30 ;;
             |  loop-refused) echo "security: SecKeychainItemCopyContent: User interaction is not allowed." >&2; exit 36 ;;
             |  *) echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44 ;;
             |esac
@@ -49,7 +52,8 @@ class KeychainSecretsTest {
         return script
     }
 
-    private fun keychain(): KeychainSecrets = KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()))
+    private fun keychain(timeoutSeconds: Long = 30): KeychainSecrets =
+        KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), timeoutSeconds = timeoutSeconds)
 
     @Test
     fun `a reference resolves to the value of the item, read with the service as the only variable argument`() {
@@ -74,6 +78,25 @@ class KeychainSecretsTest {
 
         assertIs<KeychainError>(error)
         assertEquals("the Keychain item loop-empty is empty", error.message)
+    }
+
+    @Test
+    fun `one trailing line ending is stripped, a carriage return and a newline too`() {
+        assertEquals(value, keychain().read("loop-crlf").getOrNull())
+    }
+
+    @Test
+    fun `a security that does not answer in time fails naming the service and the timeout, and returns in time`() {
+        // The fake's sleep is a child of its shell and holds its output open, so only a read that does not block the
+        // wait, and a stop of the whole process tree, return within the timeout.
+        val started = System.nanoTime()
+
+        val error = keychain(timeoutSeconds = 1).read("loop-hang").exceptionOrNull()
+
+        val elapsed = Duration.ofNanos(System.nanoTime() - started)
+        assertIs<KeychainError>(error)
+        assertEquals("the Keychain item loop-hang could not be read, security did not answer within 1 seconds", error.message)
+        assertTrue(elapsed < Duration.ofSeconds(10), "the read took $elapsed")
     }
 
     @Test

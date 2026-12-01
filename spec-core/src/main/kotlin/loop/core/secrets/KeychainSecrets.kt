@@ -1,9 +1,13 @@
 package loop.core.secrets
 
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.io.path.Path
 
 /**
@@ -57,24 +61,51 @@ class KeychainSecrets(
             }
         return try {
             process.outputStream.close()
-            val stdout = process.inputStream.readBytes()
-            val stderr = process.errorStream.readBytes()
+            // Each stream is read on its own thread, so a security that hangs with its streams open never blocks the wait.
+            val stdout = drain(process.inputStream)
+            val stderr = drain(process.errorStream)
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
+                stop(process)
                 return failure(service, "could not be read, security did not answer within $timeoutSeconds seconds")
             }
             val exit = process.exitValue()
+            val out = collect(stdout) ?: return failure(service, "could not be read, the output of security did not close")
             when {
                 exit == ITEM_NOT_FOUND -> failure(service, "is not in the Keychain")
-                exit != 0 -> failure(service, "could not be read, security exited with $exit" + said(stderr))
+                exit != 0 -> failure(service, "could not be read, security exited with $exit" + said(collect(stderr) ?: ByteArray(0)))
                 else -> {
-                    val value = String(stdout, Charsets.UTF_8).removeSuffix("\n")
+                    val value = withoutLineEnding(String(out, Charsets.UTF_8))
                     if (value.isBlank()) failure(service, "is empty") else Result.success(value)
                 }
             }
         } finally {
-            process.destroy()
+            stop(process)
         }
+    }
+
+    /** All of [stream], read on a daemon thread, so a reader left behind never keeps Loop from exiting. */
+    private fun drain(stream: InputStream): CompletableFuture<ByteArray> =
+        CompletableFuture.supplyAsync({ stream.use { it.readBytes() } }) { task ->
+            Thread(task, "loop-keychain-read").apply { isDaemon = true }.start()
+        }
+
+    /**
+     * The bytes of [read] once `security` exited, or null when they could not be read. A child of `security` that
+     * still holds the stream open is not waited for longer than [COLLECT_SECONDS].
+     */
+    private fun collect(read: CompletableFuture<ByteArray>): ByteArray? =
+        try {
+            read.get(COLLECT_SECONDS, TimeUnit.SECONDS)
+        } catch (e: ExecutionException) {
+            null
+        } catch (e: TimeoutException) {
+            null
+        }
+
+    /** Kills [process] and every process it started, which closes the streams the readers wait on. */
+    private fun stop(process: Process) {
+        process.descendants().forEach { it.destroyForcibly() }
+        process.destroyForcibly()
     }
 
     /** `: <first line of stderr>` without a final period, or nothing. `security` never prints the value there. */
@@ -87,6 +118,14 @@ class KeychainSecrets(
             ?.removeSuffix(".")
             ?.let { ": $it" }
             .orEmpty()
+
+    /** [text] without one trailing line ending, `\n` or `\r\n`: the one `security -w` ends its output with. */
+    private fun withoutLineEnding(text: String): String =
+        when {
+            text.endsWith("\r\n") -> text.dropLast(2)
+            text.endsWith("\n") -> text.dropLast(1)
+            else -> text
+        }
 
     private fun failure(
         service: String,
@@ -104,6 +143,9 @@ class KeychainSecrets(
         private const val ITEM_NOT_FOUND = 44
         private const val DEFAULT_TIMEOUT_SECONDS = 30L
         private const val MAX_SAID = 200
+
+        /** How long the output of a `security` that exited may take to close. */
+        private const val COLLECT_SECONDS = 5L
     }
 }
 
