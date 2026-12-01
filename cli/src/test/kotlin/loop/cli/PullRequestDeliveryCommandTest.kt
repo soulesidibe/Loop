@@ -367,6 +367,7 @@ class PullRequestDeliveryCommandTest {
         val repo = setUp("human", token = "keychain:loop-m513-pr")
         val noToken = env - "LOOP_PR_TOKEN"
         val properties = mapOf(Host.SECURITY_PROPERTY to security.toString())
+
         fun run() =
             fixture.loop("run", fixture.workflow.toString(), "--once", env = noToken, properties = properties).also {
                 assertEquals(0, it.exitCode, it.toString())
@@ -392,7 +393,14 @@ class PullRequestDeliveryCommandTest {
         assertEquals(1, posts().size)
         assertTrue(requests.isNotEmpty() && requests.all { it.second == "Bearer $token" }, requests.toString())
         assertEquals("review", fixture.stateOf("t-1"))
-        assertEquals(setOf("find-generic-password -s loop-m513-pr -w"), calls.readText().lines().filter { it.isNotBlank() }.toSet())
+        assertEquals(
+            setOf("find-generic-password -s loop-m513-pr -w"),
+            calls
+                .readText()
+                .lines()
+                .filter { it.isNotBlank() }
+                .toSet(),
+        )
         assertTokenAbsent(repo)
     }
 
