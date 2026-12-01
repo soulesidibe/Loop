@@ -1,0 +1,196 @@
+package loop.core.broker
+
+import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
+import loop.api.EventSink
+import loop.api.ProjectId
+import loop.api.RecordedEvent
+import loop.api.Redactor
+import loop.api.RunId
+import loop.core.orchestrator.QueuedRequest
+import loop.core.orchestrator.REQUESTS_DIR
+import loop.core.orchestrator.ToolRequest
+import loop.core.orchestrator.ToolRequestQueue
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
+
+/**
+ * m5-15: the server side of the queued tools, without a socket. A request is checked again here, since an agent can
+ * reach the socket without `loop tool`, and only the token says which attempt and issue it acts on.
+ */
+class ToolBrokerTest {
+    @TempDir
+    lateinit var dir: Path
+
+    private val recorded = mutableListOf<RecordedEvent>()
+
+    private val sink =
+        object : EventSink {
+            override suspend fun record(event: RecordedEvent): Result<Unit> {
+                recorded += event
+                return Result.success(Unit)
+            }
+        }
+
+    private val clock =
+        object : Clock {
+            override fun now(): Instant = Instant.parse("2026-12-01T10:00:00Z")
+        }
+
+    private val tokens = AttemptTokens()
+
+    private fun grant(): String {
+        val attemptDir = dir.resolve("attempt").also { it.resolve(REQUESTS_DIR).createDirectories() }
+        return tokens.grant(
+            AttemptGrant(
+                projectId = ProjectId("project-1"),
+                runId = RunId("run-1"),
+                attemptId = AttemptId("attempt-1"),
+                issueId = "default:t-1",
+                issueIdentifier = "t-1",
+                attemptDir = attemptDir,
+                definedStates = listOf("todo", "review", "needs_info"),
+            ),
+        )
+    }
+
+    private fun broker(redactor: Redactor = Redactor.NONE) = ToolBroker({ tokens.of(it) }, sink, redactor, clock)
+
+    private fun queued(): List<ToolRequest> =
+        ToolRequestQueue(dir.resolve("attempt")).pending().map { assertIs<QueuedRequest.Valid>(it).request }
+
+    @Test
+    fun `a move of a defined state is queued and recorded with the token's attempt and issue`() =
+        runTest {
+            val token = grant()
+
+            val reply = broker().handle(BrokerRequest(token, BrokerTools.MOVE, state = "review", sessionId = "s-1", turnId = "t_1"))
+
+            assertEquals(BrokerReply(ok = true, issue = "t-1"), reply)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Move("review")), queued())
+            val event = recorded.single()
+            assertEquals("issue_move_requested", event.kind)
+            assertEquals(AttemptId("attempt-1"), event.attemptId)
+            assertEquals("default:t-1", event.issueId)
+            assertEquals("s-1", event.sessionId?.value)
+            assertEquals("t_1", event.turnId?.value)
+        }
+
+    @Test
+    fun `a state the tracker does not define is refused with exit 2 and nothing is queued`() =
+        runTest {
+            val reply = broker().handle(BrokerRequest(grant(), BrokerTools.MOVE, state = "done"))
+
+            assertEquals(false, reply.ok)
+            assertEquals(2, reply.exit)
+            assertEquals(
+                "\"done\" is not a state of the issue's tracker. Valid states: todo, review, needs_info. Nothing queued.",
+                reply.message,
+            )
+            assertEquals(emptyList(), queued())
+            assertEquals(emptyList(), recorded)
+        }
+
+    @Test
+    fun `a comment is redacted with the run's redactor and its length recorded, and an empty one is refused`() =
+        runTest {
+            val token = grant()
+            val redactor = Redactor { it.replace("s3cret", "[REDACTED]") }
+
+            val reply = broker(redactor).handle(BrokerRequest(token, BrokerTools.COMMENT, text = "  key s3cret  "))
+            val empty = broker(redactor).handle(BrokerRequest(token, BrokerTools.COMMENT, text = " \n "))
+
+            assertEquals(BrokerReply(ok = true, issue = "t-1", chars = "key [REDACTED]".length), reply)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Comment("key [REDACTED]")), queued())
+            assertEquals(mapOf("chars" to "14"), recorded.single().data)
+            assertEquals(2, empty.exit)
+        }
+
+    @Test
+    fun `an invalid result is refused, and a valid one is queued with its status`() =
+        runTest {
+            val token = grant()
+
+            val invalid = broker().handle(BrokerRequest(token, BrokerTools.SUBMIT_RESULT, result = """{"status":"blocked"}"""))
+            val valid =
+                broker().handle(
+                    BrokerRequest(
+                        token,
+                        BrokerTools.SUBMIT_RESULT,
+                        result = """{"status":"needs_info","summary":"Blocked on the format.","question":"Which export format?"}""",
+                    ),
+                )
+
+            assertEquals(2, invalid.exit, "$invalid")
+            assertTrue(invalid.message.orEmpty().startsWith("the result is invalid: "), "$invalid")
+            assertEquals(BrokerReply(ok = true, issue = "t-1", status = "needs_info"), valid)
+            assertIs<ToolRequest.Result>(queued().single())
+        }
+
+    @Test
+    fun `an unknown token, a tool the broker does not serve and a line that is not a request are refused`() =
+        runTest {
+            val token = grant()
+
+            val unknown = broker().handle(BrokerRequest("f".repeat(64), BrokerTools.MOVE, state = "review"))
+            val tool = broker().handle(BrokerRequest(token, "approve"))
+            val missing = broker().handle(BrokerRequest(token, BrokerTools.MOVE))
+            val line = decodeReply(broker().answer("not json"))
+
+            assertEquals(5, unknown.exit)
+            assertEquals(2, tool.exit)
+            assertEquals("the broker serves no tool \"approve\", only move, comment, submit_result. Nothing queued.", tool.message)
+            assertEquals("state is required, a string. Nothing queued.", missing.message)
+            assertEquals(BrokerReply.refused("the request is not a broker request. Nothing queued.", 2), line)
+            assertEquals(emptyList(), queued())
+            assertEquals(emptyList(), recorded)
+        }
+
+    @Test
+    fun `an expected issue is a precondition only, refused when the token is of another issue and never acted on`() =
+        runTest {
+            val token = grant()
+
+            val other =
+                broker().handle(
+                    BrokerRequest(
+                        token,
+                        BrokerTools.MOVE,
+                        state = "review",
+                        expectIssueIds = listOf("default:t-3", "t-3"),
+                        expectIssue = "t-3",
+                    ),
+                )
+            val own =
+                broker().handle(
+                    BrokerRequest(token, BrokerTools.MOVE, state = "review", expectIssueIds = listOf("default:t-1"), expectIssue = "t-1"),
+                )
+
+            assertEquals(BrokerReply.refused("attempt attempt- belongs to issue t-1, not t-3. Nothing queued.", 5), other)
+            assertEquals(BrokerReply(ok = true, issue = "t-1"), own)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Move("review")), queued())
+            assertEquals("default:t-1", recorded.single().issueId)
+        }
+
+    @Test
+    fun `a revoked token is refused, and a second grant replaces the first token`() =
+        runTest {
+            val first = grant()
+            val second = grant()
+
+            assertNull(tokens.of(first))
+            assertEquals("t-1", tokens.of(second)?.issueIdentifier)
+            tokens.revoke(AttemptId("attempt-1"))
+
+            assertEquals(5, broker().handle(BrokerRequest(second, BrokerTools.COMMENT, text = "late")).exit)
+            assertEquals(emptyList(), queued())
+        }
+}

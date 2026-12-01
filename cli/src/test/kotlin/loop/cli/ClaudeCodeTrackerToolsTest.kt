@@ -2,16 +2,22 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.toPath
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -91,6 +97,21 @@ class ClaudeCodeTrackerToolsTest {
         assertTrue(outputs.any { "Queued a comment on t-1 (${question.length} characters)." in it }, outputs.joinToString("\n"))
         assertTrue(outputs.any { "Queued a move of t-1 to" in it && "needs_info" in it }, outputs.joinToString("\n"))
         assertTrue(record.resolve("mcp.json").readText().contains("\"args\":[\"tool\",\"mcp\"]"), record.resolve("mcp.json").readText())
+        // m5-15: the server reached the broker of loop run, with the attempt's token, over a socket gone once the run ended.
+        val serverEnv =
+            Json
+                .parseToJsonElement(record.resolve("mcp.json").readText())
+                .jsonObject
+                .getValue("mcpServers")
+                .jsonObject
+                .getValue("loop")
+                .jsonObject
+                .getValue("env")
+                .jsonObject
+        val socket = Path.of(serverEnv.getValue("LOOP_BROKER_SOCKET").jsonPrimitive.content)
+        assertTrue(Regex("[0-9a-f]{64}").matches(serverEnv.getValue("LOOP_BROKER_TOKEN").jsonPrimitive.content), "$serverEnv")
+        assertTrue(Regex("[a-z0-9]{8}\\.sock").matches(socket.fileName.toString()), "$socket")
+        assertFalse(socket.exists(LinkOption.NOFOLLOW_LINKS), "$socket is still there after loop run ended")
     }
 
     @Test
