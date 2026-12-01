@@ -173,7 +173,12 @@ class Host(
                 loopVersion = BuildInfo.current(),
                 keychain =
                     KeychainSecrets(
-                        security = System.getProperty(SECURITY_PROPERTY)?.takeIf { it.isNotBlank() }?.let(::Path) ?: KeychainSecrets.DEFAULT_SECURITY,
+                        security =
+                            System
+                                .getProperty(SECURITY_PROPERTY)
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let(::Path)
+                                ?: KeychainSecrets.DEFAULT_SECURITY,
                         env = System.getenv(),
                     ),
             )
