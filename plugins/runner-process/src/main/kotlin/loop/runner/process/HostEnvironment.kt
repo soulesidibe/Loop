@@ -1,5 +1,6 @@
 package loop.runner.process
 
+import loop.api.isBasicEnvName
 import java.nio.file.Path
 
 /**
@@ -10,18 +11,6 @@ val ALWAYS_REMOVED_ENV_NAMES: Set<String> = setOf("ANTHROPIC_API_KEY", "ANTHROPI
 
 /** The placeholder an `agent.env` value can hold, replaced by the attempt's workspace path (bl-01). */
 const val WORKSPACE_PLACEHOLDER: String = "{workspace}"
-
-/**
- * The basic host names every agent, check and reviewer keeps (m5-11): what a login, the Keychain, temp files and the
- * locale need. Paths, not secrets. Every `LC_*` name too, see [isBasicEnvName].
- */
-val BASIC_ENV_NAMES: Set<String> = setOf("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM")
-
-/** The prefix of the locale names (`LC_ALL`, `LC_CTYPE` and so on), basic names too. */
-const val BASIC_ENV_PREFIX: String = "LC_"
-
-/** True when [name] is one of the [BASIC_ENV_NAMES] or a locale name. */
-fun isBasicEnvName(name: String): Boolean = name in BASIC_ENV_NAMES || name.startsWith(BASIC_ENV_PREFIX)
 
 /**
  * The agent environment shared by every runner, check and merge risk reviewer, allow based since m5-11: of the [host]
