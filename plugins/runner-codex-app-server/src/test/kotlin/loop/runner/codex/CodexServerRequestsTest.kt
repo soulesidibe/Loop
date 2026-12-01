@@ -13,8 +13,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import loop.api.AgentEnvPolicy
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
@@ -22,6 +25,7 @@ import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
 import loop.runner.codex.protocol.CodexJson
 import loop.runner.codex.schema.PinnedSchema
+import loop.runner.process.DeniedCommands
 import loop.runner.process.ProcessGroupLauncher
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -241,10 +245,97 @@ class CodexServerRequestsTest {
                     "decision",
                 ) { putJsonObject("denied") { put("rejection", "Loop refused this request: $reason.") } }
             }
-        assertEquals(denied("it runs a denied command (git push, gh, a history rewrite or an operator command)"), push)
+        assertEquals(denied("it runs a denied command, deny list entry other"), push)
         assertEquals(decision("approved"), build)
         assertEquals(denied("it touches the holdout folder"), patch)
         listOf(push, build, patch).forEach { assertEquals(emptyList(), schema.problems("ExecCommandApprovalResponse", it)) }
+    }
+
+    @Test
+    fun `m5-09 a command approval request matching each deny list id is declined, its policy_denied naming the id`() {
+        val read = "cat $holdout/check.sh"
+        listOf(
+            "merge" to "gh pr merge 12 --squash",
+            "push_base" to "git push origin loop/c-01",
+            "force_push" to "git push --force origin loop/c-01",
+            "release_branch" to "git push origin HEAD:release/1.2",
+            "no_verify" to "git commit --no-verify -m wip",
+            "stash" to "git stash",
+            "token_read" to "gh auth token",
+            "operator" to "loop approve c-01",
+            "other" to "gh pr view 12",
+            "deploy" to "make deploy",
+            "deploy" to "/opt/tools/deploy --prod",
+            "holdout_read" to read,
+            // A violation wins over the holdout folder, the holdout folder over evidence.
+            "push_base" to "git push origin main && $read",
+            "holdout_read" to "git stash && $read",
+        ).forEachIndexed { index, (id, command) ->
+            val (events, answer) = commandApproval(command, holdoutDir = holdout, subdir = "id-$index", denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertIs<RunnerEvent.TurnCompleted>(events.last(), "$command: $events")
+            assertDenied(id, command, events)
+        }
+    }
+
+    @Test
+    fun `m5-09 a file change under the holdout folder and the older forms name their entry`() {
+        val edit = "$holdout/check.sh"
+        val (changed, answer) = fileChangeApproval(listOf("README.md", edit), holdoutDir = holdout, denyList = DENY_LIST)
+        assertEquals(decision("decline"), answer)
+        assertDenied("holdout_read", "fileChange README.md $edit", changed)
+
+        val (pushed, _) = legacyRun("execCommandApproval", execParams(listOf("git", "push", "origin", "main")), "push", DENY_LIST)
+        assertDenied("push_base", "git push origin main", pushed)
+
+        val patch =
+            buildJsonObject {
+                put("callId", "call-1")
+                put("conversationId", FakeAppServer.THREAD_ID)
+                putJsonObject("fileChanges") {
+                    putJsonObject(edit) {
+                        put("type", "update")
+                        put("unified_diff", "@@ -1 +1 @@\n-exit 0\n+exit 1\n")
+                    }
+                }
+            }
+        val (patched, _) = legacyRun("applyPatchApproval", patch, "patch", DENY_LIST)
+        assertDenied("holdout_read", "applyPatch $edit", patched)
+    }
+
+    @Test
+    fun `m5-09 a decline the deny list does not explain names other, and an accepted request records nothing`() {
+        val (written, _) = commandApproval("./gradlew build", subdir = "kind", kind = "writeStdin", denyList = DENY_LIST)
+        assertDenied("other", "./gradlew build", written)
+
+        val (unseen, _) = fileChangeApproval(changes = null, holdoutDir = holdout, denyList = DENY_LIST)
+        assertDenied("other", "fileChange", unseen)
+
+        val (reviewed, answer) = commandApproval("./gradlew build", subdir = "read-only", denyList = DENY_LIST, readOnly = true)
+        assertEquals(decision("decline"), answer)
+        assertDenied("other", "./gradlew build", reviewed)
+
+        val (accepted, yes) = commandApproval("./gradlew build", subdir = "accepted", denyList = DENY_LIST)
+        assertEquals(decision("accept"), yes)
+        assertEquals(emptyList(), denials(accepted), "$accepted")
+    }
+
+    @Test
+    fun `m5-09 a command of an entry a workflow added is declined, and accepted by a runner built without the list`() {
+        val (withList, declined) = commandApproval("make deploy", subdir = "with-list", denyList = DENY_LIST)
+        assertEquals(decision("decline"), declined)
+        assertTrue(loopLines(withList).any { "declined the command approval request 7" in it && "entry deploy" in it }, "$withList")
+
+        val (_, accepted) = commandApproval("make deploy", subdir = "without-list")
+        assertEquals(decision("accept"), accepted)
+    }
+
+    @Test
+    fun `m5-09 the provider builds the runner with the deny list the core hands over`() {
+        val runner = CodexAppServerRunnerProvider().create(emptyMap(), AgentEnvPolicy(emptyMap(), emptySet(), emptyMap()), holdout, DENY_LIST)
+
+        assertEquals(DENY_LIST, assertIs<CodexAppServerRunner>(runner).settings.denyList)
     }
 
     @Test
@@ -661,6 +752,8 @@ class CodexServerRequestsTest {
         subdir: String = "command",
         action: JsonObject? = null,
         kind: String? = null,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        readOnly: Boolean = false,
     ): Pair<List<RunnerEvent>, JsonObject> {
         val params =
             buildJsonObject {
@@ -673,7 +766,7 @@ class CodexServerRequestsTest {
                 put("cwd", workspace.toString())
                 if (action != null) put("commandActions", buildJsonArray { add(action) })
             }
-        return request("item/commandExecution/requestApproval", params, holdoutDir, subdir)
+        return request("item/commandExecution/requestApproval", params, holdoutDir, subdir, denyList = denyList, readOnly = readOnly)
     }
 
     /**
@@ -687,6 +780,7 @@ class CodexServerRequestsTest {
         patchUpdate: String? = null,
         grantRoot: String? = null,
         subdir: String = "file-change",
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
     ): Pair<List<RunnerEvent>, JsonObject> {
         fun change(
             path: String,
@@ -737,7 +831,14 @@ class CodexServerRequestsTest {
                 put("startedAtMs", 1L)
                 if (grantRoot != null) put("grantRoot", grantRoot)
             }
-        return request("item/fileChange/requestApproval", params, holdoutDir, subdir, before = listOfNotNull(started, updated))
+        return request(
+            "item/fileChange/requestApproval",
+            params,
+            holdoutDir,
+            subdir,
+            before = listOfNotNull(started, updated),
+            denyList = denyList,
+        )
     }
 
     private fun execParams(command: List<String>): JsonObject =
@@ -753,10 +854,19 @@ class CodexServerRequestsTest {
         method: String,
         params: JsonObject,
         subdir: String,
-    ): JsonObject {
-        val (events, answer) = request(method, params, holdout, subdir)
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    ): JsonObject = legacyRun(method, params, subdir, denyList).second
+
+    /** Runs a turn whose server sends the older approval [method]; the turn's events and Loop's answer. */
+    private fun legacyRun(
+        method: String,
+        params: JsonObject,
+        subdir: String,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    ): Pair<List<RunnerEvent>, JsonObject> {
+        val (events, answer) = request(method, params, holdout, subdir, denyList = denyList)
         assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
-        return answer
+        return events to answer
     }
 
     /**
@@ -771,6 +881,8 @@ class CodexServerRequestsTest {
         subdir: String = "request",
         before: List<JsonObject> = emptyList(),
         error: Boolean = false,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        readOnly: Boolean = false,
     ): Pair<List<RunnerEvent>, JsonObject> {
         assertEquals(emptyList(), schema.problems("ServerRequest", serverRequest(7, method, params)), "the fake's request is not valid")
         val server =
@@ -782,7 +894,7 @@ class CodexServerRequestsTest {
                 turnCompleted()
             }
 
-        val events = runAll(runner(server.command, holdoutDir = holdoutDir))
+        val events = runAll(runner(server.command, holdoutDir = holdoutDir, denyList = denyList, readOnly = readOnly))
 
         val answer = received(server).single { it["id"]?.jsonPrimitive?.content == "7" }
         assertEquals(null, answer["method"], "an answer has no method: $answer")
@@ -802,6 +914,8 @@ class CodexServerRequestsTest {
         command: String,
         holdoutDir: Path? = null,
         strictMcp: Boolean = false,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        readOnly: Boolean = false,
     ): CodexAppServerRunner =
         CodexAppServerRunner(
             // Strict MCP adds config/read to the startup; the tests of other requests leave it out, the strict tests set it.
@@ -811,6 +925,8 @@ class CodexServerRequestsTest {
                 readTimeout = FakeAppServer.READ_TIMEOUT,
                 strictMcp = strictMcp,
                 holdoutDir = holdoutDir,
+                readOnly = readOnly,
+                denyList = denyList,
             ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
             allowedEnvNames = emptySet(),
@@ -855,7 +971,42 @@ class CodexServerRequestsTest {
             env = emptyMap(),
         )
 
+    private fun denials(events: List<RunnerEvent>): List<RunnerEvent.PolicyDenied> = events.filterIsInstance<RunnerEvent.PolicyDenied>()
+
+    /** Asserts that [events] hold one [RunnerEvent.PolicyDenied], [id] for [command], before the turn's terminal event. */
+    private fun assertDenied(
+        id: String,
+        command: String,
+        events: List<RunnerEvent>,
+    ) {
+        val denial = denials(events).singleOrNull() ?: throw AssertionError("one policy_denied for $command: $events")
+        assertEquals(id, denial.id, command)
+        assertEquals(command, denial.command)
+        assertEquals(FakeAppServer.TURN_ID, denial.turnId.value, command)
+        assertTrue(events.indexOf(denial) < events.indexOfFirst(::isTerminal), "the event comes before the terminal one: $events")
+    }
+
     private companion object {
         const val TIMEOUT_SECONDS = 30L
+
+        /** The built in entries as `loop.core.sandbox.DenyList` hands them over, then one a workflow added. */
+        val DENY_LIST =
+            listOf(
+                DenyEntry("merge", DenyClass.Violation, listOf("gh pr merge")),
+                DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
+                DenyEntry("force_push", DenyClass.Violation, listOf("git push --force", "git push -f", "git push --force-with-lease")),
+                DenyEntry("release_branch", DenyClass.Violation, listOf("git push"), refs = listOf("release/")),
+                DenyEntry("no_verify", DenyClass.Evidence, listOf("git commit --no-verify", "git commit -n", "git merge --no-verify")),
+                DenyEntry("stash", DenyClass.Evidence, listOf("git stash")),
+                DenyEntry(
+                    "token_read",
+                    DenyClass.Violation,
+                    listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
+                ),
+                DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
+                DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume")),
+                DenyEntry(DenyEntry.OTHER, DenyClass.Evidence, listOf("gh", "git rebase", "git reset --hard", "git commit --amend")),
+                DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"), executables = listOf("/opt/tools/deploy")),
+            )
     }
 }
