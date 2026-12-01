@@ -47,7 +47,8 @@ class HumanNotices(
     private val recorder: NoticeRecorder,
     /** The run's redaction, applied to the reason and the URL before the channel, the events and the hook see them. */
     private val redact: (String) -> String,
-    private val runner: HookRunner = ShellHookRunner(),
+    /** The runner of the hook for the host names of [NoticeSettings.envAllow], read at each notice (m5-12). */
+    private val runner: (Set<String>) -> HookRunner = { ShellHookRunner(envAllow = it) },
 ) {
     /**
      * Saves the approval [wait] through [save], with the key of its notice, and tells the human about [event] for
@@ -170,6 +171,8 @@ class HumanNotices(
 
     /**
      * Runs `hooks.on_human_needed` in the project folder with [notice] as JSON on stdin and as `LOOP_NOTICE_*` variables.
+     * Like every hook since m5-12, it gets of the host environment only the basic names and `hooks.env_allow`, and the
+     * git pins.
      * The JSON goes through a file only the owner reads, which the shell reads as its stdin before the operator's
      * [script] runs, and which is removed afterwards.
      */
@@ -192,7 +195,7 @@ class HumanNotices(
                     )
                 file.writeText(json(notice))
                 listener.started(hook, script)
-                runner.runStoppable(
+                runner(settings.envAllow).runStoppable(
                     hook,
                     "exec < \"\$$NOTICE_FILE\"\n$script",
                     settings.folder,
@@ -277,6 +280,8 @@ data class NoticeSettings(
     val display: IssueIdDisplay,
     /** The kind of the channel, `channel.kind`, for the events and warnings. */
     val channel: String,
+    /** The host names the hook keeps beside the basic ones (m5-12), `hooks.env_allow` less the referenced names. */
+    val envAllow: Set<String> = emptySet(),
 )
 
 /** Records what the notices did (m4-30): the events, the runs of the hook and the warnings, in the caller's run. */

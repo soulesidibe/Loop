@@ -10,6 +10,7 @@ import loop.api.SecretRedactor
 import loop.api.TrackerAdapter
 import loop.api.TrackerContext
 import loop.api.TrackerError
+import loop.api.isBasicEnvName
 import loop.core.resources.ResourceCheck
 import loop.core.secrets.KeychainReference
 import loop.core.secrets.KeychainSecrets
@@ -31,7 +32,6 @@ import loop.runner.claudecode.ClaudeCodeSettings
 import loop.runner.claudecode.PreflightResult
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
-import loop.runner.process.isBasicEnvName
 import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubDelivery
 import loop.tracker.github.GitHubTracker
