@@ -41,7 +41,7 @@ class GitHubAcceptanceCommandsTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val token = "ghp_m500RunToken0123456789abcdefghijkl"
+    private val token = "github_pat_m500RunToken0123456789abcdefghijkl"
 
     private val env = mapOf("GITHUB_TOKEN" to token)
 

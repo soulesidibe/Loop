@@ -41,7 +41,7 @@ class ApproveCommandTest {
 
     private val approver = mapOf("USER" to "soule")
 
-    private val githubToken = mapOf("GITHUB_TOKEN" to "ghp_m429Token0123456789abcdefghijklmnopq")
+    private val githubToken = mapOf("GITHUB_TOKEN" to "github_pat_m429Token0123456789abcdefghijklmnopq")
 
     /** The variable every attempt env holds and an operator shell never does (m2-24). */
     private val inAttempt = mapOf("LOOP_ATTEMPT_ID" to "attempt-1")

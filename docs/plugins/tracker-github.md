@@ -19,8 +19,9 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 11. [States](#states)
 12. [Writes](#writes)
 13. [Pull request delivery](#pull-request-delivery)
-14. [Errors](#errors)
-15. [Known gaps](#known-gaps)
+14. [The token check](#the-token-check)
+15. [Errors](#errors)
+16. [Known gaps](#known-gaps)
 
 ## Configuration
 
@@ -32,6 +33,7 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 | `tracker.provider.api_url` | an `https` address | `https://api.github.com` | For GitHub Enterprise Server, `https://<host>/api/v3`. A trailing `/` is dropped; a query or fragment is refused. Plain `http` is refused unless the host is a loopback host (`localhost`, `127.0.0.0/8`, `::1`), the escape for a test's fake server (m2-25), since the token goes to this address. |
 | `tracker.provider.labels` | list of labels | empty | Scope labels: only issues that carry every one are in scope, see [scope](#scope). |
 | `tracker.provider.handoff_labels` | map of `review` and `needs_info` to a label | `review: needs-review`, `needs_info: needs-info` | The label a move to each handoff state adds, see [states](#states). A state left out keeps its default; any other key is refused. |
+| `tracker.provider.allow_classic_token` | `true` or `false` | `false` | Lets the [token check](#the-token-check) of the preflight accept a token that is neither fine grained nor a GitHub App installation token (m5-14). |
 | `tracker.provider.trusted_associations` | list of GitHub author associations | `OWNER`, `MEMBER`, `COLLABORATOR` | Whose issues are dispatched and whose comments reach the agent, see [trusted authors](#trusted-authors). Compared case insensitively. Each value is one of `OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN` and `NONE`; an empty list is refused. |
 | `tracker.active_states` | list of states | `open` | Profile default, see [states](#states). Preflight refuses a handoff state here. |
 | `tracker.terminal_states` | list of states | `closed` | Profile default, see [states](#states). Preflight refuses a handoff state here. |
@@ -46,6 +48,7 @@ Unknown `tracker.provider` keys are ignored, with a startup warning naming each 
 - A literal token in `WORKFLOW.md` works, but it is readable by any agent with access to the repository (spec 10.5), and it is copied into the tool config snapshot like any other literal value. Only a `$NAME` reference keeps the token out of the agent's reach; keeping a literal token away from the agent is out of scope. Use `$NAME`.
 - A variable that holds whitespace or a control character inside, after trimming, fails with `invalid_tracker_config` and `tracker.provider.token uses $GITHUB_TOKEN, whose value holds whitespace or a control character`; a literal token like that with `tracker.provider.token must not hold whitespace or a control character`. No valid token holds one, and the message never quotes the value.
 - Preflight reports these failures with their category as its code, such as `missing_tracker_secret`, on startup and on every tick, so `loop run` never starts with an unusable token.
+- Since m5-14 the preflight of `loop run` also refuses a token that is neither fine grained (`github_pat_`) nor a GitHub App installation token (`ghs_`), unless `tracker.provider.allow_classic_token: true`, see [the token check](#the-token-check).
 - Loop already treats every `$NAME` under `tracker.provider` as a [secret](../spec-decisions.md#secret-redaction-extension-of-153-and-131-m1-11): it is redacted before anything is written, removed from the agent environment and left out of the tool config snapshot. The settings never print the token either. The agent acts on GitHub only through `loop tool move` and `loop tool comment`, which queue a request that Loop applies host side with the token when the turn ends (m2-23).
 
 **Validation errors.** The [profile](#profile) check runs first, then `GitHubTrackerSettings.parse` returns a `GitHubConfigError`, each with its spec 11.4 category:
@@ -64,6 +67,7 @@ Unknown `tracker.provider` keys are ignored, with a startup warning naming each 
 | `invalid_tracker_config` | `trusted_associations` an empty list | `tracker.provider.trusted_associations must not be empty, list the author associations to trust` |
 | `invalid_tracker_config` | a `trusted_associations` value that is not one of the eight author associations | `tracker.provider.trusted_associations has "<value>", which is not a GitHub author association, use OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN or NONE` |
 | `invalid_tracker_config` | `token`, or the value of its `$NAME`, holds whitespace or a control character | see above |
+| `invalid_tracker_config` | `allow_classic_token` neither `true` nor `false` in any case, bare or quoted (m5-14, profile check) | `tracker.provider.allow_classic_token must be a boolean` |
 | `missing_tracker_secret` | `token` missing or blank, or its `$NAME` unset or empty | see above |
 | `missing_tracker_secret` | `token` not a string (profile check, m3-05) | `tracker.provider.token must be a string` |
 
@@ -74,6 +78,7 @@ Preflight also fails with `invalid_config` when a move to a handoff state could 
 | A handoff state, `review` or `needs_info`, in `tracker.active_states` or `tracker.terminal_states` (bl-46) | `tracker.active_states has "review", a handoff state of the github tracker. A handoff state matches no issue, and a move to it would not stop the worker, so list only open and closed there` |
 | `tracker.required_labels` empty, or only blank labels (bl-46) | `tracker.required_labels is empty, so every move to review or needs_info would be refused: the move removes the required labels to take the issue out of the active set. Add the label that routes an issue to Loop, for example ready-for-agent` |
 | A handoff label that is one of `tracker.required_labels`, compared case insensitively (m2-23) | `tracker.provider.handoff_labels.<state> is "<label>", which is also in tracker.required_labels, so a move to <state> would remove it` |
+| A token that is neither fine grained nor an installation token, without `allow_classic_token: true` (m5-14) | `tracker.provider.token is a token with the prefix ghp_, which is neither fine grained (github_pat_) nor a GitHub App installation token (ghs_), so a leaked copy could reach every repository of its owner. Give a fine grained token, or set tracker.provider.allow_classic_token: true`, see [the token check](#the-token-check) |
 
 Minimal example:
 
@@ -104,6 +109,7 @@ Since m3-05 the tracker is a plugin, `GitHubTrackerProvider`, registered in `MET
 | `tracker.provider.labels` | list | empty | no | none |
 | `tracker.provider.handoff_labels` | map | `review: needs-review`, `needs_info: needs-info` | no | none |
 | `tracker.provider.trusted_associations` | list | `OWNER`, `MEMBER`, `COLLABORATOR` | no | none |
+| `tracker.provider.allow_classic_token` | boolean | `false` | no | none |
 
 Loop checks `tracker.provider` against it on every load of `WORKFLOW.md`, at startup, in the preflight of every tick and on every reload, before `GitHubTrackerSettings.parse` reads it. A failure keeps the spec 11.4 categories of the [validation errors](#configuration): a missing or wrongly typed key fails with `invalid_tracker_config` naming it, the secret `token` missing or written `$NAME` with the variable unset or blank fails with `missing_tracker_secret` naming the variable, never a value. A literal token is left to the settings reader. A key the profile does not list is a startup warning, `tracker.provider.<key> is not a key of the github tracker, Loop ignores it`, never a failure, for forward compatibility. Its profile defaults for the states are `open` and `closed`.
 
@@ -353,6 +359,22 @@ So no git process that reads the project's config, the user's or the system's ev
 | `Unavailable` | GitHub unreachable, a rate limit or its hold, a 5xx answer; any other git failure, such as a host that cannot be reached, a temporary repository that cannot be prepared, fetched objects that cannot be copied or are missing after the copy, a timeout, or a git that cannot start |
 
 Messages quote GitHub's message or git's first five lines, each cut at 200 characters, and never the token: git's output is scrubbed of it.
+
+## The token check
+
+Written 2026-12-01 in m5-14, story 157, decided 2026-11-28. Every GitHub token Loop writes with must be scoped to the repositories it was given, so a leaked copy cannot lift a protection or edit CI elsewhere. The preflight of `loop run`, at startup and on every tick, so a reload too, refuses a tracker or pull request token that is neither:
+
+- a fine grained personal access token, whose value starts with `github_pat_`, nor
+- a GitHub App installation token, whose value starts with `ghs_`,
+
+unless `allow_classic_token: true` sits beside it. So a classic token (`ghp_`), the gh CLI's own OAuth token (`gho_`, the one `gh auth token` gives, m4-43), a user to server or refresh token (`ghu_`, `ghr_`) and a value with no GitHub prefix are refused.
+
+- **The tokens checked.** `tracker.provider.token` of a github tracker, the token of each github tracker of `trackers:` (`trackers[<i>].provider.token`), and `kinds.code.delivery.pull_request.token` when the pull request has a token of its own. A pull request with no token of its own writes with the tracker's, which the tracker's check covers.
+- **As resolved.** The check reads the value Loop will send: the value of a `$NAME` from the environment, or of a `keychain:<service>` reference from the Keychain (m5-13), or a literal token, never the reference as written.
+- **The way out.** `allow_classic_token: true` sits beside each token, never once per workflow, so allowing a broad tracker token never allows a broad pull request token too: `tracker.provider.allow_classic_token` (a key of the [profile](#profile), also under each `trackers:` entry's `provider`) and `kinds.code.delivery.pull_request.allow_classic_token`. Each is `false` by default and must be `true` or `false`. Say why in a comment beside it, such as a project whose owner cannot create a fine grained token.
+- **The failure.** `invalid_config`, with a message that names the setting and the prefix found, never any other part of the value: `kinds.code.delivery.pull_request.token is a token with the prefix gho_, which is neither fine grained (github_pat_) nor a GitHub App installation token (ghs_), so a leaked copy could reach every repository of its owner. Give a fine grained token, or set kinds.code.delivery.pull_request.allow_classic_token: true`. A value with no GitHub prefix is named `a token with no GitHub prefix`. A refused workflow at startup stops `loop run`; on a reload Loop keeps the last good workflow, like any invalid edit.
+- **The scope stays a human step.** The check only reads the shape of the value. Loop cannot read a fine grained token's repositories or permissions (GitHub has no API for it), so a `github_pat_` token with access to every repository of its owner, or with more permissions than [delivery needs](#pull-request-delivery), passes. Giving it only the project's repository and only the permissions listed under "Token permissions" stays the human step of m5-02.
+- **Out of the check.** Commands other than `loop run`, such as `loop approve` and `loop status`, run no preflight, and the token check does not run there.
 
 ## Errors
 
