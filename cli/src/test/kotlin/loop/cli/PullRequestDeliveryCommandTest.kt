@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowLoader
 import loop.tracker.github.GitSmartHttp
 import org.junit.jupiter.api.AfterEach
@@ -215,6 +216,7 @@ class PullRequestDeliveryCommandTest {
         merge: Boolean = false,
         clone: Boolean = false,
         check: String = "test -f hello.txt",
+        token: String = "${'$'}LOOP_PR_TOKEN",
     ): TestRepo {
         fixture.issue("t-1")
         writeAgent()
@@ -230,7 +232,7 @@ class PullRequestDeliveryCommandTest {
                 |      auto_merge: { enabled: ${policy == "auto"} }
                 |      pull_request:
                 |        repo: acme/widgets
-                |        token: ${'$'}LOOP_PR_TOKEN
+                |        token: $token
                 |        api_url: "$apiUrl"${if (merge) MERGE_CONFIG else ""}
                 |    verify:
                 |      checks:
@@ -350,6 +352,47 @@ class PullRequestDeliveryCommandTest {
         assertEquals("review", fixture.stateOf("t-1"))
         assertEquals(1, events("pull_request_updated").size)
 
+        assertTokenAbsent(repo)
+    }
+
+    @Test
+    fun `m5-13 with a keychain token and none in any environment, loop approve then the next tick deliver with the Keychain value`() {
+        val calls = root.resolve("security-calls.log")
+        val security = root.resolve("fake-security")
+        security.writeText(
+            "#!/bin/sh\necho \"${'$'}*\" >> \"$calls\"\n" +
+                "[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$token\" && exit 0\nexit 44\n",
+        )
+        Files.setPosixFilePermissions(security, PosixFilePermissions.fromString("rwx------"))
+        val repo = setUp("human", token = "keychain:loop-m513-pr")
+        val noToken = env - "LOOP_PR_TOKEN"
+        val properties = mapOf(Host.SECURITY_PROPERTY to security.toString())
+        fun run() =
+            fixture.loop("run", fixture.workflow.toString(), "--once", env = noToken, properties = properties).also {
+                assertEquals(0, it.exitCode, it.toString())
+                results += it
+            }
+
+        run()
+        assertEquals(null, remoteBranch(repo), "nothing is pushed before the approval")
+        val approved =
+            fixture.inProcess(
+                "approve",
+                "t-1",
+                "--workflow",
+                fixture.workflow.toString(),
+                env = noToken,
+                keychain = KeychainSecrets(security = security, env = emptyMap()),
+            )
+        assertEquals(0, approved.exitCode, approved.toString())
+        results += approved
+        run()
+
+        assertEquals(repo.git("rev-parse", "loop/t-1"), remoteBranch(repo), "the push authenticated with the Keychain value")
+        assertEquals(1, posts().size)
+        assertTrue(requests.isNotEmpty() && requests.all { it.second == "Bearer $token" }, requests.toString())
+        assertEquals("review", fixture.stateOf("t-1"))
+        assertEquals(setOf("find-generic-password -s loop-m513-pr -w"), calls.readText().lines().filter { it.isNotBlank() }.toSet())
         assertTokenAbsent(repo)
     }
 
