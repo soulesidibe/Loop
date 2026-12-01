@@ -31,8 +31,10 @@ import kotlin.io.path.writeText
  * result line lists in its `permission_denials` is not run, as Claude Code refused it, and keeps its recorded result.
  *
  * Arguments: the transcript, a folder where it copies its argv and the MCP config it was given, then the argv
- * Loop passes to `claude`. The first user message line on stdin is read and dropped, then the transcript is printed
- * and the process exits.
+ * Loop passes to `claude`. The first user message line on stdin is read and copied to `input-1`, then the transcript
+ * is printed and the process exits. A transcript of several turns holds one `result` line per turn: after each but the
+ * last the replay waits for the next user message line, the continuation turn's, and copies it to `input-<turn>`
+ * (m5-07).
  */
 fun main(args: Array<String>) {
     val transcript = Path.of(args[0])
@@ -51,7 +53,8 @@ fun main(args: Array<String>) {
         replaceAtomically(record.resolve("mcp.json")) { Files.copy(config, it, StandardCopyOption.REPLACE_EXISTING) }
     }
     // The first user message line; Claude Code with `--input-format stream-json` keeps stdin open (m3-07).
-    readlnOrNull()
+    var turn = 1
+    recordInput(record, turn, readlnOrNull())
     val servers =
         mcpConfig?.let {
             Json
@@ -63,7 +66,7 @@ fun main(args: Array<String>) {
     val live = mutableMapOf<String, TranscriptReplay.ToolResult>()
     val lines = transcript.readLines().filter { it.isNotBlank() }
     val denied = TranscriptReplay.deniedIds(lines.map { Json.parseToJsonElement(it).jsonObject })
-    lines.forEach { line ->
+    lines.forEachIndexed { index, line ->
         val message = Json.parseToJsonElement(line).jsonObject
         when (message["type"]?.jsonPrimitive?.content) {
             "assistant" -> {
@@ -77,7 +80,18 @@ fun main(args: Array<String>) {
             else -> println(line)
         }
         System.out.flush()
+        if (message["type"]?.jsonPrimitive?.content == "result" && index < lines.lastIndex) recordInput(record, ++turn, readlnOrNull())
     }
+}
+
+/** Copies the user message [line] of turn [turn] to `input-<turn>` in [record]; nothing when stdin was closed. */
+private fun recordInput(
+    record: Path,
+    turn: Int,
+    line: String?,
+) {
+    line ?: return
+    replaceAtomically(record.resolve("input-$turn")) { it.writeText(line) }
 }
 
 object TranscriptReplay {
