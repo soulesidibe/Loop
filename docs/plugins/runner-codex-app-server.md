@@ -139,6 +139,8 @@ The thread asks for approvals with the policy `untrusted`: Codex asks before eve
 | `item/tool/call` | A call of one of [Loop's tools](#loops-tools) runs through `loop tool mcp` and its reply answers it. Any other call gets `success: false` with a text naming the tool; the turn goes on. |
 | any other request | A JSON-RPC error, method not found; the turn goes on. |
 
+A policy denial never ends the attempt (m5-07, bl-267): a declined command or file change approval, a denied older form and a permissions request granted nothing are answered at once, Codex tells the agent, and the turn goes on and completes; the attempt's next turn runs as usual. Only `item/tool/requestUserInput` ends the turn with `turn_input_required`. `CodexServerRequestsTest` proves both.
+
 Each answer adds a `loop:` line to the stderr output of the turn, such as `loop: declined the command approval request 7: it touches the holdout folder`, which never quotes the request or names the folder.
 
 ## Loop's tools

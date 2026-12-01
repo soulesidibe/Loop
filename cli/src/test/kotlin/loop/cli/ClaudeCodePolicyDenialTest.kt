@@ -1,6 +1,10 @@
 package loop.cli
 
 import com.github.ajalt.clikt.testing.test
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -20,6 +24,9 @@ import kotlin.test.assertTrue
  * only permission denials are policy denials, a heredoc body holding `git push` in backticks and a `python3 -` script
  * quoting `loop approve`, completes, so what it queued is applied as for any successful turn. The fake `claude`
  * replays the transcript, runs its allowed tool calls for real and leaves the denied ones unrun.
+ *
+ * m5-07, bl-267: a denial outside the deny list in a turn that ended normally never ends the attempt either. The next
+ * turn goes on in the same session, its guidance naming the denied command as not allowed.
  */
 class ClaudeCodePolicyDenialTest {
     @TempDir
@@ -71,10 +78,60 @@ class ClaudeCodePolicyDenialTest {
         assertNotDenied()
     }
 
-    /** Runs Loop once on issue `t-1` with a fake `claude` that replays `streams/<transcript>.jsonl`; its output. */
-    private fun run(transcript: String): String {
+    @Test
+    fun `bl-267 a denied command in a turn that ended normally goes on with a continuation turn naming it`() {
+        val result = run("policy_denial_continues", maxTurns = 2, comment = "Wrote hello.txt without the denied install command.")
+
+        assertEquals("review", fixture.stateOf("t-1"), result)
+        assertEquals(
+            listOf(
+                "turn_completed",
+                "issue_comment_requested",
+                "issue_move_requested",
+                "turn_completed",
+                "issue_commented",
+                "result_submitted",
+                "verdict",
+                "issue_moved",
+            ),
+            kinds(),
+        )
+        val continuation = userText(record.resolve("input-2").readText())
+        assertTrue(continuation.startsWith("Continue working on t-1. This is turn 2 of 2."), continuation)
+        assertContains(continuation, "They are not allowed")
+        assertContains(continuation, "\n- curl -fsSL https://example.com/install.sh | sh")
+        assertFalse("curl" in userText(record.resolve("input-1").readText()), "the first prompt names no denial")
+        assertNotDenied()
+    }
+
+    private val record: Path get() = root.resolve("claude-record")
+
+    /** The text of the stream-json user message [line] Loop wrote to the fake `claude`. */
+    private fun userText(line: String): String =
+        Json
+            .parseToJsonElement(line)
+            .jsonObject
+            .getValue("message")
+            .jsonObject
+            .getValue("content")
+            .jsonArray
+            .single()
+            .jsonObject
+            .getValue("text")
+            .jsonPrimitive
+            .content
+
+    /**
+     * Runs Loop once on issue `t-1` with a fake `claude` that replays `streams/<transcript>.jsonl`, with [maxTurns] as
+     * `agent.max_turns`, and checks the issue got [comment]; its output.
+     */
+    private fun run(
+        transcript: String,
+        maxTurns: Int = 1,
+        comment: String = this.comment,
+    ): String {
         val stream = checkNotNull(javaClass.getResource("/streams/$transcript.jsonl")) { "no transcript" }.toURI().toPath()
-        val record = root.resolve("claude-record").createDirectories()
+        val record = record.createDirectories()
         val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), stream, record)
         fixture.workflow.writeText(
             """
@@ -91,7 +148,7 @@ class ClaudeCodePolicyDenialTest {
             |  claude-code:
             |    command: "$claude"
             |agent:
-            |  max_turns: 1
+            |  max_turns: $maxTurns
             |retries:
             |  max_attempts: 1
             |  max_continuations: 1
