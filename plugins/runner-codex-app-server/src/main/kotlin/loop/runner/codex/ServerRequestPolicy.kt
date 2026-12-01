@@ -55,8 +55,8 @@ import java.nio.file.Path
  * The deny list (m5-09): [denyList] is the list the core hands the runner, built in entries and those `deny:` adds,
  * the shared [DeniedCommands] list when the runner is built without it. Its commands are matched by a [DenyMatcher],
  * as whole words anywhere in a command's text, its operator commands also through the attempt's [launcher] path. Each
- * declined command or file change approval, in both forms, carries a [Denial] for its `policy_denied` event. A command Codex holds as known safe never comes as a request, so a holdout read by one is not refused
- * here (bl-134).
+ * declined command or file change approval, in both forms, carries a [Denial] for its `policy_denied` event. A
+ * command Codex holds as known safe never comes as a request, so a holdout read by one is not refused here (bl-134).
  */
 internal class ServerRequestPolicy(
     private val workspace: Path,
@@ -164,7 +164,8 @@ internal class ServerRequestPolicy(
                         text.isBlank() -> Refusal(NO_COMMAND)
                         else -> commandRefusal(listOf(text), emptyList(), cwdOf(params))
                     }
-                decide(id, "exec approval request", refusal, text?.takeIf { it.isNotBlank() } ?: EXEC_ITEM, JsonPrimitive(APPROVED), ::denied)
+                val named = text?.takeIf { it.isNotBlank() } ?: EXEC_ITEM
+                decide(id, "exec approval request", refusal, named, JsonPrimitive(APPROVED), ::denied)
             }
             PATCH_APPROVAL -> {
                 val changes = params?.get("fileChanges") as? JsonObject
@@ -312,7 +313,7 @@ internal class ServerRequestPolicy(
 
     /**
      * The answer to the approval request [id]: [yes] when [refusal] is null and the policy is not read only, else [no]
-     * of the reason, with the [Denial] of [command] for its `policy_denied` event, see [denialOf].
+     * of the reason, with the [Denial] of [command] for its `policy_denied` event.
      */
     private fun decide(
         id: JsonPrimitive,
