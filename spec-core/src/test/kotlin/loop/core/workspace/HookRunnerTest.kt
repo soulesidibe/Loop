@@ -60,6 +60,24 @@ class HookRunnerTest {
     }
 
     @Test
+    fun `hook inherits the host environment with the loop variables on top`() {
+        // Since m5-12 the hook inherits only the allowed part of the host environment: the basic names and the names of
+        // hooks.env_allow. The caller's variables still go on top, so its HOME wins over the host's.
+        val hostKey = "HOOK_TEST_HOST_VAR"
+        val hostValue = "x"
+        // Set by spec-core/build.gradle.kts on the test task.
+        assertEquals(hostValue, System.getenv(hostKey), "the test task sets $hostKey")
+
+        runBlocking { ShellHookRunner(envAllow = setOf(hostKey)).run(HookName.AFTER_CREATE, "env > env.txt", workspace, env, 10_000) }
+
+        val written = envFile("env.txt")
+        assertEquals(hostValue, written[hostKey], "host variable $hostKey, listed in hooks.env_allow")
+        assertEquals(home.toString(), written["HOME"])
+        assertEquals("m1-04", written["LOOP_WORKSPACE_KEY"])
+        assertTrue(written["PATH"].orEmpty().isNotEmpty())
+    }
+
+    @Test
     fun `m5-12 an unlisted host variable, a token among them, is absent from a hook's environment`() {
         // Set by spec-core/build.gradle.kts on the test task, so the real host environment holds it too.
         assertEquals("x", System.getenv("HOOK_TEST_HOST_VAR"), "the test task sets HOOK_TEST_HOST_VAR")
