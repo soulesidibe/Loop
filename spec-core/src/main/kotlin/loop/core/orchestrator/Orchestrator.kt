@@ -3567,7 +3567,7 @@ class Orchestrator(
                         drainFindings,
                         drainFailures.values.toList(),
                         workflow.config.context.toolOutputTokens,
-                    )
+                    ) + DeniedCommandsNotice.text(turn.deniedCommands, workflow.config.context.toolOutputTokens)
             }
         }
 
@@ -4154,6 +4154,7 @@ class Orchestrator(
                     turn.turnId = event.turnId
                     turn.finished = true
                     turn.exitCode = event.exitCode
+                    turn.deniedCommands = event.deniedCommands.map(redactor::redact)
                 }
                 is RunnerEvent.TurnFailed -> {
                     sessionId = event.sessionId
@@ -5478,6 +5479,9 @@ class Orchestrator(
 
         /** Set when the runner failed the turn with the category `runner_unavailable` (bl-39). */
         var unavailable: RunnerUnavailable? = null
+
+        /** The calls the runtime denied in this completed turn, redacted, which the next turn's guidance names (m5-07). */
+        var deniedCommands: List<String> = emptyList()
     }
 
     private companion object {

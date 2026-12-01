@@ -179,8 +179,9 @@ data class ClaudeCodeSettings(
  * or exec failed), `response_timeout` (no stdout line within [ClaudeCodeSettings.readTimeout] after the input was
  * written), `turn_timeout` (no stdout line for [ClaudeCodeSettings.turnTimeout]), both killing the process group and
  * keeping the lines still queued, `port_exit` (exit without a result line) and `missing_runtime_session_id` (a new
- * process is needed for turn 2..n but no Claude Code session id is known). A tool denied outside the deny rules ends
- * the turn with [RunnerEvent.TurnInputRequired] naming the tool instead.
+ * process is needed for turn 2..n but no Claude Code session id is known). A failed turn with a tool denied outside the
+ * deny rules ends with [RunnerEvent.TurnInputRequired] naming the tool instead; a turn that ended normally completes
+ * whatever it denied, naming the denied calls (m5-07, see [StreamJsonMapper.turnEvents]).
  *
  * Interrupt (m3-12): [AgentSession.interrupt] writes a stream-json interrupt request to the process; Claude Code then
  * ends the turn with a `result` line of subtype `error_during_execution`, whose usage and cost are reported as for any
