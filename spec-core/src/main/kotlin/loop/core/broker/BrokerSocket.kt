@@ -15,12 +15,14 @@ import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.ClosedChannelException
+import java.nio.channels.FileChannel
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
@@ -35,9 +37,11 @@ import kotlin.time.Duration.Companion.seconds
  *
  * It sits at a short path, `<base>/loop/<8 characters>.sock`, since macOS caps a socket path at 104 bytes, its
  * terminating NUL included: the length is checked at start, and a base whose path is too long falls back to
- * `/tmp/loop-<user>`. The folder is the user's own, mode 0700, never a symlink; the socket is mode 0600. At start every
- * socket of the folder that no process listens on any more, left by a run that died, is removed; a live one, another
- * project's `loop run`, stays.
+ * `/tmp/loop-<user>`. The folder is the user's own, mode 0700, never a symlink; the socket is mode 0600. Next to it,
+ * `<name>.pid` holds the pid of its `loop run`. At start every socket of the folder whose process is gone, left by a
+ * run that died, is removed; a live one, another project's `loop run`, stays. A connect probe alone cannot tell: it is
+ * refused between a bind and its listen, and on macOS when the listen queue is full. So it only judges a socket
+ * without a pid file. The sweep and the bind with its pid file hold the folder's `.lock`.
  *
  * One connection carries one request line, of at most [MAX_REQUEST_BYTES] and read within [READ_TIMEOUT], and gets
  * one reply line from [serve]. A peer that runs as another user is refused: a sanity check only, since the agent runs
@@ -116,6 +120,7 @@ class BrokerSocket private constructor(
         acceptor.join(CLOSE_JOIN_MS)
         try {
             Files.deleteIfExists(path)
+            Files.deleteIfExists(pidFile(path))
         } catch (e: IOException) {
             // A socket left behind is removed as stale by the next start.
         }
@@ -162,8 +167,12 @@ class BrokerSocket private constructor(
                     } else {
                         folder(FALLBACK_BASE.toRealPath().resolve("$FOLDER-${user.filter { it.isLetterOrDigit() }}"), user)
                     }
-                removeStale(folder)
-                Result.success(bind(folder, user, serve, random))
+                Result.success(
+                    locked(folder) {
+                        sweep(folder)
+                        bind(folder, user, serve, random)
+                    },
+                )
             } catch (e: IOException) {
                 Result.failure(e)
             } catch (e: IllegalStateException) {
@@ -174,14 +183,51 @@ class BrokerSocket private constructor(
         fun fits(path: Path): Boolean = path.toString().toByteArray().size <= MAX_PATH_BYTES
 
         /**
-         * Removes every `*.sock` of [folder] that nothing listens on: a connect is refused, so its `loop run` is gone.
-         * Returns the removed paths. A socket that answers stays.
+         * Removes every `*.sock` of [folder] whose `loop run` is gone, with its pid file: the process its pid file
+         * names is not alive, or, without a pid file, a connect is refused. Returns the removed sockets.
          */
-        fun removeStale(folder: Path): List<Path> =
+        fun removeStale(folder: Path): List<Path> = locked(folder) { sweep(folder) }
+
+        private fun sweep(folder: Path): List<Path> =
             folder
                 .listDirectoryEntries("*$SUFFIX")
-                .filter { isSocket(it) && !listening(it) }
-                .filter { runCatching { Files.deleteIfExists(it) }.getOrDefault(false) }
+                .filter { isSocket(it) && !alive(it) }
+                .filter { socket ->
+                    runCatching {
+                        Files.deleteIfExists(pidFile(socket))
+                        Files.deleteIfExists(socket)
+                    }.getOrDefault(false)
+                }
+
+        private fun pidFile(socket: Path): Path = socket.resolveSibling(socket.name.removeSuffix(SUFFIX) + PID_SUFFIX)
+
+        /** True while the `loop run` of [socket] runs: its pid file names a live process, or it answers a connect. */
+        private fun alive(socket: Path): Boolean {
+            val pid =
+                try {
+                    Files.readString(pidFile(socket)).trim().toLongOrNull()
+                } catch (e: IOException) {
+                    null
+                } ?: return listening(socket)
+            return ProcessHandle.of(pid).map { it.isAlive }.orElse(false)
+        }
+
+        /**
+         * Runs [block] holding the lock of [folder], against the other runs (a file lock) and the other threads of this
+         * process (a monitor, since a second file lock of one process fails).
+         */
+        private fun <T> locked(
+            folder: Path,
+            block: () -> T,
+        ): T =
+            synchronized(PROCESS_LOCK) {
+                FileChannel
+                    .open(
+                        folder.resolve(LOCK_FILE),
+                        setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
+                        PosixFilePermissions.asFileAttribute(OWNER_ONLY_FILE),
+                    ).use { channel -> channel.lock().use { block() } }
+            }
 
         private fun isSocket(path: Path): Boolean =
             try {
@@ -230,9 +276,15 @@ class BrokerSocket private constructor(
                 try {
                     server.bind(UnixDomainSocketAddress.of(path))
                     Files.setPosixFilePermissions(path, OWNER_ONLY_FILE)
+                    Files.deleteIfExists(pidFile(path))
+                    Files.writeString(
+                        Files.createFile(pidFile(path), PosixFilePermissions.asFileAttribute(OWNER_ONLY_FILE)),
+                        ProcessHandle.current().pid().toString(),
+                    )
                 } catch (e: IOException) {
                     server.close()
                     Files.deleteIfExists(path)
+                    Files.deleteIfExists(pidFile(path))
                     throw e
                 }
                 return BrokerSocket(path, server, user, serve)
@@ -241,6 +293,9 @@ class BrokerSocket private constructor(
         }
 
         private const val BIND_TRIES = 5
+        private const val LOCK_FILE = ".lock"
+        private const val PID_SUFFIX = ".pid"
+        private val PROCESS_LOCK = Any()
 
         /** One line of [channel], without its newline; "" at a clean end of input, [TOO_LARGE] past the cap. */
         private fun readLine(channel: SocketChannel): String {

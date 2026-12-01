@@ -74,7 +74,10 @@ class ToolMoveCommandTest {
         val result = fixture.inProcess("tool", "move", "review", cwd = root, env = fixture.toolEnv(ATTEMPT, "t-1"))
 
         assertEquals(5, result.exitCode, result.toString())
-        assertEquals("loop tool move: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", result.stderr.trim())
+        assertEquals(
+            "loop tool move: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.",
+            result.stderr.trim(),
+        )
         assertContentEquals(before, file.readBytes())
         assertEquals(0, movedEvents())
     }
@@ -309,7 +312,11 @@ class ToolMoveCommandTest {
     /** The move is queued in the token's attempt and recorded for t-3, its issue, whatever the env named (m5-15). */
     private fun assertTokenIssueOnly() {
         assertEquals(listOf(ToolRequest.Move("review")), fixture.queuedRequests(ATTEMPT).map { assertIs<QueuedRequest.Valid>(it).request })
-        val requested = fixture.query("SELECT issue_id, issue_identifier, attempt_id FROM events WHERE kind = 'issue_move_requested'").single()
+        val requested =
+            fixture
+                .query(
+                    "SELECT issue_id, issue_identifier, attempt_id FROM events WHERE kind = 'issue_move_requested'",
+                ).single()
         assertEquals(mapOf("issue_id" to "t-3", "issue_identifier" to "t-3", "attempt_id" to ATTEMPT), requested)
         assertEquals(0, movedEvents())
     }
