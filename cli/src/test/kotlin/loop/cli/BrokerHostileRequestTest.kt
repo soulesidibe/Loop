@@ -122,7 +122,10 @@ class BrokerHostileRequestTest {
     fun `requests past the rate limit are refused, and the refusal is recorded once`() {
         live()
 
-        val replies = (1..BrokerRules.RATE_LIMIT + 2).map { send("""{"token":"$token","request_id":"r-$it","tool":"move","state":"nope"}""") }
+        val replies =
+            (1..BrokerRules.RATE_LIMIT + 2).map {
+                send("""{"token":"$token","request_id":"r-$it","tool":"move","state":"nope"}""")
+            }
 
         val within = replies.take(BrokerRules.RATE_LIMIT)
         within.forEach { assertContains(it.getValue("message").jsonPrimitive.content, "\"nope\" is not a state", message = "$it") }

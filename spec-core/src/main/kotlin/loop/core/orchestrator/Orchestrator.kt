@@ -2258,10 +2258,9 @@ class Orchestrator(
                     Files.createDirectory(directory.resolve(REQUESTS_DIR), ownerOnly())
                     toolConfigWriter.write(toolConfig, projectId, workflow, workflow.trackers.entryOf(issue.id), states)
                 }
-                brokerEnv =
-                    broker
-                        ?.grant(AttemptGrant(projectId, runId, attemptId, issue.id, issue.identifier, directory, states, workflow.config.resources))
-                        .orEmpty()
+                val grant =
+                    AttemptGrant(projectId, runId, attemptId, issue.id, issue.identifier, directory, states, workflow.config.resources)
+                brokerEnv = broker?.grant(grant).orEmpty()
                 null
             } catch (e: CancellationException) {
                 throw e

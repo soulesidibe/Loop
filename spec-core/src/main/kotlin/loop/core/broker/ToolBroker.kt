@@ -161,11 +161,19 @@ class ToolBroker(
             )
         }
         BrokerRules.foreignKey(name, json)?.let { key ->
-            return refuse("the field \"$key\" does not belong to a $name request. $NOTHING_QUEUED", "foreign_field", BrokerReply.EXIT_REJECTED_ARGUMENT)
+            return refuse(
+                "the field \"$key\" does not belong to a $name request. $NOTHING_QUEUED",
+                "foreign_field",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
         }
         val max = BrokerRules.maxBytes(name)
         if (bytes > max) {
-            return refuse("the $name request is larger than ${max shr KIB_SHIFT} KiB. $NOTHING_QUEUED", "too_large", BrokerReply.EXIT_REJECTED_ARGUMENT)
+            return refuse(
+                "the $name request is larger than ${max shr KIB_SHIFT} KiB. $NOTHING_QUEUED",
+                "too_large",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
         }
         val request =
             try {
@@ -270,7 +278,11 @@ class ToolBroker(
         }
         val question = redactor.redact(request.question ?: return missing("question")).trim()
         if (question.isEmpty()) return refuse("the question is empty. $NOTHING_QUEUED", "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
-        val options = request.options.orEmpty().map { redactor.redact(it).trim() }.filter { it.isNotEmpty() }
+        val options =
+            request.options
+                .orEmpty()
+                .map { redactor.redact(it).trim() }
+                .filter { it.isNotEmpty() }
         val recommendation = request.recommendation?.let { redactor.redact(it).trim() }?.takeIf { it.isNotEmpty() }
         return ledger.serial.withLock {
             if (alreadyAsked(grant)) {
@@ -544,7 +556,9 @@ class ToolBroker(
         val NO_REQUEST_ID =
             "request_id is required, letters, digits, - and _, at most ${BrokerRules.REQUEST_ID_MAX} characters. $NOTHING_QUEUED"
         val TOO_MANY_IDS = "this attempt sent ${BrokerRules.REQUESTS_PER_ATTEMPT} requests already, the most it may. $NOTHING_QUEUED"
-        const val WRONG_TYPE = "a field of the request has the wrong type: every field is a string, expect_issue_ids and options lists of strings. $NOTHING_QUEUED"
+        const val WRONG_TYPE =
+            "a field of the request has the wrong type: every field is a string, expect_issue_ids and options lists of strings. " +
+                NOTHING_QUEUED
         const val STOPPED = "the broker stopped before it answered. $NOTHING_QUEUED"
         const val STATUS_PENDING = "pending"
         const val STATUS_QUEUED = "queued"
