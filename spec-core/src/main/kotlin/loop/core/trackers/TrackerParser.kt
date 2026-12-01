@@ -5,7 +5,9 @@ import loop.api.ProfileProblem
 import loop.api.TrackerConfigException
 import loop.api.TrackerProvider
 import loop.core.workflow.ConfigValue
+import loop.core.workflow.DEFERRED_SECRET
 import loop.core.workflow.DeferredSecret
+import loop.core.workflow.KeychainRefs
 import loop.core.workflow.TrackerCheck
 import loop.core.workflow.WorkflowError
 import loop.core.workflow.checkPluginProfile
@@ -18,6 +20,8 @@ import java.nio.file.Path
  * selects a tracker plugin through [trackerCheck], which checks and reads its own `provider` (bl-23, m3-05); a null
  * check accepts only `files`. Every failure is a [WorkflowError] naming the key, `trackers[<index>]` for an extra
  * tracker, so the preflight names the entry. Warnings go to [warnings] and deferred secrets (bl-70) to [deferred].
+ * m5-13: a `keychain:<service>` value of a `provider`, `dir` aside, is read by [keychainRefs]; the plugin checks and
+ * parses its value, while the entry keeps the reference as written.
  */
 internal class TrackerParser(
     private val env: Map<String, String>,
@@ -25,6 +29,7 @@ internal class TrackerParser(
     private val deferSecrets: Boolean,
     private val warnings: MutableList<String>,
     private val deferred: MutableList<DeferredSecret>,
+    private val keychainRefs: KeychainRefs,
     /** The resolved folder of a `provider.dir` at the key path given, the value as written or null when unset. */
     private val resolveDir: (keyPath: String, value: String?) -> Path,
 ) {
@@ -93,7 +98,9 @@ internal class TrackerParser(
             }
         val section = "$name.provider"
         val provider = map.child("provider", section)
-        val read = plugin?.let { read(name, section, it, provider.orEmpty()) }
+        // m5-13: before the plugin, so even a tracker with no plugin has its Keychain values read and redacted.
+        val resolved = keychainRefs.provider(section, provider.orEmpty(), PATH_KEYS, DEFERRED_SECRET)
+        val read = plugin?.let { read(name, section, it, resolved) }
         // m5-00: with no tracker check only `files` loads, and the loader stands in for its plugin, which declares trust.
         // Any other tracker with no declaration read is untrusted, so a path that skips the plugin never fails open.
         val issueTextTrust =
@@ -138,8 +145,9 @@ internal class TrackerParser(
         name: String,
         section: String,
         plugin: TrackerProvider,
-        provider: Map<String, Any?>,
+        resolved: KeychainRefs.Resolved,
     ): Read {
+        val provider = resolved.provider
         val checkEnv = secretCheckEnv(env, deferSecrets, plugin.profile, section, provider, deferred)
         warnings +=
             checkPluginProfile(plugin.profile, section, provider, "the ${plugin.kind} tracker", checkEnv) { problem ->
@@ -151,7 +159,7 @@ internal class TrackerParser(
             val parsed = plugin.parse(provider, checkEnv)
             // bl-70: the plugin checks the rest of its section with a stand in, whose settings are dropped. The trust is
             // declared first, so a load with a deferred secret keeps it (m5-00).
-            Read(parsed.takeIf { checkEnv === env }, plugin.issueTextTrust(parsed))
+            Read(parsed.takeIf { checkEnv === env && !resolved.deferred }, plugin.issueTextTrust(parsed))
         } catch (e: TrackerConfigException) {
             throw WorkflowError.TrackerConfig(e.category, rename(name, e.message.orEmpty()))
         } catch (e: WorkflowError) {
@@ -195,6 +203,9 @@ internal class TrackerParser(
                 .orEmpty()
 
         private const val PRIMARY = "tracker"
+
+        /** `provider` keys that hold a path, never a Keychain reference. */
+        private val PATH_KEYS = setOf("dir")
         private const val FILES_TRACKER = "files"
 
         /** The spec 11.4 categories of a `provider` that does not follow its tracker's profile (m3-05). */

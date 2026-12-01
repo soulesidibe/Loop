@@ -52,6 +52,6 @@ internal fun checkPluginProfile(
 }
 
 /** bl-70: what an unset secret reads as while a load with deferred secrets checks the rest of its section. */
-private const val DEFERRED_SECRET = "loop-deferred-secret"
+internal const val DEFERRED_SECRET = "loop-deferred-secret"
 
 private val SECRET_REF = Regex("""^\$([A-Za-z_][A-Za-z0-9_]*)$""")
