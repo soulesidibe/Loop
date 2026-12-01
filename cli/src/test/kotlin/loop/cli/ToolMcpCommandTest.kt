@@ -14,10 +14,12 @@ import loop.core.orchestrator.ToolRequest
 import loop.core.workflow.TokenCounters
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -204,6 +206,51 @@ class ToolMcpCommandTest {
     }
 
     @Test
+    fun `m5-15 submit_result, move and comment go over the broker of loop run, and the tool process opens no store`() {
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
+        // A Loop home the tool process cannot use: the store the requests are recorded in is the broker's own.
+        val noStore = root.resolve("no-store-here")
+        val env = fixture.toolEnv(ATTEMPT, "t-1") + ("LOOP_HOME" to noStore.toString())
+
+        val (result, _) = submit(env, doneResult)
+        val (move, _) = submit(env, """{"state":"review"}""", "move")
+        val (comment, _) = submit(env, """{"text":"Over the broker."}""", "comment")
+
+        listOf(result, move, comment).forEach { assertTrue(!it.isError(), "$it") }
+        assertTrue(result.text().startsWith("Queued a done result for t-1."), result.text())
+        assertTrue(move.text().startsWith("Queued a move of t-1 to \"review\"."), move.text())
+        assertTrue(comment.text().startsWith("Queued a comment on t-1 (16 characters)."), comment.text())
+        val queued = fixture.queuedRequests(ATTEMPT).map { assertIs<QueuedRequest.Valid>(it).request }
+        assertEquals(Json.parseToJsonElement(doneResult), Json.parseToJsonElement(assertIs<ToolRequest.Result>(queued[0]).text))
+        assertEquals(listOf<ToolRequest>(ToolRequest.Move("review"), ToolRequest.Comment("Over the broker.")), queued.drop(1))
+        val recorded = fixture.query("SELECT kind, attempt_id, issue_identifier FROM events WHERE kind LIKE '%_requested' ORDER BY seq")
+        assertEquals(
+            listOf("result_requested", "issue_move_requested", "issue_comment_requested").map { kind ->
+                mapOf("kind" to kind, "attempt_id" to ATTEMPT, "issue_identifier" to "t-1")
+            },
+            recorded,
+        )
+        assertFalse(noStore.exists(), "the tool process created a Loop home at $noStore")
+    }
+
+    @Test
+    fun `m5-15 a broker that cannot be reached is a tool error, and nothing is queued`() {
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
+        val gone = root.resolve("gone.sock")
+        val env = fixture.toolEnv(ATTEMPT, "t-1") + ("LOOP_BROKER_SOCKET" to gone.toString())
+
+        val (reply, _) = submit(env, """{"state":"review"}""", "move")
+
+        assertTrue(reply.isError(), "$reply")
+        assertTrue(reply.text().startsWith("loop tool mcp: cannot reach loop run over its socket at $gone: "), reply.text())
+        assertTrue(reply.text().endsWith(". The attempt may have ended. Nothing queued."), reply.text())
+        assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT))
+        assertEquals(0, fixture.query("SELECT kind FROM events WHERE kind LIKE '%_requested'").size)
+    }
+
+    @Test
     fun `an invalid result is a tool error naming the field, and nothing is queued`() {
         fixture.issue("t-1")
         loopMode()
@@ -231,8 +278,8 @@ class ToolMcpCommandTest {
         val (reply, _) = submit(fixture.toolEnv(ATTEMPT, "t-1"), doneResult)
 
         assertTrue(reply.isError(), "$reply")
-        assertContains(reply.text(), "attempt ${ATTEMPT.take(8)} is not live")
-        assertContains(reply.text(), "Nothing queued.")
+        // m5-15: the broker of loop run revoked the attempt's token when it finished.
+        assertEquals("loop tool mcp: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", reply.text())
         assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT))
     }
 
@@ -388,8 +435,7 @@ class ToolMcpCommandTest {
 
         listOf(move, comment).forEach { reply ->
             assertTrue(reply.isError(), "$reply")
-            assertTrue(reply.text().startsWith("loop tool mcp: attempt ${ATTEMPT.take(8)} is not live (finished at "), reply.text())
-            assertTrue(reply.text().endsWith("). Nothing queued."), reply.text())
+            assertEquals("loop tool mcp: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", reply.text())
         }
         assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT))
         assertEquals(0, fixture.query("SELECT kind FROM events WHERE kind LIKE 'issue_%_requested'").size)

@@ -64,7 +64,7 @@ class ToolCommentCommandTest {
     }
 
     @Test
-    fun `a finished attempt queues nothing and the exit is 5`() {
+    fun `a finished attempt queues nothing and the exit is 5, the broker having revoked its token (m5-15)`() {
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))
@@ -72,9 +72,7 @@ class ToolCommentCommandTest {
         val result = fixture.inProcess("tool", "comment", "hello", cwd = root, env = fixture.toolEnv(ATTEMPT, "t-1"))
 
         assertEquals(5, result.exitCode, result.toString())
-        val message = result.stderr.trim()
-        assertTrue(message.startsWith("loop tool comment: attempt $short is not live (finished at "), message)
-        assertTrue(message.endsWith("). Nothing queued."), message)
+        assertEquals("loop tool comment: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", result.stderr.trim())
         assertContentEquals(before, file.readBytes())
         assertEquals(emptyList(), queued())
         assertEquals(0, requestedEvents())

@@ -210,6 +210,7 @@ class CodexClientToolsTest {
         assertTrue("LOOP_SESSION_ID=${FakeAppServer.THREAD_ID}-${FakeAppServer.TURN_ID}" in env, "$env")
         assertTrue("LOOP_TURN_ID=${FakeAppServer.TURN_ID}" in env, "$env")
         assertTrue("LOOP_ATTEMPT_ID=attempt-1" in env && env.any { it.startsWith("LOOP_TOOL_CONFIG=") }, "$env")
+        assertBrokerEnv(call.loop)
     }
 
     @Test
@@ -221,6 +222,7 @@ class CodexClientToolsTest {
 
         assertEquals(success(reply), call.answer)
         assertMcpCall(call.loop, "move", arguments)
+        assertBrokerEnv(call.loop)
         assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
     }
 
@@ -233,6 +235,7 @@ class CodexClientToolsTest {
 
         assertEquals(success(reply), call.answer)
         assertMcpCall(call.loop, "comment", arguments)
+        assertBrokerEnv(call.loop)
         assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
     }
 
@@ -538,6 +541,16 @@ class CodexClientToolsTest {
         assertEquals(arguments, params.getValue("arguments"))
     }
 
+    /**
+     * Checks that [loop] got the socket and the token of the broker of `loop run` from the agent env (m5-15), through
+     * which `loop tool mcp` sends `submit_result`, `move` and `comment`.
+     */
+    private fun assertBrokerEnv(loop: FakeLoopTool) {
+        val env = loop.env.readLines()
+        assertTrue("LOOP_BROKER_SOCKET=$BROKER_SOCKET" in env, "$env")
+        assertTrue("LOOP_BROKER_TOKEN=$BROKER_TOKEN" in env, "$env")
+    }
+
     /** The client tools a thread start declares with the tool config snapshot [config]. */
     private fun advertised(config: Path): List<JsonObject> {
         val loop = FakeLoopTool.write(dir)
@@ -611,6 +624,8 @@ class CodexClientToolsTest {
             "LOOP_ISSUE_ID" to "issue-1",
             "LOOP_ISSUE_IDENTIFIER" to "c-01",
             "LOOP_HOME" to home.resolve("loop-home").toString(),
+            "LOOP_BROKER_SOCKET" to BROKER_SOCKET,
+            "LOOP_BROKER_TOKEN" to BROKER_TOKEN,
         )
 
     private fun success(text: String): JsonObject = toolResult(true, text)
@@ -689,6 +704,10 @@ class CodexClientToolsTest {
 
     private companion object {
         const val TIMEOUT_SECONDS = 30L
+
+        /** The broker values `loop run` gives the attempt (m5-15). */
+        const val BROKER_SOCKET = "/tmp/loop/k3v9x2qa.sock"
+        val BROKER_TOKEN = "a1".repeat(32)
 
         /** The `files` tracker's defined states. */
         val FILES_STATES = listOf("todo", "in_progress", "review", "needs_info", "done", "canceled")
