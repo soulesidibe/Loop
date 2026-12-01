@@ -90,7 +90,7 @@ Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `todo` issues labeled `rea
    ~/.loop/install/bin/loop run /path/to/Loop/WORKFLOW.md
    ```
 
-   The shell that starts the run needs `LOOP_PR_TOKEN` set, see [the token](#the-token).
+   The shell that starts the run needs `LOOP_PR_TOKEN` set, see [the token](#the-token), unless `WORKFLOW.md` names the token as `keychain:<service>`, see [a token in the Keychain](#a-token-in-the-keychain).
 4. See what the run is doing with `~/.loop/install/bin/loop status /path/to/Loop/WORKFLOW.md`, from any terminal. Follow the Attempt with `~/.loop/install/bin/loop trace <identifier>`. Since m3-01 a verified issue ends merged and `done`, or waits for `loop approve`, see [Loop mode](#loop-mode-on-loops-own-backlog).
 5. Stop with `~/.loop/install/bin/loop stop /path/to/Loop/WORKFLOW.md`, or Ctrl+C in the terminal that runs it. To let the running issues finish first, drain the run instead, see [drain before a stop](#drain-before-a-stop).
 
@@ -193,6 +193,27 @@ Delivery pushes and merges with a fine grained GitHub token held in `LOOP_PR_TOK
 A fine grained token has no Checks permission: GitHub grants `checks: read` only to GitHub Apps and classic tokens. Before m3-15 the `ci` condition read `GET /commits/<sha>/check-runs`, which answered 403 with this token, so every auto merge fell back to `loop approve`. Since m3-15 it reads the Actions runs of the merged head, which Actions read allows. A classic token with the `repo` scope is not used: it can write to every repository of the account.
 
 Export it from a shell file outside every repository, such as `~/.zshenv`, next to `LOOP_PLAYGROUND_GITHUB_TOKEN`, and never write the value in a file of any repository: `WORKFLOW.md` names it as `token: $LOOP_PR_TOKEN`. A name referenced this way is removed from the agent's environment, so no Attempt sees it. An unset or blank variable stops startup, naming it. Since bl-70 this holds for the commands that write, `loop run`, `loop approve`, `loop resume` and `loop stop`, while the read commands, `loop status`, `loop trace`, `loop log` and `loop show`, start without it. A token can then be set only in the process that starts `loop run`, such as a wrapper that reads it from the Keychain, and stay out of every other shell.
+
+#### A token in the Keychain
+
+Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `$NAME`, for the tracker token (`tracker.provider.token`) and the pull request token (`kinds.code.delivery.pull_request.token`). Loop then reads the item itself, host side, with `/usr/bin/security find-generic-password -s <service> -w`, and keeps the value in memory: no shell variable holds the token, `loop run`'s environment and its children's never do, and `ps eww` shows none.
+
+Store the token once, typing it at the prompt so it is in no argument and no shell history:
+
+```sh
+security add-generic-password -a "$USER" -s loop-pr-token -w
+```
+
+Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
+
+- `loop run` reads each item once, at its first preflight. A rotated token takes effect at the next start.
+- `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
+- `loop status`, `loop trace`, `loop log` and `loop show` never read it.
+- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value.
+- The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`.
+- The git push of a delivery still hands the token to git and its credential helper in their environment, as with `$NAME`: they are processes Loop runs for the push alone, never an agent, a check or a hook.
+
+See [Keychain references](spec-decisions.md#keychain-references-extension-m5-13) for the decisions.
 
 #### The CI wait
 
