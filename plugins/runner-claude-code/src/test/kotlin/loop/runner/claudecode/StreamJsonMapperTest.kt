@@ -182,7 +182,13 @@ class StreamJsonMapperTest {
 
         val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, exitCode = 1)
 
-        assertEquals(listOf(RunnerEvent.TurnFailed(SESSION, TURN, 1, "turn_failed: error_during_execution")), events)
+        assertEquals(
+            listOf(
+                RunnerEvent.PolicyDenied(SESSION, TURN, "other", "gh pr create"),
+                RunnerEvent.TurnFailed(SESSION, TURN, 1, "turn_failed: error_during_execution"),
+            ),
+            events,
+        )
     }
 
     @Test
@@ -208,7 +214,10 @@ class StreamJsonMapperTest {
 
         assertEquals(listOf(command), result.permissionDenials.map { it.command })
         assertEquals(
-            listOf(RunnerEvent.TurnCompleted(SESSION, TURN, 0, deniedCommands = listOf(command))),
+            listOf(
+                RunnerEvent.PolicyDenied(SESSION, TURN, "other", command),
+                RunnerEvent.TurnCompleted(SESSION, TURN, 0, deniedCommands = listOf(command)),
+            ),
             StreamJsonMapper.turnEvents(result, SESSION, TURN, 0),
         )
         assertTrue(isPolicy(HiddenFolders.NONE, result.permissionDenials.single()))

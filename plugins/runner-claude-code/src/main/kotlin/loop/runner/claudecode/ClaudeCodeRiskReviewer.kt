@@ -44,7 +44,7 @@ class ClaudeCodeRiskReviewer(
         val settingsDir = createTempDirectory(SETTINGS_DIR_PREFIX)
         try {
             val settings = settingsDir.resolve("settings.json")
-            settings.writeText(ClaudeSettingsFile.json(holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
+            settings.writeText(ClaudeSettingsFile.json(hiddenDirs = holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
             val mcp = settingsDir.resolve("mcp.json")
             mcp.writeText(EMPTY_MCP_CONFIG)
             val argv =

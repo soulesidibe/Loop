@@ -2,14 +2,22 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.test
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import loop.core.verify.Holdouts
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.readLines
 import kotlin.io.path.readText
 import kotlin.io.path.toPath
 import kotlin.io.path.writeText
@@ -104,6 +112,179 @@ class ClaudeCodePolicyDenialTest {
         assertNotDenied()
     }
 
+    @Test
+    fun `m5-08 a denied git stash gives policy_denied stash`() {
+        assertEquals(denied("stash", "git stash"), policyDenied(bash("git stash")))
+    }
+
+    @Test
+    fun `m5-08 a denied gh pr view gives policy_denied other`() {
+        assertEquals(denied("other", "gh pr view 12"), policyDenied(bash("gh pr view 12")))
+    }
+
+    @Test
+    fun `m5-08 a denied plain git push gives policy_denied push_base, its token redacted`() {
+        val token = "ghp_" + "a1B2c3D4e5".repeat(4)
+        val command = "git push https://x-access-token:$token@github.com/o/r.git HEAD:loop/t-1"
+
+        val event = policyDenied(bash(command))
+
+        assertEquals(denied("push_base", command.replace(token, "[redacted:github-token]")), event)
+        assertFalse(token in fixture.query("SELECT data FROM events").joinToString { it["data"].orEmpty() }, "the token is stored")
+    }
+
+    @Test
+    fun `m5-08 a denied force push gives policy_denied force_push`() {
+        val command = "git push --force origin HEAD:main"
+
+        assertEquals(denied("force_push", command), policyDenied(bash(command)))
+    }
+
+    @Test
+    fun `m5-08 a denied push to a release branch gives policy_denied release_branch`() {
+        assertEquals(denied("release_branch", "git push origin HEAD:release/1.2"), policyDenied(bash("git push origin HEAD:release/1.2")))
+    }
+
+    @Test
+    fun `m5-08 a denied gh pr merge gives policy_denied merge`() {
+        assertEquals(denied("merge", "gh pr merge 12 --squash"), policyDenied(bash("gh pr merge 12 --squash")))
+    }
+
+    @Test
+    fun `m5-08 a denied gh auth token gives policy_denied token_read`() {
+        assertEquals(denied("token_read", "gh auth token"), policyDenied(bash("gh auth token")))
+    }
+
+    @Test
+    fun `m5-08 a read of the holdout folder denied by HiddenFolders gives policy_denied holdout_read`() {
+        val check = Holdouts.dir(fixture.loopHome).resolve("t-1/acceptance.sh").toString()
+
+        val event = policyDenied("Read" to buildJsonObject { put("file_path", check) })
+
+        assertEquals(denied("holdout_read", "Read $check"), event)
+    }
+
+    @Test
+    fun `m5-08 a denied loop approve gives policy_denied operator`() {
+        assertEquals(denied("operator", "loop approve t-1"), policyDenied(bash("loop approve t-1")))
+    }
+
+    @Test
+    fun `m5-08 an entry the workflow adds under deny reaches the runner and names its denial`() {
+        val deny = "deny:\n  - { id: deploy, commands: [\"make deploy\"] }\n"
+
+        assertEquals(denied("deploy", "make deploy --prod"), policyDenied(bash("make deploy --prod"), deny))
+    }
+
+    /** The data of a `policy_denied` event of the claude-code runner, the deny list entry [id], the [command]. */
+    private fun denied(
+        id: String,
+        command: String,
+    ) = mapOf("runner" to "claude-code", "id" to id, "command" to command)
+
+    private fun bash(command: String): Pair<String, JsonObject> =
+        "Bash" to
+            buildJsonObject {
+                put("command", command)
+                put("description", "Run it")
+            }
+
+    /**
+     * Runs Loop once on `t-1` with a fake `claude` whose turn makes the [denial] tool call, which Claude Code denied, then
+     * writes `hello.txt`, comments and moves the issue to review, with [extra] in the front matter; the data of the one
+     * `policy_denied` event it records.
+     */
+    private fun policyDenied(
+        denial: Pair<String, JsonObject>,
+        extra: String = "",
+    ): Map<String, String> {
+        run(transcriptDenying(denial), extra = extra)
+        val rows = fixture.query("SELECT data FROM events WHERE issue_id = 'default:t-1' AND kind = 'policy_denied'")
+        val data = Json.parseToJsonElement(rows.single()["data"].orEmpty()).jsonObject
+        return data.mapValues { it.value.jsonPrimitive.content }
+    }
+
+    /**
+     * `streams/policy_denials_move.jsonl` with its two denied calls replaced by one, the tool and input of [denial],
+     * also the only entry of its result's `permission_denials`; the transcript's path.
+     */
+    private fun transcriptDenying(denial: Pair<String, JsonObject>): Path {
+        val (tool, input) = denial
+        val id = "toolu_pd_0900"
+        val base = checkNotNull(javaClass.getResource("/streams/policy_denials_move.jsonl")) { "no transcript" }.toURI().toPath()
+        val deniedIds = setOf("toolu_pd_0101", "toolu_pd_0102")
+        val lines = base.readLines().filter { it.isNotBlank() }.map { Json.parseToJsonElement(it).jsonObject }
+        val kept =
+            lines.filterNot { line ->
+                val content = line["message"]?.jsonObject?.get("content") as? JsonArray
+                content.orEmpty().any { block ->
+                    val obj = block.jsonObject
+                    (obj["id"] ?: obj["tool_use_id"])?.jsonPrimitive?.content in deniedIds
+                }
+            }
+        val use =
+            buildJsonObject {
+                put("type", "assistant")
+                putJsonObject("message") {
+                    put("role", "assistant")
+                    put(
+                        "content",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("type", "tool_use")
+                                    put("id", id)
+                                    put("name", tool)
+                                    put("input", input)
+                                },
+                            ),
+                        ),
+                    )
+                }
+                put("parent_tool_use_id", JsonNull)
+                put("session_id", "claude-session-pd")
+            }
+        val refusal =
+            buildJsonObject {
+                put("type", "user")
+                putJsonObject("message") {
+                    put("role", "user")
+                    put(
+                        "content",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("tool_use_id", id)
+                                    put("type", "tool_result")
+                                    put("content", "Permission to use $tool has been denied.")
+                                    put("is_error", true)
+                                },
+                            ),
+                        ),
+                    )
+                }
+                put("parent_tool_use_id", JsonNull)
+                put("session_id", "claude-session-pd")
+            }
+        val denials =
+            JsonArray(
+                listOf(
+                    buildJsonObject {
+                        put("tool_name", tool)
+                        put("tool_use_id", id)
+                        put("tool_input", input)
+                    },
+                ),
+            )
+        // After the allowed command, the denied call and its refusal; the result lists only it.
+        val transcript =
+            kept.take(3) + use + refusal +
+                kept.drop(3).map { line ->
+                    if (line["type"]?.jsonPrimitive?.content == "result") JsonObject(line + ("permission_denials" to denials)) else line
+                }
+        return root.resolve("denying.jsonl").apply { writeText(transcript.joinToString("\n", postfix = "\n")) }
+    }
+
     private val record: Path get() = root.resolve("claude-record")
 
     /** The text of the stream-json user message [line] Loop wrote to the fake `claude`. */
@@ -129,8 +310,16 @@ class ClaudeCodePolicyDenialTest {
         transcript: String,
         maxTurns: Int = 1,
         comment: String = this.comment,
+    ): String =
+        run(checkNotNull(javaClass.getResource("/streams/$transcript.jsonl")) { "no transcript" }.toURI().toPath(), maxTurns, comment)
+
+    /** Runs Loop once like [run] with the transcript [stream], with [extra] added to the front matter. */
+    private fun run(
+        stream: Path,
+        maxTurns: Int = 1,
+        comment: String = this.comment,
+        extra: String = "",
     ): String {
-        val stream = checkNotNull(javaClass.getResource("/streams/$transcript.jsonl")) { "no transcript" }.toURI().toPath()
         val record = record.createDirectories()
         val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), stream, record)
         fixture.workflow.writeText(
@@ -161,7 +350,7 @@ class ClaudeCodePolicyDenialTest {
             |---
             |Work on {{ issue.identifier }}
             |
-            """.trimMargin(),
+            """.trimMargin().replace("kinds:\n", extra + "kinds:\n"),
         )
         fixture.issue("t-1")
 
