@@ -704,6 +704,7 @@ class Orchestrator(
                     folder = effective.path.toAbsolutePath().parent,
                     display = IssueIdDisplay.of(effective.trackers),
                     channel = config.channel.kind,
+                    envAllow = config.hookEnvAllowed,
                 )
             },
             env = mapOf("LOOP_PROJECT_ID" to projectId.value, "LOOP_WORKFLOW" to effective.path.toString()),
