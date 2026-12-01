@@ -178,6 +178,6 @@ class AttachDeliveryRunTest {
     }
 
     private companion object {
-        const val GITHUB_TOKEN = "ghp_m422AttachToken0123456789abcdefghijklmn"
+        const val GITHUB_TOKEN = "github_pat_m422AttachToken0123456789abcdefghijklmn"
     }
 }

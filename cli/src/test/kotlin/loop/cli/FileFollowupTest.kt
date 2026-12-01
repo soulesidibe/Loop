@@ -197,7 +197,7 @@ class FileFollowupTest {
                 """.trimMargin(),
             )
 
-            runOnce(env = mapOf("GITHUB_TOKEN" to "ghp_" + "a".repeat(36)))
+            runOnce(env = mapOf("GITHUB_TOKEN" to "github_pat_" + "a".repeat(36)))
 
             assertEquals("queued", answers("file_followup").single().text("status"), transcriptText())
             val create = github.writes.single { it.method == "POST" && it.path.endsWith("/issues") }

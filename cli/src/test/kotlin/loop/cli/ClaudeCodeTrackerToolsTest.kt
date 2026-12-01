@@ -216,6 +216,6 @@ class ClaudeCodeTrackerToolsTest {
         )
 
     private companion object {
-        const val GITHUB_TOKEN = "ghp_m414ToolsToken0123456789abcdefghij"
+        const val GITHUB_TOKEN = "github_pat_m414ToolsToken0123456789abcdefghij"
     }
 }

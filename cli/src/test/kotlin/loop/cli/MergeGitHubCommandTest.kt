@@ -43,7 +43,7 @@ class MergeGitHubCommandTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val token = "ghp_m226MergeToken0123456789abcdefghijk"
+    private val token = "github_pat_m226MergeToken0123456789abcdefghijk"
 
     private val env =
         mapOf(

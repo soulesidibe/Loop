@@ -156,8 +156,9 @@ class TokenShapePreflightTest {
                 script.setPosixFilePermissions(permissions("rwx------"))
             }
 
-        val result =
-            preflight(pullRequestWorkflow(token = "keychain:loop-m514-pr"), emptyMap(), KeychainSecrets(security = security, env = emptyMap()))
+        val keychain = KeychainSecrets(security = security, env = emptyMap())
+
+        val result = preflight(pullRequestWorkflow(token = "keychain:loop-m514-pr"), emptyMap(), keychain)
 
         assertRefused(result, "kinds.code.delivery.pull_request.token", "gho_")
     }
