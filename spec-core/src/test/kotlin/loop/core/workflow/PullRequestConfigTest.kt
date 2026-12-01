@@ -153,7 +153,7 @@ class PullRequestConfigTest {
             error("{ repo: widgets, token: \$LOOP_PR_TOKEN }"),
         )
         assertEquals(
-            "kinds.code.delivery.pull_request.token must be a \$NAME reference, never the token itself",
+            "kinds.code.delivery.pull_request.token must be a \$NAME or keychain:<service> reference, never the token itself",
             error("{ repo: acme/widgets, token: ghp_literal }"),
         )
         assertEquals("kinds.code.delivery.pull_request.base must not be blank", error("{ base: \"\" }", tracker = "other"))
