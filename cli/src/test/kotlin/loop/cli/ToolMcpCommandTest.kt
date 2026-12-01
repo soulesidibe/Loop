@@ -550,7 +550,8 @@ class ToolMcpCommandTest {
     }
 
     @Test
-    fun `in Loop mode a move over MCP to the handoff state is intercepted like loop tool move, and one to done refused by both (m2-17)`() {
+    fun `in Loop mode a move over MCP to the handoff or a terminal state is intercepted like loop tool move (m2-17)`() {
+        // Since m5-16 a move to a terminal state is refused by the broker, over MCP and over loop tool move alike.
         listOf("t-1", "t-2", "t-3", "t-4").forEach { fixture.issue(it) }
         val replies = root.resolve("replies")
         val doneReplies = root.resolve("replies-4")

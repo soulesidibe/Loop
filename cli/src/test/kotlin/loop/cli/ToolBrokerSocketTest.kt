@@ -191,7 +191,8 @@ class ToolBrokerSocketTest {
     }
 
     @Test
-    fun `a request naming another issue in a field is refused, and neither issue is touched (m5-16)`() {
+    fun `a request naming another issue in a field still acts on the token's issue only`() {
+        // Since m5-16 the foreign field is refused: neither issue is touched, and the refusal is recorded on the token's issue only.
         fixture.issue("t-1")
         fixture.issue("t-2", labels = emptyList())
         waitingAgent()
