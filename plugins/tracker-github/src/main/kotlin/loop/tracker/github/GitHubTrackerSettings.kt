@@ -1,5 +1,6 @@
 package loop.tracker.github
 
+import loop.api.ProfileType
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -23,10 +24,16 @@ data class GitHubTrackerSettings(
      * another author is blocked, a comment by one is left out of [GitHubTracker.completeIssue].
      */
     val trustedAssociations: List<String> = DEFAULT_TRUSTED_ASSOCIATIONS,
+    /**
+     * `allow_classic_token` (m5-14): true lets the preflight accept a [token] that is neither fine grained nor a GitHub
+     * App installation token, see [GitHubTokenShape]. False by default.
+     */
+    val allowClassicToken: Boolean = false,
 ) {
     override fun toString(): String =
         "GitHubTrackerSettings(repo=$owner/$repo, apiUrl=$apiUrl, scopeLabels=$scopeLabels, handoffLabels=$handoffLabels, " +
-            "trustedAssociations=$trustedAssociations, token=${tokenEnvName?.let { "\$$it" } ?: "literal"})"
+            "trustedAssociations=$trustedAssociations, allowClassicToken=$allowClassicToken, " +
+            "token=${tokenEnvName?.let { "\$$it" } ?: "literal"})"
 
     companion object {
         val DEFAULT_API_URL: URI = URI("https://api.github.com")
@@ -79,6 +86,7 @@ data class GitHubTrackerSettings(
                 tokenEnvName = tokenEnvName,
                 handoffLabels = handoffLabels(provider["handoff_labels"]),
                 trustedAssociations = trustedAssociations(provider["trusted_associations"]),
+                allowClassicToken = allowClassicToken(provider[GitHubTokenShape.ALLOW_KEY]),
             )
         }
 
@@ -135,6 +143,13 @@ data class GitHubTrackerSettings(
                 )
             }
             return uri
+        }
+
+        /** `allow_classic_token` (m5-14): `true` or `false` in any case, bare or quoted, false when absent. */
+        private fun allowClassicToken(value: Any?): Boolean {
+            if (value == null) return false
+            return ProfileType.booleanOf(value)
+                ?: throw GitHubConfigError.Invalid("tracker.provider.allow_classic_token must be true or false, got \"$value\"")
         }
 
         private fun labels(value: Any?): List<String> {
