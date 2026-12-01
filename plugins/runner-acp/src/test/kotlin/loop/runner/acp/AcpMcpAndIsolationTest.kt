@@ -44,7 +44,7 @@ class AcpMcpAndIsolationTest {
     lateinit var home: Path
 
     @Test
-    fun `AcpMcpConfig passes loop tool mcp with all 10 Loop env vars and excludes secrets`() {
+    fun `AcpMcpConfig passes loop tool mcp with all 8 Loop env vars and excludes secrets`() {
         val env =
             mapOf(
                 "LOOP_LAUNCHER" to "/opt/loop/bin/loop",
@@ -56,8 +56,6 @@ class AcpMcpAndIsolationTest {
                 "LOOP_HOME" to "/tmp/loop-home",
                 "LOOP_SESSION_ID" to "thread-1-turn-1",
                 "LOOP_TURN_ID" to "turn-1",
-                "LOOP_BROKER_SOCKET" to "/tmp/loop/k3v9x2qa.sock",
-                "LOOP_BROKER_TOKEN" to "a1".repeat(32),
                 "GH_TOKEN" to "ghp_secret",
                 "GEMINI_API_KEY" to "AIzaSecret",
             )
@@ -74,15 +72,37 @@ class AcpMcpAndIsolationTest {
                 val obj = entry.jsonObject
                 obj.string("name") to obj.string("value")
             }
-        assertEquals(AcpMcpConfig.PASSED.toSet(), passedEnv.keys)
+        // m5-15: the broker names are absent from this env, so they are not passed; see the next test.
+        assertEquals(AcpMcpConfig.PASSED.toSet() - BROKER_NAMES, passedEnv.keys)
         assertEquals("/tmp/tool-config.json", passedEnv["LOOP_TOOL_CONFIG"])
         assertEquals("thread-1-turn-1", passedEnv["LOOP_SESSION_ID"])
         assertEquals("turn-1", passedEnv["LOOP_TURN_ID"])
-        // m5-15: the socket and the token through which loop tool mcp reaches the broker of loop run.
+        assertFalse("GH_TOKEN" in passedEnv)
+        assertFalse("GEMINI_API_KEY" in passedEnv)
+    }
+
+    @Test
+    fun `AcpMcpConfig passes the broker socket and token to loop tool mcp (m5-15)`() {
+        val env =
+            mapOf(
+                "LOOP_LAUNCHER" to "/opt/loop/bin/loop",
+                "LOOP_TOOL_CONFIG" to "/tmp/tool-config.json",
+                "LOOP_ATTEMPT_ID" to "attempt-42",
+                "LOOP_ISSUE_ID" to "issue-99",
+                "LOOP_BROKER_SOCKET" to "/tmp/loop/k3v9x2qa.sock",
+                "LOOP_BROKER_TOKEN" to "a1".repeat(32),
+                "GH_TOKEN" to "ghp_secret",
+            )
+
+        val passedEnv =
+            AcpMcpConfig.mcpServers(env).single().jsonObject["env"]!!.jsonArray.associate { entry ->
+                entry.jsonObject.string("name") to entry.jsonObject.string("value")
+            }
+
+        assertTrue(BROKER_NAMES.all { it in AcpMcpConfig.PASSED }, "${AcpMcpConfig.PASSED}")
         assertEquals("/tmp/loop/k3v9x2qa.sock", passedEnv["LOOP_BROKER_SOCKET"])
         assertEquals("a1".repeat(32), passedEnv["LOOP_BROKER_TOKEN"])
         assertFalse("GH_TOKEN" in passedEnv)
-        assertFalse("GEMINI_API_KEY" in passedEnv)
     }
 
     @Test
@@ -483,4 +503,9 @@ class AcpMcpAndIsolationTest {
             workspace = workspace,
             env = env,
         )
+
+    private companion object {
+        /** The env names through which loop tool mcp reaches the broker of loop run (m5-15). */
+        val BROKER_NAMES = setOf("LOOP_BROKER_SOCKET", "LOOP_BROKER_TOKEN")
+    }
 }

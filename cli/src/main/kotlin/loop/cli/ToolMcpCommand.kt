@@ -116,7 +116,7 @@ class ToolMcpCommand(
                 }
             val status = result.status.value
             // m5-15: loop run queues it in the token's attempt directory and records result_requested.
-            val reply = send(BrokerRequest(token = "", tool = BrokerTools.SUBMIT_RESULT, result = text))
+            val reply = send(env, BrokerRequest(token = "", tool = BrokerTools.SUBMIT_RESULT, result = text))
             "Queued a $status result for ${reply.issue ?: env.issueName}. ${appliedWhen(result.status)} Do not call submit_result again."
         }
 

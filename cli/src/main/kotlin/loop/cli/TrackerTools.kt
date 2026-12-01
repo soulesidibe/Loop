@@ -31,7 +31,7 @@ internal suspend fun AttemptTool.queueMove(
             AttemptTool.EXIT_REJECTED_ARGUMENT,
         )
     }
-    val reply = send(BrokerRequest(token = "", tool = BrokerTools.MOVE, state = state))
+    val reply = send(env, BrokerRequest(token = "", tool = BrokerTools.MOVE, state = state))
     return "Queued a move of ${reply.issue ?: env.issueName} to \"$state\". ${AttemptTool.APPLIED_WHEN_TURN_ENDS}"
 }
 
@@ -46,7 +46,7 @@ internal suspend fun AttemptTool.queueComment(
 ): String {
     val written = redact(text).trim()
     if (written.isEmpty()) refuse(EMPTY_COMMENT, AttemptTool.EXIT_REJECTED_ARGUMENT)
-    val reply = send(BrokerRequest(token = "", tool = BrokerTools.COMMENT, text = written))
+    val reply = send(env, BrokerRequest(token = "", tool = BrokerTools.COMMENT, text = written))
     val chars = reply.chars ?: written.length
     return "Queued a comment on ${reply.issue ?: env.issueName} ($chars characters). ${AttemptTool.APPLIED_WHEN_TURN_ENDS}"
 }

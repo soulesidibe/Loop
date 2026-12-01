@@ -64,7 +64,7 @@ class ToolCommentCommandTest {
     }
 
     @Test
-    fun `a finished attempt queues nothing and the exit is 5, the broker having revoked its token (m5-15)`() {
+    fun `a finished attempt queues nothing and the exit is 5`() {
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))

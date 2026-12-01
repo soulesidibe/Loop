@@ -7,7 +7,7 @@ import kotlinx.serialization.json.Json
 /**
  * One request to the broker (m5-15): one JSON line per connection, answered by one [BrokerReply] line. [token] names
  * the attempt, and through it the issue: no field of a request ever does, and a field the broker does not know, an
- * `issue` or an `attempt_id` for example, is ignored. [sessionId] and [turnId] are labels of the recorded event only.
+ * `issue` or an `attempt_id` for example, is ignored. [expectIssueIds] can only refuse a request. [sessionId] and [turnId] are labels of the recorded event only.
  */
 @Serializable
 data class BrokerRequest(
@@ -22,6 +22,14 @@ data class BrokerRequest(
     val result: String? = null,
     @SerialName("session_id") val sessionId: String? = null,
     @SerialName("turn_id") val turnId: String? = null,
+    /**
+     * A precondition, never a pick: the core ids under which the client takes its issue, from its env. The broker
+     * refuses a token of another issue, so an env that mixes two attempts queues nothing, and otherwise acts on the
+     * token's issue as without it. A client that leaves it out gets no check.
+     */
+    @SerialName("expect_issue_ids") val expectIssueIds: List<String>? = null,
+    /** How the client names its issue, for the refusal of [expectIssueIds]. */
+    @SerialName("expect_issue") val expectIssue: String? = null,
 )
 
 /**
