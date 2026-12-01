@@ -423,8 +423,27 @@ class WorkflowLoader(
                 agent.child("max_concurrent_agents_by_state", "agent.max_concurrent_agents_by_state").perState(),
             maxConcurrentAgentsByTracker = agent.perTracker(trackerIds),
             env = agent.child("env", "agent.env").agentEnv(),
+            envAllow = agent.envAllow(),
         )
     }
+
+    /**
+     * m5-11: `agent.env_allow`, a list of host variable names the agent keeps. An entry that is not a name, a `LOOP_*`
+     * name Loop sets itself, `LOOP_HOLDOUT` included, or a name Loop never passes fails here.
+     */
+    private fun YamlMap?.envAllow(): Set<String> =
+        strings(ENV_ALLOW, "env_allow")
+            ?.onEach { name ->
+                when {
+                    !ENV_NAME.matches(name) ->
+                        throw WorkflowError.InvalidConfig("$ENV_ALLOW entry \"$name\" must be an environment variable name")
+                    name.startsWith("LOOP_") ->
+                        throw WorkflowError.InvalidConfig("$ENV_ALLOW entry $name is set by Loop and cannot be allowed")
+                    name in AGENT_ENV_NEVER_PASSED ->
+                        throw WorkflowError.InvalidConfig("$ENV_ALLOW entry $name is never passed to the agent")
+                }
+            }?.toSet()
+            .orEmpty()
 
     /**
      * bl-01: `agent.env`, env var names to literal values. A value that is exactly `$NAME` would read the
@@ -1729,6 +1748,7 @@ class WorkflowLoader(
         private val LOOPBACK = Regex("(localhost|127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|\\[::1])(:[0-9]{1,5})?")
         val ENV_NAME = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
         val AGENT_ENV_NEVER_PASSED = setOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+        const val ENV_ALLOW = "agent.env_allow"
         const val POSITIVE = "a positive integer"
 
         /** m3-15: the keys of the CI wait under `merge`, in the order a refusal names them. */
