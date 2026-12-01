@@ -506,8 +506,8 @@ class ClaudeCodeRunCommandTest {
 
         assertEquals(0, result.statusCode, result.output)
         val agentEnv = envDump.readLines()
-        assertContains(agentEnv, "LOOP_TEST_HARMLESS=kept")
-        listOf("LOOP_TEST_TRACKER_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN").forEach { name ->
+        // m5-11: the agent env is allow based, so an unlisted host name is gone too.
+        listOf("LOOP_TEST_TRACKER_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "LOOP_TEST_HARMLESS").forEach { name ->
             assertTrue(agentEnv.none { it.startsWith("$name=") }, "$name in\n${agentEnv.joinToString("\n")}")
         }
         assertEquals("review", fixture.stateOf("t-1"), result.output)
