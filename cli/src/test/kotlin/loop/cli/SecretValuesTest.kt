@@ -1,5 +1,6 @@
 package loop.cli
 
+import loop.core.secrets.KeychainValues
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkflowLoader
 import org.junit.jupiter.api.io.TempDir
@@ -152,5 +153,25 @@ class SecretValuesTest {
         val redacted = startupRedactor(root.resolve("WORKFLOW.md"), loader, env).redact("token side-tracker-token-value")
 
         assertEquals(false, "side-tracker-token-value" in redacted, redacted)
+    }
+
+    @Test
+    fun `m5-13 a Keychain value under 4 characters is named like a short variable, at startup and on reload`() {
+        val env = paths + ("LOOP_SHORT_TOKEN" to "abc")
+        val previous = workflow(env)
+        val reloaded = previous.copy(keychainValues = KeychainValues(mapOf("loop-short" to "abc", "loop-long" to "long-keychain-value")))
+
+        assertEquals(listOf("keychain:loop-short"), shortSecretNames(reloaded, env))
+        assertEquals(
+            listOf(
+                "\$LOOP_SHORT_TOKEN is under 4 characters, so Loop does not redact it",
+                "the Keychain item loop-short is under 4 characters, so Loop does not redact it",
+            ),
+            listOf("LOOP_SHORT_TOKEN", "keychain:loop-short").map(::shortSecretWarning),
+        )
+        assertEquals(
+            listOf("the Keychain item loop-short is under 4 characters, so Loop does not redact it"),
+            reloadWarnings(previous, reloaded, env),
+        )
     }
 }

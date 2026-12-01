@@ -18,6 +18,10 @@ import loop.core.reactions.CiFailedReaction
 import loop.core.reactions.ReactionsParser
 import loop.core.resources.ResourceCheck
 import loop.core.resources.ResourcesParser
+import loop.core.secrets.KeychainError
+import loop.core.secrets.KeychainReference
+import loop.core.secrets.KeychainSecrets
+import loop.core.secrets.KeychainValues
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerParser
 import loop.core.trackers.TrackersConfig
@@ -89,6 +93,11 @@ data class WorkflowFile(
      * [TrackerEntry.issueTextTrust]. Untrusted unless declared, so a workflow built by hand must say so.
      */
     val trackerIssueTextTrust: IssueTextTrust = IssueTextTrust.UNDECLARED,
+    /**
+     * m5-13: the values of the `keychain:<service>` references the load read, by service, kept in memory only. Its text
+     * names the services, never a value. Empty for a load with deferred secrets, which reads none.
+     */
+    val keychainValues: KeychainValues = KeychainValues.NONE,
 ) {
     /** m4-11: every tracker of the workflow, the primary one built from the `tracker*` fields above. */
     val trackers: TrackersConfig
@@ -112,14 +121,22 @@ data class WorkflowFile(
 
 /**
  * bl-70: a secret, the `$NAME` value at [keyPath], whose variable is unset or, when [empty], blank, which a load with
- * deferred secrets named instead of failing. [sentence] names the key and the variable, never a value.
+ * deferred secrets named instead of failing. [sentence] names the key and the variable, never a value. m5-13: or the
+ * `keychain:<service>` reference [name] of [keychainService], which such a load never reads.
  */
 data class DeferredSecret(
     val keyPath: String,
     val name: String,
     val empty: Boolean,
+    val keychainService: String? = null,
 ) {
-    val sentence: String get() = "$keyPath uses \$$name, which is ${if (empty) "empty" else "not set"}"
+    val sentence: String
+        get() =
+            if (keychainService != null) {
+                "$keyPath reads the Keychain item $keychainService, which a command that only reads does not read"
+            } else {
+                "$keyPath uses \$$name, which is ${if (empty) "empty" else "not set"}"
+            }
 }
 
 /** The text of a `WORKFLOW.md` as read, before any parsing, and the real path of the file. */
@@ -171,6 +188,11 @@ class WorkflowLoader(
     private val deferSecrets: Boolean = false,
     /** m4-24: whether a resource plugin serves each kind of `resources:`; [ResourceCheck.NONE] sees no plugin. */
     private val resourceCheck: ResourceCheck = ResourceCheck.NONE,
+    /**
+     * m5-13: what reads a `keychain:<service>` reference, host side, `/usr/bin/security` by default. The host passes one
+     * it keeps for the run, so an item is read once.
+     */
+    private val keychain: KeychainSecrets = KeychainSecrets(),
 ) {
     fun load(path: Path): Result<WorkflowFile> = readSource(path).fold(onSuccess = ::parse, onFailure = { Result.failure(it) })
 
@@ -215,11 +237,12 @@ class WorkflowLoader(
         val folder = file.parent
         val envRefs = mutableListOf<EnvRef>()
         val deferred = mutableListOf<DeferredSecret>()
+        val keychainRefs = KeychainRefs(keychain, deferSecrets, deferred)
 
         val configWarnings = mutableListOf<String>()
         // m4-11: the primary tracker, then the extra trackers of trackers:, each read by its own tracker plugin.
         val parser =
-            TrackerParser(env, trackerCheck, deferSecrets, configWarnings, deferred) { keyPath, value ->
+            TrackerParser(env, trackerCheck, deferSecrets, configWarnings, deferred, keychainRefs) { keyPath, value ->
                 resolve(folder, value?.let { expandEnv(keyPath, it, envRefs) } ?: DEFAULT_TRACKER_DIR)
             }
         val tracker = parser.primary(config.child("tracker")?.toPlainMap())
@@ -276,7 +299,7 @@ class WorkflowLoader(
         val observability = parseObservability(config.child("observability"))
         val channel = parseChannel(config.child("channel"))
         val reactions = ReactionsParser.parse(config.node("reactions")?.toPlain())
-        val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred)
+        val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred, keychainRefs)
 
         val workspaceRoot =
             config
@@ -341,6 +364,7 @@ class WorkflowLoader(
             trackerId = tracker.id,
             extraTrackers = extraTrackers,
             exporters = exporters,
+            keychainValues = keychainRefs.values(),
         )
     }
 
@@ -485,6 +509,7 @@ class WorkflowLoader(
         trackerKind: String,
         trackerIds: List<String>,
         deferred: MutableList<DeferredSecret>,
+        keychainRefs: KeychainRefs,
     ): KindsConfig? {
         val entry = config?.entries?.entries?.firstOrNull { it.key.content == "kinds" } ?: return null
         val kinds =
@@ -503,7 +528,7 @@ class WorkflowLoader(
         names.firstOrNull { !KIND_NAME.matches(it) }?.let {
             throw WorkflowError.InvalidConfig("kinds.$it is not a kind name, use lowercase letters, digits and -, starting with a letter")
         }
-        val named = names.associateWith { name -> parseKind(name, kinds, folder, trackerKind, trackerIds, deferred) }
+        val named = names.associateWith { name -> parseKind(name, kinds, folder, trackerKind, trackerIds, deferred, keychainRefs) }
         val defaults = named.filterValues { it.match.default }.keys.toList()
         when {
             defaults.isEmpty() -> throw WorkflowError.InvalidConfig("kinds has no default kind, give one kind match: { default: true }")
@@ -523,6 +548,7 @@ class WorkflowLoader(
         trackerKind: String,
         trackerIds: List<String>,
         deferred: MutableList<DeferredSecret>,
+        keychainRefs: KeychainRefs,
     ): KindConfig {
         val kindKey = "kinds.$name"
         val kind = kinds.child(name, kindKey)
@@ -568,7 +594,7 @@ class WorkflowLoader(
         }
         val deliverable = parseDeliverable(kindKey, kind)
         val requireSections = parseRequireSections(kindKey, verify, deliverable)
-        val delivery = parseDelivery(kindKey, kind, trackerKind, deferred, deliverable)
+        val delivery = parseDelivery(kindKey, kind, trackerKind, deferred, keychainRefs, deliverable)
         val match = parseMatch(kindKey, kind, trackerIds) ?: if (name == KindsConfig.CODE) KindMatch.DEFAULT else null
         return KindConfig(
             checks,
@@ -958,11 +984,12 @@ class WorkflowLoader(
         code: YamlMap?,
         trackerKind: String,
         deferred: MutableList<DeferredSecret>,
+        keychainRefs: KeychainRefs,
         deliverable: KindDeliverable,
     ): DeliveryConfig {
         val entry = code?.entries?.entries?.firstOrNull { it.key.content == "delivery" } ?: return DeliveryConfig()
         val delivery = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$kindKey.delivery must be a map")
-        val pullRequest = parsePullRequest(kindKey, delivery, trackerKind, deferred)
+        val pullRequest = parsePullRequest(kindKey, delivery, trackerKind, deferred, keychainRefs)
         val moveTo = parseOnDelivered(kindKey, delivery)
         val name = "$kindKey.delivery.policy"
         val policy =
@@ -1187,13 +1214,15 @@ class WorkflowLoader(
      * m2-25: `kinds.<kind>.delivery.pull_request`. Absent keeps the m2-24 move. Present, it must be a map. `repo` is
      * `owner/name` and `token` a `$NAME` reference whose variable is set, both required on the `files` tracker; on
      * another tracker they default to its own. `base`, `remote` and `api_url` are optional. Only the token's variable
-     * name is kept, never its value.
+     * name is kept, never its value. m5-13: or `token` is a `keychain:<service>` reference, read by [keychainRefs],
+     * whose service is kept and whose value goes to [WorkflowFile.keychainValues].
      */
     private fun parsePullRequest(
         kindKey: String,
         delivery: YamlMap,
         trackerKind: String,
         deferred: MutableList<DeferredSecret>,
+        keychainRefs: KeychainRefs,
     ): PullRequestConfig? {
         val prefix = "$kindKey.delivery.pull_request"
         val entry = delivery.entries.entries.firstOrNull { it.key.content == "pull_request" } ?: return null
@@ -1205,11 +1234,16 @@ class WorkflowLoader(
                     ?: throw WorkflowError.InvalidConfig("$prefix.repo must be owner/name, got \"$written\"")
             }
         if (repo == null && files) throw WorkflowError.InvalidConfig("$prefix.repo is required with the files tracker")
+        val writtenToken = pullRequest.string("$prefix.token", "token")?.trim()
+        val tokenService = writtenToken?.let(KeychainReference::serviceOf)
+        tokenService?.let { keychainRefs.resolve("$prefix.token", it) }
         val tokenName =
-            pullRequest.string("$prefix.token", "token")?.trim()?.let { written ->
+            writtenToken?.takeIf { tokenService == null }?.let { written ->
                 val name =
                     ENV_REF.matchEntire(written)?.groupValues?.get(1)
-                        ?: throw WorkflowError.InvalidConfig("$prefix.token must be a \$NAME reference, never the token itself")
+                        ?: throw WorkflowError.InvalidConfig(
+                            "$prefix.token must be a \$NAME or keychain:<service> reference, never the token itself",
+                        )
                 val value = env[name]
                 if (value.isNullOrBlank()) {
                     val missing = DeferredSecret("$prefix.token", name, empty = value != null)
@@ -1218,7 +1252,7 @@ class WorkflowLoader(
                 }
                 name
             }
-        if (tokenName == null && files) throw WorkflowError.InvalidConfig("$prefix.token is required with the files tracker")
+        if (writtenToken == null && files) throw WorkflowError.InvalidConfig("$prefix.token is required with the files tracker")
 
         fun nonBlank(key: String): String? =
             pullRequest.string("$prefix.$key", key)?.let { written ->
@@ -1240,6 +1274,7 @@ class WorkflowLoader(
         return PullRequestConfig(
             repo = repo,
             tokenEnvName = tokenName,
+            tokenKeychainService = tokenService,
             base = nonBlank("base") ?: PullRequestConfig.DEFAULT_BASE,
             remote = nonBlank("remote") ?: PullRequestConfig.DEFAULT_REMOTE,
             apiUrl = apiUrl,
@@ -1774,6 +1809,15 @@ sealed class WorkflowError(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause) {
+    /**
+     * m5-13: the `keychain:<service>` reference at [keyPath] gave no value, the item missing, its read refused or its
+     * value empty. The message names the key and the service, never a value.
+     */
+    class KeychainSecret(
+        val keyPath: String,
+        val error: KeychainError,
+    ) : WorkflowError("$keyPath: ${error.message}")
+
     /** missing_workflow_file */
     class MissingFile(
         message: String,

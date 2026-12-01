@@ -107,6 +107,8 @@ Since m3-05 the tracker is a plugin, `GitHubTrackerProvider`, registered in `MET
 
 Loop checks `tracker.provider` against it on every load of `WORKFLOW.md`, at startup, in the preflight of every tick and on every reload, before `GitHubTrackerSettings.parse` reads it. A failure keeps the spec 11.4 categories of the [validation errors](#configuration): a missing or wrongly typed key fails with `invalid_tracker_config` naming it, the secret `token` missing or written `$NAME` with the variable unset or blank fails with `missing_tracker_secret` naming the variable, never a value. A literal token is left to the settings reader. A key the profile does not list is a startup warning, `tracker.provider.<key> is not a key of the github tracker, Loop ignores it`, never a failure, for forward compatibility. Its profile defaults for the states are `open` and `closed`.
 
+Since m5-13 `token` may also be `keychain:<service>`: Loop reads the item from the Keychain host side and gives the tracker the value in its place, see [a token in the Keychain](../self-hosting.md#a-token-in-the-keychain). Loop reads a reference only under a key the profile lists as a secret, `token` here, so a `keychain:` value under any other key, such as `repo` or `api_url`, reaches the tracker as written. A plugin author lists in the profile's `secrets` every key that may hold a token, see [plugin profiles](../spec-decisions.md#plugin-profiles-extension-m3-05).
+
 ## Scope
 
 - The scope is the issues of `tracker.provider.repo` that carry every label of `tracker.provider.labels`. With no scope label, it is every issue of the repository.

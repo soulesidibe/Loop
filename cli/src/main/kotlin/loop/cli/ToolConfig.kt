@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.core.orchestrator.ToolConfigWriter
+import loop.core.secrets.KeychainReference
 import loop.core.trackers.IssueIdDisplay
 import loop.core.trackers.TrackerEntry
 import loop.core.workflow.ConfigValue
@@ -162,8 +163,8 @@ private fun JsonObject.string(key: String): String =
  * credential `provider` fields with `dir` resolved to an absolute path. `tracker_kind`, `defined_states` and `provider`
  * are those of the issue's own tracker (m4-14); `tracker_id` stays the primary's, which bare ids are read by. A value
  * that is exactly `$NAME`, at any depth inside `provider` and other than the `dir` path key, is a credential and is
- * omitted, never replaced with a placeholder. A literal value is copied as written. Written to a temp file, then moved
- * in place.
+ * omitted, never replaced with a placeholder, and so is a `keychain:<service>` reference (m5-13). A literal value is
+ * copied as written. Written to a temp file, then moved in place.
  */
 object ToolConfigSnapshotWriter : ToolConfigWriter {
     override fun write(
@@ -209,10 +210,11 @@ object ToolConfigSnapshotWriter : ToolConfigWriter {
             ) + listOfNotNull(resource.readOnlyCheck?.let { READ_ONLY_CHECK to JsonPrimitive(it) }),
         )
 
-    /** The value as JSON, null when it is a credential reference (exactly `$NAME`). */
+    /** The value as JSON, null when it is a credential reference (exactly `$NAME`, or `keychain:<service>`). */
     private fun ConfigValue.toJson(): JsonElement? =
         when (this) {
-            is ConfigValue.Str -> if (CREDENTIAL_REF.matches(value)) null else JsonPrimitive(value)
+            is ConfigValue.Str ->
+                if (CREDENTIAL_REF.matches(value) || KeychainReference.serviceOf(value) != null) null else JsonPrimitive(value)
             is ConfigValue.ListValue -> JsonArray(items.mapNotNull { it.toJson() })
             is ConfigValue.MapValue -> JsonObject(entries.mapNotNull { (k, v) -> v.toJson()?.let { k to it } }.toMap())
             ConfigValue.Null -> JsonNull

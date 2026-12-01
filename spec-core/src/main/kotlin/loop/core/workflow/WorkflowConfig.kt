@@ -352,6 +352,11 @@ data class RiskConfig(
 data class PullRequestConfig(
     val repo: String? = null,
     val tokenEnvName: String? = null,
+    /**
+     * m5-13: the service of a `keychain:<service>` token, in place of [tokenEnvName]. The value is read by the loader
+     * and kept in [WorkflowFile.keychainValues], never here.
+     */
+    val tokenKeychainService: String? = null,
     val base: String = DEFAULT_BASE,
     val remote: String = DEFAULT_REMOTE,
     val apiUrl: String? = null,

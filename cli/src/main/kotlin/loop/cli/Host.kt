@@ -11,6 +11,8 @@ import loop.api.TrackerAdapter
 import loop.api.TrackerContext
 import loop.api.TrackerError
 import loop.core.resources.ResourceCheck
+import loop.core.secrets.KeychainReference
+import loop.core.secrets.KeychainSecrets
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerRegistry
 import loop.core.verify.Holdouts
@@ -66,6 +68,11 @@ class Host(
     val awakeLauncher: AwakeLauncher? = AwakeLauncher.forSystem(),
     /** Working directory for resolving relative workflow paths; defaults to the JVM's cwd. */
     val workingDir: Path = Path("").toAbsolutePath().normalize(),
+    /**
+     * m5-13: what the command's loads read a `keychain:<service>` reference with, host side: `/usr/bin/security`, over
+     * the basic names of [env] only. One per command, so `loop run` reads an item once. Tests give a fake `security`.
+     */
+    val keychain: KeychainSecrets = KeychainSecrets(env = env),
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -124,6 +131,7 @@ class Host(
             rawEnv,
             home,
             deferSecrets = deferSecrets,
+            keychain = keychain,
             runners = runnerPlugins.fold({ it }, { RunnerCheck { _ -> it.sentence() } }),
             trackers =
                 trackerPlugins.fold({ it }, { error ->
@@ -158,13 +166,37 @@ class Host(
     }
 
     companion object {
-        fun current(): Host =
+        fun current(keychain: KeychainSecrets = keychain()): Host =
             Host(
                 env = System.getenv(),
                 launcherProperty = System.getProperty("loop.launcher"),
                 userHome = System.getProperty("user.home"),
                 loopVersion = BuildInfo.current(),
+                keychain = keychain,
             )
+
+        /**
+         * m5-13: the Keychain reader of this process, `/usr/bin/security` unless [SECURITY_PROPERTY] names another. [main]
+         * builds one and shares it between the [Host] and its internal error fallback, so a crash never runs `security`
+         * again and still redacts a value already read.
+         */
+        fun keychain(): KeychainSecrets =
+            KeychainSecrets(
+                security =
+                    System
+                        .getProperty(SECURITY_PROPERTY)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let(::Path)
+                        ?: KeychainSecrets.DEFAULT_SECURITY,
+                env = System.getenv(),
+            )
+
+        /**
+         * m5-13: the property that points Loop at another `security` than `/usr/bin/security`, a seam for the tests of
+         * the installed launcher, which set it in `LOOP_OPTS`. An operator never needs it. It must be an absolute path,
+         * else every read fails naming the service, see [KeychainSecrets].
+         */
+        const val SECURITY_PROPERTY: String = "loop.keychain.security"
     }
 }
 
@@ -180,7 +212,8 @@ fun projectIdOf(workflowRealPath: Path): ProjectId {
 /**
  * A [WorkflowLoader] over [env] and [home] that selects the tracker with [trackers] (m3-05), checks the runner with
  * [runners] (m3-04) and tells the resource kinds a provider serves with [resources] (m4-24), all the classpath's plugins
- * by default, requiring every secret unless [deferSecrets] (bl-70).
+ * by default, requiring every secret unless [deferSecrets] (bl-70). A `keychain:<service>` reference is read with
+ * [keychain] (m5-13).
  */
 fun workflowLoader(
     env: Map<String, String>,
@@ -189,6 +222,7 @@ fun workflowLoader(
     trackers: TrackerCheck = TrackerPlugins.classpath,
     deferSecrets: Boolean = false,
     resources: ResourceCheck = ResourcePlugins.classpath,
+    keychain: KeychainSecrets = KeychainSecrets(env = env),
 ): WorkflowLoader =
     WorkflowLoader(
         env = env,
@@ -197,6 +231,7 @@ fun workflowLoader(
         runnerCheck = runners,
         deferSecrets = deferSecrets,
         resourceCheck = resources,
+        keychain = keychain,
     )
 
 /**
@@ -267,7 +302,8 @@ private fun adapterFor(
 /**
  * The pull request delivery of [workflow] (m2-25), null when its kind sets no `delivery.pull_request`. `repo` and
  * `token` default to the github tracker's, `api_url` to the tracker's, else GitHub's. The token is read from [env]
- * by its variable; of git processes only the push gets it, through a credential helper. Commits are pushed from the
+ * by its variable, or since m5-13 from [WorkflowFile.keychainValues] by its service; of git processes only the push
+ * gets it, through a credential helper. Commits are pushed from the
  * project repository, the folder of `WORKFLOW.md`, as the worktree hooks see it, to the explicit URL of `repo` on
  * the host of `api_url`. Null too when a setting is missing, which the preflight refuses first, or when `api_url`
  * gives no URL Loop may push to. Built anew on each call: `loop run` keeps one per settings in [DeliveryExecutors].
@@ -348,7 +384,11 @@ private class DeliverySettings(
                     ?.pullRequest ?: return null
             val github = workflow.trackerSettings as? GitHubTrackerSettings
             val repo = pullRequest.repo ?: github?.let { "${it.owner}/${it.repo}" } ?: return null
-            val token = pullRequest.tokenEnvName?.let { env[it]?.takeIf(String::isNotBlank) } ?: github?.token ?: return null
+            val token =
+                pullRequest.tokenEnvName?.let { env[it]?.takeIf(String::isNotBlank) }
+                    ?: pullRequest.tokenKeychainService?.let { workflow.keychainValues[it] }
+                    ?: github?.token
+                    ?: return null
             val apiUrl = pullRequest.apiUrl?.let(::URI) ?: github?.apiUrl ?: GitHubTrackerSettings.DEFAULT_API_URL
             val owner = repo.substringBefore('/')
             val name = repo.substringAfter('/')
@@ -653,7 +693,8 @@ fun agentEnvAllowedNames(workflow: WorkflowFile): Set<String> = workflow.config.
  * The secrets Loop redacts (m1-11), env name to host env value: every `tracker.provider` value, and since m4-11 every
  * `provider` value of an extra tracker of `trackers:`, that is exactly `$NAME`, except the path keys ([PATH_KEYS]), the variable of
  * `kinds.code.delivery.pull_request.token` (m2-25), plus `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GEMINI_API_KEY`
- * and `GOOGLE_API_KEY`. A `workspace.root` or `tracker.provider.dir` path stays visible.
+ * and `GOOGLE_API_KEY`. Since m5-13 also every value the load read from the Keychain, by its reference
+ * `keychain:<service>`, so its marker is `[redacted:keychain:<service>]`. A `workspace.root` or `tracker.provider.dir` path stays visible.
  * Unset and blank values are skipped, and so are values under
  * [SecretRedactor.MIN_SECRET_LENGTH] characters, see [shortSecretNames].
  */
@@ -662,7 +703,8 @@ fun secretValues(
     env: Map<String, String>,
 ): Map<String, String> =
     secretValues(trackerProviders(workflow), env) +
-        envValues(deliveryTokenNames(workflow), env).filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH }
+        (envValues(deliveryTokenNames(workflow), env) + workflow.keychainValues.asSecrets())
+            .filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH }
 
 /** m4-11: the `provider` map of every tracker of [workflow], the primary one first. */
 private fun trackerProviders(workflow: WorkflowFile): List<Map<String, ConfigValue>> = workflow.trackers.all.map { it.provider }
@@ -701,15 +743,24 @@ fun startupRedactor(
     env: Map<String, String>,
 ): SecretRedactor = SecretRedactor().apply { learn(secretValues(loader.trackerProviders(path), env)) }
 
-/** The secret names whose value is under [SecretRedactor.MIN_SECRET_LENGTH] characters, so not redacted, sorted. */
+/**
+ * The secret names whose value is under [SecretRedactor.MIN_SECRET_LENGTH] characters, so not redacted, sorted: a
+ * variable by its name, and since m5-13 a value the load read from the Keychain by its reference `keychain:<service>`.
+ */
 fun shortSecretNames(
     workflow: WorkflowFile,
     env: Map<String, String>,
 ): List<String> =
-    (secretRefs(trackerProviders(workflow), env) + envValues(deliveryTokenNames(workflow), env))
+    (secretRefs(trackerProviders(workflow), env) + envValues(deliveryTokenNames(workflow), env) + workflow.keychainValues.asSecrets())
         .filterValues { it.length < SecretRedactor.MIN_SECRET_LENGTH }
         .keys
         .sorted()
+
+/** The warning of a name of [shortSecretNames]: `$NAME` for a variable, the Keychain item for a reference (m5-13). */
+fun shortSecretWarning(name: String): String {
+    val secret = KeychainReference.serviceOf(name)?.let { "the Keychain item $it" } ?: "\$$name"
+    return "$secret is under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it"
+}
 
 /** What a reload from [previous] to [reloaded] cannot apply live (m1-15), one sentence each without a final period. */
 fun reloadWarnings(
@@ -746,7 +797,7 @@ fun reloadWarnings(
     val short =
         shortSecretNames(reloaded, env)
             .filter { it !in known }
-            .map { "\$$it is under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it" }
+            .map(::shortSecretWarning)
     return tracker + unknown + short
 }
 

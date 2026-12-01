@@ -90,7 +90,7 @@ Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `todo` issues labeled `rea
    ~/.loop/install/bin/loop run /path/to/Loop/WORKFLOW.md
    ```
 
-   The shell that starts the run needs `LOOP_PR_TOKEN` set, see [the token](#the-token).
+   The shell that starts the run needs `LOOP_PR_TOKEN` set, see [the token](#the-token), unless `WORKFLOW.md` names the token as `keychain:<service>`, see [a token in the Keychain](#a-token-in-the-keychain).
 4. See what the run is doing with `~/.loop/install/bin/loop status /path/to/Loop/WORKFLOW.md`, from any terminal. Follow the Attempt with `~/.loop/install/bin/loop trace <identifier>`. Since m3-01 a verified issue ends merged and `done`, or waits for `loop approve`, see [Loop mode](#loop-mode-on-loops-own-backlog).
 5. Stop with `~/.loop/install/bin/loop stop /path/to/Loop/WORKFLOW.md`, or Ctrl+C in the terminal that runs it. To let the running issues finish first, drain the run instead, see [drain before a stop](#drain-before-a-stop).
 
@@ -193,6 +193,28 @@ Delivery pushes and merges with a fine grained GitHub token held in `LOOP_PR_TOK
 A fine grained token has no Checks permission: GitHub grants `checks: read` only to GitHub Apps and classic tokens. Before m3-15 the `ci` condition read `GET /commits/<sha>/check-runs`, which answered 403 with this token, so every auto merge fell back to `loop approve`. Since m3-15 it reads the Actions runs of the merged head, which Actions read allows. A classic token with the `repo` scope is not used: it can write to every repository of the account.
 
 Export it from a shell file outside every repository, such as `~/.zshenv`, next to `LOOP_PLAYGROUND_GITHUB_TOKEN`, and never write the value in a file of any repository: `WORKFLOW.md` names it as `token: $LOOP_PR_TOKEN`. A name referenced this way is removed from the agent's environment, so no Attempt sees it. An unset or blank variable stops startup, naming it. Since bl-70 this holds for the commands that write, `loop run`, `loop approve`, `loop resume` and `loop stop`, while the read commands, `loop status`, `loop trace`, `loop log` and `loop show`, start without it. A token can then be set only in the process that starts `loop run`, such as a wrapper that reads it from the Keychain, and stay out of every other shell.
+
+#### A token in the Keychain
+
+Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `$NAME`, for the tracker token (`tracker.provider.token`) and the pull request token (`kinds.code.delivery.pull_request.token`). Loop then reads the item itself, host side, with `/usr/bin/security find-generic-password -s <service> -w`, and keeps the value in memory, never in an argument, a file or its own environment: no shell variable holds the token, and no agent, check or hook gets it. The one exception is the git push of a pull request delivery: since m2-25 Loop gives the token to git and its credential helper in their environment, for the push alone, as it does for a `$NAME` token, so `ps eww` shows it for that git process while it runs and for no other.
+
+Store the token once, typing it at the prompt so it is in no argument and no shell history:
+
+```sh
+security add-generic-password -a "$USER" -s loop-pr-token -w
+```
+
+Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
+
+- Only a key the tracker declares a secret, `tracker.provider.token` for `github`, and the pull request token are read from the Keychain. A `keychain:` value under another key, such as `repo`, is taken as written.
+- `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the Keychain while `loop run` runs is not read again: restart `loop run` to use it.
+- `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
+- `loop status`, `loop trace`, `loop log` and `loop show` never read it.
+- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked Keychain: Loop stops it and its children.
+- Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
+- The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`, the error of a load that read the item and then failed included. A value under 4 characters is not redacted, and `loop run` warns about it.
+
+See [Keychain references](spec-decisions.md#keychain-references-extension-m5-13) for the decisions.
 
 #### The CI wait
 
