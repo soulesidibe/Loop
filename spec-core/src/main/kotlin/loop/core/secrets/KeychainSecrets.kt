@@ -48,6 +48,9 @@ class KeychainSecrets(
         return fetch(service).onSuccess { read[service] = it }
     }
 
+    /** The values read so far, by service, without running `security`: what a redactor learns after a failure. */
+    fun values(): KeychainValues = KeychainValues(read.toMap())
+
     private fun fetch(service: String): Result<String> {
         val process =
             try {

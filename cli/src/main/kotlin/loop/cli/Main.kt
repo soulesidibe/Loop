@@ -8,6 +8,7 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.options.versionOption
 import loop.api.Redactor
+import loop.core.secrets.KeychainSecrets
 import java.nio.file.Path
 import kotlin.io.path.Path
 import kotlin.system.exitProcess
@@ -59,7 +60,8 @@ class ToolCommand(
 const val EXIT_USAGE: Int = 2
 
 fun main(args: Array<String>) {
-    runMain(args, System.getenv(), ::exitProcess, System.err::println) { LoopCommand(Host.current()) }
+    val keychain = Host.keychain()
+    runMain(args, System.getenv(), ::exitProcess, System.err::println, keychain = keychain) { LoopCommand(Host.current(keychain)) }
 }
 
 /**
@@ -68,7 +70,8 @@ fun main(args: Array<String>) {
  * (m1-26) leaves as one redacted line and exit 1. [GuardedCommand] reports the failures of a running
  * leaf command with its own redactor; this fallback only knows the Anthropic keys, the token patterns
  * and the tracker secrets of a best effort read of `LOOP_WORKFLOW` or `./WORKFLOW.md`. Inside an attempt
- * (`LOOP_TOOL_CONFIG` set) it reads no workflow: the Anthropic keys and the token patterns only.
+ * (`LOOP_TOOL_CONFIG` set) it reads no workflow: the Anthropic keys and the token patterns only. m5-13: it also learns
+ * every value [keychain], the host's reader, already read, and never runs `security` itself.
  */
 internal fun runMain(
     args: Array<String>,
@@ -76,6 +79,7 @@ internal fun runMain(
     exit: (Int) -> Unit,
     err: (String) -> Unit,
     workingDir: Path = Path("").toAbsolutePath().normalize(),
+    keychain: KeychainSecrets = KeychainSecrets(env = env),
     build: () -> CliktCommand,
 ) {
     try {
@@ -91,25 +95,30 @@ internal fun runMain(
         // Inside an attempt (LOOP_TOOL_CONFIG set, m1-23) no credential is reachable and no workflow is read.
         val redactor =
             if (!env["LOOP_TOOL_CONFIG"].isNullOrBlank()) {
-                fallbackRedactor(env)
+                fallbackRedactor(env, keychain)
             } else {
-                workflowRedactor(env, workingDir)
+                workflowRedactor(env, workingDir, keychain)
             }
         err("${commandPathOf(args)}: internal error: ${redactor.redact(e.sentence())}")
         exit(EXIT_INTERNAL_ERROR)
     }
 }
 
-/** The fallback redactor of a best effort read of `LOOP_WORKFLOW` or `./WORKFLOW.md`, else the plain fallback. */
+/**
+ * The fallback redactor of a best effort read of `LOOP_WORKFLOW` or `./WORKFLOW.md`, else the plain fallback, with the
+ * values [keychain] already read either way.
+ */
 private fun workflowRedactor(
     env: Map<String, String>,
     workingDir: Path,
+    keychain: KeychainSecrets,
 ): Redactor =
     runCatching {
         val path = workingDir.resolve(env["LOOP_WORKFLOW"]?.takeIf { it.isNotBlank() } ?: DEFAULT_WORKFLOW)
         val home = Path(env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
-        startupRedactor(path, workflowLoader(env, home), env)
-    }.getOrElse { fallbackRedactor(env) }
+        startupRedactor(path, workflowLoader(env, home, deferSecrets = true, keychain = keychain), env)
+            .apply { learn(keychainSecrets(keychain)) }
+    }.getOrElse { fallbackRedactor(env, keychain) }
 
 /** `loop` followed by the leading subcommand names of [args], for an error that happens before a command is known. */
 internal fun commandPathOf(args: Array<String>): String {
