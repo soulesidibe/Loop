@@ -1,5 +1,6 @@
 package loop.core.workflow
 
+import loop.core.sandbox.DenyList
 import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlList
 import com.charleskorn.kaml.YamlMap
@@ -299,6 +300,7 @@ class WorkflowLoader(
         val observability = parseObservability(config.child("observability"))
         val channel = parseChannel(config.child("channel"))
         val reactions = ReactionsParser.parse(config.node("reactions")?.toPlain())
+        val deny = DenyList.parse(config.node("deny")?.toPlain())
         val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred, keychainRefs)
 
         val workspaceRoot =
@@ -355,6 +357,7 @@ class WorkflowLoader(
                     resources = resources,
                     channel = channel,
                     reactions = reactions,
+                    deny = deny,
                 ),
             sourceHash = workflowHash(text),
             sourceText = text,

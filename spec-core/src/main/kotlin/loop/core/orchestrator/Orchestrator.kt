@@ -100,6 +100,7 @@ import loop.core.events.IssueMoved
 import loop.core.events.IssueParked
 import loop.core.events.MergeRequeued
 import loop.core.events.Phase
+import loop.core.events.PolicyDenied
 import loop.core.events.PromptRecordFailed
 import loop.core.events.QuestionAsked
 import loop.core.events.RateLimit
@@ -4160,6 +4161,9 @@ class Orchestrator(
                     // m3-21: recorded as it comes, a report that never stops the turn; the runner sends only changes.
                     record(RateLimit, data = rateLimitData(event))
                 }
+                // m5-08: one per denial, with the runner and the deny list id it matched, the command redacted.
+                is RunnerEvent.PolicyDenied ->
+                    record(PolicyDenied, data = PolicyDenied.data(workflow.runner.kind, event.id, redactor.redact(event.command)))
                 // m4-03: counted at the turn's end, against agent.max_wake_turns instead of agent.max_turns.
                 is RunnerEvent.WakeTurn -> turn.wake = true
                 // m4-04: reported only by a stop, which StopUsage reads.
