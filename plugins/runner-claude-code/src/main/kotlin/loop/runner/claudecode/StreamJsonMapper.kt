@@ -5,9 +5,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import loop.api.RunnerEvent
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.runner.process.DeniedCommands
+import loop.runner.process.DenyMatcher
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -63,12 +67,15 @@ internal sealed interface StreamLine {
         val path: String? = null,
         val pattern: String? = null,
     ) {
-        /**
-         * True for a Bash command that holds a command the generated deny rules block anywhere in its text, a policy
-         * denial, see [ClaudeSettingsFile.isDenied].
-         */
+        /** [isDenyListed] against the shared [DeniedCommands] list. */
         val isDenyListed: Boolean
-            get() = toolName == BASH && command?.let { ClaudeSettingsFile.isDenied(it) } == true
+            get() = isDenyListed(DeniedCommands.ENTRIES)
+
+        /**
+         * True for a Bash command that holds a command the deny rules generated from [denyList] block anywhere in its
+         * text, a policy denial, see [ClaudeSettingsFile.isDenied].
+         */
+        fun isDenyListed(denyList: List<DenyEntry>): Boolean = toolName == BASH && command?.let { ClaudeSettingsFile.isDenied(it, denyList) } == true
 
         /**
          * The denied call as the agent wrote it, for the next turn's guidance (m5-07): a Bash command's text, else the
@@ -233,6 +240,10 @@ internal object StreamJsonMapper {
      * on, so the turn completes and names every denied call, which Loop repeats in the next turn's guidance. Only a
      * failed turn reads the denials for input: one that is not a policy denial (bl-33, m2-14) means the turn really
      * asked for input, and it ends with `turn_input_required` naming the tool.
+     *
+     * Every denial of the result, whatever the turn's end, is also a [RunnerEvent.PolicyDenied] before the terminal
+     * event (m5-08), naming the entry of [denyList] it matched, see [denialId]; [launcher] is the attempt's launcher
+     * path, whose operator commands the settings deny too.
      */
     fun turnEvents(
         result: StreamLine.Result,
@@ -240,11 +251,19 @@ internal object StreamJsonMapper {
         turnId: TurnId,
         exitCode: Int?,
         hidden: HiddenFolders = HiddenFolders.NONE,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        launcher: String? = null,
     ): List<RunnerEvent> {
         val failed = result.isError || result.subtype != SUCCESS
         // A denied deny-listed command, or a denial that touches a hidden folder, never needs input:
         // the agent saw the denial, and the result alone decides whether the turn failed.
-        val needingInput = if (failed) result.permissionDenials.firstOrNull { !it.isDenyListed && !hidden.covers(it) } else null
+        val needingInput =
+            if (failed) result.permissionDenials.firstOrNull { !it.isDenyListed(denyList) && !hidden.covers(it) } else null
+        val matcher = DenyMatcher(denyList)
+        val denied =
+            result.permissionDenials.map { denial ->
+                RunnerEvent.PolicyDenied(sessionId, turnId, denialId(denial, matcher, hidden, launcher), denial.named)
+            }
         val terminal =
             when {
                 needingInput != null -> RunnerEvent.TurnInputRequired(sessionId, turnId, reason = needingInput.toolName)
@@ -262,7 +281,28 @@ internal object StreamJsonMapper {
                 }
                 else -> RunnerEvent.TurnCompleted(sessionId, turnId, exitCode ?: 0, result.permissionDenials.map { it.named })
             }
-        return listOfNotNull(result.usage?.let { usageEvent(it, sessionId, turnId) }, terminal)
+        return listOfNotNull(result.usage?.let { usageEvent(it, sessionId, turnId) }) + denied + terminal
+    }
+
+    /**
+     * The deny list id of [denial] (m5-08, bl-33's classification reused): for a Bash command, the entry [matcher]
+     * finds in it ([DenyMatcher.idOf], a violation before evidence). A violation wins; else a denial that touches a
+     * [hidden] folder, by a file tool's path or pattern or a command that names it, is [DenyEntry.HOLDOUT_READ]; else
+     * the evidence entry the command matched, or [DenyEntry.OTHER].
+     */
+    fun denialId(
+        denial: StreamLine.Denial,
+        matcher: DenyMatcher,
+        hidden: HiddenFolders,
+        launcher: String?,
+    ): String {
+        val listed = denial.command?.takeIf { denial.toolName == BASH }?.let { matcher.idOf(it, launcher) }
+        val entry = listed?.let { id -> matcher.entries.firstOrNull { it.id == id } }
+        return when {
+            entry?.denyClass == DenyClass.Violation -> entry.id
+            hidden.covers(denial) -> DenyEntry.HOLDOUT_READ
+            else -> listed ?: DenyEntry.OTHER
+        }
     }
 
     /**
@@ -395,6 +435,7 @@ internal object StreamJsonMapper {
     }
 
     private const val SUCCESS = "success"
+    private const val BASH = "Bash"
     private const val RATE_LIMIT_EVENT = "rate_limit_event"
 
     /** The `origin.kind` Claude Code gives the result of a wake it ran for a background task's notification. */
