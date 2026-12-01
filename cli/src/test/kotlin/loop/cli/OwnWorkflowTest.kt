@@ -40,12 +40,12 @@ class OwnWorkflowTest {
     /**
      * The real preflight of `loop run`, with an env that holds only the delivery token (m3-01): any other `$NAME`
      * outside the hooks would fail it. Since m5-01 the GitHub tracker reads its token from the same variable, so this
-     * env gives both.
+     * env gives both. Since m5-14 the token check runs too, so the fake token is shaped fine grained.
      */
-    private fun preflight(env: Map<String, String> = mapOf(TOKEN to "test-token")): PreflightResult {
+    private fun preflight(env: Map<String, String> = mapOf(TOKEN to FINE_GRAINED_TOKEN)): PreflightResult {
         // m5-01: the host's loader, with the classpath's tracker plugins, since the primary tracker is github.
         val loader = workflowLoader(env = env, home = home)
-        val check = Preflight(loader, workflowPath, TemplateEngine(), { trackerProblem(it) })
+        val check = Preflight(loader, workflowPath, TemplateEngine(), { trackerProblem(it) ?: tokenProblem(it, env) })
         return runBlocking { check.check() }
     }
 
@@ -64,6 +64,18 @@ class OwnWorkflowTest {
 
         assertIs<PreflightResult.Failed>(result, result.toString())
         assertContains(result.toString(), TOKEN)
+    }
+
+    @Test
+    fun `m5-14 the root WORKFLOW_md refuses a classic or gh CLI token, since it sets no allow_classic_token`() {
+        for (prefix in listOf("ghp_", "gho_")) {
+            val result = preflight(env = mapOf(TOKEN to prefix + "test-token"))
+
+            val failed = assertIs<PreflightResult.Failed>(result, result.toString())
+            assertEquals("invalid_config", failed.code)
+            assertContains(failed.message, "tracker.provider.token is a token with the prefix $prefix")
+            assertFalse("test-token" in failed.message, failed.message)
+        }
     }
 
     @Test
@@ -360,6 +372,7 @@ class OwnWorkflowTest {
 
     private companion object {
         const val TOKEN = "LOOP_PR_TOKEN"
+        const val FINE_GRAINED_TOKEN = "github_pat_test-token"
         const val EARLIER_WORK_HEADING = "Earlier work on this issue"
         const val EARLIER_WORK_SENTENCE =
             "An earlier attempt may have left work on this issue in this workspace or on the current branch."

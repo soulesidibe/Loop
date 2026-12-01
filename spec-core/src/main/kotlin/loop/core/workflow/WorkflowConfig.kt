@@ -372,6 +372,12 @@ data class PullRequestConfig(
     val apiUrl: String? = null,
     /** `pull_request.merge` (m2-26): present, an approved pull request is merge checked and merged; null keeps m2-25. */
     val merge: MergeConfig? = null,
+    /**
+     * m5-14: `allow_classic_token`, true lets the preflight accept a token of its own that is neither fine grained
+     * (`github_pat_`) nor a GitHub App installation token (`ghs_`). False by default. With no token of its own the pull
+     * request uses the tracker's, which the tracker's own `allow_classic_token` covers.
+     */
+    val allowClassicToken: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_BASE: String = "main"

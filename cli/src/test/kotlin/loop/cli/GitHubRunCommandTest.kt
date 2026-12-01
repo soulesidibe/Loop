@@ -39,7 +39,7 @@ class GitHubRunCommandTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val token = "ghp_bl23RunToken0123456789abcdefghijkl"
+    private val token = "github_pat_bl23RunToken0123456789abcdefghijkl"
 
     private val recorded: Path =
         Path.of(

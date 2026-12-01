@@ -90,6 +90,8 @@ class KeychainReferenceCommandTest {
                 |      pull_request:
                 |        repo: acme/widgets
                 |        token: keychain:$service
+                |        # m5-14: the value matches no token pattern of the redactor, so it keeps no GitHub prefix.
+                |        allow_classic_token: true
                 |        api_url: "$DEAD_API_URL"
                 |    verify:
                 |      checks:
@@ -208,6 +210,8 @@ class KeychainReferenceCommandTest {
                 "  provider:\n" +
                 "    repo: $repo\n" +
                 "    token: $token\n" +
+                // m5-14: the value matches no token pattern of the redactor, so it keeps no GitHub prefix.
+                "    allow_classic_token: true\n" +
                 "    api_url: $apiUrl\n" +
                 "  required_labels: [ready-for-agent]\n" +
                 "workspace:\n" +

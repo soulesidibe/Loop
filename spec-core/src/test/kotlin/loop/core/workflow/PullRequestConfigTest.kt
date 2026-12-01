@@ -125,6 +125,17 @@ class PullRequestConfigTest {
     }
 
     @Test
+    fun `m5-14 allow_classic_token is false by default, true or false when written, anything else refused`() {
+        assertEquals(false, config("{ repo: acme/widgets, token: \$LOOP_PR_TOKEN }")?.allowClassicToken)
+        assertEquals(true, config("{ repo: acme/widgets, token: \$LOOP_PR_TOKEN, allow_classic_token: true }")?.allowClassicToken)
+        assertEquals(false, config("{ repo: acme/widgets, token: \$LOOP_PR_TOKEN, allow_classic_token: false }")?.allowClassicToken)
+        assertEquals(
+            "kinds.code.delivery.pull_request.allow_classic_token must be true or false, got \"yes please\"",
+            error("{ repo: acme/widgets, token: \$LOOP_PR_TOKEN, allow_classic_token: yes please }"),
+        )
+    }
+
+    @Test
     fun `the files tracker refuses a missing repo or token`() {
         assertEquals(
             "kinds.code.delivery.pull_request.repo is required with the files tracker",

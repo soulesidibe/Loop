@@ -446,7 +446,7 @@ class CodexClientToolsRunTest {
 
     private companion object {
         const val ATTEMPT = "attempt-codex-tools"
-        const val GITHUB_TOKEN = "ghp_m414CodexToken0123456789abcdefghij"
+        const val GITHUB_TOKEN = "github_pat_m414CodexToken0123456789abcdefghij"
         val FILES_STATES = listOf("todo", "in_progress", "review", "needs_info", "done", "canceled")
         const val FIRST_CALL_ID = 100
         const val THREAD_ID = "01a1e51d-2053-7123-b68c-519b77a7d22a"

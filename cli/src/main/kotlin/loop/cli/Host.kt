@@ -19,6 +19,7 @@ import loop.core.trackers.TrackerRegistry
 import loop.core.verify.Holdouts
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.DeliveryPolicy
+import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.RunnerCheck
 import loop.core.workflow.TrackerCheck
 import loop.core.workflow.WorkflowFile
@@ -34,6 +35,7 @@ import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
 import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubDelivery
+import loop.tracker.github.GitHubTokenShape
 import loop.tracker.github.GitHubTracker
 import loop.tracker.github.GitHubTrackerProvider
 import loop.tracker.github.GitHubTrackerSettings
@@ -384,11 +386,7 @@ private class DeliverySettings(
                     ?.pullRequest ?: return null
             val github = workflow.trackerSettings as? GitHubTrackerSettings
             val repo = pullRequest.repo ?: github?.let { "${it.owner}/${it.repo}" } ?: return null
-            val token =
-                pullRequest.tokenEnvName?.let { env[it]?.takeIf(String::isNotBlank) }
-                    ?: pullRequest.tokenKeychainService?.let { workflow.keychainValues[it] }
-                    ?: github?.token
-                    ?: return null
+            val token = ownPullRequestToken(pullRequest, workflow, env) ?: github?.token ?: return null
             val apiUrl = pullRequest.apiUrl?.let(::URI) ?: github?.apiUrl ?: GitHubTrackerSettings.DEFAULT_API_URL
             val owner = repo.substringBefore('/')
             val name = repo.substringAfter('/')
@@ -419,6 +417,46 @@ fun deliveryProblem(
     val found = remoteUrlExists(repository, pullRequest.remote, env, git)
     return if (found) null else "$key.remote is \"${pullRequest.remote}\", which is not a remote of the repository at $repository"
 }
+
+/**
+ * m5-14, story 157: the token check of the preflight. Every GitHub token Loop writes with, the token of each github
+ * tracker and the pull request's own token, must be fine grained or a GitHub App installation token unless
+ * `allow_classic_token: true` sits beside it, see [GitHubTokenShape]. Each is checked as resolved: the tracker settings
+ * hold the value read from `$NAME` or `keychain:`, and the pull request token is read from [env] or the Keychain values
+ * of the load, as the delivery reads it. A sentence naming the setting and the prefix found, never the value, or null.
+ */
+fun tokenProblem(
+    workflow: WorkflowFile,
+    env: Map<String, String>,
+): String? {
+    val trackers =
+        workflow.trackers.all.withIndex().firstNotNullOfOrNull { (index, entry) ->
+            val settings = entry.settings as? GitHubTrackerSettings ?: return@firstNotNullOfOrNull null
+            val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
+            GitHubTokenShape.problem("$section.token", settings.token, settings.allowClassicToken, "$section.${GitHubTokenShape.ALLOW_KEY}")
+        }
+    if (trackers != null) return trackers
+    val pullRequest =
+        workflow.config.kinds
+            ?.code
+            ?.delivery
+            ?.pullRequest ?: return null
+    val token = ownPullRequestToken(pullRequest, workflow, env) ?: return null
+    val prefix = "kinds.code.delivery.pull_request"
+    return GitHubTokenShape.problem("$prefix.token", token, pullRequest.allowClassicToken, "$prefix.${GitHubTokenShape.ALLOW_KEY}")
+}
+
+/**
+ * The pull request's own token (m2-25, m5-13): the value of its `$NAME` in [env], or of its `keychain:<service>` in the
+ * Keychain values of [workflow]; null when it has none, and then the tracker's token stands in.
+ */
+private fun ownPullRequestToken(
+    pullRequest: PullRequestConfig,
+    workflow: WorkflowFile,
+    env: Map<String, String>,
+): String? =
+    pullRequest.tokenEnvName?.let { env[it]?.takeIf(String::isNotBlank) }
+        ?: pullRequest.tokenKeychainService?.let { workflow.keychainValues[it] }
 
 /**
  * True when `git remote get-url` [remote] succeeds in [repository], with [GitPush.minimalEnv] of [env] and no prompt;
