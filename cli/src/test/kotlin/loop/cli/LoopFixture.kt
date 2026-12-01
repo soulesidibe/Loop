@@ -369,6 +369,7 @@ class LoopFixture(
             exit = { exitCode = it },
             err = { extraErr.appendLine(it) },
             workingDir = cwd,
+            keychain = host.keychain,
         ) {
             LoopCommand(host).context {
                 terminal = Terminal(terminalInterface = recorder)
