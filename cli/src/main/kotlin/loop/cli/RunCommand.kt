@@ -130,8 +130,9 @@ class RunCommand(
             host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.WRITE, scope) { loader, path ->
                 preflight =
                     Preflight(loader, path, templates, promptModel = { promptModel(it, host) }) {
-                        trackerProblem(it, trackers) ?: Holdouts.problem(it, holdoutDir) ?: deliveryProblem(it, host.rawEnv)
-                            ?: exporterProblem(it)
+                        // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
+                        trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: Holdouts.problem(it, holdoutDir)
+                            ?: deliveryProblem(it, host.rawEnv) ?: exporterProblem(it)
                     }
                 val checked = runBlocking { preflight.check() }
                 if (checked is PreflightResult.Ok) preflightWarnings = checked.warnings
