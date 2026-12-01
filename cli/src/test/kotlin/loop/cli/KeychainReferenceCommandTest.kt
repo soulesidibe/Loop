@@ -111,7 +111,14 @@ class KeychainReferenceCommandTest {
         assertEquals(0, result.exitCode, result.toString())
         // The verified result waits for approval, so the check ran.
         assertContains(result.stderr, "n-1 needs you, approval_waiting")
-        assertEquals(listOf("find-generic-password -s $service -w"), securityCalls.readText().lines().filter { it.isNotBlank() }.distinct())
+        assertEquals(
+            listOf("find-generic-password -s $service -w"),
+            securityCalls
+                .readText()
+                .lines()
+                .filter { it.isNotBlank() }
+                .distinct(),
+        )
         listOf("agent", "check", "hook").forEach { child ->
             val dump = dumps.resolve("$child.env")
             assertTrue(dump.exists(), "the $child did not run: $result")
@@ -205,7 +212,14 @@ class KeychainReferenceCommandTest {
     private fun assertReadsTheKeychain(vararg args: String) {
         githubProject()
 
-        val result = fixture.inProcess(*args, "--workflow", fixture.workflow.toString(), env = mapOf("USER" to "soule"), keychain = keychain)
+        val result =
+            fixture.inProcess(
+                *args,
+                "--workflow",
+                fixture.workflow.toString(),
+                env = mapOf("USER" to "soule"),
+                keychain = keychain,
+            )
 
         assertTrue(
             "GET /api/repos/octocat/Hello-World/issues/26 Bearer $value" in requests.toList(),

@@ -488,7 +488,7 @@ class LoopFixture(
         // Keep sqlite-jdbc out of the host TMPDIR and skip C2 JIT in short-lived test launcher JVMs.
         processEnv["LOOP_OPTS"] =
             "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt" +
-                properties.entries.joinToString("") { (name, value) -> " \"-D$name=$value\"" }
+            properties.entries.joinToString("") { (name, value) -> " \"-D$name=$value\"" }
         env.forEach { (key, value) -> if (value == null) processEnv.remove(key) else processEnv[key] = value }
         return RunningLoop(builder.start(), args.toList(), stdout, stderr)
     }

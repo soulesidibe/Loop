@@ -51,7 +51,11 @@ class KeychainReferenceConfigTest {
         FakeTrackerProvider(
             profile =
                 PluginProfile(
-                    keys = listOf(ProfileKey("repo", ProfileType.STRING, required = true), ProfileKey("token", ProfileType.STRING, required = true)),
+                    keys =
+                        listOf(
+                            ProfileKey("repo", ProfileType.STRING, required = true),
+                            ProfileKey("token", ProfileType.STRING, required = true),
+                        ),
                     secrets = setOf("token"),
                 ),
         ) { provider, _ -> "settings with ${provider["token"]}" }
