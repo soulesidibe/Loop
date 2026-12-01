@@ -1,9 +1,9 @@
 ---
 id: bl-267
 title: "A permission denial at the end of a Claude Code turn fails the attempt"
-state: todo
+state: canceled
 priority: 2
-labels: [needs-triage]
+labels: []
 blocked_by: []
 ---
 
@@ -28,3 +28,5 @@ Decide when a denial means the agent needs a human. A denied tool call whose tur
 - [ ] No protected path is touched: scripts/, .github/, WORKFLOW.md, CONTEXT.md, *.gradle.kts, */*.gradle.kts, plugins/*/*.gradle.kts, gradle/, build-logic/src/, gradle.properties, gradlew*, .loop/specs/, docs/adr/.
 
 ## Comments
+
+2026-12-01 soule: closed as moved. m5-07 (#120) carried this issue whole and fixed it in pull request #153, merged at 84d24eb: a denied call in a turn that ended normally now continues the attempt with a continuation turn naming it, tested on the shape of this issue in StreamJsonMapperTest and ClaudeCodePolicyDenialTest. Its low findings are in #154.

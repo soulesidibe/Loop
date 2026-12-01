@@ -154,7 +154,7 @@ class ClaudeCodeRunnerProviderTest {
 
     @Test
     fun `the runner it builds reports its model and denies the holdout folder`() {
-        val policy = AgentEnvPolicy(hostEnv = emptyMap(), removedEnvNames = emptySet(), addedEnv = emptyMap())
+        val policy = AgentEnvPolicy(hostEnv = emptyMap(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
 
         val runner = provider.create(mapOf("command" to "claude", "model" to "sonnet"), policy, holdoutDir = Path("/holdout"))
         val bare = provider.create(mapOf("command" to "claude"), policy, holdoutDir = null)
@@ -167,7 +167,7 @@ class ClaudeCodeRunnerProviderTest {
 
     @Test
     fun `bl-72 the runner it builds keeps the strict MCP setting of its section`() {
-        val policy = AgentEnvPolicy(hostEnv = emptyMap(), removedEnvNames = emptySet(), addedEnv = emptyMap())
+        val policy = AgentEnvPolicy(hostEnv = emptyMap(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
 
         val strict = assertIs<ClaudeCodeRunner>(provider.create(mapOf("command" to "claude"), policy, holdoutDir = null))
         val open =
@@ -189,7 +189,7 @@ class ClaudeCodeRunnerProviderTest {
                         "KEPT_VALUE" to "kept",
                         "GONE_SECRET" to "secret",
                     ),
-                removedEnvNames = setOf("GONE_SECRET"),
+                allowedEnvNames = setOf("KEPT_VALUE"),
                 addedEnv = mapOf("ADDED_VALUE" to "added"),
             )
         val runner = provider.create(mapOf("command" to claude.script.toString()), policy, holdoutDir = null)

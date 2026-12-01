@@ -134,7 +134,7 @@ class CodexAppServerRunnerContractTest : AgentRunnerContract() {
         CodexAppServerRunner(
             CodexAppServerSettings(command, turnTimeout = 10.seconds, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to scratch.resolve("home").createDirectories().toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
         )
 

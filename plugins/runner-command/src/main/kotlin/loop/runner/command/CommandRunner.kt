@@ -23,10 +23,10 @@ import kotlin.time.Duration.Companion.seconds
  * Runs [command] with `sh -c` in the attempt workspace (not a login shell, so
  * PATH is kept). The prompt is written on stdin then closed; stdout and stderr
  * lines are emitted as [RunnerEvent.Output]. The script env follows the shared
- * [agentEnvironment] policy: [hostEnv] minus [removedEnvNames], plus [addedEnv] (`agent.env`,
- * each `{workspace}` replaced by the attempt's workspace), plus the context env and
+ * [agentEnvironment] policy: of [hostEnv] only the basic names and [allowedEnvNames] (m5-11), plus [addedEnv]
+ * (`agent.env`, each `{workspace}` replaced by the attempt's workspace), plus the context env and
  * `LOOP_SESSION_ID`, `LOOP_THREAD_ID`, `LOOP_TURN_ID`, `LOOP_TURN_NUMBER` (Loop's own
- * names survive removal), always minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. A session ([openSession]) re-invokes the command for each
+ * names win), always minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. A session ([openSession]) re-invokes the command for each
  * turn with the same thread id, a new turn id and the turn's input on stdin.
  *
  * The script runs in its own process group through [ProcessGroupLauncher], which
@@ -45,7 +45,7 @@ class CommandRunner internal constructor(
     private val command: String,
     private val launcher: ProcessGroupLauncher,
     private val hostEnv: Map<String, String>,
-    private val removedEnvNames: Set<String>,
+    private val allowedEnvNames: Set<String>,
     private val addedEnv: Map<String, String>,
 ) : AgentRunner {
     constructor(
@@ -53,9 +53,9 @@ class CommandRunner internal constructor(
         gracePeriod: Duration = 2.seconds,
         drainTimeout: Duration = 500.milliseconds,
         hostEnv: Map<String, String> = System.getenv(),
-        removedEnvNames: Set<String> = emptySet(),
+        allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
-    ) : this(command, ProcessGroupLauncher(gracePeriod, drainTimeout), hostEnv, removedEnvNames, addedEnv)
+    ) : this(command, ProcessGroupLauncher(gracePeriod, drainTimeout), hostEnv, allowedEnvNames, addedEnv)
 
     internal constructor(
         command: String,
@@ -64,12 +64,12 @@ class CommandRunner internal constructor(
         signaller: GroupSignaller,
         warn: (String) -> Unit = { line -> System.err.println(line) },
         hostEnv: Map<String, String> = System.getenv(),
-        removedEnvNames: Set<String> = emptySet(),
+        allowedEnvNames: Set<String> = emptySet(),
     ) : this(
         command,
         ProcessGroupLauncher(gracePeriod, drainTimeout, signaller.toProcessSignaller(), warn),
         hostEnv,
-        removedEnvNames,
+        allowedEnvNames,
         emptyMap(),
     )
 
@@ -119,7 +119,7 @@ class CommandRunner internal constructor(
                 LaunchSpec(
                     argv = listOf("sh", "-c", command),
                     cwd = ctx.workspace,
-                    environment = agentEnvironment(ctx.env + ids, removedEnvNames, hostEnv, resolveAddedEnv(addedEnv, ctx.workspace)),
+                    environment = agentEnvironment(ctx.env + ids, allowedEnvNames, hostEnv, resolveAddedEnv(addedEnv, ctx.workspace)),
                     stdin = input,
                 )
             launcher.launch(spec).collect { event ->

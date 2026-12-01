@@ -234,7 +234,7 @@ class RunCommand(
         // m3-04: the startup preflight loaded the workflow through these plugins, so they were found.
         val runnerPlugins = host.runnerPlugins.getOrThrow()
         val runnerOf = { wf: WorkflowFile ->
-            runnerFor(wf, runnerPlugins, hostEnv = host.rawEnv, removedEnvNames = agentEnvRemovedNames(wf), holdoutDir = holdoutDir)
+            runnerFor(wf, runnerPlugins, hostEnv = host.rawEnv, allowedEnvNames = agentEnvAllowedNames(wf), holdoutDir = holdoutDir)
         }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
@@ -314,11 +314,11 @@ class RunCommand(
         // m4-26: the read only check and the restore of a resource at the end of an attempt run with the agent env
         // policy of the current workflow, in the folder of WORKFLOW.md, the `workflow_dir` the tool process runs the
         // check of a release in.
-        val removedAt = AtomicReference(agentEnvRemovedNames(workflow))
+        val allowedAt = AtomicReference(agentEnvAllowedNames(workflow))
         val resourceCommands =
             ShellResourceCommands(
                 cwd = { workflow.path.parent },
-                base = { agentEnvironment(removed = removedAt.get(), host = host.rawEnv) },
+                base = { agentEnvironment(allowed = allowedAt.get(), host = host.rawEnv) },
             )
         val resourceGrants =
             ResourceGrants(
@@ -343,9 +343,10 @@ class RunCommand(
                 )
             }
         // m2-03: a check runs code the agent wrote, so it gets the agent env policy, never the full host env, and
-        // the orchestrator adds only the issue and attempt ids: no tool config and no launcher on PATH.
+        // the orchestrator adds only the issue and attempt ids: no tool config and no launcher on PATH. m5-11: of the
+        // host only the basic names and agent.env_allow; a holdout gets LOOP_HOLDOUT from the verification.
         val checksOf = { wf: WorkflowFile ->
-            val removed = agentEnvRemovedNames(wf)
+            val allowed = agentEnvAllowedNames(wf)
             val runner = coreCheckRunnerOf(wf)
             CheckRunner {
                 check,
@@ -365,7 +366,7 @@ class RunCommand(
                     )
                 }
                 withCheckResource(resourceGrants, check, env, waiting) { resourceEnv ->
-                    runner.run(check, cwd, agentEnvironment(overrides = env + resourceEnv, removed = removed, host = host.rawEnv))
+                    runner.run(check, cwd, agentEnvironment(overrides = env + resourceEnv, allowed = allowed, host = host.rawEnv))
                 }
             }
         }
@@ -430,7 +431,7 @@ class RunCommand(
                 reloadWarnings = { previous, reloaded ->
                     trackersAt.set(reloaded.trackers)
                     resourcesAt.set(reloaded.config.resources)
-                    removedAt.set(agentEnvRemovedNames(reloaded))
+                    allowedAt.set(agentEnvAllowedNames(reloaded))
                     reloadWarnings(previous, reloaded, host.rawEnv)
                 },
                 // m2-02: the retry queue, its counters and the claims survive a restart.
@@ -450,7 +451,7 @@ class RunCommand(
                 deliveryFor = DeliveryExecutors(host.rawEnv, gitHub = gitHub)::of,
                 // m2-28: the auto merge gate reads the delivered attempt's events, and its reviewer is read only.
                 attemptEvents = { attempt -> store.eventsForAttempt(attempt).map { events -> events.map { it.event } } },
-                riskReviewerFor = { wf -> riskReviewerFor(wf, host.rawEnv, agentEnvRemovedNames(wf), holdoutDir) },
+                riskReviewerFor = { wf -> riskReviewerFor(wf, host.rawEnv, agentEnvAllowedNames(wf), holdoutDir) },
                 // m3-16: the machine limits of <LOOP_HOME>/config.yaml and the machine slots of the shared store.
                 // bl-101: a run file a claim cannot read counts its slots, with a warning once until it reads again.
                 machine =
@@ -804,7 +805,7 @@ class RunCommand(
         host: Host,
     ): String? {
         val plugins = host.runnerPlugins.getOrNull() ?: return null
-        return runCatching { runnerFor(workflow, plugins, hostEnv = emptyMap(), removedEnvNames = emptySet()).model }.getOrNull()
+        return runCatching { runnerFor(workflow, plugins, hostEnv = emptyMap(), allowedEnvNames = emptySet()).model }.getOrNull()
     }
 
     /** A startup warning, [message] without its final period. */

@@ -275,7 +275,7 @@ class ReplayCommand(
      * could not run, and the verdict is `unverified`.
      */
     private fun checkRunner(workflow: WorkflowFile): CheckRunner {
-        val removed = agentEnvRemovedNames(workflow)
+        val allowed = agentEnvAllowedNames(workflow)
         val runner = coreCheckRunnerOf(workflow)
         return CheckRunner {
             check,
@@ -286,7 +286,7 @@ class ReplayCommand(
             if (resource != null) {
                 CheckResult(null, false, 0, startError = "a replay holds no $resource resource, the check did not run")
             } else {
-                runner.run(check, cwd, agentEnvironment(overrides = env, removed = removed, host = host.rawEnv))
+                runner.run(check, cwd, agentEnvironment(overrides = env, allowed = allowed, host = host.rawEnv))
             }
         }
     }

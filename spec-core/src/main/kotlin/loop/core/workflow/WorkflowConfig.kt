@@ -658,7 +658,7 @@ data class HooksConfig(
 )
 
 /**
- * Spec 5.3.5, plus Loop's `agent.env` (bl-01), `agent.max_wake_turns` (m4-03), `agent.max_concurrent_agents_by_tracker`
+ * Spec 5.3.5, plus Loop's `agent.env` (bl-01), `agent.env_allow` (m5-11), `agent.max_wake_turns` (m4-03), `agent.max_concurrent_agents_by_tracker`
  * (m4-15) and `agent.max_concurrent_verifications` (bl-188).
  */
 data class AgentConfig(
@@ -678,6 +678,12 @@ data class AgentConfig(
      * replaced by the attempt's workspace path when the runner builds the env, nothing else is expanded.
      */
     val env: Map<String, String> = emptyMap(),
+    /**
+     * `agent.env_allow` (m5-11): the host variable names an agent, a check and the merge risk reviewer keep, beside the
+     * basic names, the runner's own and Loop's. Every other host variable is left out. A name `WORKFLOW.md` references
+     * as `$NAME` still never passes.
+     */
+    val envAllow: Set<String> = emptySet(),
     /**
      * `agent.max_wake_turns`: the wake turns an attempt may run, turns that read the notification of a background task
      * run an earlier turn started. They never count against [maxTurns]; reaching this cap ends the attempt with

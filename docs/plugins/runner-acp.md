@@ -50,7 +50,7 @@ runners:
 | `runners.acp.read_timeout_ms` | integer | `120000` | no | 1 to 86400000 |
 | `runners.acp.strict_mcp` | boolean | `true` | no | none |
 
-The runner has no secret key. Under `preset: agy`, Loop strips `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, and `GOOGLE_GENAI_USE_VERTEXAI` from the inherited host environment by default so `agy` runs on the operator's Google login in the OS keyring; setting a key in `agent.env` opts in to API billing.
+The runner has no secret key. The agent env is [allow based](../spec-decisions.md#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11) since m5-11: of the host env the agent gets the basic names and the names of `agent.env_allow`, nothing else, and the runner declares no name of its own. Under `preset: agy`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, and `GOOGLE_GENAI_USE_VERTEXAI` never pass from the host, even listed in `agent.env_allow`, so `agy` runs on the operator's Google login in the OS keyring; setting a key in `agent.env` opts in to API billing. The Gemini merge risk reviewer gets the same env.
 
 ## Startup check
 

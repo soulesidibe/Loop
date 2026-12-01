@@ -32,7 +32,7 @@ The value of `command` is kept verbatim, `$` and `~` included: the shell expands
 |---|---|---|---|---|
 | `runners.command.command` | string | required | no | none |
 
-The runner has no secret and no limit. A `$NAME` in `command` is not a secret reference: the shell reads it from the agent environment when the command runs.
+The runner has no secret and no limit. A `$NAME` in `command` is not a secret reference: the shell reads it from the agent environment when the command runs. That environment is [allow based](../spec-decisions.md#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11) since m5-11: of the host env only the basic names and the names of `agent.env_allow`, so a host variable the command needs must be listed there, or set in `agent.env`.
 
 ## Startup check
 

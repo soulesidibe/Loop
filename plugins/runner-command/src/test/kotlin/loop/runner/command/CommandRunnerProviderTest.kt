@@ -65,7 +65,7 @@ class CommandRunnerProviderTest {
                 mapOf("command" to "echo \"\$KEPT \${GONE:-none} \$ADDED\""),
                 AgentEnvPolicy(
                     hostEnv = mapOf("KEPT" to "kept", "GONE" to "secret", "PATH" to System.getenv("PATH").orEmpty()),
-                    removedEnvNames = setOf("GONE"),
+                    allowedEnvNames = setOf("KEPT"),
                     addedEnv = mapOf("ADDED" to "added"),
                 ),
                 holdoutDir = null,
