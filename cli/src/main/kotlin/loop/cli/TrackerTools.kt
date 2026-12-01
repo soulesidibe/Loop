@@ -1,9 +1,7 @@
 package loop.cli
 
-import loop.core.events.IssueCommentRequested
-import loop.core.events.IssueMoveRequested
-import loop.core.events.Tracker
-import loop.core.orchestrator.ToolRequest
+import loop.core.broker.BrokerRequest
+import loop.core.broker.BrokerTools
 
 /*
  * The tracker tools, `move` and `comment` (m1-10, m1-23, m2-17): their validation and queueing, shared by the
@@ -11,11 +9,15 @@ import loop.core.orchestrator.ToolRequest
  * request is the same whichever way the agent sent it, with the same refusals, replies and events. Each returns the
  * line the agent reads once its request is queued. A refusal goes through [AttemptTool.refuse], which prints it and
  * throws, and queues and records nothing.
+ *
+ * Since m5-15 the tool checks the request against the snapshot, then sends it to the broker of `loop run`
+ * ([AttemptTool.send]), which checks it again, queues it in the attempt directory of the token's attempt and records
+ * its event: the tool process opens no store. The issue a reply names is the token's.
  */
 
 /**
- * Queues a move of the attempt's issue to [state] and records `issue_move_requested`. A state the tracker does not
- * define, or an attempt that is not live, is refused.
+ * Queues a move of the attempt's issue to [state], and `loop run` records `issue_move_requested`. A state the tracker
+ * does not define, or an attempt that is not live, is refused.
  */
 internal suspend fun AttemptTool.queueMove(
     env: AttemptTool.Env,
@@ -29,18 +31,14 @@ internal suspend fun AttemptTool.queueMove(
             AttemptTool.EXIT_REJECTED_ARGUMENT,
         )
     }
-    return openStore(env).use { store ->
-        val started = liveAttempt(store, env)
-        enqueue(env, ToolRequest.Move(state), "the move of ${env.issueName}")
-        record(store, env, started, IssueMoveRequested, mapOf(Tracker.TO to state), "queued")
-        "Queued a move of ${env.issueName} to \"$state\". ${AttemptTool.APPLIED_WHEN_TURN_ENDS}"
-    }
+    val reply = send(BrokerRequest(token = "", tool = BrokerTools.MOVE, state = state))
+    return "Queued a move of ${reply.issue ?: env.issueName} to \"$state\". ${AttemptTool.APPLIED_WHEN_TURN_ENDS}"
 }
 
 /**
- * Queues a comment on the attempt's issue and records `issue_comment_requested` with its length, never its text.
- * The text is redacted (token patterns) before it is trimmed and queued; one that is then empty, or an attempt that
- * is not live, is refused.
+ * Queues a comment on the attempt's issue, and `loop run` records `issue_comment_requested` with its length, never its
+ * text. The text is redacted (token patterns) before it is trimmed and sent; one that is then empty, or an attempt
+ * that is not live, is refused.
  */
 internal suspend fun AttemptTool.queueComment(
     env: AttemptTool.Env,
@@ -48,13 +46,9 @@ internal suspend fun AttemptTool.queueComment(
 ): String {
     val written = redact(text).trim()
     if (written.isEmpty()) refuse(EMPTY_COMMENT, AttemptTool.EXIT_REJECTED_ARGUMENT)
-    return openStore(env).use { store ->
-        val started = liveAttempt(store, env)
-        enqueue(env, ToolRequest.Comment(written), "the comment on ${env.issueName}")
-        val chars = written.length
-        record(store, env, started, IssueCommentRequested, mapOf(Tracker.CHARS to chars.toString()), "queued")
-        "Queued a comment on ${env.issueName} ($chars characters). ${AttemptTool.APPLIED_WHEN_TURN_ENDS}"
-    }
+    val reply = send(BrokerRequest(token = "", tool = BrokerTools.COMMENT, text = written))
+    val chars = reply.chars ?: written.length
+    return "Queued a comment on ${reply.issue ?: env.issueName} ($chars characters). ${AttemptTool.APPLIED_WHEN_TURN_ENDS}"
 }
 
 private const val EMPTY_COMMENT =

@@ -6,10 +6,16 @@ import com.github.ajalt.mordant.terminal.Terminal
 import com.github.ajalt.mordant.terminal.TerminalRecorder
 import kotlinx.coroutines.runBlocking
 import loop.api.AttemptId
+import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
+import loop.core.broker.AttemptGrant
+import loop.core.broker.AttemptTokens
+import loop.core.broker.BrokerEnv
+import loop.core.broker.BrokerSocket
+import loop.core.broker.ToolBroker
 import loop.core.orchestrator.QueuedRequest
 import loop.core.orchestrator.REQUESTS_DIR
 import loop.core.orchestrator.TOOL_CONFIG_FILE
@@ -23,6 +29,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.HexFormat
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.sql.DriverManager
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
@@ -308,7 +318,56 @@ class LoopFixture(
         val states = trackerFor(loaded, loopHome).definedStates
         val config = dir.resolve(TOOL_CONFIG_FILE)
         ToolConfigSnapshotWriter.write(config, ProjectId(projectId()), loaded, states)
-        return attemptEnv(attemptId, issueId, runId) + mapOf("LOOP_WORKFLOW" to null, "LOOP_TOOL_CONFIG" to config.toString())
+        val token = HexFormat.of().formatHex(ByteArray(AttemptTokens.TOKEN_BYTES).also(SecureRandom()::nextBytes))
+        brokerTokens[token] = attemptId to states
+        return attemptEnv(attemptId, issueId, runId) +
+            mapOf(
+                "LOOP_WORKFLOW" to null,
+                "LOOP_TOOL_CONFIG" to config.toString(),
+                BrokerEnv.SOCKET to broker.path.toString(),
+                BrokerEnv.TOKEN to token,
+            )
+    }
+
+    /** The tokens [toolEnv] gave, each to its attempt id and the defined states of its snapshot. */
+    private val brokerTokens = ConcurrentHashMap<String, Pair<String, List<String>>>()
+
+    /**
+     * m5-15: the broker a `loop run` would serve the attempts of [toolEnv] with, in the test JVM, over a real socket.
+     * Its grants follow the store: a token's attempt is live while the store holds its `attempt_started` and no
+     * `attempt_finished`, as `loop run` grants a token when an attempt starts and revokes it when the attempt ends. Its
+     * events go to the store, like those of `loop run`.
+     */
+    private val broker: BrokerSocket by lazy {
+        val sink =
+            object : EventSink {
+                override suspend fun record(event: RecordedEvent): Result<Unit> =
+                    SqliteEventStore.open(loopHome, projectDir, Redactor.NONE).mapCatching { store ->
+                        store.use { it.record(event).getOrThrow() }
+                    }
+            }
+        val tools = ToolBroker(::grantOf, sink, Redactor.NONE, Clock.System)
+        BrokerSocket.open(root, tools::answer).getOrThrow().also { socket -> openBrokers += socket }
+    }
+
+    private suspend fun grantOf(token: String): AttemptGrant? {
+        val (attemptId, states) = brokerTokens[token] ?: return null
+        val events =
+            SqliteEventStore.open(loopHome, projectDir, Redactor.NONE).getOrNull()?.use { store ->
+                store.eventsForAttempt(AttemptId(attemptId)).getOrNull()?.map { it.event }
+            } ?: return null
+        val started = events.firstOrNull { it.kind == "attempt_started" } ?: return null
+        if (events.any { it.kind == "attempt_finished" }) return null
+        val issueId = started.issueId ?: return null
+        return AttemptGrant(
+            projectId = started.projectId,
+            runId = started.runId ?: RunId(RUN_ID),
+            attemptId = AttemptId(attemptId),
+            issueId = issueId,
+            issueIdentifier = started.issueIdentifier ?: issueId,
+            attemptDir = attemptDir(attemptId),
+            definedStates = states,
+        )
     }
 
     /** The requests queued in the attempt directory of [attemptId], in name order. */
@@ -490,6 +549,13 @@ class LoopFixture(
     private fun read(file: File): String = if (file.exists()) file.readText() else ""
 
     companion object {
+        /** The brokers of every fixture of the JVM, closed when it exits, so no socket file outlives the tests. */
+        private val openBrokers = ConcurrentLinkedQueue<BrokerSocket>()
+
+        init {
+            Runtime.getRuntime().addShutdownHook(Thread { openBrokers.forEach { it.close() } })
+        }
+
         const val RUN_ID: String = "5b2f0c3d-0000-4000-8000-000000000001"
         private const val DUMP_TIMEOUT_SECONDS = 20L
         private const val QUIT_DUMP_WAIT_MS = 3_000L
