@@ -31,7 +31,7 @@ class CommandRunnerProvider : RunnerProvider {
         CommandRunner(
             command(config),
             hostEnv = env.hostEnv,
-            removedEnvNames = env.removedEnvNames,
+            allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,
         )
 

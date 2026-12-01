@@ -40,7 +40,7 @@ class DollarBudgetWarningTest {
     private fun codexWarning(): String? {
         val host = host()
         val workflow = host.workflowLoader().load(fixture.workflow).getOrThrow()
-        val runner = runnerFor(workflow, host.runnerPlugins.getOrThrow(), host.rawEnv, agentEnvRemovedNames(workflow))
+        val runner = runnerFor(workflow, host.runnerPlugins.getOrThrow(), host.rawEnv, agentEnvAllowedNames(workflow))
         return dollarBudgetWarning(workflow, runner.capabilities)
     }
 

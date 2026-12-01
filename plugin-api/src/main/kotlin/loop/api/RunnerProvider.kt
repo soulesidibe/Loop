@@ -47,11 +47,13 @@ public class RunnerConfigException(
 ) : IllegalArgumentException(message)
 
 /**
- * The agent env policy the host builds (m1-23, bl-01): the agent env is [hostEnv] minus [removedEnvNames], plus
- * [addedEnv] (`agent.env`, `{workspace}` still in its values) and Loop's own variables.
+ * The agent env policy the host builds (m1-23, bl-01, allow based since m5-11): of [hostEnv] the agent gets the basic
+ * names (`HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, every `LC_*`), the [allowedEnvNames]
+ * (`agent.env_allow` minus every name `WORKFLOW.md` references) and the names the runner's profile declares, then
+ * [addedEnv] (`agent.env`, `{workspace}` still in its values) and Loop's own variables. Nothing else of the host.
  */
 public data class AgentEnvPolicy(
     public val hostEnv: Map<String, String>,
-    public val removedEnvNames: Set<String>,
+    public val allowedEnvNames: Set<String>,
     public val addedEnv: Map<String, String>,
 )

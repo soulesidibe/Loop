@@ -121,7 +121,7 @@ class AcpRunnerContractTest : AgentRunnerContract() {
                     readTimeout = FakeAcpServer.READ_TIMEOUT,
                 ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to fakeHome.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
         )
     }

@@ -813,7 +813,7 @@ class CodexServerRequestsTest {
                 holdoutDir = holdoutDir,
             ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = ProcessGroupLauncher()::launch,
             loopVersion = "test-build",

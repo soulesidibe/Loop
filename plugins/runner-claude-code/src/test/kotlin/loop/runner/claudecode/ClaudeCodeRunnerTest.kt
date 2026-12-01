@@ -145,7 +145,7 @@ class ClaudeCodeRunnerTest {
 
         val events =
             run(
-                runner(claude, hostEnv = host, removedEnvNames = setOf("GITHUB_TOKEN"), addedEnv = mapOf("SECRET_VALUE" to "agent-secret")),
+                runner(claude, hostEnv = host, addedEnv = mapOf("SECRET_VALUE" to "agent-secret")),
                 env = env,
             )
 
@@ -340,19 +340,22 @@ class ClaudeCodeRunnerTest {
                     "LOOP_TEST_SECRET" to "secret",
                     "GITHUB_TOKEN" to "ghp-host",
                     "LOOP_TEST_HARMLESS" to "kept",
+                    "LOOP_TEST_UNLISTED" to "unlisted",
+                    "SSH_AUTH_SOCK" to "/tmp/agent.sock",
+                    "CLAUDE_CONFIG_DIR" to "/home/me/.claude-work",
                 )
 
         val events =
             run(
-                runner(claude, hostEnv = host, removedEnvNames = setOf("LOOP_TEST_SECRET", "GITHUB_TOKEN")),
+                runner(claude, hostEnv = host, allowedEnvNames = setOf("LOOP_TEST_HARMLESS")),
                 env = mapOf("ANTHROPIC_API_KEY" to "sk-context"),
             )
 
         val env = claude.env
-        listOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "LOOP_TEST_SECRET", "GITHUB_TOKEN").forEach { name ->
-            assertFalse(name in env, "$name reached the agent")
-        }
+        listOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "LOOP_TEST_SECRET", "GITHUB_TOKEN", "LOOP_TEST_UNLISTED", "SSH_AUTH_SOCK")
+            .forEach { name -> assertFalse(name in env, "$name reached the agent") }
         assertEquals("kept", env["LOOP_TEST_HARMLESS"])
+        assertEquals("/home/me/.claude-work", env["CLAUDE_CONFIG_DIR"], "the runtime's own name")
         val started = assertIs<RunnerEvent.SessionStarted>(events.first())
         assertEquals(started.sessionId.value, env["LOOP_SESSION_ID"])
         assertEquals(started.turnId.value, env["LOOP_TURN_ID"])
@@ -1999,14 +2002,14 @@ class ClaudeCodeRunnerTest {
         claude: FakeClaude,
         settings: ClaudeCodeSettings = ClaudeCodeSettings(command = claude.script.toString()),
         hostEnv: Map<String, String> = HOST_ENV,
-        removedEnvNames: Set<String> = emptySet(),
+        allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
         stopGrace: Duration = 5.seconds,
     ): ClaudeCodeRunner =
         ClaudeCodeRunner(
             settings,
             hostEnv,
-            removedEnvNames,
+            allowedEnvNames,
             ProcessGroupLauncher(start = { builder -> builder.start().also { started += it.pid() } })::launch,
             addedEnv,
             stopGrace = stopGrace,

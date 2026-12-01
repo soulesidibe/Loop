@@ -9,7 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** m1-23: `loop run` with `runner.kind: command` gives the agent the shared env policy, end to end. */
+/** m1-23 and m5-11: `loop run` with `runner.kind: command` gives the agent the shared env policy, end to end. */
 class CommandRunnerEnvTest {
     @TempDir
     lateinit var root: Path
@@ -32,7 +32,9 @@ class CommandRunnerEnvTest {
         fixture.workflow.writeText(
             text
                 .replace("  kind: files\n", "  kind: files\n  provider:\n    token: \$LOOP_TEST_TRACKER_TOKEN\n")
-                .replace("  root: ./workspaces\n", "  root: \$LOOP_TEST_ROOT\n"),
+                .replace("  root: ./workspaces\n", "  root: \$LOOP_TEST_ROOT\n")
+                // m5-11: only a listed host name passes; an unlisted one is gone.
+                .replace("polling:\n", "agent:\n  env_allow: [HARMLESS_TEST_VALUE]\npolling:\n"),
         )
         fixture.issue("t-1")
 
@@ -47,19 +49,28 @@ class CommandRunnerEnvTest {
                         "LOOP_TEST_ROOT" to root.resolve("ws-root").toString(),
                         "ANTHROPIC_API_KEY" to "sk-host-value",
                         "ANTHROPIC_AUTH_TOKEN" to "token-host-value",
-                        "LOOP_TEST_HARMLESS" to "kept",
+                        "HARMLESS_TEST_VALUE" to "kept",
+                        "LOOP_TEST_UNLISTED" to "unlisted",
+                        "SSH_AUTH_SOCK" to "/tmp/agent.sock",
                     ),
             )
 
         assertEquals(0, result.exitCode, result.toString())
         val agentEnv = envDump.readLines()
         val dump = agentEnv.joinToString("\n")
-        listOf("LOOP_TEST_TRACKER_TOKEN", "LOOP_TEST_ROOT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN").forEach { name ->
+        listOf(
+            "LOOP_TEST_TRACKER_TOKEN",
+            "LOOP_TEST_ROOT",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "LOOP_TEST_UNLISTED",
+            "SSH_AUTH_SOCK",
+        ).forEach { name ->
             assertTrue(agentEnv.none { it.startsWith("$name=") }, "$name in\n$dump")
         }
         assertTrue(agentEnv.any { it.startsWith("LOOP_TOOL_CONFIG=") }, dump)
         assertTrue(agentEnv.any { it == "HOME=${fixture.homeDir}" }, dump)
-        assertTrue(agentEnv.any { it == "LOOP_TEST_HARMLESS=kept" }, dump)
+        assertTrue(agentEnv.any { it == "HARMLESS_TEST_VALUE=kept" }, dump)
         assertEquals("review", fixture.stateOf("t-1"), result.toString())
     }
 

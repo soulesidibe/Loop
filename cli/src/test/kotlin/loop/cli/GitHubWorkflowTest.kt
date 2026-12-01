@@ -284,7 +284,11 @@ class GitHubWorkflowTest {
 
         val removed = agentEnvRemovedNames(workflow)
         assertTrue("GITHUB_TOKEN" in removed, "$removed")
-        val agentEnv = agentEnvironment(removed = removed, host = mapOf("GITHUB_TOKEN" to token, "PATH" to "/usr/bin"))
+        // m5-11: even a workflow that lists it under agent.env_allow keeps it out.
+        val listed = workflow.config.copy(agent = workflow.config.agent.copy(envAllow = setOf("GITHUB_TOKEN")))
+        val allowed = agentEnvAllowedNames(workflow.copy(config = listed))
+        assertEquals(emptySet(), allowed)
+        val agentEnv = agentEnvironment(allowed = allowed, host = mapOf("GITHUB_TOKEN" to token, "PATH" to "/usr/bin"))
         assertEquals(mapOf("PATH" to "/usr/bin"), agentEnv)
     }
 

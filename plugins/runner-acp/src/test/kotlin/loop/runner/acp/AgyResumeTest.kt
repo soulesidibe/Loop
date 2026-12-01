@@ -541,7 +541,7 @@ class AgyResumeTest {
                     strictMcp = true,
                 ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = { spec ->
                 val index =
