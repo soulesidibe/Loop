@@ -103,9 +103,19 @@ class HumanNoticesTest {
         channel: HumanChannel = this.channel,
         display: IssueIdDisplay = IssueIdDisplay("default", listOf("default"), namespaced = false),
         redact: (String) -> String = { it },
+        envAllow: Set<String> = emptySet(),
     ) = HumanNotices(
         channel = channel,
-        settings = { NoticeSettings(hook = hook, timeoutMs = timeoutMs, folder = folder, display = display, channel = "terminal") },
+        settings = {
+            NoticeSettings(
+                hook = hook,
+                timeoutMs = timeoutMs,
+                folder = folder,
+                display = display,
+                channel = "terminal",
+                envAllow = envAllow,
+            )
+        },
         env = mapOf("LOOP_PROJECT_ID" to project.value),
         recorder = recorder,
         redact = redact,
@@ -340,6 +350,25 @@ class HumanNoticesTest {
         assertEquals(hook, hookRuns.single().first, "hook_finished names the operator's command, not Loop's wrapper")
         assertEquals(HookName.ON_HUMAN_NEEDED, hookRuns.single().second.hook)
         assertTrue(recorded.none { it.definition == HookFailed })
+    }
+
+    @Test
+    fun `m5-12 the hook gets the LOOP_NOTICE variables, the basic names and hooks env_allow, no other host variable`() {
+        // Set by spec-core/build.gradle.kts on the test task.
+        assertEquals("x", System.getenv("HOOK_TEST_HOST_VAR"))
+        val unlisted = folder.resolve("unlisted.txt")
+        val listed = folder.resolve("listed.txt")
+
+        save(notices(hook = "env > '$unlisted'"), approval())
+        save(notices(hook = "env > '$listed'", envAllow = setOf("HOOK_TEST_HOST_VAR")), approval())
+
+        val without = unlisted.readText().lines()
+        assertTrue(without.none { it.startsWith("HOOK_TEST_HOST_VAR=") }, "an unlisted host variable reached the notice hook")
+        assertTrue("LOOP_NOTICE_EVENT=approval_waiting" in without, "$without")
+        assertTrue("LOOP_PROJECT_ID=p1" in without, "$without")
+        assertTrue(without.any { it.startsWith("PATH=") && it.length > "PATH=".length }, "a basic name, PATH")
+        assertTrue("GIT_CONFIG_KEY_0=core.hooksPath" in without, "the git pins: $without")
+        assertTrue("HOOK_TEST_HOST_VAR=x" in listed.readText().lines(), "a hooks.env_allow name")
     }
 
     @Test

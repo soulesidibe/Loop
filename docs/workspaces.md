@@ -7,6 +7,7 @@ Policies live in [`spec-decisions.md`](spec-decisions.md), not here:
 - How hooks run (shell, working directory, timeout, environment, `hook_finished` event, log lines): the hook shell row of [implementation defined behaviors](spec-decisions.md#implementation-defined-behaviors).
 - A file already at the Workspace path, and what happens to a new Workspace when `after_create` fails: the non-directory and workspace population rows of the same table.
 - The `LOOP_` variables: [hook environment variables](spec-decisions.md#hook-environment-variables-extension-m1-04).
+- The allow listed environment of a hook, `hooks.env_allow` and the git pins: [hook environment](spec-decisions.md#hook-environment-extension-m5-12).
 - Workspace removal on a terminal retry: [answer 4](spec-decisions.md#4-cleanup-on-a-terminal-retry).
 - Workspace removal when a running Issue turns terminal, and at startup for every terminal Issue: [reconciliation and startup cleanup](spec-decisions.md#reconciliation-and-startup-cleanup-clarification-of-85-86-and-163-m1-16).
 
@@ -24,6 +25,17 @@ hooks:
 ```
 
 The repository is the folder of `$LOOP_WORKFLOW`. Keep `workspace.root` out of version control, for example with `workspaces/` in `.gitignore`.
+
+### The hooks' environment and git pins
+
+Since m5-12 a hook gets of the host environment only the basic names (`HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM` and every `LC_*` name) and the names `hooks.env_allow` lists, plus the `LOOP_` variables Loop sets. The tracker token, `SSH_AUTH_SOCK` and every other host variable stay out. The scripts need nothing more than `PATH`, `HOME` and the `LOOP_` variables. To give them a host value, such as `LOOP_HOOK_LOCK_TIMEOUT` (see [how parallel hooks share the repository](#how-parallel-hooks-share-the-repository)), list it:
+
+```yaml
+hooks:
+  env_allow: [LOOP_HOOK_LOCK_TIMEOUT]
+```
+
+Every git the scripts run, in a worktree, a clone or the repository, gets Loop's hook pins through the environment: `GIT_CONFIG_COUNT` sets `core.hooksPath=/dev/null` and `core.fsmonitor=false`, which win over the repository's config, so no git hook and no fsmonitor program of the repository runs, and `GIT_NO_LAZY_FETCH=1` turns lazy fetch off. The `clone_git` pins of [hooks in a clone](#hooks-in-a-clone) come on top in a clone. The full rule is in [hook environment](spec-decisions.md#hook-environment-extension-m5-12).
 
 ## Branch
 
@@ -94,7 +106,7 @@ Loop runs Attempts in parallel, so the hooks of several Workspaces run at the sa
 So the hooks take turns through one lock, `worktree-lock.sh`:
 
 - **What it covers.** In `after_create`: `worktree prune`, `worktree add` and the first `sparse-checkout set`. In `before_run`: the branch checkout. In `before_remove`: `worktree remove` and `worktree prune`. A clone Workspace takes it only for the `worktree prune` of `before_remove`, which runs in the repository: it shares no worktree metadata or config with the repository. Everything that only touches one worktree, the `read-tree` checkout of the files above all, runs outside it, so parallel checkouts still overlap. A locked span takes well under a second.
-- **How it works.** The lock is the folder `loop-worktree-hooks.lock` in the common git folder, made with `mkdir`, which only one process can win, with the holder's PID in a `pid` file inside. A hook waits for it up to `LOOP_HOOK_LOCK_TIMEOUT` seconds, 20 by default, under Loop's hook timeout, then fails with `could not take the lock <path> within 20 s, held by pid <n>`. It releases the lock on exit, even when a step fails, and keeps the step's exit code.
+- **How it works.** The lock is the folder `loop-worktree-hooks.lock` in the common git folder, made with `mkdir`, which only one process can win, with the holder's PID in a `pid` file inside. A hook waits for it up to `LOOP_HOOK_LOCK_TIMEOUT` seconds, 20 by default, under Loop's hook timeout (a host value reaches the hook only when `hooks.env_allow` lists it, m5-12), then fails with `could not take the lock <path> within 20 s, held by pid <n>`. It releases the lock on exit, even when a step fails, and keeps the step's exit code.
 - **A stale lock.** A hook killed with SIGKILL, as Loop does after the hook timeout, leaves the lock behind. The next hook takes it over when the PID is dead, when the `pid` file is older than 2 minutes (up to 3 with GNU `find`, which rounds down), or when the same lock folder has had no PID for 5 seconds. Takeovers go one at a time behind a second folder, `loop-worktree-hooks.lock.takeover`: under it the waiter reads the lock again and moves it aside only if it still holds the PID it judged stale, or for a lock with no PID is still the same folder. So a waiter never moves a lock another hook has just taken, whether the stale judgement came from a killed hook or from a holder that released between two reads. A hook that took the lock checks that the `pid` file reads back its own PID, and waits again otherwise. A takeover guard left by a hook killed in those few milliseconds is cleared when its PID is dead or it has had no PID for 5 seconds.
 - **Not covered.** Git commands outside the hooks are not locked: the worktrees of `loop replay --verify` (`ReplaySites.kt`) and an agent running git in its own Workspace can still read a half written `commondir` while a hook runs `worktree add`. A hook running as another user, or a holder's PID reused by an unrelated live process, is outside what the lock handles: Loop runs every hook as one user, and the 2 minute rule ends a reused PID. Never take the lock around a call of another hook: `before_run` takes it only after `worktree-after-create.sh` returns, since a child waiting on its live parent would time out.
 
@@ -155,7 +167,7 @@ The three scripts tell a clone Loop made from a worktree with Loop's own test pl
 - `before_run` runs `after_create` and stops there, so a clone that missed `after_create` (a kill after Loop moved it into place) heals on the next Attempt. A switch back to `loop/<key>` that would lose local changes fails the hook, and with it the Attempt.
 - `before_remove` runs no git in the clone. It runs `git worktree prune` in the repository under the lock, which clears the entry of a worktree removed without its hook, such as one from before the switch to clones, so that entry no longer holds its branch. Loop then deletes the folder and the keep refs.
 
-The worktree path runs git unpinned, so it takes only a Workspace whose `.git` is a file naming a git folder of its own, as a linked worktree's is. A `.git` file naming the repository's own git folder (`gitdir: <repository>/.git`) fails `after_create` and `before_run`, which would otherwise write the sparse pattern and the index of the repository itself, and `before_remove` only prunes for it. Any other `.git`, a folder that is not a clone of the repository (a refused clone included) or a symlink, fails `after_create` and `before_run` with `has a .git entry but is neither a worktree nor a clone of <repository>`, and `before_remove` with `has a .git folder that is not a clone of <repository>`, before git runs in it. `before_remove` run in the main checkout fails too. Loop still deletes the Workspace folder after a failed `before_remove`.
+The worktree path runs git without the `clone_git` pins, only with Loop's hook pins (no hook, no fsmonitor, no lazy fetch, see [the hooks' environment and git pins](#the-hooks-environment-and-git-pins)), so it takes only a Workspace whose `.git` is a file naming a git folder of its own, as a linked worktree's is. A `.git` file naming the repository's own git folder (`gitdir: <repository>/.git`) fails `after_create` and `before_run`, which would otherwise write the sparse pattern and the index of the repository itself, and `before_remove` only prunes for it. Any other `.git`, a folder that is not a clone of the repository (a refused clone included) or a symlink, fails `after_create` and `before_run` with `has a .git entry but is neither a worktree nor a clone of <repository>`, and `before_remove` with `has a .git folder that is not a clone of <repository>`, before git runs in it. `before_remove` run in the main checkout fails too. Loop still deletes the Workspace folder after a failed `before_remove`.
 
 The clone's config is the agent's, so every git the scripts run in it goes through `clone_git` in `worktree-lock.sh`:
 
