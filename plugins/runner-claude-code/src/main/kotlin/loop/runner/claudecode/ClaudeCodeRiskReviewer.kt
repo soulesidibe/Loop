@@ -57,7 +57,8 @@ class ClaudeCodeRiskReviewer(
                         .directory(request.workspace.toFile())
                         .apply {
                             environment().clear()
-                            environment().putAll(agentEnvironment(allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES, host = hostEnv))
+                            val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
+                            environment().putAll(agentEnvironment(allowed = allowed, host = hostEnv))
                             environment().putAll(ISOLATION_ENV)
                         }.start()
                 } catch (e: Exception) {

@@ -145,8 +145,8 @@ class CodexAppServerRunnerTest {
         val server =
             FakeAppServer.write(dir) {
                 shell(
-                    "printf '%s\\n' \"\$KEPT_VALUE\" \"\${GONE_SECRET-unset}\" \"\$ADDED_VALUE\" \"\$PROBE\" \"\${ANTHROPIC_API_KEY-unset}\" " +
-                        "\"\$CODEX_HOME\" > '$report'",
+                    "printf '%s\\n' \"\$KEPT_VALUE\" \"\${GONE_SECRET-unset}\" \"\$ADDED_VALUE\" \"\$PROBE\" " +
+                        "\"\${ANTHROPIC_API_KEY-unset}\" \"\$CODEX_HOME\" > '$report'",
                 )
                 exit(0)
             }
@@ -155,7 +155,12 @@ class CodexAppServerRunnerTest {
                 CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
                 hostEnv =
                     hostEnv() +
-                        mapOf("KEPT_VALUE" to "kept", "GONE_SECRET" to "secret", "ANTHROPIC_API_KEY" to "key", "CODEX_HOME" to "$home/codex"),
+                        mapOf(
+                            "KEPT_VALUE" to "kept",
+                            "GONE_SECRET" to "secret",
+                            "ANTHROPIC_API_KEY" to "key",
+                            "CODEX_HOME" to "$home/codex",
+                        ),
                 allowedEnvNames = setOf("KEPT_VALUE"),
                 addedEnv = mapOf("ADDED_VALUE" to "{workspace}/added"),
             )
