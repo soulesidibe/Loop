@@ -28,7 +28,7 @@ class ClaudeCodeRunnerProvider : RunnerProvider {
         ClaudeCodeRunner(
             ClaudeCodeSettings.of(config, holdoutDir),
             hostEnv = env.hostEnv,
-            removedEnvNames = env.removedEnvNames,
+            allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,
         )
 }

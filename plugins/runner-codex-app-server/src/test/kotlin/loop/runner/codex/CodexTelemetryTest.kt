@@ -335,7 +335,7 @@ class CodexTelemetryTest {
         CodexAppServerRunner(
             CodexAppServerSettings(command, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = ProcessGroupLauncher()::launch,
             loopVersion = "test-build",

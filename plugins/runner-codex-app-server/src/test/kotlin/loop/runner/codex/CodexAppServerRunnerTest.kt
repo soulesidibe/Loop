@@ -130,7 +130,7 @@ class CodexAppServerRunnerTest {
             CodexAppServerRunner(
                 CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false),
                 hostEnv = hostEnv() + mapOf("GH_TOKEN" to "from-host"),
-                removedEnvNames = setOf("GH_TOKEN"),
+                allowedEnvNames = emptySet(),
                 addedEnv = emptyMap(),
             )
 
@@ -145,21 +145,24 @@ class CodexAppServerRunnerTest {
         val server =
             FakeAppServer.write(dir) {
                 shell(
-                    "printf '%s\\n' \"\$KEPT_VALUE\" \"\${GONE_SECRET-unset}\" \"\$ADDED_VALUE\" \"\$PROBE\" \"\${ANTHROPIC_API_KEY-unset}\" > '$report'",
+                    "printf '%s\\n' \"\$KEPT_VALUE\" \"\${GONE_SECRET-unset}\" \"\$ADDED_VALUE\" \"\$PROBE\" \"\${ANTHROPIC_API_KEY-unset}\" " +
+                        "\"\$CODEX_HOME\" > '$report'",
                 )
                 exit(0)
             }
         val runner =
             CodexAppServerRunner(
                 CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
-                hostEnv = hostEnv() + mapOf("KEPT_VALUE" to "kept", "GONE_SECRET" to "secret", "ANTHROPIC_API_KEY" to "key"),
-                removedEnvNames = setOf("GONE_SECRET"),
+                hostEnv =
+                    hostEnv() +
+                        mapOf("KEPT_VALUE" to "kept", "GONE_SECRET" to "secret", "ANTHROPIC_API_KEY" to "key", "CODEX_HOME" to "$home/codex"),
+                allowedEnvNames = setOf("KEPT_VALUE"),
                 addedEnv = mapOf("ADDED_VALUE" to "{workspace}/added"),
             )
 
         runAll(runner, env = mapOf("PROBE" to "probe-value"))
 
-        assertEquals(listOf("kept", "unset", "$workspace/added", "probe-value", "unset"), report.readLines())
+        assertEquals(listOf("kept", "unset", "$workspace/added", "probe-value", "unset", "$home/codex"), report.readLines())
     }
 
     @Test
@@ -984,7 +987,7 @@ class CodexAppServerRunnerTest {
             // Strict MCP (m3-20) adds config/read to the startup; these tests pin the startup without it.
             CodexAppServerSettings(command, turnTimeout = turnTimeout, readTimeout = readTimeout, strictMcp = false, model = model),
             hostEnv = hostEnv(),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = launch ?: ProcessGroupLauncher()::launch,
             onFrame = { frames += it },

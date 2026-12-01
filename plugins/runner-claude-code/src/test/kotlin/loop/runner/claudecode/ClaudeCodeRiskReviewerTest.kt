@@ -46,6 +46,8 @@ class ClaudeCodeRiskReviewerTest {
             "HOME" to folder.toString(),
             "ANTHROPIC_API_KEY" to "sk-ant-secret",
             "LOOP_PR_TOKEN" to "ghp_secret",
+            "SSH_AUTH_SOCK" to "/tmp/agent.sock",
+            "JAVA_HOME" to "/jdk",
         )
 
     @Test
@@ -59,7 +61,7 @@ class ClaudeCodeRiskReviewerTest {
                 ClaudeCodeRiskReviewer(
                     claude.toString(),
                     host,
-                    removedEnvNames = setOf("LOOP_PR_TOKEN"),
+                    allowedEnvNames = setOf("JAVA_HOME"),
                     holdoutDir = folder.resolve("holdout"),
                 )
 
@@ -81,7 +83,9 @@ class ClaudeCodeRiskReviewerTest {
             assertContains(logged, "ENV CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
             assertContains(logged, "ENV CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
             assertFalse("ANTHROPIC_API_KEY" in logged, "no Anthropic key")
-            assertFalse("ghp_secret" in logged, "a name WORKFLOW.md references is removed")
+            assertFalse("ghp_secret" in logged, "an unlisted host name is left out")
+            assertFalse("SSH_AUTH_SOCK" in logged, "an unlisted host name is left out")
+            assertContains(logged, "ENV JAVA_HOME=/jdk")
         }
 
     @Test

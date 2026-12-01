@@ -71,6 +71,12 @@ data class ClaudeCodeSettings(
          */
         const val PINNED_VERSION: String = "2.1.330"
 
+        /**
+         * The host names Claude Code's runtime needs beside the basic ones (m5-11), declared by the runner: the folder of
+         * its settings and login. The agent and the merge risk reviewer keep them, see [agentEnvironment].
+         */
+        val RUNTIME_ENV_NAMES: Set<String> = setOf("CLAUDE_CONFIG_DIR")
+
         /** The longest `turn_timeout_ms` and `read_timeout_ms`, one day (m3-05). */
         const val MAX_TIMEOUT_MS: Long = 86_400_000
 
@@ -191,9 +197,10 @@ data class ClaudeCodeSettings(
  * session id of an earlier attempt, after a `loop:` warning line, so the conversation goes on in a new attempt. Loop
  * asks for it only after a network hold, and a rotation always opens a fresh session with [openSession].
  *
- * Env: the shared [agentEnvironment] policy, [hostEnv] minus [removedEnvNames], plus [addedEnv] (`agent.env`, each
- * `{workspace}` replaced by the attempt's workspace), plus the context env and `LOOP_SESSION_ID` and `LOOP_TURN_ID`
- * (Loop's own names survive removal), always minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. The env and the
+ * Env: the shared [agentEnvironment] policy, of [hostEnv] only the basic names, [allowedEnvNames] and the runtime's
+ * [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11), plus [addedEnv] (`agent.env`, each `{workspace}` replaced by the
+ * attempt's workspace), plus the context env and `LOOP_SESSION_ID` and `LOOP_TURN_ID` (Loop's own names win), always
+ * minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. The env and the
  * MCP config are fixed when the process spawns, so they carry the ids of the turn that spawned it.
  * MCP: when the context env has the launcher and the tool config snapshot, the process gets `--mcp-config` with
  * Loop's MCP server, `loop tool mcp` ([ClaudeMcpConfig], m2-16), so the agent can call `submit_result`, `move` and
@@ -211,7 +218,7 @@ data class ClaudeCodeSettings(
 class ClaudeCodeRunner internal constructor(
     internal val settings: ClaudeCodeSettings,
     private val hostEnv: Map<String, String>,
-    private val removedEnvNames: Set<String>,
+    private val allowedEnvNames: Set<String>,
     private val launchProcess: (LaunchSpec) -> Flow<ProcessEvent>,
     private val addedEnv: Map<String, String> = emptyMap(),
     private val stopGrace: Duration = STOP_GRACE,
@@ -224,9 +231,9 @@ class ClaudeCodeRunner internal constructor(
     constructor(
         settings: ClaudeCodeSettings,
         hostEnv: Map<String, String> = System.getenv(),
-        removedEnvNames: Set<String> = emptySet(),
+        allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
-    ) : this(settings, hostEnv, removedEnvNames, ProcessGroupLauncher()::launch, addedEnv)
+    ) : this(settings, hostEnv, allowedEnvNames, ProcessGroupLauncher()::launch, addedEnv)
 
     /**
      * Continuation (one long lived process), Loop's tools through its MCP server, usage and cost from the `result`
@@ -653,7 +660,12 @@ class ClaudeCodeRunner internal constructor(
                         argv = argv(settingsFile, mcpConfig, resume),
                         cwd = ctx.workspace,
                         environment =
-                            agentEnvironment(ctx.env + turnEnv, removedEnvNames, hostEnv, resolveAddedEnv(addedEnv, ctx.workspace)),
+                            agentEnvironment(
+                                ctx.env + turnEnv,
+                                allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES,
+                                hostEnv,
+                                resolveAddedEnv(addedEnv, ctx.workspace),
+                            ),
                         stdinLines = stdin,
                     )
                 process.job =

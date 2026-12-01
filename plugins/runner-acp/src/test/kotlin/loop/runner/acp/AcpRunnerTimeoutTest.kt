@@ -181,7 +181,7 @@ class AcpRunnerTimeoutTest {
                     turnTimeout = turnTimeout,
                 ),
             hostEnv = emptyMap(),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = launch,
             dispatcher = StandardTestDispatcher(testScheduler),
