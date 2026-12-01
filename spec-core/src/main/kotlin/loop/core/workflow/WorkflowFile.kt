@@ -1,6 +1,5 @@
 package loop.core.workflow
 
-import loop.core.sandbox.DenyList
 import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlList
 import com.charleskorn.kaml.YamlMap
@@ -19,6 +18,7 @@ import loop.core.reactions.CiFailedReaction
 import loop.core.reactions.ReactionsParser
 import loop.core.resources.ResourceCheck
 import loop.core.resources.ResourcesParser
+import loop.core.sandbox.DenyList
 import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference
 import loop.core.secrets.KeychainSecrets

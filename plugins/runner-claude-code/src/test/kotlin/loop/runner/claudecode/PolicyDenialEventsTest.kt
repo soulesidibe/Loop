@@ -18,7 +18,8 @@ class PolicyDenialEventsTest {
     private val hidden = HiddenFolders(listOf(Path.of("/home/u/.loop/holdout")), cwd = Path.of("/work"), home = Path.of("/home/u"))
     private val matcher = DenyMatcher(DENY_LIST)
 
-    private fun idOf(denial: StreamLine.Denial): String = StreamJsonMapper.denialId(denial, matcher, hidden, launcher = "/opt/loop/bin/loop")
+    private fun idOf(denial: StreamLine.Denial): String =
+        StreamJsonMapper.denialId(denial, matcher, hidden, launcher = "/opt/loop/bin/loop")
 
     private fun bash(command: String) = StreamLine.Denial("Bash", command)
 
@@ -73,7 +74,13 @@ class PolicyDenialEventsTest {
 
     @Test
     fun `a failed turn whose only denial is an added entry fails, it does not ask for input`() {
-        val result = StreamLine.Result("error_during_execution", isError = true, usage = null, permissionDenials = listOf(bash("make deploy")))
+        val result =
+            StreamLine.Result(
+                "error_during_execution",
+                isError = true,
+                usage = null,
+                permissionDenials = listOf(bash("make deploy")),
+            )
 
         val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 1, hidden, DENY_LIST)
 
