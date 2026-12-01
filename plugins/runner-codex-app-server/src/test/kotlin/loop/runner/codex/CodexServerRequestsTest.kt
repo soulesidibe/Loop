@@ -333,7 +333,8 @@ class CodexServerRequestsTest {
 
     @Test
     fun `m5-09 the provider builds the runner with the deny list the core hands over`() {
-        val runner = CodexAppServerRunnerProvider().create(emptyMap(), AgentEnvPolicy(emptyMap(), emptySet(), emptyMap()), holdout, DENY_LIST)
+        val env = AgentEnvPolicy(emptyMap(), emptySet(), emptyMap())
+        val runner = CodexAppServerRunnerProvider().create(emptyMap(), env, holdout, DENY_LIST)
 
         assertEquals(DENY_LIST, assertIs<CodexAppServerRunner>(runner).settings.denyList)
     }
