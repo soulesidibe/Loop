@@ -134,7 +134,7 @@ class ToolBrokerSocketTest {
         val broker =
             try {
                 broker(run).also { broker ->
-                    val reply = probe(broker.socket, """{"token":"${broker.token}","tool":"move","state":"review"}""")
+                    val reply = probe(broker.socket, """{"token":"${broker.token}","request_id":"r-1","tool":"move","state":"review"}""")
 
                     assertTrue(reply.getValue("ok").jsonPrimitive.boolean, "$reply")
                     assertEquals("t-1", reply.getValue("issue").jsonPrimitive.content)
@@ -191,7 +191,7 @@ class ToolBrokerSocketTest {
     }
 
     @Test
-    fun `a request naming another issue in a field still acts on the token's issue only`() {
+    fun `a request naming another issue in a field is refused, and neither issue is touched (m5-16)`() {
         fixture.issue("t-1")
         fixture.issue("t-2", labels = emptyList())
         waitingAgent()
@@ -200,14 +200,14 @@ class ToolBrokerSocketTest {
             try {
                 broker(run).also { broker ->
                     val request =
-                        """{"token":"${broker.token}","tool":"comment","text":"From the probe.","issue":"t-2",""" +
+                        """{"token":"${broker.token}","request_id":"r-1","tool":"comment","text":"From the probe.","issue":"t-2",""" +
                             """"issue_id":"default:t-2","issue_identifier":"t-2","attempt_id":"other-attempt",""" +
                             """"project_id":"other-project"}"""
 
                     val reply = probe(broker.socket, request)
 
-                    assertTrue(reply.getValue("ok").jsonPrimitive.boolean, "$reply")
-                    assertEquals("t-1", reply.getValue("issue").jsonPrimitive.content)
+                    assertFalse(reply.getValue("ok").jsonPrimitive.boolean, "$reply")
+                    assertContains(reply.getValue("message").jsonPrimitive.content, "is not one of the broker protocol")
                 }
             } finally {
                 release.writeText("go")
@@ -215,13 +215,14 @@ class ToolBrokerSocketTest {
         val result = run.await(120)
 
         assertEquals(0, result.exitCode, result.toString())
-        assertContains(fixture.issueFile("t-1").readText(), "From the probe.")
+        assertFalse("From the probe." in fixture.issueFile("t-1").readText(), fixture.issueFile("t-1").readText())
         assertFalse("From the probe." in fixture.issueFile("t-2").readText(), fixture.issueFile("t-2").readText())
-        val requested = fixture.query("SELECT attempt_id, issue_identifier, project_id FROM events WHERE kind = 'issue_comment_requested'")
-        assertEquals(
-            listOf(mapOf("attempt_id" to broker.attempt, "issue_identifier" to "t-1", "project_id" to fixture.projectId())),
-            requested,
-        )
+        assertEquals(0, fixture.query("SELECT 1 FROM events WHERE kind = 'issue_comment_requested'").size)
+        val refused =
+            fixture
+                .query("SELECT attempt_id, issue_identifier, data FROM events WHERE kind = 'broker_call'")
+                .filter { "\"reason\":\"unknown_field\"" in it["data"].orEmpty() }
+        assertEquals(listOf(broker.attempt to "t-1"), refused.map { it["attempt_id"] to it["issue_identifier"] }, "recorded once")
     }
 
     // Helpers.

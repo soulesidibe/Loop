@@ -394,7 +394,8 @@ class RunCommand(
             BrokerResources(
                 locks = { attemptRun ->
                     ResourceLocks(store, sink, clock, attemptRun) { event, error ->
-                        log.log(LogLevel.WARN, "store", LogOutcome.FAILED, context.copy(attemptId = event.attemptId), reason = error.sentence())
+                        val attempt = context.copy(attemptId = event.attemptId)
+                        log.log(LogLevel.WARN, "store", LogOutcome.FAILED, attempt, reason = error.sentence())
                     }
                 },
                 live = { project -> projectRunLive(host.loopHome, project) },

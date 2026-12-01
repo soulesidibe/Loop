@@ -22,7 +22,8 @@ internal class ResourceTools(
     private val env: AttemptTool.Env,
 ) {
     /** One `request_resource` call for the resource named [name]. */
-    suspend fun request(name: String): ToolReply = tool.answer(env, BrokerRequest(token = "", tool = BrokerTools.REQUEST_RESOURCE, name = name))
+    suspend fun request(name: String): ToolReply =
+        tool.answer(env, BrokerRequest(token = "", tool = BrokerTools.REQUEST_RESOURCE, name = name))
 
     /**
      * One `release_resource` call for the resource named [name], which waits for the broker's own time and the
