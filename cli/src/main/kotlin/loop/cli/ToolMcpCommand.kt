@@ -6,8 +6,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import loop.core.broker.BrokerRequest
 import loop.core.broker.BrokerTools
-import loop.core.orchestrator.SavedToolOutput
-import loop.core.orchestrator.ToolOutputQueue
 import loop.core.verify.ResultFile
 import loop.core.verify.SubmittedResult
 import loop.core.workflow.TokenCounters
@@ -43,8 +41,11 @@ import loop.mcp.ToolReply
  * snapshot, and the full text of a trimmed one goes to the attempt file.
  *
  * Since m4-25, when the snapshot holds resources, it also serves `request_resource` and `release_resource`
- * ([ResourceTools]), answered inside the turn: this process takes, queues or marks the lock in the store itself, while
- * `loop run` runs every provider.
+ * ([ResourceTools]), answered inside the turn, while `loop run` runs every provider.
+ *
+ * Since m5-16 every tool goes over the broker of `loop run`, which treats each request as hostile
+ * ([loop.core.broker.BrokerRules]): this process never opens the store and writes nothing under `LOOP_HOME`, the full
+ * text of a trimmed reply included.
  *
  * Since m4-31 it serves `ask` ([queueAsk]), queued like `comment`: it answers `pending` at once, and when the turn ends
  * Loop posts the question on the issue and the issue waits as `Waiting(ask)`.
@@ -68,7 +69,7 @@ class ToolMcpCommand(
                 SubmitResultHandler { submit(scope, env, it) },
                 MoveHandler { state -> call(scope) { queueMove(env, state) } },
                 CommentHandler { text -> call(scope) { queueComment(env, text) } },
-                ReplyTrimmer { tool, reply -> trim(env, tool, reply) },
+                ReplyTrimmer { tool, reply -> trim(scope, env, tool, reply) },
                 resourceHandler(scope, env),
                 AskHandler { call -> answered(scope) { queueAsk(env, call) } },
                 FollowupHandler { title, body -> answered(scope) { queueFollowup(env, title, body) } },
@@ -78,20 +79,26 @@ class ToolMcpCommand(
 
     /**
      * [reply] trimmed to the attempt's `context.tool_output_tokens` (m3-14, plan 8.7), counted with the estimate. The
-     * full text of a trimmed reply is saved in the attempt directory, and Loop moves it into the attempt file at the
-     * drain. A failed save is said on stderr and never fails the call: the agent still gets its reply.
+     * full text of a trimmed reply goes to the broker of `loop run` (m5-16), which saves it in the attempt directory,
+     * and Loop moves it into the attempt file at the drain. A failed save is said on stderr and never fails the call:
+     * the agent still gets its reply.
      */
-    private fun trim(
+    private suspend fun trim(
+        scope: RedactorScope,
         env: AttemptTool.Env,
         tool: String,
         reply: ToolReply,
     ): ToolReply {
         val text = ToolOutputTrim.trim(reply.text, env.config.toolOutputTokens, TokenCounters.estimate, FULL_TEXT_AT)
         if (text == reply.text) return reply
+        val kept =
+            AttemptTool(NAME, host, scope) { line ->
+                echo("$line The agent gets the trimmed reply of $tool, its full text is not in the attempt file.", err = true)
+            }
         try {
-            ToolOutputQueue(env.attemptDir).save(SavedToolOutput(tool, reply.text))
-        } catch (e: Exception) {
-            echo("loop tool $NAME: cannot keep the full reply of $tool for the attempt file: ${e.sentence()}.", err = true)
+            kept.send(env, BrokerRequest(token = "", tool = BrokerTools.TOOL_OUTPUT, name = tool, text = reply.text))
+        } catch (e: ProgramResult) {
+            // Said on stderr by the refusal above.
         }
         return reply.copy(text = text)
     }

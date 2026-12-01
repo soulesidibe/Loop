@@ -3,31 +3,23 @@ package loop.cli
 import com.github.ajalt.clikt.core.ProgramResult
 import loop.api.AttemptId
 import loop.api.ProjectId
-import loop.api.RecordedEvent
-import loop.api.SessionId
-import loop.api.TurnId
 import loop.core.broker.BrokerClient
 import loop.core.broker.BrokerEnv
 import loop.core.broker.BrokerReply
 import loop.core.broker.BrokerRequest
-import loop.core.events.AttemptFinished
-import loop.core.events.AttemptStarted
-import loop.core.events.EventDefinition
-import loop.core.orchestrator.ToolRequest
-import loop.core.orchestrator.ToolRequestQueue
 import loop.core.trackers.NamespacedId
-import loop.store.SqliteEventStore
-import java.io.IOException
-import java.nio.file.NoSuchFileException
+import loop.mcp.ToolReply
 import java.nio.file.Path
+import java.util.UUID
 import kotlin.io.path.Path
-import kotlin.time.Clock
+import kotlin.time.Duration
 
 /**
  * What the `loop tool` commands share (plan D11, U2, m1-23): the attempt environment, the tool
- * config snapshot, the store, the liveness check and the request queue. It never reads
- * `WORKFLOW.md` and builds no tracker: a tool only validates and queues, and Loop applies the
- * request host side when the turn ends. [name] prefixes every refusal line, and every refusal that
+ * config snapshot and the broker of `loop run`. It never reads `WORKFLOW.md` and builds no tracker:
+ * a tool only validates and sends, and Loop applies the request host side when the turn ends. Since
+ * m5-16 it never opens the store and writes nothing under `LOOP_HOME`: every call goes over the
+ * broker, which checks the attempt is live, queues and records. [name] prefixes every refusal line, and every refusal that
  * queued nothing ends with `Nothing queued.`. A refusal prints one redacted line to stderr and exits
  * with its code. The redactor stays the fallback one (the Anthropic keys and the token patterns): no
  * credential is reachable inside an agent.
@@ -92,12 +84,6 @@ internal class AttemptTool(
 
     fun redact(text: String): String = scope.redactor.redact(text)
 
-    /** The Loop home of the machine, where the store and the run files are (m4-25). */
-    val loopHome: Path get() = host.loopHome
-
-    /** The environment of the process, the agent's own, which a resource's `read_only_check` runs with (m4-26). */
-    val rawEnv: Map<String, String> get() = host.rawEnv
-
     /** Prints one redacted warning line to stderr, which fails nothing (m4-25). */
     fun warn(message: String) {
         echoErr(redact("loop tool $name: $message"))
@@ -131,53 +117,17 @@ internal class AttemptTool(
         return Env(AttemptId(attemptId), issueId, host.env(ENV_ISSUE_IDENTIFIER) ?: issueId, configPath, config, trackerId, issue)
     }
 
-    fun openStore(env: Env): SqliteEventStore {
-        val storeFile = host.loopHome.resolve(SqliteEventStore.FILE_NAME)
-        return SqliteEventStore
-            .open(host.loopHome, env.config.workflowDir, scope.redactor)
-            .getOrElse { refuse("cannot open the store at $storeFile: ${it.sentence()}. $NOTHING_QUEUED", EXIT_STORE) }
-    }
-
-    /** The `attempt_started` event of the attempt, when it is live and belongs to the issue in the project. */
-    suspend fun liveAttempt(
-        store: SqliteEventStore,
-        env: Env,
-    ): RecordedEvent {
-        val short = shortId(env.attemptId)
-        val events =
-            store
-                .eventsForAttempt(env.attemptId)
-                .getOrElse { refuse("cannot read the store: ${it.sentence()}. $NOTHING_QUEUED", EXIT_STORE) }
-                .map { it.event }
-        val started =
-            events.firstOrNull { it.kind == AttemptStarted.name }
-                ?: refuse("attempt $short is not known to the store. $NOTHING_QUEUED", EXIT_NOT_LIVE)
-        if (started.projectId != env.projectId) {
-            refuse(
-                "attempt $short belongs to project ${started.projectId.value}, not ${env.projectId.value}. $NOTHING_QUEUED",
-                EXIT_NOT_LIVE,
-            )
-        }
-        if (started.issueId?.let(env::owns) != true) {
-            val owner = started.issueIdentifier ?: started.issueId
-            refuse("attempt $short belongs to issue $owner, not ${env.issueName}. $NOTHING_QUEUED", EXIT_NOT_LIVE)
-        }
-        events.firstOrNull { it.kind == AttemptFinished.name }?.let { finished ->
-            refuse("attempt $short is not live (finished at ${finished.ts}). $NOTHING_QUEUED", EXIT_NOT_LIVE)
-        }
-        return started
-    }
-
     /**
      * Sends [request] to the broker of `loop run` (m5-15) with the attempt's token, `LOOP_BROKER_TOKEN`, over the socket
-     * at `LOOP_BROKER_SOCKET`, and returns its reply once the request is queued. The broker picks the attempt and the
-     * issue from the token alone; the issue of [env] is a precondition, refused when the token is of another issue. A
+     * at `LOOP_BROKER_SOCKET`, and returns its reply once the request is handled. Each call carries a fresh request id
+     * (m5-16), so a replay of the line changes nothing. The broker picks the attempt and the issue from the token alone; the issue of [env] is a precondition, refused when the token is of another issue. A
      * refusal of the broker is refused here with the broker's message and exit code; a
      * broker that cannot be reached, its `loop run` gone, exits 5. A store that did not record the request warns.
      */
     suspend fun send(
         env: Env,
         request: BrokerRequest,
+        timeout: Duration = BrokerClient.TIMEOUT,
     ): BrokerReply {
         val socket = host.env(ENV_BROKER_SOCKET)?.takeIf { it.isNotBlank() } ?: refuse(NO_BROKER, EXIT_NOT_IN_ATTEMPT)
         val token = host.env(ENV_BROKER_TOKEN)?.takeIf { it.isNotBlank() } ?: refuse(NO_BROKER, EXIT_NOT_IN_ATTEMPT)
@@ -188,9 +138,10 @@ internal class AttemptTool(
                 turnId = host.env(ENV_TURN_ID),
                 expectIssueIds = env.coreIds(),
                 expectIssue = env.issueName,
+                requestId = UUID.randomUUID().toString(),
             )
         val reply =
-            BrokerClient(Path(socket)).send(sent).getOrElse { error ->
+            BrokerClient(Path(socket), timeout).send(sent).getOrElse { error ->
                 refuse(
                     "cannot reach loop run over its socket at $socket: ${error.sentence()}. " +
                         "The attempt may have ended. $NOTHING_QUEUED",
@@ -203,48 +154,17 @@ internal class AttemptTool(
     }
 
     /**
-     * Queues [request] in the attempt directory. [what] names it in a failure, for example
-     * `the move of t-1`. The directory gone (the attempt ended) exits 5; another failure exits 1.
+     * Sends [request] to the broker (m5-16) for a tool that answers JSON, `ask`, `file_followup` and the resource
+     * tools: the broker's answer as the reply, a tool error when it is a structured failure.
      */
-    fun enqueue(
+    suspend fun answer(
         env: Env,
-        request: ToolRequest,
-        what: String,
-    ) {
-        try {
-            ToolRequestQueue(env.attemptDir).enqueue(request)
-        } catch (e: NoSuchFileException) {
-            refuse("attempt ${shortId(env.attemptId)} is not live (its attempt directory is gone). $NOTHING_QUEUED", EXIT_NOT_LIVE)
-        } catch (e: IOException) {
-            refuse("cannot queue $what: ${e.sentence()}. $NOTHING_QUEUED", EXIT_FAILURE)
-        }
-    }
-
-    /** Records an event of the attempt's issue; a store failure warns ("[done], but the store...") and does not fail the tool. */
-    suspend fun record(
-        store: SqliteEventStore,
-        env: Env,
-        started: RecordedEvent,
-        definition: EventDefinition,
-        data: Map<String, String>,
-        done: String,
-    ) {
-        val event =
-            definition.event(
-                ts = Clock.System.now(),
-                projectId = env.projectId,
-                data = data,
-                runId = started.runId,
-                // m4-12: the core id of the attempt, namespaced, so the event is named with its tracker like the others.
-                issueId = started.issueId ?: env.issueId,
-                issueIdentifier = started.issueIdentifier ?: env.issueName,
-                attemptId = env.attemptId,
-                sessionId = host.env(ENV_SESSION_ID)?.let(::SessionId),
-                turnId = host.env(ENV_TURN_ID)?.let(::TurnId),
-            )
-        store.record(event).onFailure {
-            echoErr(redact("loop tool $name: $done, but the store did not record it: ${it.sentence()}."))
-        }
+        request: BrokerRequest,
+        timeout: Duration = BrokerClient.TIMEOUT,
+    ): ToolReply {
+        val reply = send(env, request, timeout)
+        val answer = reply.answer ?: refuse("loop run answered the ${request.tool} call without an answer. $NOTHING_QUEUED", EXIT_FAILURE)
+        return ToolReply(answer, isError = reply.answerError == true)
     }
 
     companion object {
@@ -259,7 +179,6 @@ internal class AttemptTool(
 
         /** How every refusal ends: a tool only ever queues, so nothing else could have happened. */
         const val NOTHING_QUEUED = "Nothing queued."
-        private const val SHORT_ID = 8
         private const val ENV_ATTEMPT_ID = "LOOP_ATTEMPT_ID"
         private const val ENV_ISSUE_ID = "LOOP_ISSUE_ID"
         private const val ENV_ISSUE_IDENTIFIER = "LOOP_ISSUE_IDENTIFIER"
@@ -275,8 +194,5 @@ internal class AttemptTool(
         private const val NOT_IN_ATTEMPT =
             "not inside an attempt. Run it from the agent process Loop started, " +
                 "where LOOP_ATTEMPT_ID, LOOP_ISSUE_ID and LOOP_TOOL_CONFIG are set. $NOTHING_QUEUED"
-
-        /** The first 8 characters of the attempt id, as every tool line shows it. */
-        fun shortId(attemptId: AttemptId): String = attemptId.value.take(SHORT_ID)
     }
 }
