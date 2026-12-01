@@ -273,7 +273,7 @@ class AcpMcpAndIsolationTest {
                         strictMcp = true,
                     ),
                 hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString(), "LOOP_HOME" to loopHome.toString()),
-                removedEnvNames = emptySet(),
+                allowedEnvNames = emptySet(),
                 addedEnv = emptyMap(),
                 launchProcess = { spec ->
                     launched += spec
@@ -355,7 +355,7 @@ class AcpMcpAndIsolationTest {
                         strictMcp = true,
                     ),
                 hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-                removedEnvNames = emptySet(),
+                allowedEnvNames = emptySet(),
                 addedEnv = emptyMap(),
                 launchProcess = { spec ->
                     launched += spec
@@ -405,7 +405,7 @@ class AcpMcpAndIsolationTest {
                         readTimeout = FakeAcpServer.READ_TIMEOUT,
                     ),
                 hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-                removedEnvNames = emptySet(),
+                allowedEnvNames = emptySet(),
                 addedEnv = emptyMap(),
             )
 

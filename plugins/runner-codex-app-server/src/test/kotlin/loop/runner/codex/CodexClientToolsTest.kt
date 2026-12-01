@@ -645,7 +645,7 @@ class CodexClientToolsTest {
         CodexAppServerRunner(
             CodexAppServerSettings(command, turnTimeout = 10.seconds, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = ProcessGroupLauncher()::launch,
             loopVersion = "test-build",

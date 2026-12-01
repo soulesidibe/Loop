@@ -212,7 +212,7 @@ class AcpRunnerProviderTest {
 
     @Test
     fun `create builds AcpRunner with configured model and holdout folder`() {
-        val policy = AgentEnvPolicy(hostEnv = emptyMap(), removedEnvNames = emptySet(), addedEnv = emptyMap())
+        val policy = AgentEnvPolicy(hostEnv = emptyMap(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
         val holdout = dir.resolve("holdout")
 
         val runner =
