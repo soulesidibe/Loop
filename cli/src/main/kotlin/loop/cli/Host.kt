@@ -467,7 +467,8 @@ fun unsupportedTracker(
  * section under `runners`. Every runner gets the shared agent env policy, allow based since m5-11: of [hostEnv] the
  * basic names, [allowedEnvNames] and the names the runner declares, plus `agent.env` with `{workspace}` replaced, plus
  * Loop's own env. [allowedEnvNames] is `agent.env_allow` less the names `WORKFLOW.md` references, see
- * [agentEnvAllowedNames]. [holdoutDir] is the folder an agent must never read (m2-14).
+ * [agentEnvAllowedNames]. [holdoutDir] is the folder an agent must never read (m2-14). Since m5-08 the provider also
+ * gets the deny list, its built in entries then those `deny:` adds, which the runner states in its generated policy.
  */
 fun runnerFor(
     workflow: WorkflowFile,
@@ -481,6 +482,7 @@ fun runnerFor(
         workflow.runner.section(provider.section),
         AgentEnvPolicy(hostEnv = hostEnv, allowedEnvNames = allowedEnvNames, addedEnv = workflow.config.agent.env),
         holdoutDir,
+        workflow.config.deny.entries,
     )
 }
 
