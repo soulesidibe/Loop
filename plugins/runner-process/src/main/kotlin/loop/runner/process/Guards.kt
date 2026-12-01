@@ -1,5 +1,7 @@
 package loop.runner.process
 
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
@@ -9,8 +11,10 @@ import kotlin.io.path.exists
 
 /**
  * The commands an agent may not run (story 40, m2-24, m3-20): `git push`, `gh`, the history rewrites, and the
- * operator commands `loop approve` and `loop resume`. Shared by every runner (`claude-code`, `codex-app-server`, `acp`)
- * so the list never drifts across plugins.
+ * operator commands `loop approve` and `loop resume`. Since m5-08 this is the list of the runners that do not take the
+ * deny list yet (`codex-app-server` until m5-09, `acp` until m5-10), and of a runner built without it: [ENTRIES], these
+ * commands as one `other` entry, matched by a [DenyMatcher]. A runner that takes the list builds its [DenyMatcher] from
+ * the list the core hands it.
  *
  * A command is matched on its whole text, as Claude Code matches its deny rules: it is split into words at blanks,
  * quotes and the shell's operators, and a denied command matches as a run of whole words at any place, so `cd x &&
@@ -30,7 +34,7 @@ import kotlin.io.path.exists
 object DeniedCommands {
     const val LOOP: String = "loop"
 
-    private const val GIT = "git"
+    internal const val GIT = "git"
 
     /** How deep a quoted script is read for its commit messages. */
     private const val MAX_DEPTH = 3
@@ -41,7 +45,7 @@ object DeniedCommands {
     /** The operator commands for the launcher [loop], a bare name or a path. */
     fun operatorCommands(loop: String): List<String> = OPERATOR_SUBCOMMANDS.map { "$loop $it" }
 
-    /** The canonical denied command prefixes shared across all runners. */
+    /** The denied command prefixes of a runner without the deny list. */
     val commands: List<String> =
         listOf(
             "git push",
@@ -59,8 +63,13 @@ object DeniedCommands {
             "git replace",
         ) + operatorCommands(LOOP)
 
+    /** [commands] as one deny list entry, `other`, the list of a runner built without the one the core hands over. */
+    val ENTRIES: List<DenyEntry> = listOf(DenyEntry(DenyEntry.OTHER, DenyClass.Evidence, commands))
+
+    private val matcher by lazy { DenyMatcher(ENTRIES) }
+
     /** [commands], each as its words. */
-    val words: List<List<String>> = commands.map { it.split(" ") }
+    val words: List<List<String>> get() = matcher.words
 
     /**
      * True when [command] holds a denied command anywhere in its text, see [DeniedCommands]. When [launcher] is set,
@@ -70,15 +79,7 @@ object DeniedCommands {
     fun isDenied(
         command: String,
         launcher: String? = null,
-    ): Boolean {
-        val launcherPath = launcher?.takeIf { it.isNotBlank() && it != LOOP }
-        // A backslash a shell drops is dropped, and a backtick is read as the `$` of a substitution.
-        val text = withoutCommitMessages(command, depth = 0).replace("\\", "").replace("`", " $ ")
-        return WORD_BREAKS.any { breaks ->
-            val tokens = text.split(breaks).filter { it.isNotEmpty() }
-            tokens.indices.any { start -> tokens.holdsDeniedAt(start, launcherPath) }
-        }
-    }
+    ): Boolean = matcher.isDenied(command, launcher)
 
     /** True when [word] runs [name]: the name itself or a path to it, see [DeniedCommands]. */
     fun runs(
@@ -87,7 +88,7 @@ object DeniedCommands {
     ): Boolean = word == name || word.endsWith(if (name == GH) "/bin/$GH" else "/$name")
 
     /** The index of the first of [words] after git's own options, from [from], see [GIT_OPTIONS_WITH_VALUE]. */
-    private fun afterGitOptions(
+    internal fun afterGitOptions(
         words: List<String>,
         from: Int,
     ): Int {
@@ -96,31 +97,11 @@ object DeniedCommands {
         return i
     }
 
-    /** True when these words, from [start], hold a denied command or an operator command via [launcherPath]. */
-    private fun List<String>.holdsDeniedAt(
-        start: Int,
-        launcherPath: String?,
-    ): Boolean {
-        if (launcherPath != null && this[start] == launcherPath && start + 1 < size && this[start + 1] in OPERATOR_SUBCOMMANDS) {
-            return true
-        }
-        return words.any { prefix ->
-            if (!runs(this[start], prefix[0])) return@any false
-            var i = start + 1
-            if (prefix[0] == GIT) {
-                i = afterGitOptions(this, i)
-                // A subcommand from a substitution or a variable may be any of them.
-                if (i < size && this[i].startsWith("$")) return@any true
-            }
-            prefix.drop(1).all { word -> (i < size && this[i] == word).also { i++ } }
-        }
-    }
-
     /**
      * [command] as words, without the message of each `git commit` it runs; each quoted word that holds a blank may be
      * a script, so it is read the same way, down to [MAX_DEPTH] levels. A message that holds a substitution is kept.
      */
-    private fun withoutCommitMessages(
+    internal fun withoutCommitMessages(
         command: String,
         depth: Int,
     ): String {
@@ -175,7 +156,195 @@ object DeniedCommands {
      * What splits a command into words: blanks, quotes, the shell's operators and list punctuation, once with `=` and
      * once without, so `git -c x=y push` keeps `x=y` as the value of `-c` and `--exec=gh` still names `gh`.
      */
-    private val WORD_BREAKS = listOf(Regex("""[\s'"`;|&<>(){}\[\],=]+"""), Regex("""[\s'"`;|&<>(){}\[\],]+"""))
+    internal val WORD_BREAKS = listOf(Regex("""[\s'"`;|&<>(){}\[\],=]+"""), Regex("""[\s'"`;|&<>(){}\[\],]+"""))
+}
+
+/**
+ * The matcher fed from the deny list (m5-08): [entries] as the core hands them to a runner, the built in ones and those
+ * `deny:` adds. [isDenied] matches as [DeniedCommands] always did, a run of whole words at any place, every command and
+ * executable of the list. [idOf] tells which entry a denied command matched, for its `policy_denied` event.
+ */
+class DenyMatcher(
+    val entries: List<DenyEntry>,
+) {
+    /** Every command prefix and executable of [entries], in order, each once. */
+    val commands: List<String> = entries.flatMap { it.commands + it.executables }.distinct()
+
+    /** [commands], each as its words. */
+    val words: List<List<String>> = commands.map { it.split(" ") }
+
+    /** Each entry's prefixes as words. */
+    private val prefixes: List<Pair<DenyEntry, List<String>>> =
+        entries.flatMap { entry -> (entry.commands + entry.executables).map { entry to it.split(" ") } }
+
+    /**
+     * True when [command] holds a denied command anywhere in its text, see [DeniedCommands]. When [launcher] is set,
+     * running an operator subcommand through that exact launcher path is also denied, even if its file name is not
+     * `loop`.
+     */
+    fun isDenied(
+        command: String,
+        launcher: String? = null,
+    ): Boolean {
+        val launcherPath = launcherPath(launcher)
+        // A backslash a shell drops is dropped, and a backtick is read as the `$` of a substitution.
+        val text = DeniedCommands.withoutCommitMessages(command, depth = 0).replace("\\", "").replace("`", " $ ")
+        return DeniedCommands.WORD_BREAKS.any { breaks ->
+            val tokens = text.split(breaks).filter { it.isNotEmpty() }
+            tokens.indices.any { start -> tokens.holdsDeniedAt(start, launcherPath) }
+        }
+    }
+
+    /**
+     * The id of the entry [command] matched, null when it matches none. Of every entry it matches, the violation wins,
+     * then the one of the most words, then one narrowed to a ref (`release_branch` over `push_base`). The program and
+     * its subcommand words must follow each other, git's own options aside; an option word of a prefix (`--force`)
+     * may stand anywhere among the command's arguments, up to the next `;`, `&`, `|` or newline. A ref narrowed entry
+     * needs an argument that names a branch under one of its refs, `release/1.2`, `HEAD:release/1.2` or
+     * `refs/heads/release/1.2`. A commit message and the body of a heredoc not fed to a shell are not commands
+     * ([Heredocs]), and a git subcommand from a substitution or a variable may be any one word subcommand.
+     */
+    fun idOf(
+        command: String,
+        launcher: String? = null,
+    ): String? {
+        val launcherPath = launcherPath(launcher)
+        val text =
+            DeniedCommands
+                .withoutCommitMessages(Heredocs.withoutBodies(command), depth = 0)
+                .replace("\\", "")
+                .replace("`", " $ ; ")
+                .replace("$(", " $ ; ")
+        val tokens = TOKEN.findAll(text).map { it.value }.toList()
+        var best: Pair<DenyEntry, Rank>? = null
+        for (start in tokens.indices) {
+            if (tokens[start] in SEPARATORS) continue
+            val end = (start until tokens.size).firstOrNull { tokens[it] in SEPARATORS } ?: tokens.size
+            val words = tokens.subList(start, end)
+            for ((entry, prefix) in prefixes) {
+                if (!words.matches(prefix, entry.refs, launcherPath)) continue
+                val rank = Rank(entry.denyClass == DenyClass.Violation, prefix.size, entry.refs.isNotEmpty())
+                if (best == null || rank > best.second) best = entry to rank
+            }
+        }
+        return best?.first?.id
+    }
+
+    /** How strongly an entry matched, see [idOf]. */
+    private data class Rank(
+        val violation: Boolean,
+        val words: Int,
+        val narrowed: Boolean,
+    ) : Comparable<Rank> {
+        override fun compareTo(other: Rank): Int = compareValuesBy(this, other, { it.violation }, { it.words }, { it.narrowed })
+    }
+
+    /** True when these words, one command from its program, match [prefix] and, when set, name a branch under [refs]. */
+    private fun List<String>.matches(
+        prefix: List<String>,
+        refs: List<String>,
+        launcherPath: String?,
+    ): Boolean {
+        val program = prefix[0]
+        if (!DeniedCommands.runs(this[0], program) && !(program == DeniedCommands.LOOP && this[0] == launcherPath)) return false
+        var i = if (program == DeniedCommands.GIT) DeniedCommands.afterGitOptions(this, 1) else 1
+        val (options, positional) = prefix.drop(1).partition { it.startsWith("-") }
+        if (positional.isNotEmpty()) {
+            if (program == DeniedCommands.GIT && i < size && this[i].startsWith("$")) {
+                // A subcommand from a substitution or a variable may be any one word subcommand.
+                if (positional.size != 1) return false
+                i++
+            } else {
+                if (positional.indices.any { k -> getOrNull(i + k) != positional[k] }) return false
+                i += positional.size
+            }
+        }
+        val arguments = drop(i)
+        if (options.any { option -> arguments.none { it == option || it.startsWith("$option=") } }) return false
+        return refs.isEmpty() || arguments.any { argument -> !argument.startsWith("-") && namesRef(argument, refs) }
+    }
+
+    /** True when the refspec [argument] names a branch under one of [refs], on either side of its `:`. */
+    private fun namesRef(
+        argument: String,
+        refs: List<String>,
+    ): Boolean =
+        argument.split(":").any { side ->
+            val branch = side.removePrefix("+").removePrefix("refs/heads/")
+            refs.any { branch.startsWith(it) }
+        }
+
+    /** True when these words, from [start], hold a denied command or an operator command via [launcherPath]. */
+    private fun List<String>.holdsDeniedAt(
+        start: Int,
+        launcherPath: String?,
+    ): Boolean {
+        if (launcherPath != null &&
+            this[start] == launcherPath &&
+            start + 1 < size &&
+            this[start + 1] in DeniedCommands.OPERATOR_SUBCOMMANDS
+        ) {
+            return true
+        }
+        return words.any { prefix ->
+            if (!DeniedCommands.runs(this[start], prefix[0])) return@any false
+            var i = start + 1
+            if (prefix[0] == DeniedCommands.GIT) {
+                i = DeniedCommands.afterGitOptions(this, i)
+                // A subcommand from a substitution or a variable may be any of them.
+                if (i < size && this[i].startsWith("$")) return@any true
+            }
+            prefix.drop(1).all { word -> (i < size && this[i] == word).also { i++ } }
+        }
+    }
+
+    private companion object {
+        /** What ends one command: the shell's separators and grouping. */
+        val SEPARATORS = setOf(";", "&", "|", "(", ")", "{", "}", "\n")
+
+        /** A separator, or a word: what lies between blanks, quotes, redirections and list punctuation. */
+        val TOKEN = Regex("""[;&|(){}\n]|[^\s'";&|(){}<>\[\],]+""")
+
+        fun launcherPath(launcher: String?): String? = launcher?.takeIf { it.isNotBlank() && it != DeniedCommands.LOOP }
+    }
+}
+
+/**
+ * The heredocs of a shell command (m5-08): a body is text a program reads, not a command, unless a shell reads it,
+ * `bash <<EOF` or `cat <<EOF | sh`. [withoutBodies] drops the other bodies, so a document an agent writes with `cat >
+ * notes.md <<'EOF'` that names `git push` does not count as a push. It is not a shell: a body fed to `python3 -` is
+ * dropped too, so a script it runs is not read.
+ */
+internal object Heredocs {
+    /** The shells whose heredoc body is a script. */
+    private val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh")
+
+    /** The start of a heredoc, `<<EOF`, `<<-EOF`, `<< 'EOF'` or `<<"EOF"`, its delimiter in group 3. */
+    private val START = Regex("""<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2""")
+
+    /** [command] without the body of each heredoc that no shell reads, see [Heredocs]. */
+    fun withoutBodies(command: String): String {
+        if ("<<" !in command) return command
+        val kept = mutableListOf<String>()
+        // The bodies still to read, in order: the delimiter, whether tabs may indent it, and whether a shell reads it.
+        val pending = ArrayDeque<Triple<String, Boolean, Boolean>>()
+        for (line in command.split("\n")) {
+            val body = pending.firstOrNull()
+            if (body != null) {
+                val (delimiter, tabs, shell) = body
+                if ((if (tabs) line.trimStart('\t') else line) == delimiter) {
+                    pending.removeFirst()
+                } else if (shell) {
+                    kept += line
+                }
+                continue
+            }
+            kept += line
+            val shell = line.split(DeniedCommands.WORD_BREAKS[1]).any { word -> SHELLS.any { DeniedCommands.runs(word, it) } }
+            START.findAll(line).forEach { pending.addLast(Triple(it.groupValues[3], it.groupValues[1] == "-", shell)) }
+        }
+        return kept.joinToString("\n")
+    }
 }
 
 /**

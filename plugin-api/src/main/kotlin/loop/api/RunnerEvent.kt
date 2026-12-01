@@ -147,6 +147,19 @@ public sealed interface RunnerEvent {
     ) : RunnerEvent
 
     /**
+     * The runtime denied [command] by policy during turn [turnId] (m5-08), written `policy_denied` with the runner's kind:
+     * one per denial, before the turn's terminal event. [id] is the id of the deny list entry it matched
+     * ([DenyEntry.id]), [DenyEntry.OTHER] when it matched none. [command] is the denied call as the agent wrote it, a
+     * shell command's text, else the tool's name with the path or pattern it was given; Loop redacts it.
+     */
+    public data class PolicyDenied(
+        public val sessionId: SessionId,
+        public val turnId: TurnId,
+        public val id: String,
+        public val command: String,
+    ) : RunnerEvent
+
+    /**
      * The turn ended normally with [exitCode]. [deniedCommands] names each tool call the runtime denied by policy during
      * the turn, as the agent wrote it: a shell command's text, else the tool's name with the path or pattern it was
      * given (m5-07). A denial never fails a turn that ended normally: Loop names the denied calls in the next turn's

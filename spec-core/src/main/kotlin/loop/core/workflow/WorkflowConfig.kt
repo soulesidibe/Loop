@@ -3,6 +3,7 @@ package loop.core.workflow
 import loop.api.MergeMethod
 import loop.api.ResourceDeclaration
 import loop.core.reactions.ReactionsConfig
+import loop.core.sandbox.DenyList
 import java.math.BigDecimal
 
 /**
@@ -42,6 +43,8 @@ data class WorkflowConfig(
     val channel: ChannelConfig = ChannelConfig(),
     /** m4-34: the `reactions:` key, what Loop does when something happens to a waiting pull request; none when absent. */
     val reactions: ReactionsConfig = ReactionsConfig(),
+    /** m5-08: the deny list, its built in entries then those `deny:` adds, which Loop hands to the runner it creates. */
+    val deny: DenyList = DenyList(),
 )
 
 /**

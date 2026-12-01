@@ -29,6 +29,8 @@ object EventDefinitions {
             ContextUsage,
             ContextWindowUnknown,
             RateLimit,
+            // m5-08: a call the runner's generated policy denied, with its deny list id.
+            PolicyDenied,
             // Spend.
             Usage,
             TokenCapReached,

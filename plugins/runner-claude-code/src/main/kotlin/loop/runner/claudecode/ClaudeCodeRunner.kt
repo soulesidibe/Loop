@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import loop.api.AgentRunner
 import loop.api.AgentSession
 import loop.api.AttemptContext
+import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
@@ -28,6 +29,7 @@ import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.runner.process.DeniedCommands
 import loop.runner.process.GroupSignalResult
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
@@ -51,7 +53,9 @@ import kotlin.time.TimeSource
  * executable, [model] is passed as `--model` when set. [holdoutDir] is Loop's holdout folder
  * (m2-14), whose reads and edits the generated settings deny; null denies none. [strictMcp]
  * (`strict_mcp`, bl-72) passes `--strict-mcp-config`, so the agent gets Loop's MCP server and no
- * other: none of the operator's, the project's or the claude.ai connectors.
+ * other: none of the operator's, the project's or the claude.ai connectors. [denyList] is the deny list the core
+ * hands over (m5-08), which the generated settings state and each `policy_denied` event names an entry of; the shared
+ * [DeniedCommands] list when the runner is built without it.
  */
 data class ClaudeCodeSettings(
     val command: String,
@@ -60,6 +64,7 @@ data class ClaudeCodeSettings(
     val readTimeout: Duration = 120.seconds,
     val holdoutDir: Path? = null,
     val strictMcp: Boolean = true,
+    val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
 ) {
     companion object {
         /** The `runner.kind` of the Claude Code runner, and the key of its section under `runners`. */
@@ -99,11 +104,12 @@ data class ClaudeCodeSettings(
         /**
          * Reads the section `runners.claude-code` as written: `command` (required), `model`, `turn_timeout_ms` and
          * `read_timeout_ms` (positive integers, quoted or not), `strict_mcp` (`true` or `false`, true when absent or
-         * blank). Throws [RunnerConfigException] naming the key.
+         * blank), with the [denyList] the core hands over (m5-08). Throws [RunnerConfigException] naming the key.
          */
         fun of(
             config: Map<String, Any?>,
             holdoutDir: Path? = null,
+            denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
         ): ClaudeCodeSettings {
             val defaults = ClaudeCodeSettings(command = "")
             return ClaudeCodeSettings(
@@ -115,6 +121,7 @@ data class ClaudeCodeSettings(
                 readTimeout = config.millis("read_timeout_ms") ?: defaults.readTimeout,
                 holdoutDir = holdoutDir,
                 strictMcp = config.boolean("strict_mcp") ?: defaults.strictMcp,
+                denyList = denyList,
             )
         }
 
@@ -652,7 +659,10 @@ class ClaudeCodeRunner internal constructor(
                 val process = LiveProcess(events, stdin, newSettingsDir(), idleLineBound).also { current = it }
                 val dir = checkNotNull(process.settingsDir)
                 val settingsFile =
-                    dir.resolve(SETTINGS_FILE).apply { writeText(ClaudeSettingsFile.json(hiddenDirs(), ctx.env[ENV_LAUNCHER])) }
+                    dir
+                        .resolve(
+                            SETTINGS_FILE,
+                        ).apply { writeText(ClaudeSettingsFile.json(settings.denyList, hiddenDirs(), ctx.env[ENV_LAUNCHER])) }
                 val turnEnv = mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
                 // m2-16: Loop's MCP server, beside the settings, with the ids of the turn that spawns the process.
                 val mcpConfig = ClaudeMcpConfig.json(ctx.env + turnEnv)?.let { dir.resolve(MCP_CONFIG_FILE).apply { writeText(it) } }
@@ -737,7 +747,17 @@ class ClaudeCodeRunner internal constructor(
                             // The turn is over, the process stays for the next one.
                             if (!process.idKnown) continuity.runtimeSessionId = null
                             // The usage was reported as each result line was read (bl-108); the result line decides the turn.
-                            end(StreamJsonMapper.turnEvents(result.copy(usage = null), sessionId, turnId, exitCode = null, hidden))
+                            end(
+                                StreamJsonMapper.turnEvents(
+                                    result.copy(usage = null),
+                                    sessionId,
+                                    turnId,
+                                    exitCode = null,
+                                    hidden,
+                                    settings.denyList,
+                                    ctx.env[ENV_LAUNCHER],
+                                ),
+                            )
                             return false
                         }
                         is ProcessEvent.Exited -> {
