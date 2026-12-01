@@ -33,7 +33,8 @@ object KeychainReference {
  * side. The value stays in memory: it is never put in Loop's environment, a file, an argument or a child's environment.
  * [security] runs with the few basic names of [env] only ([SECURITY_ENV]), never the host's other variables, which can
  * hold `$NAME` secrets. A value read is kept for the life of this object, so a preflight on every tick runs `security`
- * once per item; a failure is not kept, so the next read tries again.
+ * once per item, and an item changed in the Keychain is read again only by a new process; a failure is not kept, so the
+ * next read tries again. [security] must be an absolute path, never a name looked up on `PATH`.
  */
 class KeychainSecrets(
     private val security: Path = DEFAULT_SECURITY,
@@ -52,6 +53,8 @@ class KeychainSecrets(
     fun values(): KeychainValues = KeychainValues(read.toMap())
 
     private fun fetch(service: String): Result<String> {
+        // A bare name would be looked up on PATH, where any folder could stand in for security.
+        if (!security.isAbsolute) return failure(service, "could not be read, security must be an absolute path, got \"$security\"")
         val process =
             try {
                 ProcessBuilder(security.toString(), "find-generic-password", "-s", service, "-w")
@@ -81,6 +84,10 @@ class KeychainSecrets(
                     if (value.isBlank()) failure(service, "is empty") else Result.success(value)
                 }
             }
+        } catch (e: InterruptedException) {
+            // The caller asked this thread to stop: keep its flag, and security is stopped below.
+            Thread.currentThread().interrupt()
+            failure(service, "could not be read, the read was interrupted")
         } finally {
             stop(process)
         }

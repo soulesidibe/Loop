@@ -11,6 +11,7 @@ import loop.api.TrackerAdapter
 import loop.api.TrackerContext
 import loop.api.TrackerError
 import loop.core.resources.ResourceCheck
+import loop.core.secrets.KeychainReference
 import loop.core.secrets.KeychainSecrets
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerRegistry
@@ -192,7 +193,8 @@ class Host(
 
         /**
          * m5-13: the property that points Loop at another `security` than `/usr/bin/security`, a seam for the tests of
-         * the installed launcher, which set it in `LOOP_OPTS`. An operator never needs it.
+         * the installed launcher, which set it in `LOOP_OPTS`. An operator never needs it. It must be an absolute path,
+         * else every read fails naming the service, see [KeychainSecrets].
          */
         const val SECURITY_PROPERTY: String = "loop.keychain.security"
     }
@@ -741,15 +743,24 @@ fun startupRedactor(
     env: Map<String, String>,
 ): SecretRedactor = SecretRedactor().apply { learn(secretValues(loader.trackerProviders(path), env)) }
 
-/** The secret names whose value is under [SecretRedactor.MIN_SECRET_LENGTH] characters, so not redacted, sorted. */
+/**
+ * The secret names whose value is under [SecretRedactor.MIN_SECRET_LENGTH] characters, so not redacted, sorted: a
+ * variable by its name, and since m5-13 a value the load read from the Keychain by its reference `keychain:<service>`.
+ */
 fun shortSecretNames(
     workflow: WorkflowFile,
     env: Map<String, String>,
 ): List<String> =
-    (secretRefs(trackerProviders(workflow), env) + envValues(deliveryTokenNames(workflow), env))
+    (secretRefs(trackerProviders(workflow), env) + envValues(deliveryTokenNames(workflow), env) + workflow.keychainValues.asSecrets())
         .filterValues { it.length < SecretRedactor.MIN_SECRET_LENGTH }
         .keys
         .sorted()
+
+/** The warning of a name of [shortSecretNames]: `$NAME` for a variable, the Keychain item for a reference (m5-13). */
+fun shortSecretWarning(name: String): String {
+    val secret = KeychainReference.serviceOf(name)?.let { "the Keychain item $it" } ?: "\$$name"
+    return "$secret is under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it"
+}
 
 /** What a reload from [previous] to [reloaded] cannot apply live (m1-15), one sentence each without a final period. */
 fun reloadWarnings(
@@ -786,7 +797,7 @@ fun reloadWarnings(
     val short =
         shortSecretNames(reloaded, env)
             .filter { it !in known }
-            .map { "\$$it is under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it" }
+            .map(::shortSecretWarning)
     return tracker + unknown + short
 }
 

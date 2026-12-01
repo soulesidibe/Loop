@@ -20,8 +20,8 @@ import java.nio.file.Path
  * selects a tracker plugin through [trackerCheck], which checks and reads its own `provider` (bl-23, m3-05); a null
  * check accepts only `files`. Every failure is a [WorkflowError] naming the key, `trackers[<index>]` for an extra
  * tracker, so the preflight names the entry. Warnings go to [warnings] and deferred secrets (bl-70) to [deferred].
- * m5-13: a `keychain:<service>` value of a `provider`, `dir` aside, is read by [keychainRefs]; the plugin checks and
- * parses its value, while the entry keeps the reference as written.
+ * m5-13: a `keychain:<service>` value of a `provider` key the plugin declares a secret is read by [keychainRefs]; the
+ * plugin checks and parses its value, while the entry keeps the reference as written.
  */
 internal class TrackerParser(
     private val env: Map<String, String>,
@@ -98,8 +98,8 @@ internal class TrackerParser(
             }
         val section = "$name.provider"
         val provider = map.child("provider", section)
-        // m5-13: before the plugin, so even a tracker with no plugin has its Keychain values read and redacted.
-        val resolved = keychainRefs.provider(section, provider.orEmpty(), PATH_KEYS, DEFERRED_SECRET)
+        // m5-13: only the secrets the plugin declares are read, so a tracker with no plugin reads none.
+        val resolved = keychainRefs.provider(section, provider.orEmpty(), plugin?.profile?.secrets.orEmpty(), DEFERRED_SECRET)
         val read = plugin?.let { read(name, section, it, resolved) }
         // m5-00: with no tracker check only `files` loads, and the loader stands in for its plugin, which declares trust.
         // Any other tracker with no declaration read is untrusted, so a path that skips the plugin never fails open.
@@ -204,8 +204,6 @@ internal class TrackerParser(
 
         private const val PRIMARY = "tracker"
 
-        /** `provider` keys that hold a path, never a Keychain reference. */
-        private val PATH_KEYS = setOf("dir")
         private const val FILES_TRACKER = "files"
 
         /** The spec 11.4 categories of a `provider` that does not follow its tracker's profile (m3-05). */

@@ -71,6 +71,7 @@ class KeychainReferenceConfigTest {
     private fun write(
         token: String,
         pullRequestToken: String? = null,
+        repo: String = "o/r",
     ): Path =
         folder.resolve("WORKFLOW.md").also {
             val delivery =
@@ -78,7 +79,7 @@ class KeychainReferenceConfigTest {
                     ?.let { "kinds:\n  code:\n    delivery:\n      pull_request:\n        token: $it\n    verify:\n      checks: []\n" }
                     .orEmpty()
             it.writeText(
-                "---\ntracker:\n  kind: fake\n  provider:\n    repo: o/r\n    token: $token\n" +
+                "---\ntracker:\n  kind: fake\n  provider:\n    repo: $repo\n    token: $token\n" +
                     "runner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" + delivery +
                     "---\nWork on {{ issue.identifier }}\n",
             )
@@ -93,6 +94,26 @@ class KeychainReferenceConfigTest {
         assertEquals(ConfigValue.Str("keychain:loop-tracker"), workflow.config.trackerProvider["token"])
         // The fake plugin's settings hold the value on purpose; the rest of the workflow never shows it.
         assertFalse(trackerValue in workflow.copy(trackerSettings = null).toString(), "the workflow's text shows the value")
+    }
+
+    @Test
+    fun `a reference in a key the tracker does not declare a secret is never read, the plugin sees it as written`() {
+        val workflow = loader().load(write("keychain:loop-tracker", repo = "keychain:loop-pr")).getOrThrow()
+
+        assertEquals("keychain:loop-pr", tracker.seen?.get("repo"))
+        assertEquals(listOf("loop-tracker"), calls.readText().lines().filter { it.isNotBlank() })
+        assertNull(workflow.keychainValues["loop-pr"])
+    }
+
+    @Test
+    fun `a value a load read before it failed stays in the host's reader, for the redactor`() {
+        val keychain = KeychainSecrets(security = security, env = emptyMap())
+        val loader = WorkflowLoader(env = emptyMap(), trackerCheck = TrackerCheck.of(listOf(tracker)), keychain = keychain)
+
+        val error = loader.load(write("keychain:loop-tracker", pullRequestToken = "keychain:loop-absent")).exceptionOrNull()
+
+        assertIs<WorkflowError.KeychainSecret>(error)
+        assertEquals(trackerValue, keychain.values()["loop-tracker"])
     }
 
     @Test

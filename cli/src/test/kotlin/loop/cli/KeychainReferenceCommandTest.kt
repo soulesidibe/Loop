@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import loop.core.secrets.KeychainSecrets
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
@@ -11,6 +13,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import java.util.Collections
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.exists
@@ -22,6 +25,7 @@ import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -39,7 +43,8 @@ class KeychainReferenceCommandTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val value = "github_pat_m513Kc7ValueQ93xZ0vK2mN5"
+    /** Matches no token pattern of the redactor, so only a redactor that learned it from the Keychain hides it. */
+    private val value = "m513-keychain-value-Q93xZ0vK2mN5"
 
     private val service = "loop-m513-token"
 
@@ -70,6 +75,7 @@ class KeychainReferenceCommandTest {
     @Test
     fun `loop run hands a keychain token to no agent, check or hook, and redacts it in the event log`() {
         fixture.issue("n-1")
+        // The pull request token is a secret of every tracker, the files tracker's included; the delivery waits for approval.
         fixture.writeWorkflow(
             extra =
                 """
@@ -79,14 +85,17 @@ class KeychainReferenceCommandTest {
                 |  after_create: env > "$dumps/hook.env"
                 |kinds:
                 |  code:
+                |    delivery:
+                |      pull_request:
+                |        repo: acme/widgets
+                |        token: keychain:$service
+                |        api_url: "$DEAD_API_URL"
                 |    verify:
                 |      checks:
                 |        - { type: command, run: "env > $dumps/check.env" }
                 """.trimMargin(),
         )
-        fixture.workflow.writeText(
-            fixture.workflow.readText().replace("  kind: files\n", "  kind: files\n  provider:\n    token: keychain:$service\n"),
-        )
+        cloneMode()
         // The agent cannot know the value; it echoes it here only to prove the redactor learned it.
         fixture.agentScript.writeText(
             """
@@ -95,7 +104,10 @@ class KeychainReferenceCommandTest {
             |env > "$dumps/agent.env"
             |echo "agent stdout $value"
             |echo "hello" > hello.txt
-            |loop tool move review
+            |git add hello.txt
+            |git -c user.name="Loop agent" -c user.email=agent@example.com commit -q -m "work on ${'$'}LOOP_ISSUE_IDENTIFIER"
+            |mkdir -p .loop
+            |echo '{ "status": "done", "summary": "done" }' > .loop/result.json
             |
             """.trimMargin(),
         )
@@ -137,9 +149,7 @@ class KeychainReferenceCommandTest {
 
     @Test
     fun `loop run refuses a missing keychain item at preflight, naming the service`() {
-        fixture.workflow.writeText(
-            fixture.workflow.readText().replace("  kind: files\n", "  kind: files\n  provider:\n    token: keychain:loop-m513-absent\n"),
-        )
+        githubProject(token = "keychain:loop-m513-absent")
 
         val result =
             fixture.loop("run", fixture.workflow.toString(), "--once", properties = mapOf(Host.SECURITY_PROPERTY to security.toString()))
@@ -186,14 +196,17 @@ class KeychainReferenceCommandTest {
 
     private val apiUrl: String get() = "http://${server.address.address.hostAddress}:${server.address.port}/api"
 
-    private fun githubProject() {
+    private fun githubProject(
+        repo: String = "octocat/Hello-World",
+        token: String = "keychain:$service",
+    ) {
         fixture.workflow.writeText(
             "---\n" +
                 "tracker:\n" +
                 "  kind: github\n" +
                 "  provider:\n" +
-                "    repo: octocat/Hello-World\n" +
-                "    token: keychain:$service\n" +
+                "    repo: $repo\n" +
+                "    token: $token\n" +
                 "    api_url: $apiUrl\n" +
                 "  required_labels: [ready-for-agent]\n" +
                 "workspace:\n" +
@@ -254,6 +267,179 @@ class KeychainReferenceCommandTest {
         assertEquals(0, result.exitCode, result.toString())
         assertFalse(securityCalls.exists(), "security ran for loop status")
         assertEquals(emptyList(), requests.toList())
+    }
+
+    // Round 2 of the review: a value read by a load that then fails is redacted wherever the failure goes.
+
+    @Test
+    fun `a reference in a key the tracker does not declare a secret is never read, the tracker sees it as written`() {
+        githubProject(repo = "keychain:loop-m513-repo")
+
+        val result = fixture.inProcess("approve", "26", "--workflow", fixture.workflow.toString(), keychain = keychain)
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(result.stderr, "tracker.provider.repo must be owner/name, got \"keychain:loop-m513-repo\"")
+        // The token, a declared secret, is read; repo is not.
+        assertEquals(listOf("find-generic-password -s $service -w"), securityCalls.readText().lines().filter { it.isNotBlank() })
+    }
+
+    @Test
+    fun `a value read by a load that then fails is redacted in the output of loop approve`() {
+        // The operator pasted the value in repo too: the tracker reads the token from the Keychain, then echoes repo.
+        githubProject(repo = value)
+
+        val result = fixture.inProcess("approve", "26", "--workflow", fixture.workflow.toString(), keychain = keychain)
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(result.stderr, "tracker.provider.repo must be owner/name, got \"[redacted:keychain:$service]\"")
+        assertValueNowhere(result)
+    }
+
+    @Test
+    fun `a value read by a load that then fails is redacted in the output and the files of loop run`() {
+        githubProject(repo = value)
+
+        val result =
+            fixture.loop("run", fixture.workflow.toString(), "--once", properties = mapOf(Host.SECURITY_PROPERTY to security.toString()))
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(result.stderr, "got \"[redacted:keychain:$service]\"")
+        assertValueNowhere(result)
+    }
+
+    @Test
+    fun `a value first read by a reload that fails is redacted in every tick's lines, the log file and the events`() {
+        fixture.writeWorkflow(extra = "agent:\n  max_turns: 1")
+        val running = fixture.start("run", fixture.workflow.toString(), properties = mapOf(Host.SECURITY_PROPERTY to security.toString()))
+        val result =
+            try {
+                awaitCondition("the first tick", running) { fixture.storeFile.exists() && preflights("ok") >= 1 }
+                // The reload reads the pull request token from the Keychain, then fails on api_url, which echoes the value.
+                fixture.writeWorkflow(
+                    extra =
+                        """
+                        |agent:
+                        |  max_turns: 1
+                        |kinds:
+                        |  code:
+                        |    delivery:
+                        |      pull_request:
+                        |        repo: acme/widgets
+                        |        token: keychain:$service
+                        |        api_url: "$value"
+                        |    verify:
+                        |      checks: []
+                        """.trimMargin(),
+                )
+                awaitCondition("two failed ticks", running) { preflights("failed") >= 2 }
+                running
+            } finally {
+                // loop stop cannot load the invalid file, so the run is stopped by its process.
+                running.process.descendants().forEach { it.destroyForcibly() }
+                running.process.destroyForcibly()
+            }.await(30)
+
+        val rejected = fixture.query("SELECT data FROM events WHERE kind = 'config_reload_failed'").mapNotNull { it["data"] }
+        assertEquals(1, rejected.size, rejected.toString())
+        assertContains(rejected.single(), "[redacted:keychain:$service]")
+        assertTrue(result.stderr.lines().count { "event=preflight" in it && "[redacted:keychain:$service]" in it } >= 2, result.toString())
+        assertTrue(fixture.humanLog.exists(), "no log file")
+        assertValueNowhere(result)
+    }
+
+    @Test
+    fun `an exception during a load after a Keychain read is reported redacted`() {
+        githubProject()
+        val host =
+            Host(
+                env = mapOf("HOME" to fixture.homeDir.toString(), "LOOP_HOME" to fixture.loopHome.toString()),
+                launcherProperty = null,
+                userHome = fixture.homeDir.toString(),
+                workingDir = fixture.projectDir,
+                keychain = keychain,
+            )
+        val scope = RedactorScope(fallbackRedactor(host.rawEnv, host.keychain))
+
+        val error =
+            assertFailsWith<IllegalStateException> {
+                host.openProject(fixture.workflow.toString(), Access.WRITE, scope) { loader, file ->
+                    loader.load(file).getOrThrow()
+                    error("a crash holding $value")
+                }
+            }
+
+        assertEquals("a crash holding [redacted:keychain:$service]", scope.redactor.redact(error.message.orEmpty()))
+    }
+
+    @Test
+    fun `a security that is not an absolute path is refused, never looked up on PATH`() {
+        githubProject()
+
+        val result =
+            fixture.loop("run", fixture.workflow.toString(), "--once", properties = mapOf(Host.SECURITY_PROPERTY to "security"))
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "tracker.provider.token: the Keychain item $service could not be read, security must be an absolute path, got \"security\"",
+        )
+    }
+
+    /** `workspace.git: clone` in a git repository with an `origin` remote, which a pull request delivery's preflight needs. */
+    private fun cloneMode() {
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+        repo.git("remote", "add", "origin", root.resolve("remote.git").toString())
+    }
+
+    private fun preflights(result: String): Int =
+        if (!fixture.storeFile.exists()) {
+            0
+        } else {
+            fixture
+                .query("SELECT data FROM events WHERE kind = 'preflight'")
+                .count { row ->
+                    Json
+                        .parseToJsonElement(row["data"] ?: "{}")
+                        .jsonObject["result"]
+                        ?.jsonPrimitive
+                        ?.content == result
+                }
+        }
+
+    private fun awaitCondition(
+        what: String,
+        running: LoopFixture.RunningLoop,
+        condition: () -> Boolean,
+    ) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos()
+        while (System.nanoTime() < deadline) {
+            if (condition()) return
+            Thread.sleep(100)
+        }
+        running.process.descendants().forEach { it.destroyForcibly() }
+        running.process.destroyForcibly()
+        val events = if (fixture.storeFile.exists()) fixture.query("SELECT kind, data FROM events ORDER BY seq") else emptyList()
+        fail("$what never happened\n${running.await(30)}\n${events.joinToString("\n")}")
+    }
+
+    /** The value is in no output of [result] and no file under the loop home, the store, the log file and the attempt files included. */
+    private fun assertValueNowhere(result: LoopResult) {
+        val written =
+            if (fixture.loopHome.exists()) {
+                Files.walk(fixture.loopHome).use { paths -> paths.filter { it.isRegularFile() }.toList() }
+            } else {
+                emptyList()
+            }
+        val texts =
+            written.associate { it.toString() to String(decompressed(it), Charsets.ISO_8859_1) } +
+                mapOf("stdout" to result.stdout, "stderr" to result.stderr)
+        texts.forEach { (where, text) -> assertFalse(value.take(16) in text, "the value is in $where:\n$text") }
+    }
+
+    private companion object {
+        /** A loopback address nothing listens on, so the base fetch of a pull request delivery never leaves the machine. */
+        const val DEAD_API_URL = "http://127.0.0.1:9/api"
     }
 
     private fun decompressed(file: Path): ByteArray =

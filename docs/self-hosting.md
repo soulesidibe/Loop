@@ -206,12 +206,13 @@ security add-generic-password -a "$USER" -s loop-pr-token -w
 
 Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
 
-- `loop run` reads each item once, at its first preflight. A rotated token takes effect at the next start.
+- Only a key the tracker declares a secret, `tracker.provider.token` for `github`, and the pull request token are read from the Keychain. A `keychain:` value under another key, such as `repo`, is taken as written.
+- `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the Keychain while `loop run` runs is not read again: restart `loop run` to use it.
 - `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
 - `loop status`, `loop trace`, `loop log` and `loop show` never read it.
 - A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked Keychain: Loop stops it and its children.
 - Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
-- The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`.
+- The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`, the error of a load that read the item and then failed included. A value under 4 characters is not redacted, and `loop run` warns about it.
 
 See [Keychain references](spec-decisions.md#keychain-references-extension-m5-13) for the decisions.
 
