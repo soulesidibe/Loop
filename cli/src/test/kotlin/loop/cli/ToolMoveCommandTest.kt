@@ -66,7 +66,7 @@ class ToolMoveCommandTest {
     }
 
     @Test
-    fun `a finished attempt moves nothing and the exit is 5`() {
+    fun `a finished attempt moves nothing and the exit is 5, the broker having revoked its token (m5-15)`() {
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))
@@ -74,15 +74,13 @@ class ToolMoveCommandTest {
         val result = fixture.inProcess("tool", "move", "review", cwd = root, env = fixture.toolEnv(ATTEMPT, "t-1"))
 
         assertEquals(5, result.exitCode, result.toString())
-        val message = result.stderr.trim()
-        assertTrue(message.startsWith("loop tool move: attempt ${ATTEMPT.take(8)} is not live (finished at "), message)
-        assertTrue(message.endsWith("). Nothing queued."), message)
+        assertEquals("loop tool move: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.", result.stderr.trim())
         assertContentEquals(before, file.readBytes())
         assertEquals(0, movedEvents())
     }
 
     @Test
-    fun `an attempt of another issue moves nothing and the exit is 5`() {
+    fun `m5-15 a LOOP_ISSUE_ID naming another issue moves the token's issue only`() {
         val mine = fixture.issue("t-1")
         val other = fixture.issue("t-3")
         val before = mapOf(mine to mine.readBytes(), other to other.readBytes())
@@ -90,13 +88,13 @@ class ToolMoveCommandTest {
 
         val result = fixture.inProcess("tool", "move", "review", cwd = root, env = fixture.toolEnv(ATTEMPT, "t-1"))
 
-        assertEquals(5, result.exitCode, result.toString())
+        assertEquals(0, result.exitCode, result.toString())
         assertEquals(
-            "loop tool move: attempt ${ATTEMPT.take(8)} belongs to issue t-3, not t-1. Nothing queued.",
-            result.stderr.trim(),
+            "Queued a move of t-3 to \"review\". Loop applies this in the tracker when this turn ends. Do not run it again.",
+            result.stdout.trim(),
         )
         before.forEach { (file, bytes) -> assertContentEquals(bytes, file.readBytes(), "$file changed") }
-        assertEquals(0, movedEvents())
+        assertTokenIssueOnly()
     }
 
     @Test
@@ -295,7 +293,7 @@ class ToolMoveCommandTest {
     }
 
     @Test
-    fun `m4-47 a snapshot written before m4-47 still refuses an attempt of another issue`() {
+    fun `m4-47 with a snapshot written before m4-47 a LOOP_ISSUE_ID naming another issue moves the token's issue only`() {
         fixture.issue("t-1")
         fixture.issue("t-3")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-3"))
@@ -304,12 +302,16 @@ class ToolMoveCommandTest {
 
         val result = fixture.inProcess("tool", "move", "review", cwd = root, env = env)
 
-        assertEquals(5, result.exitCode, result.toString())
-        assertEquals(
-            "loop tool move: attempt ${ATTEMPT.take(8)} belongs to issue t-3, not t-1. Nothing queued.",
-            result.stderr.trim(),
-        )
-        assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT))
+        assertEquals(0, result.exitCode, result.toString())
+        assertTokenIssueOnly()
+    }
+
+    /** The move is queued in the token's attempt and recorded for t-3, its issue, whatever the env named (m5-15). */
+    private fun assertTokenIssueOnly() {
+        assertEquals(listOf(ToolRequest.Move("review")), fixture.queuedRequests(ATTEMPT).map { assertIs<QueuedRequest.Valid>(it).request })
+        val requested = fixture.query("SELECT issue_id, issue_identifier, attempt_id FROM events WHERE kind = 'issue_move_requested'").single()
+        assertEquals(mapOf("issue_id" to "t-3", "issue_identifier" to "t-3", "attempt_id" to ATTEMPT), requested)
+        assertEquals(0, movedEvents())
     }
 
     /** Rewrites the attempt's snapshot as a Loop before m4-47 wrote it, without `tracker_id` and `tracker_ids`. */
