@@ -8,11 +8,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import loop.runner.codex.protocol.CodexJson
 import loop.runner.codex.protocol.JSONRPCError
 import loop.runner.codex.protocol.JSONRPCErrorError
 import loop.runner.codex.protocol.JSONRPCResponse
 import loop.runner.process.DeniedCommands
+import loop.runner.process.DenyMatcher
 import loop.runner.process.HoldoutFolder
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
@@ -26,7 +29,7 @@ import java.nio.file.Path
  * - `item/commandExecution/requestApproval`: `decline` when its `kind` is set to anything but `command`, the schema's
  *   default, since input written to a running shell (`writeStdin`) or a human checkpoint (`humanCommand`) is not a
  *   command the rules can read; when it has no `command` text, the parsed `commandActions` being for display only;
- *   when the command holds a [DeniedCommands] command or names the [holdout] folder, by its text or by the path of a
+ *   when the command holds a command of [denyList] or names the [holdout] folder, by its text or by the path of a
  *   parsed action. Else `accept`. `decline` lets the agent go on.
  * - `item/fileChange/requestApproval`: `decline` when a change of the item, its path or the path it moves to, or the
  *   root it asks to be granted, lies under the [holdout] folder, or when no change of the item was seen; else
@@ -48,6 +51,12 @@ import java.nio.file.Path
  * With [readOnly], the merge risk reviewer's posture (bl-214), every command and file change approval, in both forms, is
  * declined: when no rule above refuses it, with the reason that the reviewer runs read only. An accepted command would
  * run outside the read-only sandbox.
+ *
+ * The deny list (m5-09): [denyList] is the list the core hands the runner, built in entries and those `deny:` adds,
+ * the shared [DeniedCommands] list when the runner is built without it. Its commands are matched by a [DenyMatcher],
+ * as whole words anywhere in a command's text, its operator commands also through the attempt's [launcher] path. Each
+ * declined command or file change approval, in both forms, carries a [Denial] for its `policy_denied` event. A
+ * command Codex holds as known safe never comes as a request, so a holdout read by one is not refused here (bl-134).
  */
 internal class ServerRequestPolicy(
     private val workspace: Path,
@@ -56,13 +65,23 @@ internal class ServerRequestPolicy(
     private val tools: List<String> = emptyList(),
     /** bl-214: decline every command and file change approval, see [ServerRequestPolicy]. */
     private val readOnly: Boolean = false,
+    /** The deny list the core hands over (m5-09), see [ServerRequestPolicy]. */
+    denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    /** The attempt's launcher path, `LOOP_LAUNCHER`, whose operator commands are denied too; null for none. */
+    private val launcher: String? = null,
 ) {
+    private val matcher = DenyMatcher(denyList)
+
     /** What the runner does with one request. */
     sealed interface Answer {
-        /** Write [line], the answer, and log [note], a `loop:` line that never quotes the request. */
+        /**
+         * Write [line], the answer, and log [note], a `loop:` line that never quotes the request. [denial] is set when
+         * the answer declines an approval, for its `policy_denied` event (m5-09).
+         */
         data class Write(
             val line: String,
             val note: String,
+            val denial: Denial? = null,
         ) : Answer
 
         /** Answer nothing and end the turn with `turn_input_required` and [reason]. */
@@ -80,6 +99,24 @@ internal class ServerRequestPolicy(
             val arguments: JsonObject,
         ) : Answer
     }
+
+    /**
+     * A declined approval as its `policy_denied` event names it (m5-09). [id] is the deny list entry that explains the
+     * decline, or [DenyEntry.OTHER] for a decline the list does not explain: a request of another kind, with no
+     * command, of changes never seen, of params Loop cannot read, or one the read only posture declines. [command] is
+     * the command line as the request gives it, a file change as `fileChange` and its paths, an older patch as
+     * `applyPatch` and its paths, a request with no command by its item, `commandExecution` or `execCommand`.
+     */
+    data class Denial(
+        val id: String,
+        val command: String,
+    )
+
+    /** Why an approval is refused, [reason] for the answer and the `loop:` line, [id] for its [Denial]. */
+    private data class Refusal(
+        val reason: String,
+        val id: String = DenyEntry.OTHER,
+    )
 
     // The paths each file change item touches, by item id, from its notifications.
     private val fileChanges = mutableMapOf<String, MutableList<String>>()
@@ -107,27 +144,34 @@ internal class ServerRequestPolicy(
         val params = request.message.params as? JsonObject
         return when (val method = request.message.method) {
             COMMAND_APPROVAL -> {
-                val refusal = if (params == null) UNREADABLE else commandApprovalRefusal(params)
-                decide(id, "command approval request", refusal, JsonPrimitive(ACCEPT)) { JsonPrimitive(DECLINE) }
+                val refusal = if (params == null) Refusal(UNREADABLE) else commandApprovalRefusal(params)
+                val command = params?.string("command")?.takeIf { it.isNotBlank() } ?: COMMAND_ITEM
+                decide(id, "command approval request", refusal, command, JsonPrimitive(ACCEPT)) { JsonPrimitive(DECLINE) }
             }
             FILE_CHANGE_APPROVAL -> {
-                val refusal = if (params == null) UNREADABLE else fileChangeRefusal(params)
-                decide(id, "file change approval request", refusal, JsonPrimitive(ACCEPT)) { JsonPrimitive(DECLINE) }
+                val refusal = if (params == null) Refusal(UNREADABLE) else fileChangeRefusal(params)
+                val paths = params?.let { fileChangePaths(it) }.orEmpty()
+                decide(id, "file change approval request", refusal, named(FILE_CHANGE_ITEM, paths), JsonPrimitive(ACCEPT)) {
+                    JsonPrimitive(DECLINE)
+                }
             }
             EXEC_APPROVAL -> {
                 val command = (params?.get("command") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+                val text = command?.joinToString(" ")
                 val refusal =
                     when {
-                        command == null -> UNREADABLE
-                        command.joinToString(" ").isBlank() -> NO_COMMAND
-                        else -> commandRefusal(listOf(command.joinToString(" ")), emptyList(), cwdOf(params))
+                        text == null -> Refusal(UNREADABLE)
+                        text.isBlank() -> Refusal(NO_COMMAND)
+                        else -> commandRefusal(listOf(text), emptyList(), cwdOf(params))
                     }
-                decide(id, "exec approval request", refusal, JsonPrimitive(APPROVED), ::denied)
+                val named = text?.takeIf { it.isNotBlank() } ?: EXEC_ITEM
+                decide(id, "exec approval request", refusal, named, JsonPrimitive(APPROVED), ::denied)
             }
             PATCH_APPROVAL -> {
                 val changes = params?.get("fileChanges") as? JsonObject
-                val refusal = if (changes == null) UNREADABLE else patchRefusal(changes, params)
-                decide(id, "patch approval request", refusal, JsonPrimitive(APPROVED), ::denied)
+                val refusal = if (changes == null) Refusal(UNREADABLE) else patchRefusal(changes, params)
+                val paths = changes?.let { patchPaths(it, params) }.orEmpty()
+                decide(id, "patch approval request", refusal, named(PATCH_ITEM, paths), JsonPrimitive(APPROVED), ::denied)
             }
             PERMISSIONS_APPROVAL ->
                 Answer.Write(
@@ -203,56 +247,93 @@ internal class ServerRequestPolicy(
     }
 
     /** Why a command approval request is refused, null when it is not, see [ServerRequestPolicy]. */
-    private fun commandApprovalRefusal(params: JsonObject): String? {
+    private fun commandApprovalRefusal(params: JsonObject): Refusal? {
         // An absent or null kind is the schema's default, a plain command.
         val kind = params["kind"]?.takeUnless { it is JsonNull }
-        if (kind != null && (kind as? JsonPrimitive)?.takeIf { it.isString }?.content != COMMAND_KIND) return OTHER_KIND
-        val command = params.string("command")?.takeIf { it.isNotBlank() } ?: return NO_COMMAND
+        if (kind != null && (kind as? JsonPrimitive)?.takeIf { it.isString }?.content != COMMAND_KIND) return Refusal(OTHER_KIND)
+        val command = params.string("command")?.takeIf { it.isNotBlank() } ?: return Refusal(NO_COMMAND)
         return commandRefusal(listOf(command) + actions(params).mapNotNull { it.string("command") }, commandPaths(params), cwdOf(params))
     }
 
-    /** Why a command is refused, null when it is not: [texts] are its command lines, [paths] the paths its actions read. */
+    /**
+     * Why a command is refused, null when it is not: [texts] are its command lines, [paths] the paths its actions read.
+     * The id is the one the Claude Code runner gives a denial (m5-08): the violation [matcher] finds first, then
+     * [DenyEntry.HOLDOUT_READ] for a command that names the [holdout] folder, then the evidence entry it matched, else
+     * [DenyEntry.OTHER] for a command [DenyMatcher.isDenied] holds that no entry names.
+     */
     private fun commandRefusal(
         texts: List<String>,
         paths: List<String>,
         cwd: Path,
-    ): String? =
-        when {
-            texts.any { DeniedCommands.isDenied(it) } -> DENIED_COMMAND
-            holdout != null && (texts.any { holdout.names(it, cwd) } || paths.any { holdout.covers(it, cwd) }) -> HOLDOUT
+    ): Refusal? {
+        val ids = texts.mapNotNull { matcher.idOf(it, launcher) }
+        val violation = ids.firstOrNull { id -> matcher.entries.any { it.id == id && it.denyClass == DenyClass.Violation } }
+        val matched = violation ?: ids.firstOrNull() ?: DenyEntry.OTHER.takeIf { texts.any { matcher.isDenied(it, launcher) } }
+        return when {
+            violation != null -> listed(violation)
+            holdout != null && (texts.any { holdout.names(it, cwd) } || paths.any { holdout.covers(it, cwd) }) ->
+                Refusal(HOLDOUT, DenyEntry.HOLDOUT_READ)
+            matched != null -> listed(matched)
             else -> null
         }
-
-    private fun fileChangeRefusal(params: JsonObject): String? {
-        val item = params.string("itemId") ?: return UNREADABLE
-        val paths = fileChanges[item]?.takeIf { it.isNotEmpty() } ?: return UNSEEN
-        val grant = params.string("grantRoot")
-        return if (holdout != null && (paths + listOfNotNull(grant)).any { holdout.covers(it, workspace) }) HOLDOUT else null
     }
+
+    /** The refusal of a command of the deny list entry [id]. */
+    private fun listed(id: String): Refusal = Refusal("$DENIED_COMMAND $id", id)
+
+    private fun fileChangeRefusal(params: JsonObject): Refusal? {
+        val item = params.string("itemId") ?: return Refusal(UNREADABLE)
+        if (fileChanges[item].isNullOrEmpty()) return Refusal(UNSEEN)
+        return holdoutRefusal(fileChangePaths(params), workspace)
+    }
+
+    /** The paths a file change approval request touches: those seen for its item, and the root it asks for. */
+    private fun fileChangePaths(params: JsonObject): List<String> =
+        params.string("itemId")?.let { fileChanges[it] }.orEmpty() + listOfNotNull(params.string("grantRoot"))
 
     private fun patchRefusal(
         changes: JsonObject,
         params: JsonObject,
-    ): String? {
+    ): Refusal? = holdoutRefusal(patchPaths(changes, params), cwdOf(params))
+
+    /** The paths an older patch approval request touches: each change, the path it moves to, and the root it asks for. */
+    private fun patchPaths(
+        changes: JsonObject,
+        params: JsonObject?,
+    ): List<String> {
         val moves = changes.values.mapNotNull { (it as? JsonObject)?.string("move_path") }
-        val paths = changes.keys + moves + listOfNotNull(params.string("grantRoot"))
-        val cwd = cwdOf(params)
-        return if (holdout != null && paths.any { holdout.covers(it, cwd) }) HOLDOUT else null
+        return changes.keys.toList() + moves + listOfNotNull(params?.string("grantRoot"))
     }
 
-    /** The answer to the approval request [id]: [yes] when [refusal] is null and the policy is not read only, else [no] of the reason. */
+    /** The refusal of [paths] when one lies under the [holdout] folder, a read of it as the deny list names it. */
+    private fun holdoutRefusal(
+        paths: List<String>,
+        cwd: Path,
+    ): Refusal? = if (holdout != null && paths.any { holdout.covers(it, cwd) }) Refusal(HOLDOUT, DenyEntry.HOLDOUT_READ) else null
+
+    /**
+     * The answer to the approval request [id]: [yes] when [refusal] is null and the policy is not read only, else [no]
+     * of the reason, with the [Denial] of [command] for its `policy_denied` event.
+     */
     private fun decide(
         id: JsonPrimitive,
         what: String,
-        refusal: String?,
+        refusal: Refusal?,
+        command: String,
         yes: JsonElement,
         no: (String) -> JsonElement,
     ): Answer.Write {
-        val reason = refusal ?: READ_ONLY.takeIf { readOnly }
-        val decision = if (reason == null) yes else no(reason)
-        val note = if (reason == null) "${LOOP}accepted the $what $id" else "${LOOP}declined the $what $id: $reason"
-        return Answer.Write(result(id, buildJsonObject { put("decision", decision) }), note)
+        val declined = refusal ?: Refusal(READ_ONLY).takeIf { readOnly }
+        val decision = if (declined == null) yes else no(declined.reason)
+        val note = if (declined == null) "${LOOP}accepted the $what $id" else "${LOOP}declined the $what $id: ${declined.reason}"
+        return Answer.Write(result(id, buildJsonObject { put("decision", decision) }), note, declined?.let { Denial(it.id, command) })
     }
+
+    /** [item] followed by [paths], one word each, as a [Denial] names a file change. */
+    private fun named(
+        item: String,
+        paths: List<String>,
+    ): String = (listOf(item) + paths).joinToString(" ")
 
     /** The older `denied` decision, which carries the reason as its `rejection`. */
     private fun denied(refusal: String): JsonElement =
@@ -319,12 +400,18 @@ internal class ServerRequestPolicy(
         /** The JSON-RPC code of a method the receiver does not have. */
         const val METHOD_NOT_FOUND = -32601L
 
-        const val DENIED_COMMAND = "it runs a denied command (git push, gh, a history rewrite or an operator command)"
+        const val DENIED_COMMAND = "it runs a denied command, deny list entry"
         const val HOLDOUT = "it touches the holdout folder"
         const val UNSEEN = "no change of its item was seen, so its paths are unknown"
         const val UNREADABLE = "its params are not the shape the rule reads"
         const val NO_COMMAND = "it has no command, so the rules cannot read what would run"
         const val OTHER_KIND = "its kind is not a plain command, so the rules cannot read what would run"
         const val READ_ONLY = "the merge risk reviewer runs read only"
+
+        /** How a [Denial] names a request that gives no command line or paths, by its item. */
+        const val COMMAND_ITEM = "commandExecution"
+        const val FILE_CHANGE_ITEM = "fileChange"
+        const val EXEC_ITEM = "execCommand"
+        const val PATCH_ITEM = "applyPatch"
     }
 }

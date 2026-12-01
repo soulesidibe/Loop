@@ -8,7 +8,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
+import loop.runner.process.DenyMatcher
 import loop.runner.process.HoldoutFolder
 import loop.runner.process.ProtectedWorkspaceRoots
 import java.io.ByteArrayOutputStream
@@ -23,8 +26,12 @@ import java.util.Locale
  * Fail-closed handler for agent-initiated JSON-RPC requests in ACP sessions (`session/request_permission`,
  * human-input prompts, and unsupported methods).
  *
- * Uses the shared matchers from `plugins/runner-process` ([DeniedCommands], [HoldoutFolder], and
+ * Uses the shared matchers from `plugins/runner-process` ([DenyMatcher], [HoldoutFolder], and
  * [ProtectedWorkspaceRoots]). This is a guardrail, not an OS sandbox.
+ *
+ * Commands are refused from the deny list the core hands the runner (m5-10, `denyList`), the built in entries and
+ * those `deny:` adds; the shared [DeniedCommands] list when the runner is built without it. Every refused permission
+ * request carries a [Denial] naming the entry it matched, or [DenyEntry.OTHER], for its `policy_denied` event.
  *
  * With [readOnly], the mode of the Gemini merge risk reviewer (bl-205), every command, write, edit, delete, move and MCP
  * tool is declined, with [READ_ONLY] when no other rule refuses it first; reads and searches keep their rules, so only
@@ -39,12 +46,22 @@ internal class AcpPermissionPolicy(
     /** Internal Loop directories (isolated `--gemini-dir`, attempt folder) that the agent must never modify. */
     private val protectedWriteDirs: () -> List<HoldoutFolder> = { emptyList() },
     private val readOnly: Boolean = false,
+    denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
 ) {
+    private val matcher = DenyMatcher(denyList)
+
+    /** The ids of the violation entries of the deny list, which name a refused command first. */
+    private val violations: Set<String> = denyList.filter { it.denyClass == DenyClass.Violation }.map { it.id }.toSet()
+
     sealed interface Answer {
-        /** Send [line] to the agent stdin and log [note] as a `loop:` stderr line (never quoting request data). */
+        /**
+         * Send [line] to the agent stdin and log [note] as a `loop:` stderr line (never quoting request data). [denial]
+         * is set when [line] refuses a permission request, for its `policy_denied` event.
+         */
         data class Write(
             val line: String,
             val note: String,
+            val denial: Denial? = null,
         ) : Answer
 
         /** Do not answer; kill the session and end the turn at once with [loop.api.RunnerEvent.TurnInputRequired]. */
@@ -52,6 +69,15 @@ internal class AcpPermissionPolicy(
             val reason: String,
         ) : Answer
     }
+
+    /**
+     * A refused permission request (m5-10): [id] is the deny list entry it matched, [DenyEntry.OTHER] when none did.
+     * [command] is the call as the agent wrote it, a command's text, else the tool's name with the paths it was given.
+     */
+    data class Denial(
+        val id: String,
+        val command: String,
+    )
 
     /** Evaluates one agent-initiated [request]. */
     fun answer(request: AcpFrame.Request): Answer {
@@ -68,11 +94,11 @@ internal class AcpPermissionPolicy(
 
         val params = request.params as? JsonObject
         if (params == null) {
-            return decline(request.id, null, UNREADABLE)
+            return decline(request.id, null, Refusal(UNREADABLE), method)
         }
         val toolCall = params["toolCall"] as? JsonObject
         if (toolCall == null) {
-            return decline(request.id, params, UNREADABLE)
+            return decline(request.id, params, Refusal(UNREADABLE), method)
         }
 
         val name = extractToolName(toolCall)?.lowercase(Locale.ROOT)
@@ -83,29 +109,37 @@ internal class AcpPermissionPolicy(
 
         val args = toolCall["args"] as? JsonObject
         val rawInput = toolCall["rawInput"] as? JsonObject
+        val label = name ?: kind ?: "tool"
 
         val refusal =
             try {
                 val locations = extractLocationPaths(toolCall["locations"])
                 val cwd = extractCwd(rawInput, args)
                 when {
-                    isMcpTool(name) -> if (readOnly) READ_ONLY else evaluateMcp(name!!)
-                    isCommandTool(name, kind) -> evaluateCommand(rawInput, args, locations, cwd) ?: READ_ONLY.takeIf { readOnly }
-                    isWriteTool(name, kind) -> evaluateFileWrite(rawInput, args, locations, cwd) ?: READ_ONLY.takeIf { readOnly }
+                    isMcpTool(name) -> (if (readOnly) READ_ONLY else evaluateMcp(name!!))?.let(::Refusal)
+                    isCommandTool(name, kind) -> evaluateCommand(rawInput, args, locations, cwd) ?: Refusal(READ_ONLY).takeIf { readOnly }
+                    isWriteTool(name, kind) -> evaluateFileWrite(rawInput, args, locations, cwd) ?: Refusal(READ_ONLY).takeIf { readOnly }
                     isReadTool(name, kind) -> evaluateFileRead(rawInput, args, locations, cwd)
                     kind == "think" -> null
-                    else -> UNSUPPORTED_TOOL
+                    else -> Refusal(UNSUPPORTED_TOOL)
                 }
             } catch (e: UnreadablePath) {
-                e.reason
+                Refusal(e.reason)
             }
 
+        val called = calledAs(label, name, kind, toolCall, rawInput, args)
         return if (refusal == null) {
-            allow(request.id, params, name ?: kind ?: "tool")
+            allow(request.id, params, label, called)
         } else {
-            decline(request.id, params, refusal)
+            decline(request.id, params, refusal, called)
         }
     }
+
+    /** Why a request is refused, and the deny list [id] its `policy_denied` event names. */
+    private class Refusal(
+        val reason: String,
+        val id: String = DenyEntry.OTHER,
+    )
 
     private fun evaluateMcp(name: String): String? {
         if (name.startsWith("mcp_loop_") || name.startsWith("mcp__loop__")) return null
@@ -117,17 +151,38 @@ internal class AcpPermissionPolicy(
         args: JsonObject?,
         locations: List<String>,
         cwd: Path,
-    ): String? {
-        val commands = (extractCommands(rawInput) + extractCommands(args)).distinct()
-        if (commands.isEmpty()) return NO_COMMAND
+    ): Refusal? {
+        val commands = commandsOf(rawInput, args)
+        if (commands.isEmpty()) return Refusal(NO_COMMAND)
         val internalDirs = protectedWriteDirs()
-        return when {
-            commands.any { DeniedCommands.isDenied(it, launcher) } -> DENIED_COMMAND
-            holdout != null && (commands.any { holdout.names(it, cwd) } || locations.any { holdout.covers(it, cwd) }) -> HOLDOUT
-            commands.any { protectedRoots.names(it, cwd) } || locations.any { protectedRoots.covers(it, cwd) } -> PROTECTED_ROOT
-            internalDirs.any { dir -> commands.any { dir.names(it, cwd) } || locations.any { dir.covers(it, cwd) } } -> INTERNAL_LOOP_DIR
-            else -> null
-        }
+        val touchesHoldout = holdout != null && (commands.any { holdout.names(it, cwd) } || locations.any { holdout.covers(it, cwd) })
+        val reason =
+            when {
+                commands.any { matcher.isDenied(it, launcher) } -> DENIED_COMMAND
+                touchesHoldout -> HOLDOUT
+                commands.any { protectedRoots.names(it, cwd) } || locations.any { protectedRoots.covers(it, cwd) } -> PROTECTED_ROOT
+                internalDirs.any { dir ->
+                    commands.any { dir.names(it, cwd) } || locations.any { dir.covers(it, cwd) }
+                } -> INTERNAL_LOOP_DIR
+                else -> return null
+            }
+        return Refusal(reason, commandId(commands, touchesHoldout))
+    }
+
+    /**
+     * The deny list id of refused [commands], as the Claude Code runner names a denial (m5-08): a violation entry one of
+     * them matched ([DenyMatcher.idOf]), else [DenyEntry.HOLDOUT_READ] when they [touchHoldout], else the evidence entry
+     * one matched, else [DenyEntry.OTHER].
+     */
+    private fun commandId(
+        commands: List<String>,
+        touchHoldout: Boolean,
+    ): String {
+        val listed = commands.mapNotNull { matcher.idOf(it, launcher) }
+        return listed.firstOrNull { it in violations }
+            ?: DenyEntry.HOLDOUT_READ.takeIf { touchHoldout }
+            ?: listed.firstOrNull()
+            ?: DenyEntry.OTHER
     }
 
     private fun evaluateFileWrite(
@@ -135,14 +190,14 @@ internal class AcpPermissionPolicy(
         args: JsonObject?,
         locations: List<String>,
         cwd: Path,
-    ): String? {
+    ): Refusal? {
         val paths = (locations + extractInputPaths(rawInput) + extractInputPaths(args)).distinct()
-        if (paths.isEmpty()) return NO_PATH
+        if (paths.isEmpty()) return Refusal(NO_PATH)
         val internalDirs = protectedWriteDirs()
         return when {
-            holdout != null && paths.any { holdout.covers(it, cwd) } -> HOLDOUT
-            paths.any { protectedRoots.covers(it, cwd) } -> PROTECTED_ROOT
-            internalDirs.any { dir -> paths.any { dir.covers(it, cwd) } } -> INTERNAL_LOOP_DIR
+            holdout != null && paths.any { holdout.covers(it, cwd) } -> Refusal(HOLDOUT, DenyEntry.HOLDOUT_READ)
+            paths.any { protectedRoots.covers(it, cwd) } -> Refusal(PROTECTED_ROOT)
+            internalDirs.any { dir -> paths.any { dir.covers(it, cwd) } } -> Refusal(INTERNAL_LOOP_DIR)
             else -> null
         }
     }
@@ -152,20 +207,49 @@ internal class AcpPermissionPolicy(
         args: JsonObject?,
         locations: List<String>,
         cwd: Path,
-    ): String? {
+    ): Refusal? {
         val paths = (locations + extractInputPaths(rawInput) + extractInputPaths(args)).distinct()
-        if (paths.isEmpty()) return NO_PATH
-        return if (holdout != null && paths.any { holdout.covers(it, cwd) }) HOLDOUT else null
+        if (paths.isEmpty()) return Refusal(NO_PATH)
+        return if (holdout != null && paths.any { holdout.covers(it, cwd) }) Refusal(HOLDOUT, DenyEntry.HOLDOUT_READ) else null
     }
+
+    /**
+     * The call as the agent wrote it, for a `policy_denied` event: a command tool's text (each distinct command of
+     * `rawInput` and `args`, one per line), a file tool's [label] with every path it names, else the [label] alone. A path
+     * the rules cannot read is left out.
+     */
+    private fun calledAs(
+        label: String,
+        name: String?,
+        kind: String?,
+        toolCall: JsonObject,
+        rawInput: JsonObject?,
+        args: JsonObject?,
+    ): String =
+        when {
+            isMcpTool(name) -> label
+            isCommandTool(name, kind) -> commandsOf(rawInput, args).joinToString("\n").ifEmpty { label }
+            isWriteTool(name, kind) || isReadTool(name, kind) -> {
+                val paths =
+                    try {
+                        (extractLocationPaths(toolCall["locations"]) + extractInputPaths(rawInput) + extractInputPaths(args)).distinct()
+                    } catch (e: UnreadablePath) {
+                        emptyList()
+                    }
+                (listOf(label) + paths).joinToString(" ")
+            }
+            else -> label
+        }
 
     private fun allow(
         id: JsonElement,
         params: JsonObject,
         label: String,
+        called: String,
     ): Answer.Write {
         val optionId = selectAllowOptionId(params["options"])
         if (optionId == null) {
-            return decline(id, params, NO_ALLOW_OPTION)
+            return decline(id, params, Refusal(NO_ALLOW_OPTION), called)
         }
         return Answer.Write(
             line = selectedResponse(id, optionId),
@@ -173,10 +257,12 @@ internal class AcpPermissionPolicy(
         )
     }
 
+    /** The refusal of request [id] for [refusal], with its [Denial] of the call [called] (m5-10). */
     private fun decline(
         id: JsonElement,
         params: JsonObject?,
-        reason: String,
+        refusal: Refusal,
+        called: String,
     ): Answer.Write {
         val rejectOptionId = selectRejectOptionId(params?.get("options"))
         val line =
@@ -187,7 +273,8 @@ internal class AcpPermissionPolicy(
             }
         return Answer.Write(
             line = line,
-            note = "declined permission request $id: $reason",
+            note = "declined permission request $id: ${refusal.reason} (deny list id ${refusal.id})",
+            denial = Denial(refusal.id, called),
         )
     }
 
@@ -246,6 +333,12 @@ internal class AcpPermissionPolicy(
         val meta = toolCall["_meta"] as? JsonObject
         return meta?.string("name")?.takeIf { it.isNotBlank() }
     }
+
+    /** The distinct commands a command tool names in [rawInput] and [args]. */
+    private fun commandsOf(
+        rawInput: JsonObject?,
+        args: JsonObject?,
+    ): List<String> = (extractCommands(rawInput) + extractCommands(args)).distinct()
 
     private fun extractCommands(obj: JsonObject?): List<String> {
         if (obj == null) return emptyList()
@@ -492,7 +585,7 @@ internal class AcpPermissionPolicy(
         const val UNREADABLE: String = "its params are not the shape the rule reads"
         const val NO_COMMAND: String = "it has no command, so the rules cannot read what would run"
         const val NO_PATH: String = "it has no path, so the rules cannot read what it touches"
-        const val DENIED_COMMAND: String = "it runs a denied command (git push, gh, a history rewrite or an operator command)"
+        const val DENIED_COMMAND: String = "it runs a command of the deny list"
         const val HOLDOUT: String = "it touches the holdout folder"
         const val PROTECTED_ROOT: String = "it targets a protected workspace customization root"
         const val INTERNAL_LOOP_DIR: String = "it targets an internal Loop config or attempt directory"

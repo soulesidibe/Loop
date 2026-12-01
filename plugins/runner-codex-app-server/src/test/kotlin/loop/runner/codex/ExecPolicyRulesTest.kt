@@ -1,5 +1,8 @@
 package loop.runner.codex
 
+import loop.api.DenyClass
+import loop.api.DenyEntry
+import loop.runner.process.DeniedCommands
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -115,6 +118,37 @@ class ExecPolicyRulesTest {
     }
 
     @Test
+    fun `m5-09 the rules are checked against the deny list handed over, an entry a workflow added included`() {
+        val list =
+            listOf(
+                DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
+                DenyEntry("stash", DenyClass.Evidence, listOf("git stash")),
+                DenyEntry("token_read", DenyClass.Violation, listOf("security find-generic-password")),
+                DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
+                DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"), executables = listOf("/opt/tools/deploy")),
+            )
+        listOf(
+            "prefix_rule(pattern=[\"make\", \"deploy\"])" to "make deploy",
+            "prefix_rule(pattern=[\"make\"], decision=\"allow\")" to "make deploy",
+            "prefix_rule(pattern=[\"/opt/tools/deploy\"])" to "/opt/tools/deploy",
+            "prefix_rule(pattern=[\"git\", \"stash\"])" to "git stash",
+            "prefix_rule(pattern=[\"security\", [\"find-generic-password\", \"list-keychains\"]])" to "security find-generic-password",
+            "prefix_rule(pattern=[\"git\", \"push\"])" to "git push",
+        ).forEachIndexed { i, (rule, denied) ->
+            val file = rules(workspace, "added-$i.rules", rule)
+
+            val refusal = assertNotNull(refusal(denyList = list), rule)
+
+            assertEquals("exec_policy_rule: $file allows the denied command $denied with no approval request", refusal)
+            // The shared list of a runner built without the one the core hands over has no added entry.
+            if (denied == "make deploy" || denied == "/opt/tools/deploy") assertNull(refusal(), rule)
+            file.toFile().delete()
+        }
+        rules(workspace, "fine.rules", "prefix_rule(pattern=[\"make\", \"test\"])\nprefix_rule(pattern=[\"/opt/tools/build\"])\n")
+        assertNull(refusal(denyList = list))
+    }
+
+    @Test
     fun `bl-135 no rules folder at all lets the session start`() {
         assertNull(refusal())
     }
@@ -135,8 +169,10 @@ class ExecPolicyRulesTest {
         )
     }
 
-    private fun refusal(env: Map<String, String> = mapOf("HOME" to home.toString())): String? =
-        ExecPolicyRules.refusal(ExecPolicyRules.folders(workspace, env, systemDir = null))
+    private fun refusal(
+        env: Map<String, String> = mapOf("HOME" to home.toString()),
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    ): String? = ExecPolicyRules.refusal(ExecPolicyRules.folders(workspace, env, systemDir = null), denyList)
 
     private fun rules(
         base: Path,

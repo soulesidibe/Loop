@@ -222,6 +222,7 @@ class AcpRunner internal constructor(
                 launcher = ctx.env["LOOP_LAUNCHER"],
                 protectedWriteDirs = ::internalProtectedDirs,
                 readOnly = settings.readOnly,
+                denyList = settings.denyList,
             )
         private val telemetry = AcpTelemetry(isAgyPreset = settings.isAgyPreset)
 
@@ -629,6 +630,8 @@ class AcpRunner internal constructor(
                                         is AcpPermissionPolicy.Answer.Write -> {
                                             process.stdin.send(answer.line)
                                             out(loopNote(answer.note))
+                                            // m5-10: a refusal is a policy_denied, and the turn goes on (m5-07).
+                                            answer.denial?.let { out(RunnerEvent.PolicyDenied(sessionId, turnId, it.id, it.command)) }
                                         }
                                         is AcpPermissionPolicy.Answer.InputRequired -> {
                                             endedBy = "human input request ${answer.reason}"
