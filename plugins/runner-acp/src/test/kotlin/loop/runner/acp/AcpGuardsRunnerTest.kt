@@ -9,12 +9,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import loop.api.AgentEnvPolicy
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.DenyEntry
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.RunnerEvent
+import loop.runner.process.DeniedCommands
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -380,7 +383,102 @@ class AcpGuardsRunnerTest {
         return out
     }
 
-    private fun agyRunner(server: FakeAcpServer): AcpRunner =
+    @Test
+    fun `m5-10 each refusal is a policy_denied naming its id before the end, and the turn goes on to complete`() {
+        fun permission(toolCall: JsonObject) =
+            buildJsonObject {
+                put("sessionId", "s-deny")
+                put("toolCall", toolCall)
+                put("options", options())
+            }
+
+        fun command(text: String) =
+            buildJsonObject {
+                put("name", "run_command")
+                put("kind", "execute")
+                put("rawInput", buildJsonObject { put("CommandLine", text) })
+            }
+        val secret = holdoutDir.resolve("hidden.sh").toString()
+        val server =
+            FakeAcpServer.write(dir) {
+                initialize(id = 1)
+                sessionNew(id = 2, sessionId = "s-deny")
+                sessionSetModel(id = 3, configUpdateModelId = FakeAcpServer.DEFAULT_MODEL, sessionId = "s-deny")
+                awaitClient()
+                request(id = 401, method = AcpHandshake.METHOD_REQUEST_PERMISSION, params = permission(command("git push origin main")))
+                awaitClient()
+                request(
+                    id = 402,
+                    method = AcpHandshake.METHOD_REQUEST_PERMISSION,
+                    params =
+                        permission(
+                            buildJsonObject {
+                                put("name", "read_file")
+                                put("kind", "read")
+                                put("rawInput", buildJsonObject { put("Path", secret) })
+                            },
+                        ),
+                )
+                awaitClient()
+                request(id = 403, method = AcpHandshake.METHOD_REQUEST_PERMISSION, params = permission(command("make deploy")))
+                awaitClient()
+                request(
+                    id = 404,
+                    method = AcpHandshake.METHOD_REQUEST_PERMISSION,
+                    params = permission(buildJsonObject { put("name", "mcp_other_server_run") }),
+                )
+                awaitClient()
+                // After four refusals the agent goes on with an allowed command and ends the turn itself.
+                request(id = 405, method = AcpHandshake.METHOD_REQUEST_PERMISSION, params = permission(command("./gradlew test")))
+                awaitClient()
+                response(id = 4, result = buildJsonObject { put("stopReason", "end_turn") })
+            }
+
+        val events = runBlocking { withTimeout(20.seconds) { agyRunner(server, DENY_LIST).run(context(), "Work").toList() } }
+
+        val completed = assertIs<RunnerEvent.TurnCompleted>(events.last())
+        assertFalse(events.any { it is RunnerEvent.TurnInputRequired || it is RunnerEvent.TurnFailed }, events.toString())
+        val denials = events.filterIsInstance<RunnerEvent.PolicyDenied>()
+        assertEquals(
+            listOf(
+                "push_base" to "git push origin main",
+                "holdout_read" to "read_file $secret",
+                "deploy" to "make deploy",
+                "other" to "mcp_other_server_run",
+            ),
+            denials.map { it.id to it.command },
+        )
+        assertTrue(denials.all { it.sessionId == completed.sessionId && it.turnId == completed.turnId }, denials.toString())
+        val replies =
+            received(server)
+                .filter { "result" in it }
+                .associate {
+                    it["id"]!!.jsonPrimitive.content to
+                        it["result"]!!
+                            .jsonObject["outcome"]!!
+                            .jsonObject["optionId"]!!
+                            .jsonPrimitive.content
+                }
+        assertEquals(
+            mapOf("401" to "reject_once", "402" to "reject_once", "403" to "reject_once", "404" to "reject_once", "405" to "allow_once"),
+            replies,
+        )
+    }
+
+    @Test
+    fun `m5-10 the provider hands the deny list to the runner, and a runner built without it keeps the shared list`() {
+        val config = mapOf("command" to "agy acp", "preset" to "agy", "model" to FakeAcpServer.DEFAULT_MODEL)
+        val env = AgentEnvPolicy(hostEnv = emptyMap(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
+        val provider = AcpRunnerProvider()
+
+        assertEquals(DENY_LIST, assertIs<AcpRunner>(provider.create(config, env, holdoutDir, DENY_LIST)).settings.denyList)
+        assertEquals(DeniedCommands.ENTRIES, assertIs<AcpRunner>(provider.create(config, env, holdoutDir)).settings.denyList)
+    }
+
+    private fun agyRunner(
+        server: FakeAcpServer,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    ): AcpRunner =
         AcpRunner(
             settings =
                 AcpSettings(
@@ -390,6 +488,7 @@ class AcpGuardsRunnerTest {
                     readTimeout = FakeAcpServer.READ_TIMEOUT,
                     strictMcp = true,
                     holdoutDir = holdoutDir,
+                    denyList = denyList,
                 ),
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
             allowedEnvNames = emptySet(),
