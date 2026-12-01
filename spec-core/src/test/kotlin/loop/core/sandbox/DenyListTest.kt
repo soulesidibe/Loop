@@ -216,8 +216,11 @@ class DenyListTest {
     }
 
     @Test
-    fun `an id that is not lowercase letters, digits and underscores, an entry with no command, an unknown key and an executable that is not absolute fail preflight`() {
-        assertContains(refused("deny:\n  - id: Deploy-1\n    commands: [make deploy]"), "deny[0].id must be lowercase letters, digits and _")
+    fun `a malformed id, an entry with no command, an unknown key and a relative executable fail preflight`() {
+        assertContains(
+            refused("deny:\n  - id: Deploy-1\n    commands: [make deploy]"),
+            "deny[0].id must be lowercase letters, digits and _",
+        )
         assertContains(refused("deny:\n  - id: deploy"), "deny[0].commands is required")
         assertContains(refused("deny:\n  - id: deploy\n    commands: [make deploy]\n    class: evidence"), "deny[0].class is not a key")
         assertContains(

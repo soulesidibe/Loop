@@ -77,8 +77,12 @@ internal object ClaudeSettingsFile {
         val launcherCommands =
             launcher
                 ?.takeIf { it.isNotBlank() && it != DeniedCommands.LOOP }
-                ?.let { path -> commands.filter { it.startsWith("${DeniedCommands.LOOP} ") }.map { path + it.removePrefix(DeniedCommands.LOOP) } }
-                .orEmpty()
+                ?.let { path ->
+                    commands.filter { it.startsWith("${DeniedCommands.LOOP} ") }.map {
+                        path +
+                            it.removePrefix(DeniedCommands.LOOP)
+                    }
+                }.orEmpty()
         val bash = (commands + launcherCommands).distinct().map { "Bash($it:*)" }
         val files = hiddenDirs.flatMap { dir -> listOf("Read(/$dir/**)", "Edit(/$dir/**)") }
         val deny = JsonArray((bash + files).map { JsonPrimitive(it) })

@@ -1,9 +1,9 @@
 package loop.core.workflow
 
-import loop.core.sandbox.DenyList
 import loop.api.MergeMethod
 import loop.api.ResourceDeclaration
 import loop.core.reactions.ReactionsConfig
+import loop.core.sandbox.DenyList
 import java.math.BigDecimal
 
 /**

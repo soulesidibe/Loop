@@ -659,7 +659,10 @@ class ClaudeCodeRunner internal constructor(
                 val process = LiveProcess(events, stdin, newSettingsDir(), idleLineBound).also { current = it }
                 val dir = checkNotNull(process.settingsDir)
                 val settingsFile =
-                    dir.resolve(SETTINGS_FILE).apply { writeText(ClaudeSettingsFile.json(settings.denyList, hiddenDirs(), ctx.env[ENV_LAUNCHER])) }
+                    dir
+                        .resolve(
+                            SETTINGS_FILE,
+                        ).apply { writeText(ClaudeSettingsFile.json(settings.denyList, hiddenDirs(), ctx.env[ENV_LAUNCHER])) }
                 val turnEnv = mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
                 // m2-16: Loop's MCP server, beside the settings, with the ids of the turn that spawns the process.
                 val mcpConfig = ClaudeMcpConfig.json(ctx.env + turnEnv)?.let { dir.resolve(MCP_CONFIG_FILE).apply { writeText(it) } }

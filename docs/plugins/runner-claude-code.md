@@ -13,6 +13,7 @@ Written 2026-11-16 in issue m3-05. Terms follow [`CONTEXT.md`](../../CONTEXT.md)
 5. [Capabilities and telemetry](#capabilities-and-telemetry)
 6. [MCP servers](#mcp-servers)
 7. [Permission denials](#permission-denials)
+8. [Deny list](#deny-list)
 
 ## Configuration
 
@@ -106,3 +107,15 @@ Claude Code lists the tool calls it refused in the `permission_denials` of a tur
 
 - **A turn that ended normally**, a `result` of subtype `success` that is not an error, such as one with `stop_reason: end_turn`, completes whatever it denied. Its `TurnCompleted` event names each denied call, a Bash command by its text and any other tool by its name and the path or pattern it was given. The next turn goes on in the same session, and its continuation guidance names those calls and tells the agent they are not allowed and must not be run again. A turn that is the attempt's last, at `agent.max_turns`, ends as any completed turn does.
 - **A turn that really asked for input**, a failed `result` whose denials hold one that is not a policy denial, ends with `turn_input_required` naming the tool, as before. A policy denial is a Bash command that holds a deny listed command (`ClaudeSettingsFile.isDenied`, bl-33) or a call that touches a hidden folder (`HiddenFolders`, m2-14); a failed turn whose only denials are policy denials ends with `turn_failed`.
+- **Every denial is a `policy_denied` event** (m5-08), whatever the turn's end, recorded before the turn's terminal event with the runner kind, the id of the deny list entry it matched and the call as the agent wrote it, redacted. A Bash denial names the entry its command matched (`DenyMatcher.idOf`, a violation before evidence); a denial that touches a hidden folder is `holdout_read`, unless a violation matched first; any other denial is `other`. For example `git stash` gives `stash`, `gh pr view 12` gives `other`, `git push origin main` gives `push_base` and a `Read` of the holdout folder gives `holdout_read`. The ids and their classes are in the [deny list](#deny-list).
+
+## Deny list
+
+Since m5-08 the settings file the runner writes for each turn, passed with `--settings`, states the deny list the core hands the runner when it creates it (`ClaudeCodeRunnerProvider.create` with the list, from `runnerFor` in `Host.kt`). `ClaudeSettingsFile` writes one `Bash(<prefix>:*)` rule in `permissions.deny` per command and per executable of every entry, each once:
+
+- the built in entries, with their class: `merge` (`gh pr merge`), `push_base` (`git push`), `force_push` (its force forms), `release_branch` (a push to a `release/` branch), `token_read` (`gh auth token`, `security find-generic-password`, `security find-internet-password`, `git credential fill`), `holdout_read` and `operator` (`loop approve`, `loop resume`) are violations, which the audit parks an issue on (m5-27); `no_verify` (`git commit --no-verify`, `git commit -n`, `git merge --no-verify`), `stash` (`git stash`) and `other` (every other `gh` and the history rewrites) are evidence only;
+- the entries the workflow adds under the top level `deny:` key, each a violation, by its `commands` and its `executables`;
+- the operator commands of the list also through the attempt's launcher path, `LOOP_LAUNCHER`;
+- `Read` and `Edit` under the holdout folder, by its path and its real path (m2-14), which `holdout_read` names when one is denied.
+
+So the settings deny everything they denied before m5-08 and also `git stash`, `--no-verify`, the token readers and the added entries. A runner built without the list, by a host that calls the three argument `create`, states the shared `DeniedCommands` list instead. The rules are prefix rules, a guardrail and not a sandbox (plan 11.1): a script written first and run next dodges them, and the sandbox (m5-18) and the audit (m5-27) enforce the list. The list, the classes, the mapping of today's rules to ids and the `deny:` key are decided in [one deny list](../spec-decisions.md#one-deny-list-and-the-policy_denied-event-extension-m5-08).

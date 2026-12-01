@@ -75,7 +75,8 @@ internal sealed interface StreamLine {
          * True for a Bash command that holds a command the deny rules generated from [denyList] block anywhere in its
          * text, a policy denial, see [ClaudeSettingsFile.isDenied].
          */
-        fun isDenyListed(denyList: List<DenyEntry>): Boolean = toolName == BASH && command?.let { ClaudeSettingsFile.isDenied(it, denyList) } == true
+        fun isDenyListed(denyList: List<DenyEntry>): Boolean =
+            toolName == BASH && command?.let { ClaudeSettingsFile.isDenied(it, denyList) } == true
 
         /**
          * The denied call as the agent wrote it, for the next turn's guidance (m5-07): a Bash command's text, else the
