@@ -7,7 +7,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
-/** bl-01: `agent.env`, literal values added to the agent env of every attempt, `{workspace}` left for the runner. */
+/**
+ * bl-01: `agent.env`, literal values added to the agent env of every attempt, `{workspace}` left for the runner. m5-11:
+ * `agent.env_allow`, the host names the agent keeps beside the basic ones.
+ */
 class AgentEnvConfigTest {
     private val folder: Path = createTempDirectory("loop-agent-env").toRealPath()
     private val loader = WorkflowLoader(env = mapOf("HOST_SECRET" to "secret-value", "GRADLE_OPTS" to "-Dhost"))
@@ -37,6 +40,12 @@ class AgentEnvConfigTest {
             .load(write(agent))
             .getOrThrow()
             .config.agent.env
+
+    private fun envAllow(agent: String): Set<String> =
+        loader
+            .load(write(agent))
+            .getOrThrow()
+            .config.agent.envAllow
 
     private fun error(agent: String): WorkflowError.InvalidConfig = assertIs(loader.load(write(agent)).exceptionOrNull())
 
@@ -118,6 +127,41 @@ class AgentEnvConfigTest {
             val error = error("  env:\n    \"$key\": value")
 
             assertEquals("agent.env key \"$key\" must be an environment variable name", error.message)
+        }
+    }
+
+    @Test
+    fun `no agent env_allow gives an empty set`() {
+        assertEquals(emptySet(), envAllow("  max_turns: 3"))
+    }
+
+    @Test
+    fun `agent env_allow names host variables the agent keeps`() {
+        assertEquals(setOf("JAVA_HOME", "DEVELOPER_DIR"), envAllow("  env_allow: [JAVA_HOME, DEVELOPER_DIR]"))
+    }
+
+    @Test
+    fun `agent env_allow must be a list of strings`() {
+        assertEquals("agent.env_allow must be a list of strings", error("  env_allow: JAVA_HOME").message)
+        assertEquals("agent.env_allow must be a list of strings", error("  env_allow: [[A]]").message)
+    }
+
+    @Test
+    fun `an agent env_allow entry that is not an env var name is a config error`() {
+        listOf("1ABC", "WITH-DASH", "\$JAVA_HOME").forEach { name ->
+            val error = error("  env_allow: [\"$name\"]")
+
+            assertEquals("agent.env_allow entry \"$name\" must be an environment variable name", error.message)
+        }
+    }
+
+    @Test
+    fun `an agent env_allow entry Loop sets itself or never passes is a config error`() {
+        listOf("LOOP_HOLDOUT", "LOOP_TOOL_CONFIG").forEach { name ->
+            assertEquals("agent.env_allow entry $name is set by Loop and cannot be allowed", error("  env_allow: [$name]").message)
+        }
+        listOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN").forEach { name ->
+            assertEquals("agent.env_allow entry $name is never passed to the agent", error("  env_allow: [$name]").message)
         }
     }
 }
