@@ -21,6 +21,7 @@ import loop.core.orchestrator.REQUESTS_DIR
 import loop.core.orchestrator.TOOL_CONFIG_FILE
 import loop.core.orchestrator.ToolRequestQueue
 import loop.core.orchestrator.attemptDirectory
+import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowLoader
 import loop.store.SqliteEventStore
 import java.io.File
@@ -376,14 +377,15 @@ class LoopFixture(
     /**
      * Runs the installed launcher with [args] in [cwd]. The env drops every inherited
      * `LOOP_*` variable, then sets `LOOP_HOME`, `HOME` and `JAVA_HOME`, then [env]
-     * (a null value removes the variable).
+     * (a null value removes the variable). [properties] are system properties of the launched JVM, set in `LOOP_OPTS`.
      */
     fun loop(
         vararg args: String,
         cwd: Path = projectDir,
         env: Map<String, String?> = emptyMap(),
         timeoutSeconds: Long = 60,
-    ): LoopResult = start(*args, cwd = cwd, env = env).await(timeoutSeconds)
+        properties: Map<String, String> = emptyMap(),
+    ): LoopResult = start(*args, cwd = cwd, env = env, properties = properties).await(timeoutSeconds)
 
     /**
      * Runs [LoopCommand] in-process through [runMain] with the same env/cwd isolation as [loop].
@@ -397,6 +399,7 @@ class LoopFixture(
         vararg args: String,
         cwd: Path = projectDir,
         env: Map<String, String?> = emptyMap(),
+        keychain: KeychainSecrets? = null,
     ): LoopResult {
         val processEnv =
             System
@@ -414,6 +417,7 @@ class LoopFixture(
                 launcherProperty = System.getProperty("loop.launcher"),
                 userHome = homeDir.toString(),
                 workingDir = cwd,
+                keychain = keychain ?: KeychainSecrets(env = processEnv),
             )
         val recorder = TerminalRecorder()
         var exitCode = 0
@@ -424,6 +428,7 @@ class LoopFixture(
             exit = { exitCode = it },
             err = { extraErr.appendLine(it) },
             workingDir = cwd,
+            keychain = host.keychain,
         ) {
             LoopCommand(host).context {
                 terminal = Terminal(terminalInterface = recorder)
@@ -513,6 +518,7 @@ class LoopFixture(
         vararg args: String,
         cwd: Path = projectDir,
         env: Map<String, String?> = emptyMap(),
+        properties: Map<String, String> = emptyMap(),
     ): RunningLoop {
         val launcher = System.getProperty("loop.launcher") ?: fail("system property loop.launcher is not set")
         val run = ++runs
@@ -541,7 +547,8 @@ class LoopFixture(
                 .orEmpty()
         // Keep sqlite-jdbc out of the host TMPDIR and skip C2 JIT in short-lived test launcher JVMs.
         processEnv["LOOP_OPTS"] =
-            "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt"
+            "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt" +
+            properties.entries.joinToString("") { (name, value) -> " \"-D$name=$value\"" }
         env.forEach { (key, value) -> if (value == null) processEnv.remove(key) else processEnv[key] = value }
         return RunningLoop(builder.start(), args.toList(), stdout, stderr)
     }

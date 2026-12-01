@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import loop.api.DeliveryError
 import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
+import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkflowLoader
 import loop.runner.acp.GeminiRiskReviewer
@@ -145,6 +146,60 @@ class DeliveryExecutorsTest {
                 assertIs<DeliveryError.Unavailable>(checkNotNull(executors.of(workflow())).actionsRuns(sha).exceptionOrNull())
             }
             assertEquals(1, transport.requests)
+        }
+
+    @Test
+    fun `a keychain pull request token reaches the delivery's requests, with no variable holding it`() =
+        runBlocking {
+            val value = "github_pat_m513DeliveryValue0123456789ab"
+            val security = root.resolve("fake-security")
+            security.writeText("#!/bin/sh\n[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$value\" && exit 0\nexit 44\n")
+            Files.setPosixFilePermissions(security, PosixFilePermissions.fromString("rwx------"))
+            val file = Files.createDirectories(root.resolve("keychain")).resolve("WORKFLOW.md")
+            file.writeText(
+                """
+                |---
+                |tracker:
+                |  kind: files
+                |runner:
+                |  kind: command
+                |runners:
+                |  command:
+                |    command: ./agent.sh
+                |kinds:
+                |  code:
+                |    delivery:
+                |      pull_request:
+                |        repo: acme/widgets
+                |        token: keychain:loop-m513-pr
+                |    verify:
+                |      checks: []
+                |---
+                |Prompt
+                """.trimMargin(),
+            )
+            val loaded =
+                WorkflowLoader(env = emptyMap(), home = root, keychain = KeychainSecrets(security = security, env = emptyMap()))
+                    .load(file)
+                    .getOrThrow()
+            val authorizations = mutableListOf<String?>()
+            val transport =
+                object : GitHubTransport {
+                    override suspend fun send(
+                        method: String,
+                        url: java.net.URI,
+                        headers: Map<String, String>,
+                        body: String?,
+                    ): GitHubResponse {
+                        authorizations += headers["Authorization"]
+                        return GitHubResponse(200, emptyMap(), """{"total_count":0,"workflow_runs":[]}""")
+                    }
+                }
+            val executors = DeliveryExecutors(emptyMap(), transport, clock)
+
+            assertTrue(checkNotNull(executors.of(loaded)).actionsRuns("0123456789abcdef0123456789abcdef01234567").isSuccess)
+            assertEquals(listOf<String?>("Bearer $value"), authorizations)
+            assertTrue(value !in executors.toString())
         }
 
     @Test

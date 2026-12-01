@@ -220,6 +220,7 @@ class Preflight(
                 is WorkflowError.FrontMatterNotAMap -> "workflow_front_matter_not_a_map"
                 is WorkflowError.InvalidConfig -> INVALID_CONFIG
                 is WorkflowError.MissingEnvVar -> "missing_env_var"
+                is WorkflowError.KeychainSecret -> "missing_keychain_secret"
                 is WorkflowError.TrackerConfig -> error.category
                 else -> INTERNAL_ERROR
             }
