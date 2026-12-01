@@ -28,7 +28,9 @@ import kotlin.time.Duration.Companion.seconds
  * (`initialize`, `notifications/initialized`), one `tools/call`, then stdin closes and the server ends. So a call gets
  * exactly what an MCP call gets: the same validation, the same request queued in the attempt directory and applied by
  * Loop's tracker adapter at the drain when the turn ends (m1-23), the same events and the same reply. The resource
- * tools (m4-51) are answered by `loop tool mcp` inside the call instead, from the store (m4-25). The runner holds no
+ * tools (m4-51) are answered by `loop tool mcp` inside the call instead, from the store (m4-25). Since m5-15
+ * `submit_result`, `move` and `comment` reach the broker of `loop run` through `LOOP_BROKER_SOCKET` and
+ * `LOOP_BROKER_TOKEN`, which the agent env carries, so `loop tool mcp` opens no store for them. The runner holds no
  * credential and writes nothing to the tracker.
  *
  * The reply is [Reply.text], the text of the tool result, and [Reply.success], false when the result is a tool error,

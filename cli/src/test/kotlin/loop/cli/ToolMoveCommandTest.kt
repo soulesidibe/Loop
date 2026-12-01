@@ -74,9 +74,10 @@ class ToolMoveCommandTest {
         val result = fixture.inProcess("tool", "move", "review", cwd = root, env = fixture.toolEnv(ATTEMPT, "t-1"))
 
         assertEquals(5, result.exitCode, result.toString())
-        val message = result.stderr.trim()
-        assertTrue(message.startsWith("loop tool move: attempt ${ATTEMPT.take(8)} is not live (finished at "), message)
-        assertTrue(message.endsWith("). Nothing queued."), message)
+        assertEquals(
+            "loop tool move: the token is not one of a live attempt: the attempt ended, or the token is not one Loop gave. Nothing queued.",
+            result.stderr.trim(),
+        )
         assertContentEquals(before, file.readBytes())
         assertEquals(0, movedEvents())
     }

@@ -6,6 +6,10 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.broker.BrokerClient
+import loop.core.broker.BrokerEnv
+import loop.core.broker.BrokerReply
+import loop.core.broker.BrokerRequest
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
 import loop.core.events.EventDefinition
@@ -61,6 +65,17 @@ internal class AttemptTool(
             val ids = config.ids
             if (ids != null && issue != null) return ids.isIssue(issueId, issue)
             return issueId == this.issueId || (trackerId != null && issueId == "$trackerId:${this.issueId}")
+        }
+
+        /**
+         * The core ids [owns] takes for this issue, which a broker request carries as its precondition (m5-15): the
+         * namespaced id and, for the primary tracker's issue, its bare id; with a snapshot written before m4-47,
+         * `LOOP_ISSUE_ID` and `<LOOP_TRACKER_ID>:<LOOP_ISSUE_ID>`.
+         */
+        fun coreIds(): List<String> {
+            val ids = config.ids
+            if (ids != null && issue != null) return listOfNotNull(issue.value, issue.bareFor(ids.primary))
+            return listOfNotNull(issueId, trackerId?.let { "$it:$issueId" })
         }
 
         /** The attempt directory, the folder of the snapshot, which holds the request queue. */
@@ -154,6 +169,40 @@ internal class AttemptTool(
     }
 
     /**
+     * Sends [request] to the broker of `loop run` (m5-15) with the attempt's token, `LOOP_BROKER_TOKEN`, over the socket
+     * at `LOOP_BROKER_SOCKET`, and returns its reply once the request is queued. The broker picks the attempt and the
+     * issue from the token alone; the issue of [env] is a precondition, refused when the token is of another issue. A
+     * refusal of the broker is refused here with the broker's message and exit code; a
+     * broker that cannot be reached, its `loop run` gone, exits 5. A store that did not record the request warns.
+     */
+    suspend fun send(
+        env: Env,
+        request: BrokerRequest,
+    ): BrokerReply {
+        val socket = host.env(ENV_BROKER_SOCKET)?.takeIf { it.isNotBlank() } ?: refuse(NO_BROKER, EXIT_NOT_IN_ATTEMPT)
+        val token = host.env(ENV_BROKER_TOKEN)?.takeIf { it.isNotBlank() } ?: refuse(NO_BROKER, EXIT_NOT_IN_ATTEMPT)
+        val sent =
+            request.copy(
+                token = token,
+                sessionId = host.env(ENV_SESSION_ID),
+                turnId = host.env(ENV_TURN_ID),
+                expectIssueIds = env.coreIds(),
+                expectIssue = env.issueName,
+            )
+        val reply =
+            BrokerClient(Path(socket)).send(sent).getOrElse { error ->
+                refuse(
+                    "cannot reach loop run over its socket at $socket: ${error.sentence()}. " +
+                        "The attempt may have ended. $NOTHING_QUEUED",
+                    EXIT_NOT_LIVE,
+                )
+            }
+        if (!reply.ok) refuse(reply.message ?: "loop run refused the request. $NOTHING_QUEUED", reply.exit ?: EXIT_FAILURE)
+        reply.warning?.let { warn("queued, but $it.") }
+        return reply
+    }
+
+    /**
      * Queues [request] in the attempt directory. [what] names it in a failure, for example
      * `the move of t-1`. The directory gone (the attempt ended) exits 5; another failure exits 1.
      */
@@ -218,6 +267,11 @@ internal class AttemptTool(
         private const val ENV_SESSION_ID = "LOOP_SESSION_ID"
         private const val ENV_TURN_ID = "LOOP_TURN_ID"
         private const val ENV_TOOL_CONFIG = "LOOP_TOOL_CONFIG"
+        private const val ENV_BROKER_SOCKET = BrokerEnv.SOCKET
+        private const val ENV_BROKER_TOKEN = BrokerEnv.TOKEN
+        private const val NO_BROKER =
+            "not inside an attempt. Run it from the agent process Loop started, " +
+                "where LOOP_BROKER_SOCKET and LOOP_BROKER_TOKEN are set. $NOTHING_QUEUED"
         private const val NOT_IN_ATTEMPT =
             "not inside an attempt. Run it from the agent process Loop started, " +
                 "where LOOP_ATTEMPT_ID, LOOP_ISSUE_ID and LOOP_TOOL_CONFIG are set. $NOTHING_QUEUED"
