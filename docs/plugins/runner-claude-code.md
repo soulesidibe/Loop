@@ -47,7 +47,7 @@ A timeout may be written bare or quoted, `600000` or `"600000"`, and so may `str
 | `runners.claude-code.read_timeout_ms` | integer | `120000` | no | 1 to 86400000 |
 | `runners.claude-code.strict_mcp` | boolean | `true` | no | none |
 
-The runner has no secret key. Claude Code reads its own credentials; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are always removed from the agent env and redacted wherever they show up. Both timeouts are capped at one day (86400000 ms); before m3-05 any positive integer was accepted.
+The runner has no secret key. Claude Code reads its own credentials; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are always removed from the agent env and redacted wherever they show up. The agent env is [allow based](../spec-decisions.md#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11) since m5-11: of the host env Claude Code gets the basic names, the runner's declared `CLAUDE_CONFIG_DIR` and the names of `agent.env_allow`, nothing else. The Claude Code merge risk reviewer gets the same env. Both timeouts are capped at one day (86400000 ms); before m3-05 any positive integer was accepted.
 
 ## Startup check
 

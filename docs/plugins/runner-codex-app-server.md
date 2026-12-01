@@ -54,7 +54,7 @@ All are read from `runners.codex`, beside `command`, with the same names as the 
 | `runners.codex.strict_mcp` | boolean | `true` | no | none |
 | `runners.codex.model` | string | none | no | none |
 
-The runner has no secret key. Codex reads its own login from `$CODEX_HOME`; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from the agent env, as for every runner.
+The runner has no secret key. Codex reads its own login from `$CODEX_HOME`; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from the agent env, as for every runner. The agent env is [allow based](../spec-decisions.md#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11) since m5-11: of the host env Codex gets the basic names, the runner's declared `CODEX_HOME` and the names of `agent.env_allow`, nothing else. The Codex merge risk reviewer gets the same env.
 
 ## Startup check
 
@@ -76,7 +76,7 @@ The merge risk reviewer follows the model of `kinds.code.delivery.risk.reviewer`
 
 ## Launch and streams
 
-- **Launch:** the words of `command` as the argv, with the workspace as its working directory, in its own process group, with the agent env of the shared policy (`agent.env` added, removed names taken out). Cancelling the attempt kills the group. No shell runs it, unlike the spec's `bash -lc`: a login shell reads the user's profile after the env policy built the env, and a profile export would bring back a name the policy removed, such as `GH_TOKEN` or `LOOP_HOLDOUT` (m3-20).
+- **Launch:** the words of `command` as the argv, with the workspace as its working directory, in its own process group, with the agent env of the shared policy (of the host only the allowed names, `agent.env` added). Cancelling the attempt kills the group. No shell runs it, unlike the spec's `bash -lc`: a login shell reads the user's profile after the env policy built the env, and a profile export would bring back a name the policy removed, such as `GH_TOKEN` or `LOOP_HOLDOUT` (m3-20).
 - **The agent's commands:** every `thread/start` sets `allow_login_shell` to false in its `config`, so Codex runs each command of the agent with `zsh -c` or `bash -c`, not `-lc`, and the same profile export does not reach them either. A command the model asks to run in a login shell is refused by Codex. Not covered: `zsh` reads `~/.zshenv` for every shell, login or not, so an export there still reaches the agent's commands when the user's shell is zsh.
 - **Stdout** is the protocol stream: one JSON object per line, the framing of the pinned app server. Each line is kept as output as read, except an error response, echoed with its `id`, `code` and `message` and a `[error data omitted, N chars]` marker in place of its data (bl-240), see [error responses in runner output](../spec-decisions.md#error-responses-in-runner-output-extension-bl-240). A line split across reads is read whole once its line break arrives. A line that is not a protocol message is logged as `loop: an app server stdout line is not a protocol message (<reason>), skipped`, the reason a fixed phrase such as `not JSON`, never the line, and reading goes on. A line longer than 10 MB, the max line size of spec 10.1, is dropped by the launcher, never held whole in memory, and a `loop: a stdout line of <n> bytes was dropped, longer than the maximum of 10485760 bytes` line on stderr takes its place (bl-128).
 - **Stderr** is kept apart, as diagnostics: each line is kept as stderr output and never read as protocol.
