@@ -2,8 +2,10 @@ package loop.runner.claudecode
 
 import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
+import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.RunnerProvider
+import loop.runner.process.DeniedCommands
 import java.nio.file.Path
 
 /**
@@ -20,13 +22,22 @@ class ClaudeCodeRunnerProvider : RunnerProvider {
         ClaudeCodeSettings.of(config)
     }
 
+    /** The runner with the shared [DeniedCommands] list, for a host that does not hand over the deny list. */
     override fun create(
         config: Map<String, Any?>,
         env: AgentEnvPolicy,
         holdoutDir: Path?,
+    ): AgentRunner = create(config, env, holdoutDir, DeniedCommands.ENTRIES)
+
+    /** The runner whose generated settings and `policy_denied` events come from [denyList] (m5-08). */
+    override fun create(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        holdoutDir: Path?,
+        denyList: List<DenyEntry>,
     ): AgentRunner =
         ClaudeCodeRunner(
-            ClaudeCodeSettings.of(config, holdoutDir),
+            ClaudeCodeSettings.of(config, holdoutDir, denyList),
             hostEnv = env.hostEnv,
             allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,

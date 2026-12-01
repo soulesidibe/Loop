@@ -39,6 +39,19 @@ public interface RunnerProvider {
         env: AgentEnvPolicy,
         holdoutDir: Path?,
     ): AgentRunner
+
+    /**
+     * Builds the runner like the three argument [create], with the deny list (m5-08): the built in entries and those
+     * `deny:` adds, which the runner's generated policy states and its `policy_denied` events name. Loop calls this one.
+     * By default it ignores [denyList] and calls the three argument [create], so a runner that does not take the list
+     * yet keeps its own rules.
+     */
+    public fun create(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        holdoutDir: Path?,
+        denyList: List<DenyEntry>,
+    ): AgentRunner = create(config, env, holdoutDir)
 }
 
 /** An invalid runner section; the message names the key, `runners.<section>.<key>`, never a secret value. */
