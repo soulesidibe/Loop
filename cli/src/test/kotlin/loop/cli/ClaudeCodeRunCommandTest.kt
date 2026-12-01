@@ -492,7 +492,11 @@ class ClaudeCodeRunCommandTest {
         val claude = fakeClaude(envDump)
         // `tracker.provider.token` is a credential the adapter would resolve itself: the loader
         // keeps it unexpanded, so `loop tool` reloads WORKFLOW.md without it.
-        fixture.workflow.writeText(claudeWorkflow(claude, provider = "token: ${'$'}LOOP_TEST_TRACKER_TOKEN"))
+        // m5-11: a harmless host name passes when agent.env_allow lists it.
+        fixture.workflow.writeText(
+            claudeWorkflow(claude, provider = "token: ${'$'}LOOP_TEST_TRACKER_TOKEN")
+                .replace("runner:\n", "agent:\n  env_allow: [TEST_HARMLESS_ALLOWED]\nrunner:\n"),
+        )
         fixture.issue("t-1")
         val extraEnv =
             mapOf(
@@ -500,12 +504,14 @@ class ClaudeCodeRunCommandTest {
                 "ANTHROPIC_API_KEY" to "sk-host",
                 "ANTHROPIC_AUTH_TOKEN" to "token-host",
                 "LOOP_TEST_HARMLESS" to "kept",
+                "TEST_HARMLESS_ALLOWED" to "kept",
             )
 
         val result = LoopCommand(host(extraEnv) { PreflightResult() }).test(listOf("run", fixture.workflow.toString(), "--once"))
 
         assertEquals(0, result.statusCode, result.output)
         val agentEnv = envDump.readLines()
+        assertContains(agentEnv, "TEST_HARMLESS_ALLOWED=kept")
         // m5-11: the agent env is allow based, so an unlisted host name is gone too.
         listOf("LOOP_TEST_TRACKER_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "LOOP_TEST_HARMLESS").forEach { name ->
             assertTrue(agentEnv.none { it.startsWith("$name=") }, "$name in\n${agentEnv.joinToString("\n")}")
