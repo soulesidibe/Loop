@@ -22,7 +22,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * The merge risk reviewer of Gemini (bl-205), the `agy` twin of the Codex one: one `agy acp` turn under `preset: agy` in
  * the issue workspace, run by [AcpRunner] with [settings], so the version pin, the isolated `--gemini-dir`, `--sandbox`,
- * strict MCP, the protected roots check and the env policy ([hostEnv] minus [removedEnvNames]) are the runner's. Each
+ * strict MCP, the protected roots check and the env policy (of [hostEnv] the basic names and [allowedEnvNames], m5-11) are the runner's. Each
  * review sets the model of the request with `session/set_model` and runs [AcpSettings.readOnly]: every command and every
  * write, edit, delete or move is declined, reads and searches are allowed except under the holdout folder of [settings],
  * and no Loop tool is passed. A review never resumes, and its isolated folder is removed when it ends.
@@ -36,7 +36,7 @@ import kotlin.time.Duration.Companion.milliseconds
 class GeminiRiskReviewer(
     private val settings: AcpSettings,
     private val hostEnv: Map<String, String> = System.getenv(),
-    private val removedEnvNames: Set<String> = emptySet(),
+    private val allowedEnvNames: Set<String> = emptySet(),
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val reviewSettings =
@@ -47,7 +47,7 @@ class GeminiRiskReviewer(
                 readOnly = true,
                 turnTimeout = request.timeoutMs.coerceIn(1, AcpSettings.MAX_TIMEOUT_MS).milliseconds,
             )
-        val runner = AcpRunner(reviewSettings, hostEnv, removedEnvNames)
+        val runner = AcpRunner(reviewSettings, hostEnv, allowedEnvNames)
         val answer = Answer()
         val ended =
             try {

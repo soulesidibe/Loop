@@ -29,6 +29,7 @@ import loop.runner.claudecode.ClaudeCodeSettings
 import loop.runner.claudecode.PreflightResult
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
+import loop.runner.process.isBasicEnvName
 import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubDelivery
 import loop.tracker.github.GitHubTracker
@@ -423,21 +424,22 @@ fun unsupportedTracker(
 
 /**
  * The runner named by `runner.kind` (m3-04): the provider of [plugins] whose kind matches builds it from its own
- * section under `runners`. Every runner gets the shared agent env policy: [hostEnv] minus [removedEnvNames], plus
- * `agent.env` with `{workspace}` replaced, plus Loop's own env. [removedEnvNames] holds the names `WORKFLOW.md`
- * references, see [agentEnvRemovedNames]. [holdoutDir] is the folder an agent must never read (m2-14).
+ * section under `runners`. Every runner gets the shared agent env policy, allow based since m5-11: of [hostEnv] the
+ * basic names, [allowedEnvNames] and the names the runner declares, plus `agent.env` with `{workspace}` replaced, plus
+ * Loop's own env. [allowedEnvNames] is `agent.env_allow` less the names `WORKFLOW.md` references, see
+ * [agentEnvAllowedNames]. [holdoutDir] is the folder an agent must never read (m2-14).
  */
 fun runnerFor(
     workflow: WorkflowFile,
     plugins: RunnerPlugins,
     hostEnv: Map<String, String>,
-    removedEnvNames: Set<String>,
+    allowedEnvNames: Set<String>,
     holdoutDir: Path? = null,
 ): AgentRunner {
     val provider = plugins.providerFor(workflow.runner)
     return provider.create(
         workflow.runner.section(provider.section),
-        AgentEnvPolicy(hostEnv = hostEnv, removedEnvNames = removedEnvNames, addedEnv = workflow.config.agent.env),
+        AgentEnvPolicy(hostEnv = hostEnv, allowedEnvNames = allowedEnvNames, addedEnv = workflow.config.agent.env),
         holdoutDir,
     )
 }
@@ -450,25 +452,26 @@ fun runnerFor(
  * Code's, with the [riskReviewerCommand]. The program is resolved as [resolveCommand] does, so the reviewer starts exactly
  * the file the startup check found; null when it cannot be found, or the runner section cannot be read, so the auto
  * merge gate falls back naming the reviewer setup, and the startup warns
- * ([riskReviewerWarning]). Its env is the agent env policy and it refuses reads under [holdoutDir], like an agent.
+ * ([riskReviewerWarning]). Its env is the agent env policy, of [hostEnv] only the basic names, [allowedEnvNames] (see
+ * [agentEnvAllowedNames]) and its runtime's own names (m5-11), and it refuses reads under [holdoutDir], like an agent.
  */
 fun riskReviewerFor(
     workflow: WorkflowFile,
     hostEnv: Map<String, String>,
-    removedEnvNames: Set<String>,
+    allowedEnvNames: Set<String>,
     holdoutDir: Path? = null,
 ): RiskReviewer? =
     when (riskReviewerRuntime(workflow)) {
         RiskReviewerRuntime.ClaudeCode ->
             resolveCommand(riskReviewerCommand(workflow), hostEnv)?.let { command ->
-                ClaudeCodeRiskReviewer(command, hostEnv, removedEnvNames, holdoutDir)
+                ClaudeCodeRiskReviewer(command, hostEnv, allowedEnvNames, holdoutDir)
             }
         RiskReviewerRuntime.Codex -> {
             val settings = codexReviewerSettings(workflow, holdoutDir).getOrNull()
             val argv = settings?.argv
             argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
                 val command = CodexAppServerSettings.commandOf(listOf(program) + argv.drop(1))
-                CodexRiskReviewer(settings.copy(command = command), hostEnv, removedEnvNames)
+                CodexRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames)
             }
         }
         RiskReviewerRuntime.Gemini -> {
@@ -476,7 +479,7 @@ fun riskReviewerFor(
             val argv = settings?.argv
             argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
                 val command = AcpSettings.commandOf(listOf(program) + argv.drop(1))
-                GeminiRiskReviewer(settings.copy(command = command), hostEnv, removedEnvNames)
+                GeminiRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames)
             }
         }
     }
@@ -628,22 +631,23 @@ internal fun resolveCommand(
 const val DEFAULT_REVIEWER_COMMAND = "claude"
 
 /**
- * The env names kept out of the agent env: every `$NAME` `WORKFLOW.md` references, that is
- * every name the loader resolved and every front matter string value at any depth that is
- * exactly `$NAME`, minus the kept set ([KEPT_ENV_NAMES] and every `LC_*` name), which the agent
- * needs to run. No value heuristics. The runner also always drops `ANTHROPIC_API_KEY` and
- * `ANTHROPIC_AUTH_TOKEN`. `LOOP_HOLDOUT` (m2-14) is always removed too, so a host export never
- * shows the agent or a visible check where the holdouts are; only a holdout gets it, from Loop.
+ * The env names that never pass to an agent, a check or a reviewer, even when `agent.env_allow` lists them: every
+ * `$NAME` `WORKFLOW.md` references, that is every name the loader resolved and every front matter string value at any
+ * depth that is exactly `$NAME`, minus the basic names ([isBasicEnvName]), which the agent needs to run. No value
+ * heuristics. The runner also always drops `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. `LOOP_HOLDOUT` (m2-14) is
+ * always removed too, so a host export never shows the agent or a visible check where the holdouts are; only a holdout
+ * gets it, from Loop.
  */
 fun agentEnvRemovedNames(workflow: WorkflowFile): Set<String> =
     (workflow.config.envRefs.map { it.name } + workflow.config.referencedEnvNames)
-        .filterNotTo(mutableSetOf()) { it in KEPT_ENV_NAMES || it.startsWith(KEPT_ENV_PREFIX) } + Holdouts.ENV
+        .filterNotTo(mutableSetOf()) { isBasicEnvName(it) } + Holdouts.ENV
 
-/** Names never removed from the agent env, even when `WORKFLOW.md` references them. */
-private val KEPT_ENV_NAMES = setOf("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM")
-
-/** The locale names (`LC_ALL`, `LC_CTYPE` and so on), never removed either. */
-private const val KEPT_ENV_PREFIX = "LC_"
+/**
+ * The host names an agent, a check and the merge risk reviewer keep beside the basic ones (m5-11): `agent.env_allow`
+ * less [agentEnvRemovedNames], so a secret the workflow references never passes, even listed. Every other host
+ * variable, `SSH_AUTH_SOCK` or an API key included, is left out by [loop.runner.process.agentEnvironment].
+ */
+fun agentEnvAllowedNames(workflow: WorkflowFile): Set<String> = workflow.config.agent.envAllow - agentEnvRemovedNames(workflow)
 
 /**
  * The secrets Loop redacts (m1-11), env name to host env value: every `tracker.provider` value, and since m4-11 every

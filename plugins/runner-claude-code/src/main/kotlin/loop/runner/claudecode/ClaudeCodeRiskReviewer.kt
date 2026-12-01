@@ -28,7 +28,8 @@ import kotlin.io.path.writeText
  * reads under the holdout folder, like an agent's. It is isolated from the workspace it judges: `--setting-sources user`
  * loads no project or local settings, `--strict-mcp-config` with an empty `--mcp-config` starts no MCP server,
  * `--disable-slash-commands` loads no skill, and the env turns off CLAUDE.md and the auto memory. Its env is the agent
- * env policy, [hostEnv] minus [removedEnvNames], always without the Anthropic keys. The answer is the `result` text of
+ * env policy, of [hostEnv] only the basic names, [allowedEnvNames] and [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11),
+ * always without the Anthropic keys. The answer is the `result` text of
  * the JSON line Claude Code prints, with its tokens, read like the runner's (bl-71), and `total_cost_usd`. A run past
  * the timeout is stopped, with what it started, and is a [RiskReviewError.Timeout]; a cancelled review stops it too; a
  * run that cannot start, exits in error or prints no result is a [RiskReviewError.Crashed].
@@ -36,7 +37,7 @@ import kotlin.io.path.writeText
 class ClaudeCodeRiskReviewer(
     private val command: String,
     private val hostEnv: Map<String, String> = System.getenv(),
-    private val removedEnvNames: Set<String> = emptySet(),
+    private val allowedEnvNames: Set<String> = emptySet(),
     private val holdoutDir: Path? = null,
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
@@ -56,7 +57,8 @@ class ClaudeCodeRiskReviewer(
                         .directory(request.workspace.toFile())
                         .apply {
                             environment().clear()
-                            environment().putAll(agentEnvironment(removed = removedEnvNames, host = hostEnv))
+                            val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
+                            environment().putAll(agentEnvironment(allowed = allowed, host = hostEnv))
                             environment().putAll(ISOLATION_ENV)
                         }.start()
                 } catch (e: Exception) {

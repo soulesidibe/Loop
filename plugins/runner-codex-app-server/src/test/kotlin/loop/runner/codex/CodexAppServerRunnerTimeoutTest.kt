@@ -220,7 +220,7 @@ class CodexAppServerRunnerTimeoutTest {
             // Strict MCP (m3-20) adds config/read to the startup, which the timeout cases leave out.
             CodexAppServerSettings("codex app-server", turnTimeout = turnTimeout, readTimeout = readTimeout, strictMcp = false),
             hostEnv = emptyMap(),
-            removedEnvNames = emptySet(),
+            allowedEnvNames = emptySet(),
             addedEnv = emptyMap(),
             launchProcess = server::launch,
             loopVersion = "test-build",
