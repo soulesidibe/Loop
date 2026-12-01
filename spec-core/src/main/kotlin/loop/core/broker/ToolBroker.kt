@@ -54,6 +54,9 @@ class ToolBroker(
 
     suspend fun handle(request: BrokerRequest): BrokerReply {
         val grant = grantOf(request.token) ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
+        request.expectIssueIds?.let { expected ->
+            if (grant.issueId !in expected) return otherIssue(grant, request)
+        }
         return when (request.tool) {
             BrokerTools.MOVE -> move(grant, request)
             BrokerTools.COMMENT -> comment(grant, request)
@@ -165,6 +168,19 @@ class ToolBroker(
             }
         val reply = ok()
         return if (failure == null) reply else reply.copy(warning = "the store did not record it: ${describe(failure)}")
+    }
+
+    /** The refusal of a request whose client takes its issue for another one than the token's (m5-15). */
+    private fun otherIssue(
+        grant: AttemptGrant,
+        request: BrokerRequest,
+    ): BrokerReply {
+        val expected = (request.expectIssue ?: request.expectIssueIds?.firstOrNull()).orEmpty().take(LABEL_MAX)
+        return BrokerReply.refused(
+            "attempt ${grant.attemptId.value.take(SHORT_ID)} belongs to issue ${grant.issueIdentifier}, " +
+                "not ${redactor.redact(expected)}. $NOTHING_QUEUED",
+            BrokerReply.EXIT_NOT_LIVE,
+        )
     }
 
     private fun missing(field: String): BrokerReply =

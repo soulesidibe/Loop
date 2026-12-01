@@ -127,8 +127,11 @@ class BrokerSocket private constructor(
     }
 
     companion object {
-        /** The longest socket path, in bytes: macOS's `sun_path` holds 104 bytes with the terminating NUL. */
-        const val MAX_PATH_BYTES = 103
+        /**
+         * The longest socket path, in bytes. macOS's `sun_path` holds 104 bytes with the terminating NUL, and the JDK
+         * binds a path of at most 102 bytes there (one of 103 fails with `Unix domain path too long`).
+         */
+        const val MAX_PATH_BYTES = 102
 
         /** The largest request line: a result of 1 MiB, escaped in JSON. */
         const val MAX_REQUEST_BYTES = 4 shl 20

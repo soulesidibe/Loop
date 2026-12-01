@@ -155,6 +155,32 @@ class ToolBrokerTest {
         }
 
     @Test
+    fun `an expected issue is a precondition only, refused when the token is of another issue and never acted on`() =
+        runTest {
+            val token = grant()
+
+            val other =
+                broker().handle(
+                    BrokerRequest(
+                        token,
+                        BrokerTools.MOVE,
+                        state = "review",
+                        expectIssueIds = listOf("default:t-3", "t-3"),
+                        expectIssue = "t-3",
+                    ),
+                )
+            val own =
+                broker().handle(
+                    BrokerRequest(token, BrokerTools.MOVE, state = "review", expectIssueIds = listOf("default:t-1"), expectIssue = "t-1"),
+                )
+
+            assertEquals(BrokerReply.refused("attempt attempt- belongs to issue t-1, not t-3. Nothing queued.", 5), other)
+            assertEquals(BrokerReply(ok = true, issue = "t-1"), own)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Move("review")), queued())
+            assertEquals("default:t-1", recorded.single().issueId)
+        }
+
+    @Test
     fun `a revoked token is refused, and a second grant replaces the first token`() =
         runTest {
             val first = grant()

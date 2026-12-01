@@ -85,6 +85,31 @@ class BrokerSocketTest {
         assertFalse(folder.resolve("deadrun1.pid").exists())
     }
 
+    @Test
+    fun `a base whose socket path would be 103 bytes still opens, the JDK binding at most 102 on macOS`() {
+        // <base>/loop/<8 characters>.sock adds 19 bytes to the base.
+        val base = Files.createDirectories(tmp.resolve("b".repeat(103 - 19 - tmp.toString().length - 1)))
+        assertEquals(
+            103,
+            base
+                .resolve("loop/abcdefgh.sock")
+                .toString()
+                .toByteArray()
+                .size,
+        )
+
+        val socket = BrokerSocket.open(base, { "{\"ok\":true}" }).getOrThrow().also { synchronized(opened) { opened += it } }
+
+        assertTrue(
+            socket.path
+                .toString()
+                .toByteArray()
+                .size <= BrokerSocket.MAX_PATH_BYTES,
+            "${socket.path}",
+        )
+        SocketChannel.open(UnixDomainSocketAddress.of(socket.path)).close()
+    }
+
     private companion object {
         const val SWEEPERS = 4
     }
