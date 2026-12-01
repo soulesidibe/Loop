@@ -35,6 +35,18 @@ class GitHubTrackerSettingsTest {
     }
 
     @Test
+    fun `m5-14 allow_classic_token is false by default, a boolean when written, anything else refused`() {
+        val base = mapOf("repo" to "o/r", "token" to token)
+
+        assertFalse(parse(base).getOrThrow().allowClassicToken)
+        assertTrue(parse(base + ("allow_classic_token" to true)).getOrThrow().allowClassicToken)
+        assertTrue(parse(base + ("allow_classic_token" to " TRUE ")).getOrThrow().allowClassicToken)
+        assertFalse(parse(base + ("allow_classic_token" to "false")).getOrThrow().allowClassicToken)
+        val error = assertIs<GitHubConfigError.Invalid>(failure(base + ("allow_classic_token" to "yes")))
+        assertEquals("tracker.provider.allow_classic_token must be true or false, got \"yes\"", error.message)
+    }
+
+    @Test
     fun `17_1 item 10 a dollar var token is read from the environment`() {
         val settings = parse(mapOf("repo" to "o/r", "token" to "\$GITHUB_TOKEN"), env = mapOf("GITHUB_TOKEN" to token)).getOrThrow()
 

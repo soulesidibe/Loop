@@ -36,6 +36,8 @@ class GitHubTrackerProvider : TrackerProvider {
                         ProfileType.LIST,
                         default = GitHubTrackerSettings.DEFAULT_TRUSTED_ASSOCIATIONS.joinToString(", "),
                     ),
+                    // m5-14: lets the preflight accept a token that is neither fine grained nor an installation token.
+                    ProfileKey(GitHubTokenShape.ALLOW_KEY, ProfileType.BOOLEAN, default = "false"),
                 ),
             secrets = setOf("token"),
         )

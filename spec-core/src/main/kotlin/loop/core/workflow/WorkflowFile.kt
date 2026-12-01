@@ -1232,7 +1232,8 @@ class WorkflowLoader(
      * `owner/name` and `token` a `$NAME` reference whose variable is set, both required on the `files` tracker; on
      * another tracker they default to its own. `base`, `remote` and `api_url` are optional. Only the token's variable
      * name is kept, never its value. m5-13: or `token` is a `keychain:<service>` reference, read by [keychainRefs],
-     * whose service is kept and whose value goes to [WorkflowFile.keychainValues].
+     * whose service is kept and whose value goes to [WorkflowFile.keychainValues]. m5-14: `allow_classic_token`, `true`
+     * or `false`, false when absent, which the host's preflight reads.
      */
     private fun parsePullRequest(
         kindKey: String,
@@ -1296,6 +1297,7 @@ class WorkflowLoader(
             remote = nonBlank("remote") ?: PullRequestConfig.DEFAULT_REMOTE,
             apiUrl = apiUrl,
             merge = parseMerge(kindKey, pullRequest),
+            allowClassicToken = pullRequest.boolean("$prefix.allow_classic_token", "allow_classic_token") ?: false,
         )
     }
 
