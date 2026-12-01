@@ -196,7 +196,7 @@ Export it from a shell file outside every repository, such as `~/.zshenv`, next 
 
 #### A token in the Keychain
 
-Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `$NAME`, for the tracker token (`tracker.provider.token`) and the pull request token (`kinds.code.delivery.pull_request.token`). Loop then reads the item itself, host side, with `/usr/bin/security find-generic-password -s <service> -w`, and keeps the value in memory: no shell variable holds the token, `loop run`'s environment and its children's never do, and `ps eww` shows none.
+Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `$NAME`, for the tracker token (`tracker.provider.token`) and the pull request token (`kinds.code.delivery.pull_request.token`). Loop then reads the item itself, host side, with `/usr/bin/security find-generic-password -s <service> -w`, and keeps the value in memory, never in an argument, a file or its own environment: no shell variable holds the token, and no agent, check or hook gets it. The one exception is the git push of a pull request delivery: since m2-25 Loop gives the token to git and its credential helper in their environment, for the push alone, as it does for a `$NAME` token, so `ps eww` shows it for that git process while it runs and for no other.
 
 Store the token once, typing it at the prompt so it is in no argument and no shell history:
 
@@ -209,9 +209,9 @@ Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service na
 - `loop run` reads each item once, at its first preflight. A rotated token takes effect at the next start.
 - `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
 - `loop status`, `loop trace`, `loop log` and `loop show` never read it.
-- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value.
+- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked Keychain: Loop stops it and its children.
+- Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
 - The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`.
-- The git push of a delivery still hands the token to git and its credential helper in their environment, as with `$NAME`: they are processes Loop runs for the push alone, never an agent, a check or a hook.
 
 See [Keychain references](spec-decisions.md#keychain-references-extension-m5-13) for the decisions.
 
