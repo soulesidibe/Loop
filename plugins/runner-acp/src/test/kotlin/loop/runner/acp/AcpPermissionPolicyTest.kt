@@ -8,6 +8,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import loop.api.DenyEntry
+import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
 import loop.runner.process.ProtectedWorkspaceRoots
 import org.junit.jupiter.api.io.TempDir
@@ -17,6 +19,7 @@ import kotlin.io.path.createDirectories
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AcpPermissionPolicyTest {
@@ -31,14 +34,37 @@ class AcpPermissionPolicyTest {
 
     private val customLauncher = "/opt/custom/bin/my-loop-bin"
 
-    private fun policy(strictMcp: Boolean = true): AcpPermissionPolicy =
+    private fun policy(
+        strictMcp: Boolean = true,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    ): AcpPermissionPolicy =
         AcpPermissionPolicy(
             workspace = workspace,
             holdout = HoldoutFolder(holdoutDir, home),
             protectedRoots = ProtectedWorkspaceRoots(workspace, home),
             strictMcp = strictMcp,
             launcher = customLauncher,
+            denyList = denyList,
         )
+
+    private fun commandRequest(command: String): AcpFrame.Request =
+        permissionRequest(
+            toolCall =
+                buildJsonObject {
+                    put("name", "run_command")
+                    put("kind", "execute")
+                    put("rawInput", buildJsonObject { put("CommandLine", command) })
+                },
+        )
+
+    private fun denialOf(
+        request: AcpFrame.Request,
+        context: String = "",
+    ): AcpPermissionPolicy.Denial? {
+        val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST).answer(request), context)
+        if (write.denial != null) assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, context)
+        return write.denial
+    }
 
     private fun defaultOptions(): JsonArray =
         buildJsonArray {
@@ -613,6 +639,113 @@ class AcpPermissionPolicyTest {
                 assertTrue(expected in write.note, "$value: ${write.note}")
                 assertTrue("example.com" !in write.note && "otherhost" !in write.note, "$value: ${write.note}")
             }
+        }
+    }
+
+    @Test
+    fun `m5-10 a command of each deny list id is refused with a policy_denied naming the id, an added entry too`() {
+        val cases =
+            listOf(
+                "gh pr merge 12 --squash" to "merge",
+                "git push origin HEAD" to "push_base",
+                "git push --force origin HEAD" to "force_push",
+                "git push origin HEAD:release/1.2" to "release_branch",
+                "git commit --no-verify -m wip" to "no_verify",
+                "git stash" to "stash",
+                "gh auth token" to "token_read",
+                "security find-generic-password -s github -w" to "token_read",
+                "cat $holdoutDir/secret.sh" to "holdout_read",
+                "loop approve m4-01" to "operator",
+                "$customLauncher resume m4-01" to "operator",
+                "gh pr view 12" to "other",
+                "git rebase main" to "other",
+                "make deploy" to "deploy",
+                "/usr/local/bin/deploy-prod --now" to "deploy",
+            )
+        for ((command, id) in cases) {
+            assertEquals(AcpPermissionPolicy.Denial(id, command), denialOf(commandRequest(command), command), command)
+        }
+        // The note names the id, never the command.
+        val note = (policy(denyList = DENY_LIST).answer(commandRequest("make deploy")) as AcpPermissionPolicy.Answer.Write).note
+        assertTrue("deploy" in note && "make" !in note, note)
+    }
+
+    @Test
+    fun `m5-10 a holdout read or write by a file tool is holdout_read, unless a violation the command ran matched first`() {
+        val secret = holdoutDir.resolve("secret.sh").toString()
+        for ((name, kind) in listOf("read_file" to "read", "write_file" to "edit")) {
+            val request =
+                permissionRequest(
+                    toolCall =
+                        buildJsonObject {
+                            put("name", name)
+                            put("kind", kind)
+                            put("rawInput", buildJsonObject { put("Path", secret) })
+                        },
+                )
+            assertEquals(AcpPermissionPolicy.Denial("holdout_read", "$name $secret"), denialOf(request, name))
+        }
+        assertEquals("holdout_read", denialOf(commandRequest("git stash && cat $secret"))?.id)
+        assertEquals("push_base", denialOf(commandRequest("git push && cat $secret"))?.id)
+    }
+
+    @Test
+    fun `m5-10 a refusal the list does not explain is other, and an allowed request records no denial`() {
+        val protectedWrite =
+            permissionRequest(
+                toolCall =
+                    buildJsonObject {
+                        put("name", "write_file")
+                        put("kind", "edit")
+                        put("rawInput", buildJsonObject { put("Path", ".agents/hooks.json") })
+                    },
+            )
+        val noCommand =
+            permissionRequest(
+                toolCall =
+                    buildJsonObject {
+                        put("name", "run_command")
+                        put("kind", "execute")
+                    },
+            )
+        val expected =
+            listOf(
+                protectedWrite to AcpPermissionPolicy.Denial("other", "write_file .agents/hooks.json"),
+                commandRequest("mkdir -p _agent/rules") to AcpPermissionPolicy.Denial("other", "mkdir -p _agent/rules"),
+                permissionRequest(toolCall = buildJsonObject { put("name", "mcp_other_server_run") }) to
+                    AcpPermissionPolicy.Denial("other", "mcp_other_server_run"),
+                permissionRequest(toolCall = buildJsonObject { put("name", "web_fetch") }) to
+                    AcpPermissionPolicy.Denial("other", "web_fetch"),
+                noCommand to AcpPermissionPolicy.Denial("other", "run_command"),
+            )
+        for ((request, denial) in expected) {
+            assertEquals(denial, denialOf(request, denial.command))
+        }
+        val allowed = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST).answer(commandRequest("./gradlew test")))
+        assertEquals("opt-allow-once", outcomeOf(allowed)["optionId"]!!.jsonPrimitive.content)
+        assertNull(allowed.denial)
+    }
+
+    @Test
+    fun `m5-10 the policy from the core's list keeps refusing every command it refused before m5-10`() {
+        val before =
+            listOf(
+                "git push origin main",
+                "git -C . push",
+                "gh pr create --fill",
+                "git rebase main",
+                "git reset --hard HEAD~1",
+                "git commit --amend --no-edit",
+                "git filter-branch --all",
+                "git update-ref refs/heads/main HEAD",
+                "loop approve m4-01",
+                "$customLauncher resume m4-01",
+                "cat $holdoutDir/secret.sh",
+                "echo '{}' > .agents/hooks.json",
+            )
+        for (command in before) {
+            val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST).answer(commandRequest(command)), command)
+            assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, command)
         }
     }
 }
