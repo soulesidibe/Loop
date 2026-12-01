@@ -2,7 +2,7 @@
 
 The `codex-app-server` runner runs the Codex app server as the agent, over JSON-RPC on stdio (spec section 10). This page is its plugin profile, the keys, defaults, secrets and limits plan section 12 asks every plugin to publish. The implementation is `CodexAppServerRunner` in `plugins/runner-codex-app-server` (`loop.runner.codex`), registered as `CodexAppServerRunnerProvider` in `META-INF/services/loop.api.RunnerProvider`; its profile is `CodexAppServerSettings.PROFILE`.
 
-Written 2026-11-16 in issue m3-17, the first slice of the Codex lane: the runner launches the app server and reads it. Since m3-18 it starts the session, `initialize`, then the thread and the first turn. Since m3-19 a turn ends at its `turn/completed` notification, the read and turn timeouts are enforced, and continuation turns run on the same thread in the same app server. Since m3-20 the runner answers approvals, user input and tool calls by rule, refuses `git push`, `gh`, history rewrites and the holdout folder, and starts every thread with no MCP server under `strict_mcp`. Since m3-21 it reports usage and rate limits, and no cost. Since m3-22 it declares Loop's tools to the thread as client tools and runs their calls through `loop tool mcp`. Since m3-23 it reports the occupancy of its thread and interrupts a turn at the hard limit, so Loop rotates its sessions. Since bl-141 `runners.codex.model` picks the thread's model, and a turn the login refuses for its model is `runner_unavailable`. Since bl-212 a turn whose app server is gone starts a new one and resumes the thread with `thread/resume`, and the attempt after a network hold resumes the thread of the held attempt. The later issues of the lane each add their own keys here. Terms follow [`CONTEXT.md`](../../CONTEXT.md); the pinned Codex version and schema are in [`spec-decisions.md`](../spec-decisions.md#codex-cli-app-server-schema-and-mcp-loading-m3-02).
+Written 2026-11-16 in issue m3-17, the first slice of the Codex lane: the runner launches the app server and reads it. Since m3-18 it starts the session, `initialize`, then the thread and the first turn. Since m3-19 a turn ends at its `turn/completed` notification, the read and turn timeouts are enforced, and continuation turns run on the same thread in the same app server. Since m3-20 the runner answers approvals, user input and tool calls by rule, refuses `git push`, `gh`, history rewrites and the holdout folder, and starts every thread with no MCP server under `strict_mcp`. Since m3-21 it reports usage and rate limits, and no cost. Since m3-22 it declares Loop's tools to the thread as client tools and runs their calls through `loop tool mcp`. Since m3-23 it reports the occupancy of its thread and interrupts a turn at the hard limit, so Loop rotates its sessions. Since bl-141 `runners.codex.model` picks the thread's model, and a turn the login refuses for its model is `runner_unavailable`. Since bl-212 a turn whose app server is gone starts a new one and resumes the thread with `thread/resume`, and the attempt after a network hold resumes the thread of the held attempt. Since m5-09 its approval answers and its exec policy rules check come from the core's deny list, and each declined approval is a `policy_denied` event. The later issues of the lane each add their own keys here. Terms follow [`CONTEXT.md`](../../CONTEXT.md); the pinned Codex version and schema are in [`spec-decisions.md`](../spec-decisions.md#codex-cli-app-server-schema-and-mcp-loading-m3-02).
 
 ## Contents
 
@@ -15,9 +15,10 @@ Written 2026-11-16 in issue m3-17, the first slice of the Codex lane: the runner
 7. [Approvals, user input and tool calls](#approvals-user-input-and-tool-calls)
 8. [Loop's tools](#loops-tools)
 9. [Guards](#guards)
-10. [Usage, rate limits and cost](#usage-rate-limits-and-cost)
-11. [Occupancy and rotation](#occupancy-and-rotation)
-12. [Capabilities](#capabilities)
+10. [Deny list and policy denials](#deny-list-and-policy-denials)
+11. [Usage, rate limits and cost](#usage-rate-limits-and-cost)
+12. [Occupancy and rotation](#occupancy-and-rotation)
+13. [Capabilities](#capabilities)
 
 ## Configuration
 
@@ -130,7 +131,7 @@ The thread asks for approvals with the policy `untrusted`: Codex asks before eve
 
 | Request | Answer |
 |---|---|
-| `item/commandExecution/requestApproval` | `decline` when its `kind` is anything but a plain command (`writeStdin`, `humanCommand`), when it has no `command`, or when the command holds a denied command or names the holdout folder, else `accept`. The agent goes on after a decline. |
+| `item/commandExecution/requestApproval` | `decline` when its `kind` is anything but a plain command (`writeStdin`, `humanCommand`), when it has no `command`, or when the command holds a command of the [deny list](#deny-list-and-policy-denials) or names the holdout folder, else `accept`. The agent goes on after a decline. |
 | `item/fileChange/requestApproval` | `decline` when a change of the item, the path it moves to or the root it asks for lies under the holdout folder, or when no change of the item was seen, else `accept`. The changes come from the item's `item/started` and `item/fileChange/patchUpdated` notifications. |
 | `execCommandApproval`, `applyPatchApproval` | The same rules, with `approved` or `{"denied": {"rejection": "..."}}`. An empty command is denied. |
 | `item/permissions/requestApproval` | Granted nothing. |
@@ -141,7 +142,7 @@ The thread asks for approvals with the policy `untrusted`: Codex asks before eve
 
 A policy denial never ends the attempt (m5-07, bl-267): a declined command or file change approval, a denied older form and a permissions request granted nothing are answered at once, Codex tells the agent, and the turn goes on and completes; the attempt's next turn runs as usual. Only `item/tool/requestUserInput` ends the turn with `turn_input_required`. `CodexServerRequestsTest` proves both.
 
-Each answer adds a `loop:` line to the stderr output of the turn, such as `loop: declined the command approval request 7: it touches the holdout folder`, which never quotes the request or names the folder.
+Each answer adds a `loop:` line to the stderr output of the turn, such as `loop: declined the command approval request 7: it touches the holdout folder` or `loop: declined the command approval request 7: it runs a denied command, deny list entry push_base`, which never quotes the request or names the folder. Each declined command or file change approval is also a `policy_denied` event, see [deny list and policy denials](#deny-list-and-policy-denials).
 
 ## Loop's tools
 
@@ -162,15 +163,36 @@ In an attempt Loop started, whose env has `LOOP_LAUNCHER` and `LOOP_TOOL_CONFIG`
 
 The guards Loop mode puts on the claude-code runner, on Codex (m3-20). Each is a guardrail, not a sandbox: the agent runs as the same OS user.
 
-- **`git push`, `gh` and history rewrites:** the claude-code runner's deny list, `loop approve` and `loop resume` included, matched as whole words anywhere in a command's text, and a test fails when the two lists differ. A program run by its path (`/usr/bin/git push`), git's own options before the subcommand (`git -c x=y push`, `git -C . push`), a backslash a shell drops (`g\h`) and a git subcommand from a substitution or a variable (`git $(echo push)`) are caught too, and the message of a `git commit -m` is left out, so a message that names `gh` is not a denied command (bl-135). None of them is known safe to Codex, so each comes as an approval request and is declined. A command that dodges the words, such as a script file written first and run next, is not caught.
+- **The deny list:** the commands of the list the core hands the runner (m5-09), `git push`, `gh`, the history rewrites, `git stash`, `--no-verify`, the token readers, `loop approve` and `loop resume` and the entries of `deny:`, the same list the claude-code runner's settings state, matched as whole words anywhere in a command's text, see [deny list and policy denials](#deny-list-and-policy-denials). A program run by its path (`/usr/bin/git push`), git's own options before the subcommand (`git -c x=y push`, `git -C . push`), a backslash a shell drops (`g\h`) and a git subcommand from a substitution or a variable (`git $(echo push)`) are caught too, and the message of a `git commit -m` is left out, so a message that names `gh` is not a denied command (bl-135). None of them is known safe to Codex, so each comes as an approval request and is declined. A command that dodges the words, such as a script file written first and run next, is not caught.
 - **Exec policy rules:** a Codex `prefix_rule` with the decision `allow` runs a matching command with no approval request. So before each session starts its app server, the runner reads each `*.rules` file of `$CODEX_HOME/rules`, `/etc/codex/rules` and the `.codex/rules` folders from the workspace up to its project root. One that allows a denied command, or that Loop cannot read as literal rules, fails the first turn with `exec_policy_rule: <file> ...` and nothing starts (bl-135). Not covered: a rule that allows another program that runs a denied command for it, such as an interpreter.
-- **Holdout folder:** a command that names the folder, by path, from `~`, by a relative path or by a parsed read action, and a file change under it, are declined. A read by a known safe command, such as `cat` on the folder, runs without a request and is not refused.
+- **Holdout folder:** a command that names the folder, by path, from `~`, by a relative path or by a parsed read action, and a file change under it, are declined. A read by a known safe command, such as `cat` on the folder, runs without a request and is not refused (bl-134); the holdout profile of the sandbox closes that gap (m5-23).
 - **Strict MCP:** with `strict_mcp`, the default, `config/read` lists the MCP servers of the user's config and of a trusted project's `.codex/config.toml`, and `thread/start` and `thread/resume` disable each by name, so the agent gets no MCP server while the operator's login stays in use. A `config/read` that fails stops the start with `response_error` rather than run with the operator's servers. Some servers come from elsewhere and are not listed, so strict MCP also turns these Codex features off, and no other:
   - `apps`: keeps out `codex_apps`, the ChatGPT apps server of a ChatGPT login.
   - `plugins` (bl-235): keeps out the MCP servers of the operator's enabled Codex plugins, such as `cua_repl` of the `unified-computer-use` plugin the ChatGPT app installs. `config/read` does not list them.
   - `computer_use` (bl-235): Codex's computer use, off as a precaution. Alone it did not keep `cua_repl` out; `plugins` does.
 
   Checked on codex 0.167.0 with the operator's Codex home, on a started and on a resumed thread: with these off, no `mcpServer/startupStatus/updated` came; with `apps` alone off, `cua_repl` started on both.
+
+## Deny list and policy denials
+
+Since m5-09 the runner's policy comes from the deny list the core hands the runner when it creates it (`CodexAppServerRunnerProvider.create` with the list, from `runnerFor` in `Host.kt`), the list the claude-code runner's settings state since m5-08. The ids, their classes and the `deny:` key are in [one deny list](../spec-decisions.md#one-deny-list-and-the-policy_denied-event-extension-m5-08), the Codex decisions in [Codex policy from the deny list](../spec-decisions.md#codex-policy-from-the-deny-list-extension-m5-09).
+
+- **The approval answers** (`ServerRequestPolicy`) decline a command approval, in both forms, whose command holds a command or an executable of any entry, built in or added under `deny:`, and an operator command also through the attempt's `LOOP_LAUNCHER` path. They keep declining all they declined before: the holdout folder by text or by a parsed action's path, a file change under it, a request of another kind, with no command or of changes never seen, and every command and file change approval of the merge risk reviewer, which runs read only (bl-214).
+- **The exec policy rules check** (`ExecPolicyRules`, bl-135) refuses a session when a rules file allows a command or an executable of the same list, so a rule that allows an added entry stops the session as one that allows `git push` does.
+- **A runner built without the list,** by a host that calls the three argument `create`, uses the shared `DeniedCommands` list of `runner-process` as before. The merge risk reviewer is built so, and declines every approval anyway.
+
+Each declined command or file change approval, in both forms, is a `policy_denied` event, recorded with the runner kind, an id and the command, redacted, the path the claude-code runner's denials take. The event comes right after the answer, before the turn's terminal event, and never fails the turn (m5-07).
+
+| Declined request | Id |
+|---|---|
+| A command that matches a violation entry, `git push origin main` | That entry, `push_base` |
+| A command that names the holdout folder, or a file change under it | `holdout_read`, unless a violation matched first |
+| A command that matches an evidence entry only, `git stash`, `gh pr view 12` | That entry, `stash` or `other` |
+| A request the list does not explain: another kind, no command, changes never seen, params Loop cannot read, the read only posture | `other` |
+
+The command is the request's command line, such as `git push origin main`, a file change as `fileChange` and its paths, an older patch as `applyPatch` and its paths. A permissions request granted nothing and an elicitation declined are not commands and record no event.
+
+**The known safe limit stays.** A command Codex holds as known safe, such as `cat`, `sed -n` or `rg`, runs with no approval request, so it never reaches the approval answers: a holdout read by such a command is neither refused nor recorded here (bl-134). The holdout profile of the sandbox closes that gap (m5-23). The rules are a guardrail, not a sandbox: a command that dodges the words, such as a script file written first and run next, is not caught either, and the sandbox and the audit enforce the list.
 
 ## Usage, rate limits and cost
 
