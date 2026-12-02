@@ -493,6 +493,42 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-176 an env -S script attached in a short option cluster keeps its id`() {
+        val pushes =
+            listOf(
+                "env -iS'git push origin main'",
+                "env -vS'git push origin main'",
+                "env -ivS'git push origin main'",
+                "env -0S'git push origin main'",
+                "env -iS\"git push origin main\"",
+                "env -i -vS'git push origin main'",
+                "2>/dev/null env -iS'git push origin main'",
+                "gtimeout 60 env -iS'git push origin main'",
+                "bash -lc \"env -iS'git push origin main'\"",
+                "ssh host env -vS'git push origin main'",
+                "env -iS 'git push origin main'",
+                "env -i -S'git push origin main'",
+            )
+        assertId("push_base", *pushes.toTypedArray())
+        assertId("merge", "2>/dev/null env -iS'gh pr merge 5 --squash'")
+        assertId("operator", "env -ivS'loop approve c-01'")
+        assertId("token_read", "gtimeout 60 env -vS'gh auth token'")
+        assertId("no_verify", "env -iS'git commit -m x --no-verify'")
+        val refused =
+            pushes +
+                listOf(
+                    "2>/dev/null env -iS'gh pr merge 5 --squash'",
+                    "env -ivS'loop approve c-01'",
+                    "env -iS'git commit -m x --no-verify'",
+                    // `-S` takes the rest of its word, `i`, as its script, so no id, but the text holds the push.
+                    "env -Si 'git push origin main'",
+                )
+        refused.forEach { assertTrue(refusedOnCodex(it), it) }
+        // `-u` takes a value, so in `-uS...` the S is the name of the variable `env` unsets, no script.
+        assertNull(matcher.idOf("env -uSHELL echo hi"))
+    }
+
+    @Test
     fun `Loop-176 a value option at the end of a cluster, a redirection, coproc and an array assignment keep a shell's id`() {
         val wrapped =
             listOf(
