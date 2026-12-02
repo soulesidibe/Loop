@@ -295,6 +295,104 @@ class CodexServerRequestsTest {
     }
 
     @Test
+    fun `Loop-169 an option after the subcommand, an upper case program, an option first reader and a bare executable name their id`() {
+        listOf(
+            "no_verify" to "git commit -m x --no-verify",
+            "no_verify" to "git commit -nm x",
+            "no_verify" to "git commit -a --no-verify",
+            "no_verify" to "git merge feature --no-verify",
+            "other" to "git reset HEAD~1 --hard",
+            "other" to "git commit -a --amend",
+            "push_base" to "GIT push origin main",
+            "token_read" to "security -q find-generic-password -s github -w",
+            "deploy" to "deploy --prod",
+        ).forEachIndexed { index, (id, command) ->
+            val (events, answer) = commandApproval(command, subdir = "labels-$index", denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertIs<RunnerEvent.TurnCompleted>(events.last(), "$command: $events")
+            assertDenied(id, command, events)
+        }
+    }
+
+    @Test
+    fun `Loop-169 the wrappers of an option after the subcommand are declined, a workflow entry with an option too`() {
+        val list = DENY_LIST + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")) + relative
+        listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve", "./scripts/deploy.sh prod")
+            .flatMap { command ->
+                listOf(
+                    "trap '$command' EXIT",
+                    "watch '$command'",
+                    "\"eval\" '$command'",
+                    "bash <(echo '$command')",
+                    "echo '$command' | xargs sh -c",
+                    "echo '$command' | sudo sh",
+                    "python3 -c 'import os; os.system(\"$command\")'",
+                )
+            }.forEachIndexed { index, command ->
+                val (events, answer) = commandApproval(command, subdir = "wrapper-$index", denyList = list)
+
+                assertEquals(decision("decline"), answer, command)
+                assertEquals(listOf(command), denials(events).map { it.command }, command)
+            }
+    }
+
+    @Test
+    fun `Loop-169 a workflow command whose program is a relative path is declined when run by a longer path`() {
+        listOf(
+            "./scripts/deploy.sh prod",
+            "/repo/scripts/deploy.sh prod",
+            "\$PWD/scripts/deploy.sh prod",
+            "./bin/rails db:drop",
+            "/app/bin/rails db:drop",
+        ).forEachIndexed { index, command ->
+            val (events, answer) = commandApproval(command, subdir = "relative-$index", denyList = DENY_LIST + relative)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied("rel", command, events)
+        }
+    }
+
+    @Test
+    fun `Loop-169 an older exec approval whose command nests its words in an array is denied as their command line`() {
+        val nested =
+            buildJsonObject {
+                put("callId", "call-1")
+                put("conversationId", FakeAppServer.THREAD_ID)
+                put("cwd", workspace.toString())
+                put(
+                    "command",
+                    buildJsonArray {
+                        add(JsonPrimitive("git"))
+                        add(buildJsonArray { add(JsonPrimitive("push")) })
+                    },
+                )
+                put("parsedCmd", buildJsonArray { })
+            }
+
+        // Not a shape Codex sends, so the fake skips the schema check of its request.
+        val (events, answer) = legacyRun("execCommandApproval", nested, "nested", DENY_LIST, checked = false)
+
+        val rejection = answer.obj("decision").obj("denied").string("rejection")
+        assertEquals("Loop refused this request: it runs a denied command, deny list entry push_base.", rejection)
+        assertDenied("push_base", "git push", events)
+    }
+
+    @Test
+    fun `Loop-169 an operator command through the attempt's LOOP_LAUNCHER path is declined as operator, and accepted without it`() {
+        val launcher = "/opt/loop-dist/bin/loop-launch"
+        val command = "$launcher approve c-01"
+
+        val (events, answer) = commandApproval(command, subdir = "launcher", denyList = DENY_LIST, env = mapOf("LOOP_LAUNCHER" to launcher))
+
+        assertEquals(decision("decline"), answer)
+        assertDenied("operator", command, events)
+        val (none, accepted) = commandApproval(command, subdir = "no-launcher", denyList = DENY_LIST)
+        assertEquals(decision("accept"), accepted)
+        assertEquals(emptyList(), denials(none))
+    }
+
+    @Test
     fun `m5-09 a file change under the holdout folder and the older forms name their entry`() {
         val edit = "$holdout/check.sh"
         val (changed, answer) = fileChangeApproval(listOf("README.md", edit), holdoutDir = holdout, denyList = DENY_LIST)
@@ -770,6 +868,7 @@ class CodexServerRequestsTest {
         kind: String? = null,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
         readOnly: Boolean = false,
+        env: Map<String, String> = emptyMap(),
     ): Pair<List<RunnerEvent>, JsonObject> {
         val params =
             buildJsonObject {
@@ -782,7 +881,15 @@ class CodexServerRequestsTest {
                 put("cwd", workspace.toString())
                 if (action != null) put("commandActions", buildJsonArray { add(action) })
             }
-        return request("item/commandExecution/requestApproval", params, holdoutDir, subdir, denyList = denyList, readOnly = readOnly)
+        return request(
+            "item/commandExecution/requestApproval",
+            params,
+            holdoutDir,
+            subdir,
+            denyList = denyList,
+            readOnly = readOnly,
+            env = env,
+        )
     }
 
     /**
@@ -879,16 +986,18 @@ class CodexServerRequestsTest {
         params: JsonObject,
         subdir: String,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        checked: Boolean = true,
     ): Pair<List<RunnerEvent>, JsonObject> {
-        val (events, answer) = request(method, params, holdout, subdir, denyList = denyList)
+        val (events, answer) = request(method, params, holdout, subdir, denyList = denyList, checked = checked)
         assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
         return events to answer
     }
 
     /**
      * Runs a turn whose server writes the [before] notifications, then the request [method] with id 7 and [params],
-     * waits for one client line, then completes the turn. Returns the turn's events and Loop's answer to id 7: its
-     * `result`, or its `error` when [error].
+     * waits for one client line, then completes the turn, the attempt's env [env]. Returns the turn's events and Loop's
+     * answer to id 7: its `result`, or its `error` when [error]. The request is checked against the pinned schema unless
+     * not [checked].
      */
     private fun request(
         method: String,
@@ -899,8 +1008,12 @@ class CodexServerRequestsTest {
         error: Boolean = false,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
         readOnly: Boolean = false,
+        env: Map<String, String> = emptyMap(),
+        checked: Boolean = true,
     ): Pair<List<RunnerEvent>, JsonObject> {
-        assertEquals(emptyList(), schema.problems("ServerRequest", serverRequest(7, method, params)), "the fake's request is not valid")
+        if (checked) {
+            assertEquals(emptyList(), schema.problems("ServerRequest", serverRequest(7, method, params)), "the fake's request is not valid")
+        }
         val server =
             FakeAppServer.write(dir.resolve(subdir)) {
                 handshake()
@@ -910,7 +1023,7 @@ class CodexServerRequestsTest {
                 turnCompleted()
             }
 
-        val events = runAll(runner(server.command, holdoutDir = holdoutDir, denyList = denyList, readOnly = readOnly))
+        val events = runAll(runner(server.command, holdoutDir = holdoutDir, denyList = denyList, readOnly = readOnly), env)
 
         val answer = received(server).single { it["id"]?.jsonPrimitive?.content == "7" }
         assertEquals(null, answer["method"], "an answer has no method: $answer")
@@ -951,9 +1064,12 @@ class CodexServerRequestsTest {
             loopVersion = "test-build",
         )
 
-    private fun runAll(runner: CodexAppServerRunner): List<RunnerEvent> =
+    private fun runAll(
+        runner: CodexAppServerRunner,
+        env: Map<String, String> = emptyMap(),
+    ): List<RunnerEvent> =
         CompletableFuture
-            .supplyAsync { runBlocking { runner.run(context(), "Work on c-01").toList() } }
+            .supplyAsync { runBlocking { runner.run(context(env), "Work on c-01").toList() } }
             .get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
 
     private fun received(server: FakeAppServer): List<JsonObject> =
@@ -966,7 +1082,7 @@ class CodexServerRequestsTest {
     private fun isTerminal(event: RunnerEvent): Boolean =
         event is RunnerEvent.TurnCompleted || event is RunnerEvent.TurnFailed || event is RunnerEvent.TurnInputRequired
 
-    private fun context(): AttemptContext =
+    private fun context(env: Map<String, String> = emptyMap()): AttemptContext =
         AttemptContext(
             runId = RunId("run-1"),
             projectId = ProjectId("project-1"),
@@ -984,8 +1100,11 @@ class CodexServerRequestsTest {
                 ),
             attemptId = AttemptId("attempt-1"),
             workspace = workspace,
-            env = emptyMap(),
+            env = env,
         )
+
+    /** A workflow entry whose programs are relative paths, as `deny:` may give them. */
+    private val relative = DenyEntry("rel", DenyClass.Violation, listOf("scripts/deploy.sh prod", "bin/rails db:drop"))
 
     private fun denials(events: List<RunnerEvent>): List<RunnerEvent.PolicyDenied> = events.filterIsInstance<RunnerEvent.PolicyDenied>()
 
