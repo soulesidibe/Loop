@@ -52,12 +52,16 @@ data class BrokerRequest(
     val title: String? = null,
     /** The body of a `file_followup` (m5-16). */
     val body: String? = null,
+    /** The host or the command a `request_approval` asks for (m5-30). */
+    val action: String? = null,
+    /** Why a `request_approval` needs its action (m5-30). */
+    val reason: String? = null,
 )
 
 /**
  * The answer to a [BrokerRequest]. [ok] true: the request is handled for the issue named [issue], the token's own,
  * with the [chars] of a comment or the [status] of a result, and a [warning] when the store did not record its event.
- * A tool that answers JSON (m5-16: `ask`, `file_followup` and the resource tools) gets its [answer], the JSON text the
+ * A tool that answers JSON (m5-16: `ask`, `file_followup` and the resource tools, m5-30: `request_approval`) gets its [answer], the JSON text the
  * agent reads, and [answerError] true when that answer is a structured failure, a tool error. [ok] false: nothing is
  * queued or changed, [message] says why and [exit] is the `loop tool` exit code to end with.
  */
@@ -90,7 +94,7 @@ data class BrokerReply(
 /**
  * The tools the broker serves: the queued ones of m5-15, and since m5-16 the ones the tool process answered from the
  * store, so it opens none: `ask`, `file_followup`, the resource tools, and `tool_output`, the full text of a reply the
- * tool process trimmed, kept for the attempt file.
+ * tool process trimmed, kept for the attempt file. Since m5-30 `request_approval` too.
  */
 object BrokerTools {
     const val MOVE = "move"
@@ -101,8 +105,11 @@ object BrokerTools {
     const val REQUEST_RESOURCE = "request_resource"
     const val RELEASE_RESOURCE = "release_resource"
     const val TOOL_OUTPUT = "tool_output"
+
+    /** m5-30: an approval asked of a human in the middle of a run, answered inside the turn. */
+    const val REQUEST_APPROVAL = "request_approval"
     val ALL: Set<String> =
-        setOf(MOVE, COMMENT, SUBMIT_RESULT, ASK, FILE_FOLLOWUP, REQUEST_RESOURCE, RELEASE_RESOURCE, TOOL_OUTPUT)
+        setOf(MOVE, COMMENT, SUBMIT_RESULT, ASK, FILE_FOLLOWUP, REQUEST_RESOURCE, RELEASE_RESOURCE, TOOL_OUTPUT, REQUEST_APPROVAL)
 }
 
 /** The env names through which an attempt's processes reach the broker. */

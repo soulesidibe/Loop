@@ -1,9 +1,11 @@
 package loop.core.broker
 
 import loop.api.AttemptId
+import loop.api.DenyEntry
 import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.RunId
+import loop.core.sandbox.DenyList
 import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.HexFormat
@@ -14,7 +16,8 @@ import java.util.concurrent.ConcurrentHashMap
  * acts on: [issueId] is the core id, [issueIdentifier] the one a reply names, [attemptDir] the attempt directory its
  * requests are queued in, and [definedStates] the states of the issue's own tracker, which a `move` must name. Since
  * m5-16 [resources] are the `resources:` of the workflow the attempt started with, the ones its tool config snapshot
- * lists, which `request_resource` and `release_resource` may name.
+ * lists, which `request_resource` and `release_resource` may name. Since m5-30 [runner] is the attempt's runner kind,
+ * [approvalCommands] the `approvals.commands` and [deny] the deny list of that workflow, which `request_approval` reads.
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -25,6 +28,9 @@ data class AttemptGrant(
     val attemptDir: Path,
     val definedStates: List<String>,
     val resources: List<ResourceDeclaration> = emptyList(),
+    val runner: String = "",
+    val approvalCommands: List<String> = emptyList(),
+    val deny: List<DenyEntry> = DenyList.BUILT_IN,
 )
 
 /**

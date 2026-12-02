@@ -19,6 +19,8 @@ import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.approvals.ApprovalLog
+import loop.core.approvals.ApprovalRequests
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
@@ -61,6 +63,7 @@ import loop.core.workspace.ShellHookRunner
 import loop.core.workspace.WorkspaceClones
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
+import loop.runner.process.DenyMatcher
 import loop.runner.process.agentEnvironment
 import loop.store.GzipAttemptRecords
 import loop.tracker.github.GitHubClients
@@ -404,7 +407,19 @@ class RunCommand(
                 live = { project -> projectRunLive(host.loopHome, project) },
                 commands = resourceCommands,
             )
-        val toolBroker = ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources)
+        // m5-30: request_approval, its requests in this run's store and each new one told to the human by the orchestrator,
+        // set once it exists. A deny list entry is matched as the runners match it.
+        val noticesOf = AtomicReference<Orchestrator?>()
+        val approvals =
+            ApprovalRequests(
+                history = { project -> store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
+                sink = sink,
+                clock = clock,
+                denied = { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) },
+                notify = { request -> noticesOf.get()?.approvalRequested(request) },
+            )
+        val toolBroker =
+            ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources, approvals = approvals)
         val brokerSocket =
             BrokerSocket
                 .open(brokerBase(host.rawEnv), toolBroker::answer)
@@ -520,6 +535,7 @@ class RunCommand(
                     store.eventsOfKinds(projectId, setOf(MergeCheckFinished.name)).map { stored -> stored.map { it.event } }
                 },
             )
+        noticesOf.set(orchestrator)
         log.log(
             LogLevel.INFO,
             "run",

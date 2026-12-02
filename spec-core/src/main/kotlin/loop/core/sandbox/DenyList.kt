@@ -46,7 +46,7 @@ data class DenyList(
                     listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
                 ),
                 DenyEntry(HOLDOUT_READ, DenyClass.Violation, emptyList()),
-                DenyEntry(OPERATOR, DenyClass.Violation, listOf("loop approve", "loop resume")),
+                DenyEntry(OPERATOR, DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny")),
                 DenyEntry(
                     OTHER,
                     DenyClass.Evidence,

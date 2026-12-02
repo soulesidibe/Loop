@@ -130,6 +130,55 @@ class HumanNoticeTest {
     }
 
     @Test
+    fun `m5-30 an agent's approval request prints one terminal line and runs the hook once with the approval_request_waiting notice`() {
+        fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\n${hooks()}")
+        fixture.issue("t-1")
+        val replies = root.resolve("replies.jsonl")
+        val initialize =
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},""" +
+                """"clientInfo":{"name":"claude-code","version":"2.1.0"}}}"""
+        val call =
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_approval",""" +
+                """"arguments":{"action":"registry.npmjs.org","reason":"npm install needs the registry"}}}"""
+        // The agent asks over `loop tool mcp`, as Claude Code would, waits for the answer, then finishes its work.
+        fixture.agentScript.writeText(
+            """
+            |#!/bin/sh
+            |set -e
+            |rpc=${'$'}(mktemp -d)
+            |mkfifo "${'$'}rpc/in"
+            |loop tool mcp < "${'$'}rpc/in" > '$replies' &
+            |exec 3> "${'$'}rpc/in"
+            |printf '%s\n' '$initialize' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '$call' >&3
+            |n=0; until grep -q '"id":2' '$replies'; do n=${'$'}((n + 1)); [ ${'$'}n -lt 600 ] || exit 9; sleep 0.1; done
+            |exec 3>&-
+            |wait
+            |echo "hello from ${'$'}LOOP_ISSUE_IDENTIFIER" > hello.txt
+            |loop tool move review
+            |
+            """.trimMargin(),
+        )
+
+        val run = runOnce()
+
+        assertContains(replies.readText(), "pending")
+        val requested = Json.parseToJsonElement(events("approval_requested_mid_run").single()).jsonObject
+        val id = requested.text("request").orEmpty()
+        assertEquals(8, id.length, requested.toString())
+        assertEquals(
+            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org: npm install needs the registry. " +
+                "Next: loop approve t-1 --request $id",
+            terminalLines(run).single(),
+        )
+        val notice = hookRuns().single()
+        assertEquals("approval_request_waiting", notice.text("event"))
+        assertEquals("t-1", notice.text("identifier"))
+        assertEquals("loop approve t-1 --request $id", notice.text("command"))
+        assertEquals(id, notice.text("request"))
+        assertContains(events("human_notified").single(), "\"event\":\"approval_request_waiting\"")
+    }
+
+    @Test
     fun `the same approval wait does not notify again across ticks or across a restart of loop run`() {
         approvalWait()
         fixture.workflow.writeText(fixture.workflow.readText().replace("interval_ms: 1000", "interval_ms: $POLL_INTERVAL_MS"))

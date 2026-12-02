@@ -11,6 +11,8 @@ import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.ResourceLockRows
 import loop.api.RunId
+import loop.core.approvals.ApprovalLog
+import loop.core.approvals.ApprovalRequest
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
@@ -33,7 +35,8 @@ import kotlin.time.Instant
  * Since m4-02 a running session whose model has no window shows `window=none` and a line naming the model.
  * Since bl-172 a merge wait shows its place in the delivery queue, `queue=1` for the head, and since bl-175 one line says
  * when the live run keeps the delivery queue paused after a CI timeout. Since m4-50 one line per resource of the
- * workflow, and per resource an issue of the project holds or waits for, names its holder and its queue.
+ * workflow, and per resource an issue of the project holds or waits for, names its holder and its queue. Since m5-30 one
+ * line per pending mid run approval request, with its id and the commands that answer it.
  */
 class StatusCommand(
     private val host: Host,
@@ -68,6 +71,7 @@ class StatusCommand(
         val store = project.store().getOrElse { fail(it.sentence(), EXIT_STORE) }
         var machine = emptyList<String>()
         var resources = emptyList<String>()
+        var approvals = emptyList<String>()
         val snapshot =
             store.use {
                 runBlocking {
@@ -80,6 +84,11 @@ class StatusCommand(
                             )
                         }
                     resources = resourceLines(workflow.config.resources, locks, projectId, project.ids)
+                    val requests =
+                        store
+                            .eventsOfKinds(projectId, ApprovalLog.KINDS)
+                            .getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
+                    approvals = approvalLines(ApprovalLog.pending(requests.map { it.event }), project.ids)
                     val events = store.eventsOfKinds(projectId, SNAPSHOT_KINDS)
                     val parked = store.list(projectId)
                     val waiting = Waits(store, projectId).read()
@@ -99,6 +108,7 @@ class StatusCommand(
         echo(live?.let { "Run ${id(it.runId)}  pid ${it.pid}$draining" } ?: "No run in progress.")
         machine.forEach { echo(redact(it)) }
         resources.forEach { echo(redact(it)) }
+        approvals.forEach { echo(redact(it)) }
         echo("")
         // bl-39: one line while the runner hold of the live run stops every dispatch.
         snapshot.hold?.let { hold ->
@@ -232,6 +242,28 @@ class StatusCommand(
             "Resource $kind $resourceId  $state"
         }
     }
+
+    /**
+     * The approval lines (m5-30): each pending mid run approval request, oldest first, with its id, its issue, its
+     * attempt, what it asks for and why, and the two commands that answer it.
+     */
+    private fun approvalLines(
+        pending: List<ApprovalRequest>,
+        ids: IssueIdDisplay,
+    ): List<String> =
+        pending.map { request ->
+            val issue = ids.name(request.issueId, request.identifier)
+            val details =
+                details(
+                    "issue" to issue,
+                    "attempt" to id(request.attemptId.value),
+                    request.kind.wire to request.action,
+                    "since" to seconds(request.at),
+                    "reason" to request.reason,
+                )
+            "Approval request ${request.id}  $details  answer with loop approve $issue --request ${request.id} " +
+                "or loop deny $issue --request ${request.id}"
+        }
 
     private fun of(limit: String?): String = limit?.let { " of $it" } ?: ""
 

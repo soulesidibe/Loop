@@ -72,6 +72,18 @@ fun interface FollowupHandler {
 }
 
 /**
+ * Handles a `request_approval` call (m5-30): the [action], a host or a command of `approvals.commands`, and the
+ * [reason], as the agent wrote them. Like the resource tools it is answered inside the turn: `pending`, then `approved`
+ * or `denied` on a later call with the same action.
+ */
+fun interface ApprovalHandler {
+    suspend fun request(
+        action: String,
+        reason: String,
+    ): ToolReply
+}
+
+/**
  * Handles the resource tools (m4-25): `request_resource` and `release_resource`, whose `name` is the id of a resource
  * of `resources:` as the agent wrote it. Unlike the other tools, both are answered inside the turn.
  */
@@ -110,7 +122,8 @@ fun interface ReplyTrimmer {
  * [ResourceHandler], which `loop tool mcp` gives when the workflow declares `resources:`, also serves
  * `request_resource` and `release_resource`. Since m4-31 a server given an [AskHandler], which `loop tool mcp` always
  * gives, also serves `ask`, for a question a human must answer. Since m4-33 a server given a [FollowupHandler], which
- * `loop tool mcp` always gives, also serves `file_followup`.
+ * `loop tool mcp` always gives, also serves `file_followup`. Since m5-30 a server given an [ApprovalHandler], which
+ * `loop tool mcp` always gives, also serves `request_approval`.
  */
 object LoopMcpServer {
     /** The server name in the runtime's MCP config; Claude Code names the tool `mcp__loop__submit_result`. */
@@ -142,6 +155,21 @@ object LoopMcpServer {
             "missing test elsewhere. Do not use it for your own issue's work. Loop queues it and, when this turn ends, " +
             "creates the issue labelled needs-triage, so a human triages it, with a last line naming your issue and " +
             "attempt, and comments its id on your issue. You may file at most $FOLLOWUPS_PER_ATTEMPT per attempt."
+
+    const val REQUEST_APPROVAL = "request_approval"
+
+    /** The most approvals one attempt asks for (m5-30), as `loop.core.approvals.ApprovalRequests.MAX_PER_ATTEMPT` sets it. */
+    const val APPROVALS_PER_ATTEMPT = 3
+
+    /** The description of `request_approval` (m5-30). */
+    const val REQUEST_APPROVAL_DESCRIPTION =
+        "Ask a human to approve a risky action outside your sandbox: a network host you need for the rest of this " +
+            "attempt, such as registry.npmjs.org, or a command the workflow lists under approvals.commands. Loop answers " +
+            "at once with a JSON object. status pending: a human was asked; go on with other work and call " +
+            "request_approval again later with the same action to get the answer. status approved or denied: the " +
+            "human's answer, with what to do next in message. A command on the deny list is refused at once and recorded " +
+            "as a policy denial, and no approval can lift it. You may ask at most $APPROVALS_PER_ATTEMPT times per " +
+            "attempt; asking again for the same action is not a new request."
 
     /** The description of `ask`; the Codex client tools (`LoopClientTools`) carry the same text. */
     const val ASK_DESCRIPTION =
@@ -198,6 +226,7 @@ object LoopMcpServer {
         resources: ResourceHandler? = null,
         ask: AskHandler? = null,
         followup: FollowupHandler? = null,
+        approval: ApprovalHandler? = null,
     ): Server {
         val server =
             Server(
@@ -220,6 +249,7 @@ object LoopMcpServer {
         }
         if (ask != null) server.addAskTool(ask, trimmer)
         if (followup != null) server.addFollowupTool(followup, trimmer)
+        if (approval != null) server.addApprovalTool(approval, trimmer)
         // m4-25: only for a workflow that declares resources.
         if (resources != null) {
             val names = "The name of a resource of the workflow: ${resources.names.joinToString(", ")}."
@@ -310,6 +340,50 @@ object LoopMcpServer {
         }
     }
 
+    /**
+     * Adds `request_approval` (m5-30): `action` and `reason` required strings. A call without one, or with another JSON
+     * type, is a tool error that reaches no handler, so nothing is asked.
+     */
+    private fun Server.addApprovalTool(
+        approval: ApprovalHandler,
+        trimmer: ReplyTrimmer,
+    ) {
+        addTool(
+            name = REQUEST_APPROVAL,
+            description = REQUEST_APPROVAL_DESCRIPTION,
+            inputSchema = ToolSchema(properties = approvalProperties, required = listOf(ACTION, REASON)),
+        ) { request ->
+            val arguments = request.arguments ?: JsonObject(emptyMap())
+
+            fun string(key: String): String? = (arguments[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val action = string(ACTION)
+            val reason = string(REASON)
+            val reply =
+                when {
+                    action == null -> ToolReply("$ACTION is required, a string. $NOTHING_ASKED", isError = true)
+                    reason == null -> ToolReply("$REASON is required, a string. $NOTHING_ASKED", isError = true)
+                    else -> approval.request(action, reason)
+                }
+            trimmer.trim(REQUEST_APPROVAL, reply).toResult()
+        }
+    }
+
+    private val approvalProperties: JsonObject =
+        buildJsonObject {
+            putJsonObject(ACTION) {
+                put("type", "string")
+                put(
+                    "description",
+                    "The host you need, a name with an optional port such as registry.npmjs.org, or a command exactly as " +
+                        "approvals.commands lists it.",
+                )
+            }
+            putJsonObject(REASON) {
+                put("type", "string")
+                put("description", "Why your issue needs it, in one or two sentences a human can judge without reading your session.")
+            }
+        }
+
     private val followupProperties: JsonObject =
         buildJsonObject {
             putJsonObject(TITLE) {
@@ -381,13 +455,16 @@ object LoopMcpServer {
     private const val RECOMMENDATION = "recommendation"
     private const val TITLE = "title"
     private const val BODY = "body"
+    private const val ACTION = "action"
+    private const val REASON = "reason"
+    private const val NOTHING_ASKED = "Nothing asked."
     private const val OPTIONS_TYPE = "options must be a list of strings."
 
     /**
      * Serves one session over newline delimited JSON-RPC on [input] and [output], the stdio transport an MCP
      * runtime spawns its servers with, until [input] ends, every reply trimmed by [trimmer] (m3-14), with the resource
-     * tools when [resources] is given (m4-25), `ask` when [ask] is given (m4-31) and `file_followup` when [followup] is
-     * given (m4-33). Nothing else may write to [output], so kotlin-logging's startup line, which goes to stdout, is turned
+     * tools when [resources] is given (m4-25), `ask` when [ask] is given (m4-31), `file_followup` when [followup] is
+     * given (m4-33) and `request_approval` when [approval] is given (m5-30). Nothing else may write to [output], so kotlin-logging's startup line, which goes to stdout, is turned
      * off. The SDK's own log goes to SLF4J's no-op provider.
      */
     suspend fun serve(
@@ -401,9 +478,10 @@ object LoopMcpServer {
         resources: ResourceHandler? = null,
         ask: AskHandler? = null,
         followup: FollowupHandler? = null,
+        approval: ApprovalHandler? = null,
     ) {
         quietLogging()
-        val server = create(version, submitResult, move, comment, trimmer, resources, ask, followup)
+        val server = create(version, submitResult, move, comment, trimmer, resources, ask, followup, approval)
         val transport = StdioServerTransport(input.asSource().buffered(), output.asSink().buffered())
         val closed = CompletableDeferred<Unit>()
         // Listened to before createSession, which starts the transport: an input that ends at once can close it

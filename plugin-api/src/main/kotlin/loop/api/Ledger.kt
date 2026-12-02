@@ -204,6 +204,9 @@ public object HumanTouch {
     /** `loop approve` approved a delivery. */
     public const val APPROVE: String = "approve"
 
+    /** `loop deny --request` denied an agent's mid run approval request (m5-30). */
+    public const val DENY: String = "deny"
+
     /** `loop answer` answered an agent's question (m4-52). */
     public const val ANSWER: String = "answer"
 

@@ -1,0 +1,94 @@
+package loop.cli
+
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+
+/**
+ * m5-30: `loop deny <issue> --request <id> [reason]` denies an agent's mid run approval request, records the answer
+ * with the reason and a human touch of `deny`, and refuses to run inside an attempt, like `loop approve`.
+ */
+class DenyCommandTest {
+    @TempDir
+    lateinit var root: Path
+
+    private val fixture by lazy { LoopFixture(root) }
+
+    private val operator = mapOf("USER" to "soule")
+
+    private fun deny(
+        vararg args: String,
+        env: Map<String, String> = operator,
+    ): LoopResult = fixture.inProcess("deny", *args, "--workflow", fixture.workflow.toString(), env = env)
+
+    private fun events(kind: String): List<Map<String, String?>> =
+        fixture.query("SELECT attempt_id, data FROM events WHERE kind = '$kind' ORDER BY seq")
+
+    private fun requested() {
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), fixture.approvalRequested("3f9a1c2e", "attempt-1", "t-1"))
+    }
+
+    @Test
+    fun `loop deny --request denies the agent's pending request with its reason and a human touch, once`() {
+        requested()
+
+        val denied = deny("t-1", "--request", "3f9a1c2e", "not from an agent")
+
+        assertEquals(0, denied.exitCode, denied.toString())
+        assertEquals(
+            "Denied host registry.npmjs.org for t-1, request 3f9a1c2e. The agent gets the answer the next time it asks.",
+            denied.stdout.trim(),
+        )
+        assertEquals(
+            """{"request":"3f9a1c2e","answer":"denied","by":"soule","reason":"not from an agent"}""",
+            events("approval_request_answered").single()["data"],
+        )
+        assertEquals(listOf("attempt-1"), events("human_touch").map { it["attempt_id"] })
+        assertContains(events("human_touch").single()["data"].orEmpty(), "\"touch\":\"deny\"")
+
+        val again = deny("t-1", "--request", "3f9a1c2e")
+        assertEquals(4, again.exitCode, again.toString())
+        assertEquals("loop deny: approval request 3f9a1c2e of t-1 was already denied by soule. Nothing changed.", again.stderr.trim())
+        assertEquals(1, events("approval_request_answered").size)
+    }
+
+    @Test
+    fun `loop deny without a reason, and of an unknown request`() {
+        requested()
+
+        val unknown = deny("t-1", "--request", "00000000")
+        assertEquals(2, unknown.exitCode, unknown.toString())
+        assertEquals(
+            "loop deny: t-1 has no approval request 00000000, loop status lists the pending ones. Nothing changed.",
+            unknown.stderr.trim(),
+        )
+        val missing = deny("t-1")
+        assertEquals(2, missing.exitCode, missing.toString())
+        assertContains(missing.stderr, "--request")
+
+        assertEquals(0, deny("t-1", "--request", "3f9a1c2e").exitCode)
+        assertEquals("""{"request":"3f9a1c2e","answer":"denied","by":"soule"}""", events("approval_request_answered").single()["data"])
+    }
+
+    @Test
+    fun `loop deny refuses to run inside an attempt and answers nothing`() {
+        requested()
+
+        val refused = deny("t-1", "--request", "3f9a1c2e", env = operator + ("LOOP_ATTEMPT_ID" to "attempt-1"))
+
+        assertEquals(5, refused.exitCode, refused.toString())
+        assertEquals(
+            "loop deny: refused inside a Loop attempt, only an operator denies an approval request. Nothing changed.",
+            refused.stderr.trim(),
+        )
+        assertEquals("", refused.stdout.trim())
+        assertEquals(emptyList(), events("approval_request_answered"))
+        assertEquals(emptyList(), events("human_touch"))
+
+        // The same command from an operator shell, without the variable, still denies.
+        assertEquals(0, deny("t-1", "--request", "3f9a1c2e").exitCode)
+    }
+}

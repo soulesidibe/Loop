@@ -12,6 +12,8 @@ import loop.api.EventSink
 import loop.api.Redactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.approvals.ApprovalAttempt
+import loop.core.approvals.ApprovalRequests
 import loop.core.events.BrokerCall
 import loop.core.events.EventDefinition
 import loop.core.events.FollowupRequested
@@ -38,7 +40,7 @@ import kotlin.time.Clock
  * tool process in the store and the attempt directory itself. m5-15 moved the queued tools, `move`, `comment` and
  * `submit_result`; m5-16 the ones the tool process still answered from the store, `ask`, `file_followup`,
  * `request_resource` and `release_resource` (through [resources]), and `tool_output`, the full text of a trimmed reply,
- * so the tool process writes nothing under `LOOP_HOME`.
+ * so the tool process writes nothing under `LOOP_HOME`. Since m5-30 it serves `request_approval` through [approvals].
  *
  * The attempt, and so the issue, the project and the attempt directory, come from the request's token through
  * [grantOf], never from a field of the request: a token [grantOf] does not know, never given or revoked when its
@@ -65,6 +67,8 @@ class ToolBroker(
     private val io: CoroutineContext = Dispatchers.IO,
     /** The resource calls (m5-16); null serves none, and `request_resource` and `release_resource` are refused. */
     private val resources: BrokerResources? = null,
+    /** The mid run approvals (m5-30); null serves none, and `request_approval` is refused. */
+    private val approvals: ApprovalRequests? = null,
 ) {
     private val ledgers = AttemptLedgers()
 
@@ -193,6 +197,7 @@ class ToolBroker(
             BrokerTools.ASK -> ask(grant, ledger, request)
             BrokerTools.FILE_FOLLOWUP -> followup(grant, ledger, request)
             BrokerTools.REQUEST_RESOURCE, BrokerTools.RELEASE_RESOURCE -> resource(grant, request, name)
+            BrokerTools.REQUEST_APPROVAL -> approval(grant, request)
             else -> toolOutput(grant, request)
         }
     }
@@ -360,6 +365,36 @@ class ToolBroker(
             if (tool == BrokerTools.REQUEST_RESOURCE) resources.request(grant, name, redactor) else resources.release(grant, name, redactor)
         return Outcome(
             BrokerReply(ok = true, issue = grant.issueIdentifier, answer = answer.json, answerError = answer.error != null),
+            answer.error,
+        )
+    }
+
+    /**
+     * A `request_approval` (m5-30): its action and reason redacted, then asked through [approvals], which answers inside
+     * the turn, never through the request queue.
+     */
+    private suspend fun approval(
+        grant: AttemptGrant,
+        request: BrokerRequest,
+    ): Outcome {
+        val approvals =
+            approvals ?: return refuse("loop run serves no approval. $NOTHING_QUEUED", "no_approvals", BrokerReply.EXIT_REJECTED_ARGUMENT)
+        val action = request.action ?: return missing("action")
+        val reason = request.reason ?: return missing("reason")
+        val attempt =
+            ApprovalAttempt(
+                projectId = grant.projectId,
+                runId = grant.runId,
+                issueId = grant.issueId,
+                identifier = grant.issueIdentifier,
+                attemptId = grant.attemptId,
+                runner = grant.runner,
+                commands = grant.approvalCommands,
+                deny = grant.deny,
+            )
+        val answer = approvals.request(attempt, redactor.redact(action), redactor.redact(reason))
+        return Outcome(
+            BrokerReply(ok = true, issue = grant.issueIdentifier, answer = redactor.redact(answer.json), answerError = answer.error != null),
             answer.error,
         )
     }
