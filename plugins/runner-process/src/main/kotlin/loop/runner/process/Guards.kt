@@ -980,16 +980,16 @@ internal object ShellCommands {
  * `nohup`, `exec`, `command`, `xargs`, `stdbuf`, `setsid`, `time`, `watch`, `nsenter`, `chroot`, `unshare`, `strace`,
  * `parallel`, `docker exec`, `docker run`, `podman exec`, `podman run`, `kubectl exec`, `runuser -u <user>`, ...,
  * after their options, their values and their own arguments, `sudo -Hu alice` giving `-u` its value), the command
- * after a `find -exec` and the unquoted command of `git submodule foreach`. So `grep su -c 'git push' f` and `gh issue
- * create --label bash --body "..."` run nothing.
+ * after a `find -exec`, the unquoted command of `git submodule foreach` and the command of `git bisect run`. So `grep
+ * su -c 'git push' f` and `gh issue create --label bash --body "..."` run nothing.
  *
  * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, `rbash`, by name or path,
  *   `$SHELL` or `${SHELL}`, quoted or not, runs the quoted arguments after an option cluster that holds `c` (`bash
- *   -lc '...'`, `"bash" -o pipefail -c '...'`, `bash -euo pipefail -c '...'`, a cluster ending in `o` or `O` taking a
- *   value) or, for `fish`, after `--command`, and a `<(...)` given as its script file (`bash <(echo '...')`), so `bash
- *   script.sh "..."` runs nothing. Behind a program not listed, a shell that a `c` cluster follows runs its script
- *   wherever it stands (`uv run bash -c '...'`, `ssh host sh -c '...'`, also the mention `grep sh -c '...' f`), as on
- *   main;
+ *   -lc '...'`, `"bash" -o pipefail -c '...'`, `bash -eou pipefail -c '...'`, a cluster taking one value per `o` or
+ *   `O` it holds) or, for `fish`, after `--command`, and a `<(...)` given as its script file (`bash <(echo '...')`), so
+ *   `bash script.sh "..."` runs nothing. Behind a program not listed, `git` and `find` included, a shell that a `c`
+ *   cluster follows runs its script wherever it stands (`uv run bash -c '...'`, `ssh host sh -c '...'`, also the
+ *   mention `grep sh -c '...' f`), as on main;
  * - `eval`, quoted or not, runs the quoted arguments after it; `trap` its first operand when a signal follows, not
  *   with `-p`, `-l` or `-`; `watch` its command when it is quoted (`watch -n 5 '...'`), not the arguments of an
  *   unquoted one (`watch echo '...'`); `source` and `.` a `<(...)`;
@@ -1029,8 +1029,8 @@ internal object ScriptRunners {
 
     private val SHELL_VARIABLES = setOf("\$SHELL", "\${SHELL}")
 
-    /** A shell's options that take a separate value. */
-    private val SHELL_OPTIONS_WITH_VALUE = setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+    /** A shell's long options that take a separate value. */
+    private val SHELL_LONG_OPTIONS_WITH_VALUE = setOf("--rcfile", "--init-file")
 
     /** An option cluster that holds `c`, `-c`, `-lc` or `-ce`. */
     private val C_CLUSTER = Regex("-[A-Za-z]*c[A-Za-z]*")
@@ -1305,6 +1305,7 @@ internal object ScriptRunners {
         val shells by lazy { shellsWithScript(words, texts) }
         while (work.isNotEmpty()) {
             var p = work.removeLast()
+            var unlisted = false
             while (p < words.size && !visited[p] && ASSIGNMENT.matches(texts[p])) visited[p++] = true
             if (p >= words.size || visited[p]) continue
             visited[p] = true
@@ -1316,20 +1317,28 @@ internal object ScriptRunners {
                 DeniedCommands.runs(text, FIND) -> {
                     for (i in p + 1 until execsFrom) if (texts[i] in FIND_EXEC) work.add(i + 1)
                     execsFrom = minOf(execsFrom, p + 1)
+                    unlisted = true
                 }
                 text in KEYWORDS -> work.add(p + 1)
-                DeniedCommands.runs(text, DeniedCommands.GIT) -> foreachCommand(texts, p)?.let(work::add)
+                DeniedCommands.runs(text, DeniedCommands.GIT) -> {
+                    gitCommand(texts, p)?.let(work::add)
+                    unlisted = true
+                }
                 else -> {
                     val wrapped = programAt(texts, p)?.let { (program, from) -> (scan(words, from, program) as? Wrapped)?.at }
                     when {
                         wrapped != null -> work.add(wrapped)
-                        !runsScript(text) -> {
-                            // A program not listed may wrap a shell (`uv run bash -c '...'`), as main read it.
-                            for (i in shells) if (i in p + 1 until shellsFrom) work.add(i)
-                            shellsFrom = minOf(shellsFrom, p + 1)
-                        }
+                        !runsScript(text) -> unlisted = true
                     }
                 }
+            }
+            if (unlisted && p + 1 < shellsFrom) {
+                // A program not listed, `git` and `find` among them, may wrap a shell (`uv run bash -c '...'`, `git
+                // bisect run sh -c '...'`), as main read it. The shells after it not yet queued are a run of the
+                // sorted list, so each is queued once and the pass stays linear.
+                var k = shells.binarySearch(p + 1).let { if (it < 0) -it - 1 else it }
+                while (k < shells.size && shells[k] < shellsFrom) work.add(shells[k++])
+                shellsFrom = p + 1
             }
         }
         return words.indices.filter { found[it] }
@@ -1412,9 +1421,9 @@ internal object ScriptRunners {
             when {
                 C_CLUSTER.matches(text) || (fish && text == "--command") -> return Scripts(i + 1)
                 fish && text.startsWith("--command=") -> return Scripts(i + 1, text.removePrefix("--command="))
-                isShellOption(text) && takesNextWord(text, SHELL_OPTIONS_WITH_VALUE) -> i++
                 text == "--" -> return Scripts(i + 1, until = i + 2, file = true)
-                !isShellOption(text) -> return Scripts(i, until = i + 1, file = true)
+                isShellOption(text) -> i += shellValues(text)
+                else -> return Scripts(i, until = i + 1, file = true)
             }
             i++
         }
@@ -1439,6 +1448,19 @@ internal object ScriptRunners {
         texts: List<String>,
         from: Int,
     ): Int? = (from until texts.size).firstOrNull { !texts[it].startsWith("-") }
+
+    /**
+     * The index of the program `git` at [p] of [texts] runs: the first operand of `submodule foreach` (see
+     * [foreachCommand]) or the word after `bisect run`, null when none is.
+     */
+    private fun gitCommand(
+        texts: List<String>,
+        p: Int,
+    ): Int? {
+        val sub = DeniedCommands.afterGitOptions(texts, p + 1)
+        if (texts.getOrNull(sub) == "bisect" && texts.getOrNull(sub + 1) == "run") return (sub + 2).takeIf { it < texts.size }
+        return foreachCommand(texts, p)
+    }
 
     /** The index of the command of `git submodule foreach` at [p] of [texts], its first operand, null when none is. */
     private fun foreachCommand(
@@ -1564,12 +1586,23 @@ internal object ScriptRunners {
         while (i < texts.size) {
             val text = texts[i]
             if (!isShellOption(text) || C_CLUSTER.matches(text)) return false
-            // The value of `-o`, `-euo` or `-O`, `pipefail`, is no script file.
-            if (takesNextWord(text, SHELL_OPTIONS_WITH_VALUE)) i++
-            i++
+            // The values of `-o`, `-eou` or `-O`, `pipefail`, are no script file.
+            i += shellValues(text) + 1
         }
         return true
     }
+
+    /**
+     * How many next words the shell option [text] takes as values: one for `--rcfile` and `--init-file`, and one per
+     * `o` or `O` anywhere in a `-` or `+` cluster, as bash reads them (`-eou pipefail`, `-euoo pipefail errexit`,
+     * `+Oe extglob`), not only at its end as a getopt program would.
+     */
+    private fun shellValues(text: String): Int =
+        when {
+            text in SHELL_LONG_OPTIONS_WITH_VALUE -> 1
+            text.startsWith("--") -> 0
+            else -> text.drop(1).count { it == 'o' || it == 'O' }
+        }
 
     /** True when [text] is a shell's option word, `-e`, `+e`, `-euo`, `--norc`. */
     private fun isShellOption(text: String): Boolean = text.startsWith("-") || text.startsWith("+")
