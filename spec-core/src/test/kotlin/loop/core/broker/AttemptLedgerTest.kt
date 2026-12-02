@@ -12,6 +12,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -118,4 +119,24 @@ class AttemptLedgerTest {
             assertIs<AttemptLedger>(first)
             assertNull(first.gate.write { "late" }, "the ledger of a forgotten attempt still takes writes")
         }
+
+    @Test
+    fun `a forgotten attempt id is dropped once no request can still be on its way, so the ids stay bounded`() {
+        var now = start
+        val ledgers =
+            AttemptLedgers(
+                object : Clock {
+                    override fun now(): Instant = now
+                },
+            )
+        ledgers.forget(AttemptId("a1"))
+        ledgers.forget(AttemptId("a2"))
+        assertEquals(2, ledgers.forgottenCount)
+
+        now = start + AttemptLedgers.FORGOTTEN_KEEP + 1.seconds
+        ledgers.forget(AttemptId("a3"))
+
+        assertEquals(1, ledgers.forgottenCount, "the ids forgotten long ago are still kept")
+        assertNull(ledgers.of(AttemptId("a3")))
+    }
 }

@@ -1,7 +1,9 @@
 package loop.core.broker
 
 import jdk.net.ExtendedSocketOptions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -207,6 +209,7 @@ class BrokerSocketTest {
         assertEquals(0, served.get())
     }
 
+    // The read timeout is 30 s in loop run; this test shortens it through the option, so it does not wait 30 s.
     @Test
     fun `a client that sends nothing is dropped once the read timeout passes`() {
         val served = AtomicInteger()
@@ -252,6 +255,106 @@ class BrokerSocketTest {
     }
 
     @Test
+    fun `a request line over 4 MiB sent by the client gets the too large refusal, not a lost reply`() {
+        val served = AtomicInteger()
+        val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp)) { served.incrementAndGet() }
+        val result = "a".repeat(BrokerSocket.MAX_REQUEST_BYTES)
+        val large = BrokerRequest(token = "t", tool = BrokerTools.SUBMIT_RESULT, result = result, requestId = "r-1")
+
+        val reply = runBlocking { BrokerClient(socket.path, 10.seconds).send(large) }.getOrThrow()
+
+        assertEquals(false, reply.ok, "$reply")
+        assertEquals("the request is larger than 4 MiB. Nothing queued.", reply.message)
+        assertEquals(BrokerReply.EXIT_REJECTED_ARGUMENT, reply.exit)
+        assertEquals(0, served.get())
+    }
+
+    @Test
+    fun `a client past the connection cap, every connection served, is told the broker is busy`() {
+        val entered = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        val socket =
+            open(tmp, BrokerSocket.Options(fallbackBase = tmp, maxConnections = 1)) { line ->
+                if ("\"slow\"" in line) {
+                    entered.countDown()
+                    release.await()
+                }
+            }
+        try {
+            runBlocking {
+                val slow = async(Dispatchers.IO) { BrokerClient(socket.path, 10.seconds).send(request().copy(token = "slow")) }
+                assertTrue(entered.await(5, TimeUnit.SECONDS), "the first request was never served")
+
+                val reply = BrokerClient(socket.path, 5.seconds).send(request()).getOrThrow()
+
+                assertEquals(false, reply.ok, "$reply")
+                assertEquals(BrokerReply.EXIT_FAILURE, reply.exit)
+                assertEquals("loop run is busy with other requests: wait a few seconds, then call again. Nothing queued.", reply.message)
+                release.complete(Unit)
+                assertTrue(slow.await().getOrThrow().ok)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test
+    fun `a client that keeps its connection open after its reply does not keep the next one from being served`() {
+        val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp, maxConnections = 1))
+        SocketChannel.open(UnixDomainSocketAddress.of(socket.path)).use { lingering ->
+            lingering.write(ByteBuffer.wrap((encodeRequest(request()) + "\n").toByteArray()))
+            // Its reply, then the end of the broker's output, while its own output stays open.
+            val out = ByteArrayOutputStream()
+            val buffer = ByteBuffer.allocate(1024)
+            while (lingering.read(buffer.clear()) >= 0) out.write(buffer.array(), 0, buffer.position())
+            assertEquals(true, decodeReply(out.toString(Charsets.UTF_8).trim())?.ok, out.toString(Charsets.UTF_8))
+
+            val reply = runBlocking { BrokerClient(socket.path, 5.seconds).send(request()) }.getOrThrow()
+
+            assertTrue(reply.ok, "$reply")
+        }
+    }
+
+    @Test
+    fun `one attempt holds at most its share of the connections, and another attempt is still served`() {
+        val entered = CountDownLatch(BrokerSocket.MAX_CONNECTIONS_PER_ATTEMPT)
+        val release = CompletableDeferred<Unit>()
+        val socket =
+            open(tmp, BrokerSocket.Options(fallbackBase = tmp)) { line ->
+                if ("\"slow\"" in line) {
+                    entered.countDown()
+                    release.await()
+                }
+            }
+        try {
+            runBlocking {
+                // Slow calls of one attempt, as release_resource calls whose check takes long.
+                val slow =
+                    List(BrokerSocket.MAX_CONNECTIONS_PER_ATTEMPT) {
+                        async(Dispatchers.IO) { BrokerClient(socket.path, 10.seconds).send(request().copy(token = "slow")) }
+                    }
+                assertTrue(entered.await(5, TimeUnit.SECONDS), "the slow requests were never all served")
+
+                val more = BrokerClient(socket.path, 5.seconds).send(request().copy(token = "slow")).getOrThrow()
+                val other = BrokerClient(socket.path, 5.seconds).send(request().copy(token = "other")).getOrThrow()
+
+                assertEquals(false, more.ok, "$more")
+                assertEquals(BrokerReply.EXIT_FAILURE, more.exit)
+                assertEquals(
+                    "this attempt already has ${BrokerSocket.MAX_CONNECTIONS_PER_ATTEMPT} requests in flight: wait for their " +
+                        "replies, then call again. Nothing queued.",
+                    more.message,
+                )
+                assertTrue(other.ok, "$other")
+                release.complete(Unit)
+                slow.forEach { assertTrue(it.await().getOrThrow().ok) }
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test
     fun `a socket whose pid file names a live process started at another time is removed`() {
         val folder = Files.createDirectories(tmp.resolve("loop"))
         val reused = folder.resolve("reused01.sock")
@@ -268,6 +371,20 @@ class BrokerSocketTest {
 
         assertEquals(emptyList(), BrokerSocket.removeStale(socket.path.parent))
         assertTrue(socket.path.exists())
+    }
+
+    @Test
+    fun `a second close leaves alone a socket bound at the same path since`() {
+        val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp))
+        socket.close()
+        // Another run's socket, bound at the freed path.
+        ServerSocketChannel.open(StandardProtocolFamily.UNIX).use { other ->
+            other.bind(UnixDomainSocketAddress.of(socket.path))
+
+            socket.close()
+
+            assertTrue(socket.path.exists(), "the second close removed a socket it no longer owns")
+        }
     }
 
     private fun open(
@@ -299,7 +416,8 @@ class BrokerSocketTest {
                 }
             val out = ByteArrayOutputStream()
             val buffer = ByteBuffer.allocate(1024)
-            while (true) {
+            // Up to the reply's newline, as BrokerClient reads it.
+            while ('\n'.code.toByte() !in out.toByteArray()) {
                 buffer.clear()
                 val read = channel.read(buffer)
                 if (read < 0) break

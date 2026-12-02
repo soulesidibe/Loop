@@ -118,4 +118,37 @@ class BrokerClientTest {
             assertEquals(BrokerReply(ok = true, issue = "t-1"), result.getOrThrow())
         }
     }
+
+    @Test
+    fun `a reply line is the answer as soon as its newline comes, even when the connection stays open`() {
+        server { channel ->
+            channel.write(ByteBuffer.wrap((encodeReply(BrokerReply(ok = true, issue = "t-1")) + "\n").toByteArray()))
+            Thread.sleep(5_000)
+        }.use {
+            val result = runBlocking { BrokerClient(socket, 2_000.milliseconds).send(request) }
+
+            assertEquals(BrokerReply(ok = true, issue = "t-1"), result.getOrThrow())
+        }
+    }
+
+    @Test
+    fun `a refusal written before the request was read is the answer, though the close resets the connection`() {
+        // Reads nothing: on Linux the close of a connection with unread input resets it, after the reply line.
+        val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).bind(UnixDomainSocketAddress.of(socket))
+        val refusal = encodeReply(BrokerReply.refused("refused", BrokerReply.EXIT_NOT_LIVE)) + "\n"
+        server.use {
+            thread(isDaemon = true) {
+                runCatching {
+                    server.accept().use { channel ->
+                        channel.write(ByteBuffer.wrap(refusal.toByteArray()))
+                        Thread.sleep(200)
+                    }
+                }
+            }
+
+            val result = runBlocking { BrokerClient(socket, 2_000.milliseconds).send(request) }
+
+            assertEquals(BrokerReply.refused("refused", BrokerReply.EXIT_NOT_LIVE), result.getOrThrow())
+        }
+    }
 }

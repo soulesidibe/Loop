@@ -21,7 +21,9 @@ import loop.core.events.ResultRequested
 import loop.core.events.Results
 import loop.core.events.Tracker
 import loop.core.orchestrator.QueuedRequest
+import loop.core.orchestrator.REQUESTS_DIR
 import loop.core.orchestrator.SavedToolOutput
+import loop.core.orchestrator.TOOL_OUTPUTS_DIR
 import loop.core.orchestrator.ToolOutputQueue
 import loop.core.orchestrator.ToolRequest
 import loop.core.orchestrator.ToolRequestQueue
@@ -29,7 +31,11 @@ import loop.core.trackers.Followups
 import loop.core.verify.ResultFile
 import loop.core.verify.SubmittedResult
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Clock
 
@@ -66,7 +72,7 @@ class ToolBroker(
     /** The resource calls (m5-16); null serves none, and `request_resource` and `release_resource` are refused. */
     private val resources: BrokerResources? = null,
 ) {
-    private val ledgers = AttemptLedgers()
+    private val ledgers = AttemptLedgers(clock)
 
     /**
      * Drops what the broker kept of [attemptId], once its token is revoked. Its writes are closed first, and this
@@ -412,8 +418,15 @@ class ToolBroker(
         }
         val text = request.text ?: return missing("text")
         try {
-            ledger.gate.write { withContext(io) { ToolOutputQueue(grant.attemptDir).save(SavedToolOutput(tool, redactor.redact(text))) } }
-                ?: return ended(grant)
+            val saved =
+                ledger.gate.write {
+                    withContext(io) {
+                        if (queueFull(grant.attemptDir)) return@withContext false
+                        ToolOutputQueue(grant.attemptDir).save(SavedToolOutput(tool, redactor.redact(text)))
+                        true
+                    }
+                } ?: return ended(grant)
+            if (!saved) return full(grant)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoSuchFileException) {
@@ -438,7 +451,15 @@ class ToolBroker(
         ok: () -> BrokerReply,
     ): Outcome {
         try {
-            ledger.gate.write { withContext(io) { ToolRequestQueue(grant.attemptDir).enqueue(toolRequest) } } ?: return ended(grant)
+            val queued =
+                ledger.gate.write {
+                    withContext(io) {
+                        if (queueFull(grant.attemptDir)) return@withContext false
+                        ToolRequestQueue(grant.attemptDir).enqueue(toolRequest)
+                        true
+                    }
+                } ?: return ended(grant)
+            if (!queued) return full(grant)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoSuchFileException) {
@@ -455,6 +476,46 @@ class ToolBroker(
         val failure = record(event(grant, request.sessionId, request.turnId, definition, data))
         return Outcome(if (failure == null) reply else reply.copy(warning = "the store did not record it: ${describe(failure)}"), null)
     }
+
+    /**
+     * True when the queue of [attemptDir], its requests and its full replies, holds [BrokerRules.MAX_QUEUED_FILES]
+     * files or more than [BrokerRules.MAX_QUEUED_BYTES] (Loop-160). Only the folders are listed and the sizes read,
+     * never a file, and the count stops at the cap.
+     */
+    private fun queueFull(attemptDir: Path): Boolean {
+        var files = 0
+        var bytes = 0L
+        for (name in listOf(REQUESTS_DIR, TOOL_OUTPUTS_DIR)) {
+            val folder = attemptDir.resolve(name)
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
+            Files.newDirectoryStream(folder).use { entries ->
+                for (entry in entries) {
+                    files++
+                    bytes += sizeOf(entry)
+                    if (files >= BrokerRules.MAX_QUEUED_FILES || bytes > BrokerRules.MAX_QUEUED_BYTES) return true
+                }
+            }
+        }
+        return false
+    }
+
+    /** The size of [file], without following a link; 0 once it is gone, applied meanwhile. */
+    private fun sizeOf(file: Path): Long =
+        try {
+            Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).size()
+        } catch (e: IOException) {
+            0L
+        }
+
+    /** The refusal of a request whose attempt queued what Loop takes in one turn, transient: the drain empties it. */
+    private fun full(grant: AttemptGrant): Outcome =
+        refuse(
+            "attempt ${grant.attemptId.value.take(SHORT_ID)} already queued what Loop takes in one turn, " +
+                "${BrokerRules.MAX_QUEUED_FILES} requests or ${BrokerRules.MAX_QUEUED_BYTES shr MIB_SHIFT} MiB: Loop applies " +
+                "them when this turn ends, call again then. $NOTHING_QUEUED",
+            QUEUE_FULL,
+            BrokerReply.EXIT_FAILURE,
+        )
 
     /** The refusal of a request that came once its attempt ended, after the last drain of its queue (Loop-160). */
     private fun ended(grant: AttemptGrant): Outcome =
@@ -610,9 +671,11 @@ class ToolBroker(
         const val STOPPED = "the broker stopped before it answered. $NOTHING_QUEUED"
         const val FAILURE = "failure"
         const val QUEUE_FAILED = "queue_failed"
+        const val QUEUE_FULL = "queue_full"
+        private const val MIB_SHIFT = 20
 
         /** The reasons of a failure a retry may not meet, never kept for a replay (Loop-160). */
-        val TRANSIENT = setOf(FAILURE, QUEUE_FAILED, BrokerResources.STORE_ERROR)
+        val TRANSIENT = setOf(FAILURE, QUEUE_FAILED, QUEUE_FULL, BrokerResources.STORE_ERROR)
         const val STATUS_PENDING = "pending"
         const val STATUS_QUEUED = "queued"
         const val STATUS_ERROR = "error"

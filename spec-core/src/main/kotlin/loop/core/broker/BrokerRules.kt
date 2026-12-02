@@ -7,7 +7,9 @@ import loop.api.AttemptId
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -40,6 +42,15 @@ object BrokerRules {
 
     /** The most request ids an attempt may use, so its ledger stays bounded; past it, every request is refused. */
     const val REQUESTS_PER_ATTEMPT = 50_000
+
+    /**
+     * The most files an attempt may have queued and not yet applied, its requests and its full replies together
+     * (Loop-160), so a drain reads a bounded queue; past it, every request that would queue is refused until the drain.
+     */
+    const val MAX_QUEUED_FILES = 1_000
+
+    /** The most bytes an attempt may have queued and not yet applied, like [MAX_QUEUED_FILES]: 32 MiB. */
+    const val MAX_QUEUED_BYTES = 32L shl 20
 
     /** The longest request id. */
     const val REQUEST_ID_MAX = 64
@@ -98,6 +109,15 @@ object BrokerRules {
             else -> "the ${label(tool)} request is larger than ${SMALL_REQUEST_BYTES shr KIB_SHIFT} KiB. Nothing queued."
         }
     }
+
+    /**
+     * The token of a request [line] that starts with it, as `loop tool` sends it, null for any other line (Loop-160).
+     * The socket counts a request in flight against it before the line is parsed; the broker still checks it.
+     */
+    fun headToken(line: String): String? = TOKEN_HEAD.find(line.take(HEAD_BYTES))?.groupValues?.get(1)
+
+    /** The start of a request line as `loop tool` sends it: its token. */
+    private val TOKEN_HEAD = Regex("""^\s*\{\s*"token"\s*:\s*"([^"\\]{0,256})"""")
 
     /** The start of a request line as `loop tool` sends it: its token, then its tool. */
     private val HEAD = Regex("""^\s*\{\s*"token"\s*:\s*"[^"\\]{0,256}"\s*,\s*"tool"\s*:\s*"([^"\\]{1,64})"""")
@@ -270,24 +290,46 @@ class AttemptGate {
 
 /**
  * The ledgers of the live attempts, by attempt id. A forgotten attempt never gets a new one (Loop-160), so a request
- * that passed its token check just before the revoke finds the attempt ended.
+ * that passed its token check just before the revoke finds the attempt ended. Its id is kept [FORGOTTEN_KEEP] only:
+ * the token is revoked before the forget, so a request that has not passed the check by then never will, and a long
+ * run keeps no id per ended attempt.
  */
-internal class AttemptLedgers {
+internal class AttemptLedgers(
+    private val clock: Clock = Clock.System,
+) {
     private val ledgers = ConcurrentHashMap<AttemptId, AttemptLedger>()
-    private val forgotten = ConcurrentHashMap.newKeySet<AttemptId>()
+
+    /** The forgotten attempt ids, with when each was forgotten. */
+    private val forgotten = ConcurrentHashMap<AttemptId, Instant>()
+
+    /** How many forgotten attempt ids are kept. */
+    val forgottenCount: Int get() = forgotten.size
 
     /** The ledger of [attemptId], null once it is forgotten. */
     fun of(attemptId: AttemptId): AttemptLedger? {
-        if (attemptId in forgotten) return null
+        if (forgotten.containsKey(attemptId)) return null
         val ledger = ledgers.computeIfAbsent(attemptId) { AttemptLedger() }
-        if (attemptId !in forgotten) return ledger
+        if (!forgotten.containsKey(attemptId)) return ledger
         ledgers.remove(attemptId, ledger)
         return null
     }
 
-    /** Closes the attempt's [AttemptLedger.gate], waiting for its writes in flight, then drops its ledger. */
+    /**
+     * Closes the attempt's [AttemptLedger.gate], waiting for its writes in flight, then drops its ledger, and the ids
+     * forgotten more than [FORGOTTEN_KEEP] ago.
+     */
     fun forget(attemptId: AttemptId) {
-        forgotten += attemptId
+        val now = clock.now()
+        forgotten[attemptId] = now
+        forgotten.entries.removeIf { now - it.value > FORGOTTEN_KEEP }
         ledgers.remove(attemptId)?.gate?.close()
+    }
+
+    companion object {
+        /**
+         * How long a forgotten id is kept, far above the moment between a request's token check and its ledger, and
+         * above the longest a request is handled, [BrokerSocket.SERVE_TIMEOUT].
+         */
+        val FORGOTTEN_KEEP: Duration = 10.minutes
     }
 }

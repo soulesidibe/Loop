@@ -33,6 +33,8 @@ import java.security.SecureRandom
 import java.time.Instant
 import java.util.Timer
 import java.util.TimerTask
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -58,11 +60,22 @@ import kotlin.time.Duration.Companion.seconds
  * its token, so a small tool's cap holds before the line is read in full or parsed. A peer that runs as another user
  * is refused: a sanity check only, since the agent runs as the operator, the token is what scopes a request.
  *
- * Since Loop-160 no client can stall `loop run`: the connections run on a dispatcher of their own, at most
- * [MAX_CONNECTIONS] threads beside `Dispatchers.IO`, and at most [MAX_CONNECTIONS] connections are open. When one more
- * comes, the oldest connection still sending its request is closed for it; when none is, the new one is told the
- * broker is busy. A failing accept, out of file descriptors for example, backs off and is logged once through [warn]
- * until an accept works again.
+ * Since Loop-160 no client can stall `loop run`: the connections run on a view of `Dispatchers.IO` limited to
+ * [MAX_CONNECTIONS] threads at once (`limitedParallelism`). The view shares `Dispatchers.IO`'s thread pool, and is not
+ * counted against its 64 threads, as kotlinx.coroutines documents for the views of `Dispatchers.IO`: the connections
+ * never use more than [MAX_CONNECTIONS] threads, and `loop run`'s own work on `Dispatchers.IO` keeps its 64. At most
+ * [MAX_CONNECTIONS] connections are open. When one more comes, the oldest connection still sending its request, or
+ * whose input is dropped after its reply, is closed for it; when none is, the new one is told the broker is busy, from
+ * threads of their own. Once its request line is read, a connection counts against its token: one attempt has at most
+ * [MAX_CONNECTIONS_PER_ATTEMPT] requests in flight, so slow calls of one attempt, `release_resource` calls whose check
+ * takes long, leave room for the others. A line that does not start with its token, as `loop tool` sends it, counts
+ * against one shared share. A failing accept, out of file descriptors for example, backs off and is logged once
+ * through [warn] until an accept works again.
+ *
+ * Every reply is written, then the output shut down and the client's input read and dropped, at most
+ * [MAX_REQUEST_BYTES] within [DRAIN_TIMEOUT], before the close. A refusal comes before the request is read, for a peer
+ * of another user, a busy broker or a request too large, and Linux turns the close of a connection with unread input
+ * into a reset, which could reach the client before the reply.
  */
 class BrokerSocket private constructor(
     /** The socket's absolute path, its folder's real path. */
@@ -78,6 +91,8 @@ class BrokerSocket private constructor(
         val readTimeout: Duration = READ_TIMEOUT,
         val serveTimeout: Duration = SERVE_TIMEOUT,
         val writeTimeout: Duration = WRITE_TIMEOUT,
+        val drainTimeout: Duration = DRAIN_TIMEOUT,
+        val maxConnectionsPerAttempt: Int = MAX_CONNECTIONS_PER_ATTEMPT,
         /** The base of the fallback folder, `/tmp`. */
         val fallbackBase: Path = FALLBACK_BASE,
         /** The owner of a folder, by name. */
@@ -87,19 +102,34 @@ class BrokerSocket private constructor(
         val warn: (String) -> Unit = {},
     )
 
-    /** One open connection; [reading] until its request line is read. */
+    /**
+     * One open connection, [evictable] while it sends its request and again once its reply is written, while its
+     * input is dropped: closing it for another then loses no request in flight.
+     */
     private class Connection(
         val channel: SocketChannel,
     ) {
-        @Volatile var reading: Boolean = true
+        @Volatile var evictable: Boolean = true
     }
+
+    private val closed = AtomicBoolean(false)
 
     /** The open connections, oldest first. Guarded by itself. */
     private val connections = ArrayDeque<Connection>()
 
-    /** The connections' own threads, so a client never holds one of `Dispatchers.IO`'s. */
+    /** The requests in flight of each token, the key of a line that does not start with one empty. Guarded by itself. */
+    private val inFlight = HashMap<String, Int>()
+
+    /** The connections' threads, at most [Options.maxConnections] of `Dispatchers.IO`'s pool at once. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dispatcher = Dispatchers.IO.limitedParallelism(options.maxConnections)
+
+    /** The busy refusals' threads, off the acceptor so a slow client never stops the accepts. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val refusals = Dispatchers.IO.limitedParallelism(REFUSAL_THREADS)
+
+    /** The busy refusals not done yet; past [MAX_REFUSALS] a connection is closed with no reply. */
+    private val refusing = AtomicInteger()
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
@@ -154,7 +184,7 @@ class BrokerSocket private constructor(
             synchronized(connections) {
                 val oldest =
                     if (connections.size >= options.maxConnections) {
-                        connections.firstOrNull { it.reading } ?: return busy(channel)
+                        connections.firstOrNull { it.evictable } ?: return busy(channel)
                     } else {
                         null
                     }
@@ -172,12 +202,23 @@ class BrokerSocket private constructor(
         }
     }
 
-    /** Tells [channel] that every connection is busy with a request, then closes it. */
+    /** Tells [channel] that every connection is busy with a request, then closes it, on the refusals' threads. */
     private fun busy(channel: SocketChannel) {
-        try {
-            channel.use { write(it, encodeReply(BrokerReply.refused(BUSY, BrokerReply.EXIT_FAILURE))) }
-        } catch (e: IOException) {
-            // The client went away.
+        if (refusing.incrementAndGet() > MAX_REFUSALS) {
+            refusing.decrementAndGet()
+            closeQuietly(channel)
+            return
+        }
+        scope.launch(refusals) {
+            try {
+                channel.use { reply(it, encodeReply(BrokerReply.refused(BUSY, BrokerReply.EXIT_FAILURE))) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The client went away.
+            } finally {
+                refusing.decrementAndGet()
+            }
         }
     }
 
@@ -191,19 +232,62 @@ class BrokerSocket private constructor(
                         encodeReply(BrokerReply.refused(OTHER_USER, BrokerReply.EXIT_NOT_LIVE))
                     } else {
                         val read = withTimeoutOrNull(options.readTimeout) { runInterruptible { readLine(channel) } }
-                        connection.reading = false
+                        connection.evictable = false
                         when (read) {
                             null, Read.End -> return
                             is Read.Refused -> encodeReply(BrokerReply.refused(read.message, BrokerReply.EXIT_REJECTED_ARGUMENT))
-                            is Read.Line -> served(read.text)
+                            is Read.Line -> withinShare(read.text)
                         }
                     }
-                withTimeoutOrNull(options.writeTimeout) { runInterruptible { write(channel, reply) } }
+                reply(channel, reply) { connection.evictable = true }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // A client that went away, or a reply that could not be written: nothing to answer any more.
+        }
+    }
+
+    /**
+     * Writes [line] to [channel] within the write timeout, shuts its output down, then reads and drops what the client
+     * still sends, at most [MAX_REQUEST_BYTES] within the drain timeout, so the close that follows never resets a
+     * connection whose reply the client has not read yet. [draining] is called once the reply is written.
+     */
+    private suspend fun reply(
+        channel: SocketChannel,
+        line: String,
+        draining: () -> Unit = {},
+    ) {
+        withTimeoutOrNull(options.writeTimeout) { runInterruptible { write(channel, line) } } ?: return
+        channel.shutdownOutput()
+        draining()
+        withTimeoutOrNull(options.drainTimeout) { runInterruptible { drain(channel) } }
+    }
+
+    /**
+     * The reply of [line] when its token has fewer than [Options.maxConnectionsPerAttempt] requests in flight, else the
+     * refusal that the attempt has too many.
+     */
+    private suspend fun withinShare(line: String): String {
+        val key = BrokerRules.headToken(line).orEmpty()
+        val taken =
+            synchronized(inFlight) {
+                val count = inFlight[key] ?: 0
+                (count < options.maxConnectionsPerAttempt).also { if (it) inFlight[key] = count + 1 }
+            }
+        if (!taken) {
+            val message =
+                "this attempt already has ${options.maxConnectionsPerAttempt} requests in flight: wait for their replies, " +
+                    "then call again. Nothing queued."
+            return encodeReply(BrokerReply.refused(message, BrokerReply.EXIT_FAILURE))
+        }
+        try {
+            return served(line)
+        } finally {
+            synchronized(inFlight) {
+                val left = (inFlight[key] ?: 1) - 1
+                if (left == 0) inFlight.remove(key) else inFlight[key] = left
+            }
         }
     }
 
@@ -230,8 +314,9 @@ class BrokerSocket private constructor(
         return peer.user().name == (options.peerUser ?: owner)
     }
 
-    /** Stops accepting, drops the connections in flight and removes the socket. Idempotent. */
+    /** Stops accepting, drops the connections in flight and removes the socket. Idempotent: a second close does nothing. */
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         try {
             server.close()
         } catch (e: IOException) {
@@ -295,8 +380,14 @@ class BrokerSocket private constructor(
         /** How long a client may take to read its reply. */
         val WRITE_TIMEOUT: Duration = 10.seconds
 
+        /** How long the input a client still sends after its reply is read and dropped before the close. */
+        val DRAIN_TIMEOUT: Duration = 2.seconds
+
         /** The most connections open at once, and the most threads they use. */
         const val MAX_CONNECTIONS = 32
+
+        /** The most requests in flight of one token, an attempt, at once. */
+        const val MAX_CONNECTIONS_PER_ATTEMPT = 8
 
         /** The folder under the base. */
         const val FOLDER = "loop"
@@ -305,8 +396,9 @@ class BrokerSocket private constructor(
         private const val SUFFIX = ".sock"
         private const val CLOSE_JOIN_MS = 2_000L
         private const val TOO_LARGE_MESSAGE = "the request is larger than ${MAX_REQUEST_BYTES shr 20} MiB. Nothing queued."
-        private const val BUSY =
-            "loop run is busy with $MAX_CONNECTIONS requests at once: wait a few seconds, then call again. Nothing queued."
+        private const val BUSY = "loop run is busy with other requests: wait a few seconds, then call again. Nothing queued."
+        private const val REFUSAL_THREADS = 2
+        private const val MAX_REFUSALS = 64
         private const val STILL_HANDLING =
             "loop run is still handling the request, so it may have been queued. Calling again may apply it twice."
         private const val TOUCH_EVERY_MS = 6 * 60 * 60 * 1000L
@@ -565,6 +657,18 @@ class BrokerSocket private constructor(
                 channel.close()
             } catch (e: IOException) {
                 // Closed anyway.
+            }
+        }
+
+        /** Reads and drops the input of [channel] to its end, at most [MAX_REQUEST_BYTES]. */
+        private fun drain(channel: SocketChannel) {
+            val buffer = ByteBuffer.allocate(READ_CHUNK)
+            var left = MAX_REQUEST_BYTES
+            while (left > 0) {
+                buffer.clear()
+                val read = channel.read(buffer)
+                if (read < 0) return
+                left -= read
             }
         }
 

@@ -55,7 +55,8 @@ class BrokerClient(
                 }
                 sent.set(true)
                 try {
-                    channel.shutdownOutput()
+                    // A broker that already answered and closed may refuse the shutdown; its reply is still to read.
+                    runCatching { channel.shutdownOutput() }
                     val text = readReply(channel)
                     if (text.isEmpty()) throw BrokerReplyLost("loop run closed the connection without a reply")
                     Result.success(text)
@@ -69,7 +70,11 @@ class BrokerClient(
             Result.failure(e)
         }
 
-    /** The reply line of [channel], read to its end. */
+    /**
+     * The reply line of [channel], read up to its newline, or to the end of input. Since Loop-160 nothing past the
+     * newline is read: a broker that refused the request before reading it closes a connection with unread input,
+     * which Linux turns into a reset after the reply, and the reply read before it is the answer.
+     */
     private fun readReply(channel: SocketChannel): String {
         val reply = ByteArrayOutputStream()
         val buffer = ByteBuffer.allocate(READ_CHUNK)
@@ -77,8 +82,11 @@ class BrokerClient(
             buffer.clear()
             val read = channel.read(buffer)
             if (read < 0) break
-            reply.write(buffer.array(), 0, read)
+            val bytes = buffer.array()
+            val newline = (0 until read).firstOrNull { bytes[it] == NEWLINE }
+            reply.write(bytes, 0, newline ?: read)
             if (reply.size() > MAX_REPLY_BYTES) throw IOException("loop run answered with a reply over 1 MiB")
+            if (newline != null) break
         }
         return reply.toString(Charsets.UTF_8).trim()
     }
@@ -88,6 +96,7 @@ class BrokerClient(
         val TIMEOUT: Duration = 60.seconds
         private const val READ_CHUNK = 8 * 1024
         private const val MAX_REPLY_BYTES = 1 shl 20
+        private const val NEWLINE = '\n'.code.toByte()
     }
 }
 
