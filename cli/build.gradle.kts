@@ -125,6 +125,9 @@ dependencies {
     runtimeOnly(project(":plugins:resource-ios"))
     runtimeOnly(project(":plugins:resource-android"))
     runtimeOnly(project(":plugins:export-otel"))
+    // m5-03: on the runtime classpath for plugin loading, so the Seatbelt sandbox provider (m5-38) registers through its
+    // own META-INF/services file, with no Gradle change.
+    runtimeOnly(project(":plugins:sandbox-seatbelt"))
     implementation(libs.clikt)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
