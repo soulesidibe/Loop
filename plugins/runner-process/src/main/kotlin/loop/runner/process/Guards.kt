@@ -1117,9 +1117,10 @@ internal object ShellCommands {
  *
  * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, `rbash`, by name or path,
  *   `$SHELL` or `${SHELL}`, quoted or not, runs the quoted arguments after an option cluster that holds `c` (`bash
- *   -lc '...'`, `"bash" -o pipefail -c '...'`, `bash -eou pipefail -c '...'`, a cluster taking one value per `o` or
- *   `O` it holds) or, for `fish`, after `--command`, and a `<(...)` given as its script file (`bash <(echo '...')`), so
- *   `bash script.sh "..."` runs nothing. Behind a program not listed, `git` and `find` included, a shell that a `c`
+ *   -lc '...'`, `"bash" -o pipefail -c '...'`, `bash -eou pipefail -c '...'`, `bash -login -c '...'`, `zsh -opipefail
+ *   -c '...'`, its options read as [shellValues] reads them, and after the first later `c` cluster when that reading
+ *   finds no script) or, for `fish`, after `--command`, `-C` or `--init-command`, and a `<(...)` given as its script
+ *   file (`bash <(echo '...')`), so `bash script.sh "..."` runs nothing. Behind a program not listed, `git` and `find` included, a shell that a `c`
  *   cluster follows runs its script wherever it stands (`uv run bash -c '...'`, `ssh host sh -c '...'`, also the
  *   mention `grep sh -c '...' f`), as on main;
  * - `eval`, quoted or not, runs the quoted arguments after it; `trap` its first operand when a signal follows, not
@@ -1161,8 +1162,27 @@ internal object ScriptRunners {
 
     private val SHELL_VARIABLES = setOf("\$SHELL", "\${SHELL}")
 
-    /** A shell's long options that take a separate value. */
-    private val SHELL_LONG_OPTIONS_WITH_VALUE = setOf("--rcfile", "--init-file")
+    /** A shell's long options that take a separate value, bash's also with one dash, and zsh's `--emulate`. */
+    private val SHELL_LONG_OPTIONS_WITH_VALUE = setOf("--rcfile", "--init-file", "-rcfile", "-init-file", "--emulate")
+
+    /** bash's long options that take no value, which bash also reads with one dash (`bash -login -c '...'`). */
+    private val BASH_LONG_OPTIONS =
+        (
+            "-debug -debugger -dump-po-strings -dump-strings -help -login -noediting -noprofile -norc -posix -pretty-print " +
+                "-restricted -verbose -version -wordexp"
+        ).split(" ").toSet()
+
+    /** The shells that read the rest of a cluster after `o` as its value (`zsh -opipefail`, `ksh -eopipefail`). */
+    private val ATTACHED_O_SHELLS = setOf("zsh", "ksh", "mksh")
+
+    /** fish's options whose value is a script it runs, `-c`, `--command`, `-C` and `--init-command`. */
+    private val FISH_SCRIPT_OPTIONS = setOf("--command", "-C", "--init-command")
+
+    /** fish's script options with their value attached, `--command='...'`, its first group the script. */
+    private val FISH_ATTACHED = Regex("(?s)--(?:init-)?command=(.*)")
+
+    /** A cluster of short options, `-euo`, `+O`. */
+    private val SHORT_CLUSTER = Regex("[-+][A-Za-z]+")
 
     /** An option cluster that holds `c`, `-c`, `-lc` or `-ce`. */
     private val C_CLUSTER = Regex("-[A-Za-z]*c[A-Za-z]*")
@@ -1355,6 +1375,29 @@ internal object ScriptRunners {
             Program("kubectl", KUBECTL_EXEC, positionals = 1, subcommand = "exec"),
         )
 
+    /**
+     * One command's words, and what is read of them once so a reading stays in proportion to the words: the next `c`
+     * cluster from each word, and where the options of a program with a subcommand end from each word.
+     */
+    private class Line(
+        val words: List<ShellCommands.Word>,
+    ) {
+        val texts = words.map { it.text }
+
+        /** For each index, the first index from it whose word is a `c` cluster, the number of words when none is. */
+        val clusters: IntArray by lazy {
+            val next = IntArray(words.size + 1) { words.size }
+            for (i in words.indices.reversed()) next[i] = if (C_CLUSTER.matches(texts[i])) i else next[i + 1]
+            next
+        }
+
+        /** By program, where its options from an index end, see [optionsEnd]; -1 when not read yet. */
+        val optionsEnds = HashMap<Program, IntArray>()
+
+        /** By program, what [scan] gives from a state of its reading, see there. */
+        val scans = HashMap<Program, HashMap<Long, Scan?>>()
+    }
+
     /** True when [word], its quotes removed, names a shell, see [ScriptRunners]. */
     fun isShell(word: String): Boolean = word in SHELL_VARIABLES || SHELLS.any { DeniedCommands.runs(word, it) }
 
@@ -1368,10 +1411,10 @@ internal object ScriptRunners {
     ): Scripts? {
         if (command.pipe && next != null && readsInput(next.words.filterNot { it.redirect })) return Scripts(0)
         val kept = command.words.indices.filterNot { command.words[it].redirect }
-        val words = kept.map { command.words[it] }
-        val texts = words.map { it.text }
-        val found = programs(words, texts).firstNotNullOfOrNull { at(words, texts, it) }
-        val split = splitString(texts)
+        val line = Line(kept.map { command.words[it] })
+        val words = line.words
+        val found = programs(line).firstNotNullOfOrNull { at(line, it) }
+        val split = splitString(line.texts)
         val scripts = if (found?.attached == null && split != null) (found ?: Scripts(words.size)).copy(attached = split) else found
         // Back to the indices of the command's words, redirections included.
         val index = { i: Int -> if (i == Int.MAX_VALUE) i else kept.getOrElse(i) { command.words.size } }
@@ -1422,10 +1465,9 @@ internal object ScriptRunners {
      * word is visited at most once, and a wrapper's options are read forward to the program it runs, so the work grows
      * with the words, also for a chain of wrappers or nested `find -exec` (Loop-176).
      */
-    private fun programs(
-        words: List<ShellCommands.Word>,
-        texts: List<String>,
-    ): List<Int> {
+    private fun programs(line: Line): List<Int> {
+        val words = line.words
+        val texts = line.texts
         val visited = BooleanArray(words.size)
         val found = BooleanArray(words.size)
         val work = ArrayDeque<Int>()
@@ -1434,7 +1476,7 @@ internal object ScriptRunners {
         var execsFrom = words.size
         // Every shell that runs a script from this index on is already in the work list.
         var shellsFrom = words.size
-        val shells by lazy { shellsWithScript(words, texts) }
+        val shells by lazy { shellsWithScript(line) }
         while (work.isNotEmpty()) {
             var p = work.removeLast()
             var unlisted = false
@@ -1457,7 +1499,7 @@ internal object ScriptRunners {
                     unlisted = true
                 }
                 else -> {
-                    val wrapped = programAt(texts, p)?.let { (program, from) -> (scan(words, from, program) as? Wrapped)?.at }
+                    val wrapped = programAt(line, p)?.let { (program, from) -> (scan(line, from, program) as? Wrapped)?.at }
                     when {
                         wrapped != null -> work.add(wrapped)
                         !runsScript(text) -> unlisted = true
@@ -1480,22 +1522,19 @@ internal object ScriptRunners {
     private fun runsScript(text: String): Boolean = isShell(text) || text == EVAL || text == TRAP || text in SOURCE
 
     /**
-     * The indices of [words] where a shell stands that a `c` cluster (or fish's `--command`) follows, its options and
-     * their values only between them (`bash -euo pipefail -c`), so it runs a script wherever it stands. One pass: a
-     * shell's options are read once, the next shell looked for after them.
+     * The indices of the words of [line] where a shell stands that runs a script, see [shell] (`bash -euo pipefail -c`,
+     * `bash -X f -c`), so it runs that script wherever it stands. One pass: a shell's options are read once, the next
+     * shell looked for after them, or after the `c` cluster a fallback read.
      */
-    private fun shellsWithScript(
-        words: List<ShellCommands.Word>,
-        texts: List<String>,
-    ): List<Int> {
+    private fun shellsWithScript(line: Line): List<Int> {
         val found = mutableListOf<Int>()
         var i = 0
-        while (i < words.size) {
-            if (!isShell(texts[i])) {
+        while (i < line.words.size) {
+            if (!isShell(line.texts[i])) {
                 i++
                 continue
             }
-            val scripts = shell(words, i) ?: break
+            val scripts = shell(line, i) ?: break
             if (!scripts.file) found.add(i)
             i = maxOf(i + 1, scripts.from)
         }
@@ -1504,36 +1543,62 @@ internal object ScriptRunners {
 
     /** The program of [PROGRAMS] at [p] of [texts], with the index its options start [from], null when none is. */
     private fun programAt(
-        texts: List<String>,
+        line: Line,
         p: Int,
     ): Pair<Program, Int>? {
-        val text = texts[p]
+        val text = line.texts[p]
         return PROGRAMS.firstNotNullOfOrNull { program ->
             if (!DeniedCommands.runs(text, program.name)) return@firstNotNullOfOrNull null
             val subcommand = program.subcommand ?: return@firstNotNullOfOrNull program to p + 1
-            var i = p + 1
-            while (i < texts.size && texts[i].startsWith("-")) i += if (takesNextWord(texts[i], program.withValue)) 2 else 1
-            (program to i + 1).takeIf { texts.getOrNull(i) == subcommand }
+            val i = optionsEnd(line, p + 1, program)
+            (program to i + 1).takeIf { line.texts.getOrNull(i) == subcommand }
         }
+    }
+
+    /**
+     * The index of the first word of [line] from [from] that is no option of [program] nor an option's value. Each
+     * word's end is kept once read, so a run of options many programs share (`find . -exec kubectl -n ns -exec kubectl
+     * -n ns ...`, where `-exec` takes a value) is read once.
+     */
+    private fun optionsEnd(
+        line: Line,
+        from: Int,
+        program: Program,
+    ): Int {
+        val texts = line.texts
+        val ends = line.optionsEnds.getOrPut(program) { IntArray(texts.size) { -1 } }
+        val read = mutableListOf<Int>()
+        var i = from
+        while (i < texts.size && ends[i] < 0 && texts[i].startsWith("-")) {
+            read.add(i)
+            i += if (takesNextWord(texts[i], program.withValue)) 2 else 1
+        }
+        val end = if (i < texts.size && ends[i] >= 0) ends[i] else i
+        read.forEach { ends[it] = end }
+        return end
     }
 
     /** The scripts the program at [p] of [words] runs, see [ScriptRunners]. */
     private fun at(
-        words: List<ShellCommands.Word>,
-        texts: List<String>,
+        line: Line,
         p: Int,
     ): Scripts? {
+        val words = line.words
+        val texts = line.texts
         val text = texts[p]
         return when {
-            isShell(text) -> shell(words, p)
+            isShell(text) -> shell(line, p)
             text == EVAL -> Scripts(p + 1)
             text == TRAP -> trap(texts, p)
             text in SOURCE -> firstArgument(texts, p + 1)?.let { Scripts(it, until = it + 1, file = true) }
             DeniedCommands.runs(text, DeniedCommands.GIT) -> git(words, texts, p)
             else ->
-                programAt(texts, p)?.let { (program, from) ->
-                    when (val scan = scan(words, from, program)) {
-                        is Script -> scan.scripts
+                programAt(line, p)?.let { (program, from) ->
+                    when (val scan = scan(line, from, program)) {
+                        is Script -> {
+                            val scripts = scan.scripts
+                            scan.arguments?.let { scripts.copy(attached = scripts.attached + arguments(texts, it)) } ?: scripts
+                        }
                         is Wrapped -> Scripts(scan.at, until = scan.at + 1).takeIf { program.quotedCommand && words[scan.at].quoted }
                         null -> null
                     }
@@ -1541,26 +1606,44 @@ internal object ScriptRunners {
         }
     }
 
-    /** What a shell at [p] of [words] runs: the words after a `c` cluster or fish's `--command`, else its script file. */
+    /**
+     * What a shell at [p] of [line] runs: the words after a `c` cluster (or fish's `--command`, `-C` or
+     * `--init-command`), else its script file, its options and their values read as [shellValues] does. When options
+     * were read and no script was found, a word the reader took wrongly may have hidden the `c` cluster, so the words
+     * after the first later `c` cluster run, as main read every shell (`bash -X f -c '...'`, `zsh -oeu pipefail -c
+     * '...'`): a gap in the reading falls back to main's reading and loses no id main gave.
+     */
     private fun shell(
-        words: List<ShellCommands.Word>,
+        line: Line,
         p: Int,
     ): Scripts? {
-        val fish = DeniedCommands.runs(words[p].text, FISH)
+        val words = line.words
+        val name = shellName(words[p].text)
+        var options = false
         var i = p + 1
-        while (i < words.size) {
+        var read: Scripts? = null
+        while (i < words.size && read == null) {
             val text = words[i].text
+            val attached = if (name == FISH) attachedScript(FISH_ATTACHED, text) else null
+            val values = if (isShellOption(text) && text != "--") shellValues(name, text) else 0
             when {
-                C_CLUSTER.matches(text) || (fish && text == "--command") -> return Scripts(i + 1)
-                fish && text.startsWith("--command=") -> return Scripts(i + 1, text.removePrefix("--command="))
-                text == "--" -> return Scripts(i + 1, until = i + 2, file = true)
-                isShellOption(text) -> i += shellValues(text)
-                else -> return Scripts(i, until = i + 1, file = true)
+                attached != null -> return Scripts(i + 1, attached)
+                text == "--" -> read = Scripts(i + 1, until = i + 2, file = true)
+                !isShellOption(text) -> read = Scripts(i, until = i + 1, file = true)
+                values == null -> return Scripts(i + 1)
+                else -> {
+                    options = true
+                    i += values + 1
+                }
             }
-            i++
         }
-        return null
+        if (read?.file == false || !options) return read
+        val cluster = line.clusters[p + 1]
+        return if (cluster < words.size) Scripts(cluster + 1) else read
     }
+
+    /** The shell [text] names, `sh` for `/bin/sh`, null for `$SHELL`, whose rules are then bash's. */
+    private fun shellName(text: String): String? = SHELLS.firstOrNull { DeniedCommands.runs(text, it) }
 
     /**
      * What `trap` at [p] of [texts] runs: its first operand, the action, when a signal follows it. `trap -p`, `trap -l`
@@ -1631,9 +1714,14 @@ internal object ScriptRunners {
 
     private sealed interface Scan
 
-    /** The program runs the scripts it gives by its own option. */
+    /**
+     * The program runs the scripts it gives by its own option. When [arguments] is set, the words from it on are the
+     * arguments of the attached script (`env -S`), joined to it only for the script [at] reads, so a chain of such
+     * programs is not joined once per program.
+     */
     private data class Script(
         val scripts: Scripts,
+        val arguments: Int? = null,
     ) : Scan
 
     /** The program wraps the command whose program stands [at]. */
@@ -1642,52 +1730,63 @@ internal object ScriptRunners {
     ) : Scan
 
     /**
-     * Reads the options and arguments of [program] in [words], [from] the word after its name (or its subcommand),
-     * see [Program]; null when it runs nothing.
+     * Reads the options and arguments of [program] in [line], [from] the word after its name (or its subcommand),
+     * see [Program]; null when it runs nothing. What a state of the reading (its index, the positionals read and
+     * wanted, whether it wraps) gives is kept once read, so a run of words many programs read alike (`find . -exec
+     * ionice -c x -exec ionice -c x ...`, where `-exec` takes a value) is read once.
      */
     private fun scan(
-        words: List<ShellCommands.Word>,
+        line: Line,
         from: Int,
         program: Program,
     ): Scan? {
+        val words = line.words
+        val kept = line.scans.getOrPut(program) { HashMap() }
+        val read = mutableListOf<Long>()
         var positionals = 0
         var wanted = program.positionals
         var wraps = program.wraps
         var i = from
-        while (i < words.size) {
-            val text = words[i].text
-            val attached = program.attached?.let { attachedScript(it, text) }
-            val script = { at: Int -> Script(Scripts(at, until = if (program.all) Int.MAX_VALUE else at + 1)) }
-            when {
-                program.script?.matches(text) == true && program.splits && i + 2 < words.size -> {
-                    // `env -S git push origin main`: the script's word, then its arguments.
-                    val split = words[i + 1].text + arguments(words.map { it.text }, i + 2)
-                    return Script(Scripts(i + 1, split, until = i + 2))
-                }
-                program.script?.matches(text) == true -> return script(i + 1)
-                attached != null -> {
-                    val split = if (program.splits) attached + arguments(words.map { it.text }, i + 1) else attached
-                    return Script(Scripts(i + 1, split, until = i + 1))
-                }
-                text == "--" -> return if (wraps) Wrapped(i + 1).takeIf { i + 1 < words.size } else null
-                program.wrapsWith.any { text == it || text.startsWith("$it=") } -> {
-                    // The option's value is the user, the command follows it.
-                    wraps = true
-                    wanted = 0
-                    if ('=' !in text) i++
-                }
-                text.startsWith("-") && takesNextWord(text, program.withValue) -> {
-                    // A cluster whose script option comes before the value option, `sudo -su alice '...'`.
-                    if (text !in program.withValue && program.script?.matches(text.dropLast(1)) == true) return script(i + 2)
+        val scan: Scan? =
+            run {
+                while (i < words.size) {
+                    val state = ((i.toLong() * 16 + positionals) * 16 + wanted) * 2 + (if (wraps) 1 else 0)
+                    if (state in kept) return@run kept[state]
+                    read.add(state)
+                    val text = words[i].text
+                    val attached = program.attached?.let { attachedScript(it, text) }
+                    val script = { at: Int -> Script(Scripts(at, until = if (program.all) Int.MAX_VALUE else at + 1)) }
+                    when {
+                        // `env -S git push origin main`: the script's word, then its arguments.
+                        program.script?.matches(text) == true && program.splits && i + 2 < words.size ->
+                            return@run Script(Scripts(i + 1, words[i + 1].text, until = i + 2), arguments = i + 2)
+                        program.script?.matches(text) == true -> return@run script(i + 1)
+                        attached != null ->
+                            return@run Script(Scripts(i + 1, attached, until = i + 1), arguments = (i + 1).takeIf { program.splits })
+                        text == "--" -> return@run if (wraps) Wrapped(i + 1).takeIf { i + 1 < words.size } else null
+                        program.wrapsWith.any { text == it || text.startsWith("$it=") } -> {
+                            // The option's value is the user, the command follows it.
+                            wraps = true
+                            wanted = 0
+                            if ('=' !in text) i++
+                        }
+                        text.startsWith("-") && takesNextWord(text, program.withValue) -> {
+                            // A cluster whose script option comes before the value option, `sudo -su alice '...'`.
+                            if (text !in program.withValue && program.script?.matches(text.dropLast(1)) == true) {
+                                return@run script(i + 2)
+                            }
+                            i++
+                        }
+                        text.startsWith("-") -> {}
+                        positionals < wanted -> positionals++
+                        else -> return@run if (wraps) Wrapped(i) else null
+                    }
                     i++
                 }
-                text.startsWith("-") -> {}
-                positionals < wanted -> positionals++
-                else -> return if (wraps) Wrapped(i) else null
+                null
             }
-            i++
-        }
-        return null
+        read.forEach { kept[it] = scan }
+        return scan
     }
 
     /**
@@ -1710,29 +1809,44 @@ internal object ScriptRunners {
      * them a `c` cluster, or a shell `xargs` runs, see [ScriptRunners].
      */
     private fun readsInput(words: List<ShellCommands.Word>): Boolean {
-        val texts = words.map { it.text }
-        val chain = programs(words, texts)
+        val line = Line(words)
+        val texts = line.texts
+        val chain = programs(line)
         val last = chain.lastOrNull()?.takeIf { isShell(texts[it]) } ?: return false
         if (chain.any { DeniedCommands.runs(texts[it], XARGS) }) return true
+        val name = shellName(texts[last])
         var i = last + 1
         while (i < texts.size) {
             val text = texts[i]
-            if (!isShellOption(text) || C_CLUSTER.matches(text)) return false
-            // The values of `-o`, `-eou` or `-O`, `pipefail`, are no script file.
-            i += shellValues(text) + 1
+            if (!isShellOption(text)) return false
+            // The values of `-o`, `-eou` or `-O`, `pipefail`, are no script file; a script option reads no input.
+            i += (shellValues(name, text) ?: return false) + 1
         }
         return true
     }
 
     /**
-     * How many next words the shell option [text] takes as values: one for `--rcfile` and `--init-file`, and one per
-     * `o` or `O` anywhere in a `-` or `+` cluster, as bash reads them (`-eou pipefail`, `-euoo pipefail errexit`,
-     * `+Oe extglob`), not only at its end as a getopt program would.
+     * How many next words the option [text] of the shell [name] takes as values, null when it is an option whose
+     * script follows (a `c` cluster, fish's `-C`). bash's long options take none (`-login`, `--norc`), also with one
+     * dash, except `--rcfile` and `--init-file` (and zsh's `--emulate`), which take one. In a `-` or `+` cluster of
+     * letters each `o` or `O` takes one, anywhere in it, as bash reads them (`-eou pipefail`, `-euoo pipefail
+     * errexit`, `+Oe extglob`). zsh, ksh and mksh read the rest of the cluster after an `o` as its value
+     * (`-opipefail`, `-eopipefail`), so the cluster takes no next word when that rest has three letters or more; a
+     * shorter rest names no option they know (`zsh -eou pipefail`, which zsh refuses), and the cluster is read as bash
+     * reads it, which may over read but loses no script. Any other word takes none.
      */
-    private fun shellValues(text: String): Int =
+    private fun shellValues(
+        name: String?,
+        text: String,
+    ): Int? =
         when {
+            name == FISH && (text in FISH_SCRIPT_OPTIONS || FISH_ATTACHED.matches(text)) -> null
             text in SHELL_LONG_OPTIONS_WITH_VALUE -> 1
-            text.startsWith("--") -> 0
+            text.startsWith("--") || (name != FISH && text in BASH_LONG_OPTIONS) -> 0
+            C_CLUSTER.matches(text) -> null
+            !SHORT_CLUSTER.matches(text) -> 0
+            // An option name after the o, three letters or more (`-opipefail`), not a short rest (`-eou pipefail`).
+            name in ATTACHED_O_SHELLS && text.length - text.indexOfFirst { it == 'o' || it == 'O' } > 3 -> 0
             else -> text.drop(1).count { it == 'o' || it == 'O' }
         }
 

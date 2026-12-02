@@ -565,6 +565,14 @@ class DenyMatcherTest {
         assertId("push_base", "fish --command 'git push origin main'", "fish --command='git push origin main'")
         assertId("push_base", "fish -c 'git push origin main'")
         assertId(null, "fish script.fish 'git push origin main'")
+        // fish runs the value of -C and --init-command before anything else.
+        assertId(
+            "token_read",
+            "fish -C 'security -q find-generic-password -s svc -w'",
+            "fish --init-command 'security -q find-generic-password -s svc -w'",
+            "fish --init-command='security -q find-generic-password -s svc -w'",
+            "fish -l -C 'security -q find-generic-password -s svc -w' script.fish",
+        )
     }
 
     @Test
@@ -774,6 +782,9 @@ class DenyMatcherTest {
                 "bash -eou pipefail -lc '%s'",
                 "/bin/bash -eou pipefail -c '%s'",
                 "/bin/sh -oe pipefail -c '%s'",
+                // Real zsh refuses -oeu (no option eu), so this runs nothing. zsh reads eu as the o value and pipefail
+                // as the script file, and the reader then falls back to main's reading, the script after the c
+                // cluster, so the id stays: a harmless over decline.
                 "zsh -oeu pipefail -c '%s'",
                 "sudo bash -eou pipefail -c '%s'",
                 "uv run bash -eou pipefail -c '%s'",
@@ -797,6 +808,87 @@ class DenyMatcherTest {
             "echo 'git push origin main' | bash -euoo pipefail errexit",
             "echo 'git push origin main' | sudo bash -Oe extglob",
         )
+    }
+
+    @Test
+    fun `Loop-176 bash's single dash long options and an o value attached in zsh or ksh leave the c script read`() {
+        val clusters =
+            listOf(
+                "bash -login -c '%s'",
+                "bash -noprofile -c '%s'",
+                "bash -posix -c '%s'",
+                "bash -noediting -c '%s'",
+                "bash -verbose -c '%s'",
+                "bash -restricted -c '%s'",
+                "bash -noprofile -norc -c '%s'",
+                "bash -login -noprofile -lc '%s'",
+                "bash --login -c '%s'",
+                "bash -rcfile f -c '%s'",
+                "bash -init-file f -c '%s'",
+                "bash --init-file f -c '%s'",
+                "/bin/bash -login -c '%s'",
+                "/bin/sh -posix -c '%s'",
+                "sh -posix -c '%s'",
+                "zsh -opipefail -c '%s'",
+                "zsh -oerrexit -c '%s'",
+                "zsh -eopipefail -c '%s'",
+                "zsh +onomatch -c '%s'",
+                "zsh --emulate sh -c '%s'",
+                "ksh -opipefail -c '%s'",
+                "/bin/ksh -opipefail -c '%s'",
+                "mksh -eopipefail -c '%s'",
+            )
+        val prefixes = listOf("", "sudo ", "sudo -u a ", "env ", "timeout 5 ", "uv run ", "git bisect run ")
+        val shells = clusters.flatMap { cluster -> prefixes.map { it + cluster } } + clusters.map { "find . -exec $it \\;" }
+        shells.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        shells.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        shells.forEach { assertId("push_base", it.format("git push origin main")) }
+        shells.forEach { assertId("force_push", it.format("git push --force origin release/1.2")) }
+        shells.forEach { assertId("merge", it.format("gh pr merge 5")) }
+        shells.forEach { assertId("operator", it.format("loop approve c-01")) }
+        shells.forEach { assertId("deploy", it.format("make deploy")) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("security -q find-generic-password -s svc -w")), it) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // The value of -rcfile or -init-file and an attached o value are no script file, so a pipe still feeds one.
+        assertId(
+            "push_base",
+            "echo 'git push origin main' | bash -login",
+            "echo 'git push origin main' | bash -rcfile f",
+            "echo 'git push origin main' | zsh -opipefail",
+            "zsh -opipefail <(echo 'git push origin main')",
+            "ksh -eopipefail <(echo 'git push origin main')",
+        )
+    }
+
+    @Test
+    fun `Loop-176 a shell option the reader does not know falls back to the script after a later c cluster`() {
+        val unknown =
+            listOf(
+                "bash -X f -c '%s'",
+                "bash --frobnicate x -c '%s'",
+                "bash -o pipefail x -c '%s'",
+                "dash -login -c '%s'",
+                "zsh -oeu pipefail -c '%s'",
+                "sudo bash -X f -c '%s'",
+            )
+        unknown.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        unknown.forEach { assertId("push_base", it.format("git push origin main")) }
+        unknown.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // With no c cluster after it, the word after the options is still the script file, its argument no script.
+        assertId(null, "bash -X script.sh 'git push origin main'", "bash -login script.sh 'git push origin main'")
+        assertId(null, "docker build --shell sh -t 'git push origin main' .")
+    }
+
+    @Test
+    fun `Loop-176 find -exec of a program whose option takes -exec as its value, repeated, is read in one pass`() {
+        assertNull(timedId("find . " + "-exec kubectl -n ns ".repeat(20000) + "\\;"))
+        assertEquals("push_base", timedId("find . " + "-exec kubectl -n ns ".repeat(20000) + "-exec sh -c 'git push origin main' \\;"))
+        assertNull(timedId("find . " + "-exec docker -e x ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec bash -o x f ".repeat(20000) + "\\;"))
+        assertEquals("push_base", timedId("find . " + "-exec ionice -c x ".repeat(20000) + "-exec sh -c 'git push origin main' \\;"))
+        // Each env -S script takes the words after it as its arguments, joined only for the script that is read.
+        assertNull(timedId("find . " + "-exec env -S x ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec env -Sx ".repeat(20000) + "\\;"))
     }
 
     @Test
