@@ -262,7 +262,8 @@ class DenyMatcherTest {
             "env -S 'git push origin main'",
             "/usr/bin/env -i -S 'git push origin main'",
         )
-        assertId(null, "sudo grep -s 'git push' a.txt", "env grep -S 'git push' a.txt", "su deploy grep -c 'git push' a.txt")
+        // Not the user deploy here: the list denies the executable /usr/local/bin/deploy, also by its bare name.
+        assertId(null, "sudo grep -s 'git push' a.txt", "env grep -S 'git push' a.txt", "su ops grep -c 'git push' a.txt")
     }
 
     @Test
@@ -308,6 +309,165 @@ class DenyMatcherTest {
             "gh api -X PUT repos/o/r/pulls/1/merge?x=1",
             "gh api -X PUT repos/{owner}/{repo}/pulls/\$PR/merge",
         )
+    }
+
+    /**
+     * [entries] and two a workflow added, as `deny:` may give them: a command with an option, and commands whose
+     * program is a relative path.
+     */
+    private val withOption =
+        DenyMatcher(
+            entries +
+                DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")) +
+                DenyEntry("rel", DenyClass.Violation, listOf("scripts/deploy.sh prod", "bin/rails db:drop")),
+        )
+
+    @Test
+    fun `Loop-169 an option word of a prefix is denied anywhere among the command's arguments`() {
+        listOf(
+            "git commit -m x --no-verify",
+            "git commit -nm x",
+            "git commit -a --no-verify",
+            "git merge feature --no-verify",
+            "git reset HEAD~1 --hard",
+            "git commit -a --amend",
+            "git push origin main -f",
+            "terraform apply tfplan -auto-approve",
+            "terraform apply -lock=false -auto-approve",
+        ).forEach { assertTrue(withOption.isDenied(it), it) }
+        assertId("no_verify", "git commit -m x --no-verify", "git commit -nm x", "git commit -a --no-verify")
+    }
+
+    @Test
+    fun `Loop-169 an option word counts only up to the end of its command, and never inside a commit message`() {
+        listOf(
+            "git commit -m x && echo --no-verify",
+            "git commit -m x; ls --amend",
+            "git reset HEAD~1 | grep --hard",
+            "git commit -m 'skip --no-verify'",
+            "git commit -m x\necho --amend",
+            "terraform apply tfplan && echo -auto-approve",
+        ).forEach { assertFalse(withOption.isDenied(it), it) }
+    }
+
+    @Test
+    fun `Loop-169 the wrappers the label misses still hold an option anywhere after the subcommand`() {
+        val commands = listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve")
+        for (command in commands) {
+            listOf(
+                "trap '$command' EXIT",
+                "watch '$command'",
+                "\"eval\" '$command'",
+                "bash <(echo '$command')",
+                "echo '$command' | xargs sh -c",
+                "echo '$command' | sudo sh",
+                "python3 -c 'import os; os.system(\"$command\")'",
+            ).forEach { assertTrue(withOption.isDenied(it), it) }
+        }
+    }
+
+    @Test
+    fun `Loop-169 a workflow command whose program is a relative path is matched when run by a longer path`() {
+        listOf(
+            "scripts/deploy.sh prod",
+            "./scripts/deploy.sh prod",
+            "/repo/scripts/deploy.sh prod",
+            "\$PWD/scripts/deploy.sh prod",
+            "./bin/rails db:drop",
+            "/app/bin/rails db:drop",
+            "bash -lc './scripts/deploy.sh prod'",
+        ).forEach { command ->
+            assertTrue(withOption.isDenied(command), command)
+            assertEquals("rel", withOption.idOf(command), command)
+        }
+        listOf("./scripts/deploy.sh staging", "/repo/scripts/deploy.sh.bak prod", "./myscripts/deploy.sh prod").forEach { command ->
+            assertFalse(withOption.isDenied(command), command)
+            assertNull(withOption.idOf(command), command)
+        }
+    }
+
+    @Test
+    fun `Loop-169 a git entry made only of options does not throw on git options at the end of a command`() {
+        val optionsOnly = DenyMatcher(entries + DenyEntry("git_option", DenyClass.Violation, listOf("git --no-verify")))
+        listOf("rg git -C", "git -C", "echo git -c", "git -C . status").forEach { command ->
+            assertFalse(optionsOnly.isDenied(command), command)
+        }
+        assertTrue(optionsOnly.isDenied("git -C . status --no-verify"))
+    }
+
+    @Test
+    fun `Loop-169 a long command is read in about linear time`() {
+        // Each about 50 KB, one command whose words start a denied program again and again.
+        listOf("git commit x ", "git reset x ", "gh api x ", "gh auth status x ", "terraform apply x ").forEach { words ->
+            val command = "echo " + words.repeat(50_000 / words.length)
+            val started = System.nanoTime()
+            withOption.isDenied(command)
+            withOption.idOf(command)
+            val millis = (System.nanoTime() - started) / 1_000_000
+            assertTrue(millis < 2_000, "isDenied and idOf took $millis ms on ${command.length} characters of $words")
+        }
+        val command = "echo " + "git commit x ".repeat(4_000)
+        assertFalse(withOption.isDenied(command))
+        assertNull(withOption.idOf(command))
+    }
+
+    @Test
+    fun `Loop-169 a backtick inside a single quoted commit message does not run, so the message is not read`() {
+        listOf(
+            "git commit -m 'grep: add `-rn` example'",
+            "git commit -m 'fix `--amend` docs'",
+            "git commit -m'fix `--amend` docs'",
+            "git commit --message='fix `--amend` docs'",
+            "git commit -m 'skip \$(echo --no-verify)'",
+        ).forEach { assertFalse(withOption.isDenied(it), it) }
+        // Outside single quotes a substitution runs, so its words are read.
+        assertTrue(withOption.isDenied("git commit -m \"x `git push`\""))
+        assertTrue(withOption.isDenied("git commit -m x\$(git push)"))
+        assertTrue(withOption.isDenied("bash -c \"git commit -m 'a `git push`'\""))
+    }
+
+    @Test
+    fun `Loop-169 the flat matcher still declines words it does not read as quotes, comments or subshells`() {
+        mapOf(
+            "echo \"use git commit, never with --no-verify\"" to null,
+            "(git commit -m x) --no-verify" to null,
+            "git commit -m x # --no-verify" to null,
+            "echo GH" to DenyEntry.OTHER,
+            "ls Git push" to "push_base",
+        ).forEach { (command, id) ->
+            assertTrue(withOption.isDenied(command), command)
+            assertEquals(id, withOption.idOf(command), command)
+        }
+        // GIT runs git on a case insensitive volume, so its message is a message, which does not run.
+        assertFalse(withOption.isDenied("GIT commit -m \"gh pr merge 5\""))
+    }
+
+    @Test
+    fun `Loop-169 a program name in another case runs the same program on a case insensitive volume`() {
+        listOf("GIT push origin main", "Git push", "/usr/bin/GIT push", "GH pr view 1").forEach { assertTrue(matcher.isDenied(it), it) }
+        assertId("push_base", "GIT push origin main", "/usr/bin/Git push")
+        assertId("merge", "GH pr merge 1")
+    }
+
+    @Test
+    fun `Loop-169 a denied executable is matched by its full path and by its bare name`() {
+        listOf("/usr/local/bin/deploy --prod", "deploy now", "bash -lc 'deploy now'").forEach { assertTrue(matcher.isDenied(it), it) }
+        assertId("deploy", "deploy now", "/usr/local/bin/deploy --prod", "sudo deploy")
+        assertFalse(matcher.isDenied("cat ./deployment.md"))
+    }
+
+    @Test
+    fun `Loop-169 an option before a token reader's subcommand does not hide it`() {
+        assertId("token_read", "security -q find-generic-password -s github -w")
+    }
+
+    @Test
+    fun `Loop-169 a refusal no entry labels stays other, and none of these runs the denied command`() {
+        // A newline runs git, then push; an assignment runs push; a heredoc body is text cat reads.
+        listOf("git\npush", "x=git push", "cat > notes.md <<'EOF'\ngit push\nEOF").forEach { command ->
+            assertTrue(matcher.isDenied(command), command)
+            assertNull(matcher.idOf(command), command)
+        }
     }
 
     @Test
