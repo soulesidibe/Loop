@@ -130,12 +130,14 @@ internal class AttemptTool(
      *
      * Since Loop-160 a reply lost once the request was sent is asked again once, with the same request id and within
      * the same [timeout], so the broker gives the first reply instead of queueing twice. When that fails too, the
-     * refusal says the request may have been queued, never that nothing was.
+     * refusal says the request may have been queued, never that nothing was, and ends with [lost], what to do next:
+     * since m5-32 `request_approval` says its request stands and a repeat call only polls it.
      */
     suspend fun send(
         env: Env,
         request: BrokerRequest,
         timeout: Duration = BrokerClient.TIMEOUT,
+        lost: String = MAY_APPLY_TWICE,
     ): BrokerReply {
         val socket = host.env(ENV_BROKER_SOCKET)?.takeIf { it.isNotBlank() } ?: refuse(NO_BROKER, EXIT_NOT_IN_ATTEMPT)
         val token = host.env(ENV_BROKER_TOKEN)?.takeIf { it.isNotBlank() } ?: refuse(NO_BROKER, EXIT_NOT_IN_ATTEMPT)
@@ -156,8 +158,7 @@ internal class AttemptTool(
             result.getOrElse { error ->
                 if (error is BrokerReplyLost) {
                     refuse(
-                        "loop run got the request over its socket at $socket but its reply was lost: ${error.sentence()}. " +
-                            "The request may have been queued, so calling again may apply it twice.",
+                        "loop run got the request over its socket at $socket but its reply was lost: ${error.sentence()}. $lost",
                         EXIT_FAILURE,
                     )
                 }
@@ -180,8 +181,9 @@ internal class AttemptTool(
         env: Env,
         request: BrokerRequest,
         timeout: Duration = BrokerClient.TIMEOUT,
+        lost: String = MAY_APPLY_TWICE,
     ): ToolReply {
-        val reply = send(env, request, timeout)
+        val reply = send(env, request, timeout, lost)
         val answer = reply.answer ?: refuse("loop run answered the ${request.tool} call without an answer. $NOTHING_QUEUED", EXIT_FAILURE)
         return ToolReply(answer, isError = reply.answerError == true)
     }
@@ -195,6 +197,9 @@ internal class AttemptTool(
 
         /** What every tool prints after a successful queue. */
         const val APPLIED_WHEN_TURN_ENDS = "Loop applies this in the tracker when this turn ends. Do not run it again."
+
+        /** What a reply lost once the request was sent tells the agent, unless the tool says otherwise. */
+        const val MAY_APPLY_TWICE = "The request may have been queued, so calling again may apply it twice."
 
         /** How every refusal ends: a tool only ever queues, so nothing else could have happened. */
         const val NOTHING_QUEUED = "Nothing queued."
