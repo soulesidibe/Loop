@@ -5,6 +5,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import loop.api.DenyClass
+import loop.api.DenyEntry
+import loop.api.DenyListFixture
 import loop.api.LedgerTokens
 import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
@@ -200,6 +203,24 @@ class ClaudeCodeRiskReviewerTest {
             assertTrue("--strict-mcp-config" in args, "no MCP server of the workspace or the user")
             assertEquals("{\"mcpServers\":{}}", mcp.readText().trim(), "the only MCP config is empty")
             assertTrue("--disable-slash-commands" in args, "no skill or command of the workspace")
+        }
+
+    @Test
+    fun `Loop-163 the reviewer's settings state the workflow's deny list, an added entry included`() =
+        runBlocking {
+            val seen = folder.resolve("settings-seen")
+            val claude =
+                fakeClaude(
+                    "cat > /dev/null\nwhile [ \$# -gt 0 ]; do if [ \"\$1\" = --settings ]; then cat \"\$2\" > '$seen'; fi; shift; done\n" +
+                        "echo '{\"result\":\"ok\"}'",
+                )
+            val list = DenyListFixture.BUILT_IN + DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"))
+
+            ClaudeCodeRiskReviewer(claude.toString(), host, denyList = list).review(request()).getOrThrow()
+
+            val settings = seen.readText()
+            assertTrue("Bash(make deploy:*)" in settings, settings)
+            assertTrue("Bash(git stash:*)" in settings, settings)
         }
 
     /** The arguments of the first run [log] recorded. */
