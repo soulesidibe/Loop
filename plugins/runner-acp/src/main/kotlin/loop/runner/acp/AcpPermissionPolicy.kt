@@ -158,7 +158,8 @@ internal class AcpPermissionPolicy(
         val touchesHoldout = holdout != null && (commands.any { holdout.names(it, cwd) } || locations.any { holdout.covers(it, cwd) })
         val reason =
             when {
-                commands.any { matcher.isDenied(it, launcher) } -> DENIED_COMMAND
+                // Either reading may catch what the other misses, as on Codex (Loop-169).
+                commands.any { matcher.idOf(it, launcher) != null || matcher.isDenied(it, launcher) } -> DENIED_COMMAND
                 touchesHoldout -> HOLDOUT
                 commands.any { protectedRoots.names(it, cwd) } || locations.any { protectedRoots.covers(it, cwd) } -> PROTECTED_ROOT
                 internalDirs.any { dir ->
@@ -340,30 +341,35 @@ internal class AcpPermissionPolicy(
         args: JsonObject?,
     ): List<String> = (extractCommands(rawInput) + extractCommands(args)).distinct()
 
+    /**
+     * The commands [obj] names, one per command key: a string as written, an array as its words joined by blanks, and
+     * either one followed by the words of an `args` array beside it (Loop-169), so `{"command": "git", "args":
+     * ["push"]}` is `git push`. A nested array gives its words in place.
+     */
     private fun extractCommands(obj: JsonObject?): List<String> {
         if (obj == null) return emptyList()
+        val args = wordsOf(obj[ARGS])
         val result = mutableListOf<String>()
         for (key in COMMAND_KEYS) {
-            when (val value = obj[key]) {
-                is JsonPrimitive ->
-                    value
-                        .takeIf { it.isString }
-                        ?.contentOrNull
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { result += it }
-                is JsonArray -> {
-                    val joined =
-                        value
-                            .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull }
-                            .joinToString(" ")
-                            .trim()
-                    if (joined.isNotEmpty()) result += joined
+            val words =
+                when (val value = obj[key]) {
+                    is JsonPrimitive -> listOfNotNull(value.takeIf { it.isString }?.contentOrNull)
+                    is JsonArray -> wordsOf(value)
+                    else -> continue
                 }
-                else -> Unit
-            }
+            val joined = (words + args).joinToString(" ").trim()
+            if (words.any { it.isNotBlank() } && joined.isNotEmpty()) result += joined
         }
         return result
     }
+
+    /** The strings of [element], a string or an array of them at any depth, in order; nothing for any other value. */
+    private fun wordsOf(element: JsonElement?): List<String> =
+        when (element) {
+            is JsonArray -> element.flatMap(::wordsOf)
+            is JsonPrimitive -> listOfNotNull(element.takeIf { it.isString }?.contentOrNull)
+            else -> emptyList()
+        }
 
     private fun extractLocationPaths(element: JsonElement?): List<String> =
         (element as? JsonArray)
@@ -490,6 +496,9 @@ internal class AcpPermissionPolicy(
         private val HUMAN_INPUT_TOOLS = setOf("ask_question", "ask_user", "ask_user_question", "request_user_input")
 
         private val COMMAND_KEYS = listOf("CommandLine", "commandLine", "command", "cmd")
+
+        /** The key of the arguments a command key's program takes, read after it (Loop-169). */
+        private const val ARGS = "args"
         private val CWD_KEYS = listOf("Cwd", "cwd", "workingDirectory", "workdir")
         private val PATH_KEYS =
             listOf(
