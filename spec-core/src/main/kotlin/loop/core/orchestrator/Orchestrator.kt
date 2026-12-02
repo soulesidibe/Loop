@@ -1846,7 +1846,9 @@ class Orchestrator(
     ): Closing {
         val last = executed.refresh
         // Loop-160: the token goes before the final drain, and the revoke waits for the writes in flight, so a request
-        // on its way is either drained here or refused, never queued after the drain and dropped after an ok reply.
+        // on its way is either drained here or refused, never queued after the drain. Loop-178: one queued after the
+        // last turn's drain, during a Loop mode verification for example, is dropped after an ok reply unless the
+        // attempt succeeded.
         attempt.revokeBroker()
         val drained = executed.outcome == AttemptOutcome.Succeeded && attempt.drainRequests()
         val refreshed = if (last != null && !drained) last.issue else refreshIssue(attempt).getOrNull()
