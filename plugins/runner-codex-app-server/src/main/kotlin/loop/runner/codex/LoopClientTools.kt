@@ -63,16 +63,20 @@ class LoopClientTools(
         get() = if (resources.isEmpty()) NAMES else NAMES + RESOURCE_NAMES
 
     private fun moveDescription(): String =
-        "Ask Loop to move your issue to another state of its $trackerKind tracker, like loop tool move. Loop queues the move " +
-            "and applies it when this turn ends. In Loop mode, end your attempt with submit_result: move is for needs_info, " +
-            "and for runs without Loop mode. Call it once per move."
+        "Ask Loop to move your issue to review or needs_info in its $trackerKind tracker, like loop tool move: an agent may " +
+            "only hand its issue off for review or ask for information. Loop queues the move and applies it when this turn " +
+            "ends. In Loop mode, end your attempt with submit_result: move is for needs_info, and for runs without Loop " +
+            "mode. Call it once per move."
+
+    /** The states an agent may move to (Loop-160): the broker's `review` and `needs_info`, those the tracker defines. */
+    private fun agentStates(): List<String> = AGENT_STATES.filter { it in definedStates }.ifEmpty { AGENT_STATES }
 
     private fun moveProperties(): JsonObject =
         buildJsonObject {
             putJsonObject(STATE) {
                 put("type", "string")
-                put("enum", JsonArray(definedStates.map(::JsonPrimitive)))
-                put("description", "The $trackerKind tracker state to move the issue to, one of: ${definedStates.joinToString(", ")}.")
+                put("enum", JsonArray(agentStates().map(::JsonPrimitive)))
+                put("description", "The $trackerKind tracker state to move the issue to, one of: ${agentStates().joinToString(", ")}.")
             }
         }
 
@@ -159,6 +163,9 @@ class LoopClientTools(
 
         const val REQUEST_RESOURCE = "request_resource"
         const val RELEASE_RESOURCE = "release_resource"
+
+        /** The only states the broker of `loop run` lets an agent move its issue to (m5-16). */
+        val AGENT_STATES: List<String> = listOf("review", "needs_info")
 
         /** The names of the tools every attempt gets, in the order of [specs]. */
         val NAMES: List<String> = listOf(SUBMIT_RESULT, MOVE, COMMENT, ASK, FILE_FOLLOWUP)

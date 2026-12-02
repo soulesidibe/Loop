@@ -62,6 +62,7 @@ import loop.api.WaitingIssues
 import loop.core.approvals.ApprovalRequest
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
+import loop.core.broker.BrokerEnv
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.delivery.AutoMerge
@@ -1734,11 +1735,15 @@ class Orchestrator(
                     attempt.afterRun(canceled = cancelled || stop != null)
                 } finally {
                     try {
-                        // m4-50: every lock and queue row of the attempt goes at its end, whatever the end.
-                        // m4-25: through the grants of loop run when it has them, so each provider releases first.
-                        // bl-208: in a try of its own, so whatever it throws, an Error of a plugin too, the requests
-                        // are still dropped and the directory deleted.
+                        // m5-15: no request reaches the broker for this attempt from here on. Loop-160: first, in a
+                        // step of its own, so a throw of the resource free never skips it, and a late
+                        // request_resource cannot take a lock once the free ran.
+                        attempt.revokeBroker()
                         try {
+                            // m4-50: every lock and queue row of the attempt goes at its end, whatever the end.
+                            // m4-25: through the grants of loop run when it has them, so each provider releases first.
+                            // bl-208: in a try of its own, so whatever it throws, an Error of a plugin too, the requests
+                            // are still dropped and the directory deleted.
                             (
                                 resourceGrants?.endAttempt(attempt.attemptId, ResourceReleased.ATTEMPT_ENDED)
                                     ?: resourceLocks.freeAttempt(attempt.attemptId, ResourceReleased.ATTEMPT_ENDED)
@@ -1749,14 +1754,18 @@ class Orchestrator(
                             throw e
                         } catch (e: Throwable) {
                             log.log(LogLevel.WARN, "resource", LogOutcome.FAILED, attempt.logContext(), reason = e.describe())
+                        } finally {
+                            // Whatever a canceled or failed turn queued is never applied (m1-23). Loop-160: in a
+                            // finally, so a cancel out of the free still drops the requests and deletes the directory.
+                            attempt.dropRequests()
+                            attempt.deleteDirectory()
                         }
-                        // m5-15: no request reaches the broker for this attempt from here on.
-                        broker?.revoke(attempt.attemptId)
-                        // Whatever a canceled or failed turn queued is never applied (m1-23).
-                        attempt.dropRequests()
-                        attempt.deleteDirectory()
                     } finally {
-                        attempt.close(end, startedAt)
+                        try {
+                            attempt.close(end, startedAt)
+                        } finally {
+                            attempt.forgetBrokerToken()
+                        }
                     }
                 }
             }
@@ -1836,6 +1845,9 @@ class Orchestrator(
         executed: Executed,
     ): Closing {
         val last = executed.refresh
+        // Loop-160: the token goes before the final drain, and the revoke waits for the writes in flight, so a request
+        // on its way is either drained here or refused, never queued after the drain and dropped after an ok reply.
+        attempt.revokeBroker()
         val drained = executed.outcome == AttemptOutcome.Succeeded && attempt.drainRequests()
         val refreshed = if (last != null && !drained) last.issue else refreshIssue(attempt).getOrNull()
         return Closing(
@@ -2279,12 +2291,42 @@ class Orchestrator(
                         deny = workflow.config.deny.entries,
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
+                // Loop-160: an agent that prints its env puts no live token in the attempt's records.
+                brokerToken()?.let { redactor.learn(it) }
                 null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 "cannot prepare the attempt directory: ${e.describe()}"
             }
+        }
+
+        /** The attempt's token under its env name, for the redactor, null without a broker. */
+        private fun brokerToken(): Map<String, String>? = brokerEnv[BrokerEnv.TOKEN]?.let { mapOf(BrokerEnv.TOKEN to it) }
+
+        /** True once [revokeBroker] ran, so the close path and the end revoke once. */
+        private var brokerRevoked = false
+
+        /**
+         * Revokes the attempt's token (m5-15), once: the broker refuses every later request of the attempt and waits
+         * for the ones in flight to finish their writes (Loop-160). Never throws: a failure is logged.
+         */
+        suspend fun revokeBroker() {
+            if (brokerRevoked) return
+            brokerRevoked = true
+            val broker = broker ?: return
+            try {
+                withContext(io) { broker.revoke(attemptId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+            }
+        }
+
+        /** Drops the attempt's token from the redactor once the attempt is closed: a revoked token opens nothing. */
+        fun forgetBrokerToken() {
+            brokerToken()?.let { redactor.forget(it) }
         }
 
         private val requests = ToolRequestQueue(directory)
@@ -3109,7 +3151,7 @@ class Orchestrator(
                     issue = issue,
                     attemptId = attemptId,
                     workspace = workspace.path,
-                    env = env,
+                    env = env + brokerEnv,
                     baseRef = guardBase,
                     // bl-254: a runner's own git in a clone workspace follows the clone rule, the mode from the workflow.
                     cloneWorkspace = CloneScope.of(workflow)?.covers(workspace.path) == true,
@@ -4372,7 +4414,7 @@ class Orchestrator(
                     "LOOP_LAUNCHER" to launcher.toString(),
                     "LOOP_TOOL_CONFIG" to toolConfig.toString(),
                     "PATH" to if (hostPath.isNullOrEmpty()) launcherDir else "$launcherDir${File.pathSeparator}$hostPath",
-                ) + brokerEnv
+                )
         }
     }
 

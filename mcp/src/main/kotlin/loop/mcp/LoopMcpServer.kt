@@ -187,7 +187,8 @@ object LoopMcpServer {
             "ends as a failure. Call it once, and never move the issue yourself."
 
     private const val MOVE_DESCRIPTION =
-        "Ask Loop to move your issue to another state of its tracker, like loop tool move. Loop queues the move and " +
+        "Ask Loop to move your issue to review or needs_info, like loop tool move: an agent may only hand its issue off " +
+            "for review or ask for information. Loop queues the move and " +
             "applies it when this turn ends. In Loop mode, end your attempt with submit_result: move is for needs_info, " +
             "and for runs without Loop mode. Call it once per move."
 
@@ -241,7 +242,7 @@ object LoopMcpServer {
             val reply = submitResult.submit(request.arguments ?: JsonObject(emptyMap()))
             trimmer.trim(SUBMIT_RESULT, reply).toResult()
         }
-        server.addStringTool(MOVE, MOVE_DESCRIPTION, STATE, "The tracker state to move the issue to, for example needs_info.", trimmer) {
+        server.addStringTool(MOVE, MOVE_DESCRIPTION, STATE, "The state to move the issue to: review or needs_info.", trimmer) {
             move.move(it)
         }
         server.addStringTool(COMMENT, COMMENT_DESCRIPTION, TEXT, "The comment to add, for example a question for a human.", trimmer) {
