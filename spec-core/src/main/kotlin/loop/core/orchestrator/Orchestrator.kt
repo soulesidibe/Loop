@@ -1846,7 +1846,9 @@ class Orchestrator(
     ): Closing {
         val last = executed.refresh
         // Loop-160: the token goes before the final drain, and the revoke waits for the writes in flight, so a request
-        // on its way is either drained here or refused, never queued after the drain and dropped after an ok reply.
+        // on its way is either drained here or refused, never queued after the drain. Loop-178: one queued after the
+        // last turn's drain, during a Loop mode verification for example, is dropped after an ok reply unless the
+        // attempt succeeded.
         attempt.revokeBroker()
         val drained = executed.outcome == AttemptOutcome.Succeeded && attempt.drainRequests()
         val refreshed = if (last != null && !drained) last.issue else refreshIssue(attempt).getOrNull()
@@ -2309,18 +2311,21 @@ class Orchestrator(
 
         /**
          * Revokes the attempt's token (m5-15), once: the broker refuses every later request of the attempt and waits
-         * for the ones in flight to finish their writes (Loop-160). Never throws: a failure is logged.
+         * for the ones in flight to finish their writes (Loop-160). Never throws: a failure is logged. Loop-178: it
+         * runs to its end even when the attempt is canceled meanwhile, and only then counts as done, so a `loop stop`
+         * landing as the turns end never skips it.
          */
         suspend fun revokeBroker() {
             if (brokerRevoked) return
-            brokerRevoked = true
-            val broker = broker ?: return
-            try {
-                withContext(io) { broker.revoke(attemptId) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+            withContext(NonCancellable) {
+                broker?.let { broker ->
+                    try {
+                        withContext(io) { broker.revoke(attemptId) }
+                    } catch (e: Exception) {
+                        log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+                    }
+                }
+                brokerRevoked = true
             }
         }
 
