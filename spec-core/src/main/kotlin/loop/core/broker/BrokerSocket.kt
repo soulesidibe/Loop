@@ -100,16 +100,23 @@ class BrokerSocket private constructor(
         /** The user a peer must run as, the user of `loop run` when null. */
         val peerUser: String? = null,
         val warn: (String) -> Unit = {},
+        /** The most busy refusals waiting for their client at once. */
+        val maxRefusals: Int = MAX_REFUSALS,
+        /** A test seam, called once a connection's request line is read, before it is served. */
+        val lineRead: suspend () -> Unit = {},
     )
 
     /**
      * One open connection, [evictable] while it sends its request and again once its reply is written, while its
-     * input is dropped: closing it for another then loses no request in flight.
+     * input is dropped: closing it for another then loses no request in flight. Since Loop-178 it stops being
+     * evictable as soon as its request line is complete ([hold]), and a connection [evicted] meanwhile is never served.
+     * Both guarded by [connections].
      */
     private class Connection(
         val channel: SocketChannel,
     ) {
-        @Volatile var evictable: Boolean = true
+        var evictable: Boolean = true
+        var evicted: Boolean = false
     }
 
     private val closed = AtomicBoolean(false)
@@ -188,7 +195,10 @@ class BrokerSocket private constructor(
                     } else {
                         null
                     }
-                oldest?.let(connections::remove)
+                oldest?.let {
+                    it.evicted = true
+                    connections.remove(it)
+                }
                 connections.addLast(connection)
                 oldest
             }
@@ -202,16 +212,26 @@ class BrokerSocket private constructor(
         }
     }
 
-    /** Tells [channel] that every connection is busy with a request, then closes it, on the refusals' threads. */
+    /**
+     * Tells [channel] that every connection is busy with a request, then closes it, on the refusals' threads. Past
+     * [Options.maxRefusals] waiting refusals (Loop-178), the reply is written at once without blocking, then the
+     * connection closed: a client whose request is not read yet, or whose receive buffer is full, may still miss it.
+     */
     private fun busy(channel: SocketChannel) {
-        if (refusing.incrementAndGet() > MAX_REFUSALS) {
+        if (refusing.incrementAndGet() > options.maxRefusals) {
             refusing.decrementAndGet()
+            try {
+                channel.configureBlocking(false)
+                channel.write(ByteBuffer.wrap("$BUSY_REPLY\n".toByteArray()))
+            } catch (e: IOException) {
+                // The client went away; closed below anyway.
+            }
             closeQuietly(channel)
             return
         }
         scope.launch(refusals) {
             try {
-                channel.use { reply(it, encodeReply(BrokerReply.refused(BUSY, BrokerReply.EXIT_FAILURE))) }
+                channel.use { reply(it, BUSY_REPLY) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -231,15 +251,21 @@ class BrokerSocket private constructor(
                     if (!samePeer(channel)) {
                         encodeReply(BrokerReply.refused(OTHER_USER, BrokerReply.EXIT_NOT_LIVE))
                     } else {
-                        val read = withTimeoutOrNull(options.readTimeout) { runInterruptible { readLine(channel) } }
-                        connection.evictable = false
+                        val read =
+                            withTimeoutOrNull(options.readTimeout) { runInterruptible { readLine(channel) { hold(connection) } } }
                         when (read) {
                             null, Read.End -> return
-                            is Read.Refused -> encodeReply(BrokerReply.refused(read.message, BrokerReply.EXIT_REJECTED_ARGUMENT))
-                            is Read.Line -> withinShare(read.text)
+                            is Read.Refused -> {
+                                if (!hold(connection)) return
+                                encodeReply(BrokerReply.refused(read.message, BrokerReply.EXIT_REJECTED_ARGUMENT))
+                            }
+                            is Read.Line -> {
+                                options.lineRead()
+                                withinShare(read.text)
+                            }
                         }
                     }
-                reply(channel, reply) { connection.evictable = true }
+                reply(channel, reply) { synchronized(connections) { connection.evictable = true } }
             }
         } catch (e: CancellationException) {
             throw e
@@ -247,6 +273,17 @@ class BrokerSocket private constructor(
             // A client that went away, or a reply that could not be written: nothing to answer any more.
         }
     }
+
+    /**
+     * Makes [connection] not evictable, once its request line is complete or refused: true, or false when it was
+     * evicted before, so its request is never served (Loop-178).
+     */
+    private fun hold(connection: Connection): Boolean =
+        synchronized(connections) {
+            if (connection.evicted) return false
+            connection.evictable = false
+            true
+        }
 
     /**
      * Writes [line] to [channel] within the write timeout, shuts its output down, then reads and drops what the client
@@ -269,7 +306,7 @@ class BrokerSocket private constructor(
      * refusal that the attempt has too many.
      */
     private suspend fun withinShare(line: String): String {
-        val key = BrokerRules.headToken(line).orEmpty()
+        val key = BrokerRules.tokenOf(line).orEmpty()
         val taken =
             synchronized(inFlight) {
                 val count = inFlight[key] ?: 0
@@ -397,6 +434,7 @@ class BrokerSocket private constructor(
         private const val CLOSE_JOIN_MS = 2_000L
         private const val TOO_LARGE_MESSAGE = "the request is larger than ${MAX_REQUEST_BYTES shr 20} MiB. Nothing queued."
         private const val BUSY = "loop run is busy with other requests: wait a few seconds, then call again. Nothing queued."
+        private val BUSY_REPLY = encodeReply(BrokerReply.refused(BUSY, BrokerReply.EXIT_FAILURE))
         private const val REFUSAL_THREADS = 2
         private const val MAX_REFUSALS = 64
         private const val STILL_HANDLING =
@@ -619,8 +657,12 @@ class BrokerSocket private constructor(
 
         private const val BIND_TRIES = 5
 
-        /** The listen queue: macOS refuses a connect once it is full, so a burst of clients finds room. */
-        private const val BACKLOG = 128
+        /**
+         * The listen queue, so a burst of clients finds room (Loop-178: 1024, was 128). Once it is full macOS refuses a
+         * connect and Linux makes it wait. Linux caps it at `net.core.somaxconn` (4096 by default since 5.4), macOS at
+         * `kern.ipc.somaxconn` (128 by default), so on macOS a flood still fills it past 128 waiting connects.
+         */
+        private const val BACKLOG = 1024
         private const val LOCK_FILE = ".lock"
         private const val PID_SUFFIX = ".pid"
         private val PROCESS_LOCK = Any()
@@ -628,9 +670,13 @@ class BrokerSocket private constructor(
         /**
          * One line of [channel], without its newline: [Read.End] at a clean end of input, [Read.Refused] past
          * [MAX_REQUEST_BYTES], or past [BrokerRules.SMALL_REQUEST_BYTES] unless it names a large tool right after its
-         * token ([BrokerRules.largeRefusal]).
+         * token ([BrokerRules.largeRefusal]). [complete] is called as soon as the line is complete, before it is
+         * decoded; when it gives false, the connection was evicted meanwhile and the line is dropped as [Read.End].
          */
-        private fun readLine(channel: SocketChannel): Read {
+        private fun readLine(
+            channel: SocketChannel,
+            complete: () -> Boolean,
+        ): Read {
             val out = ByteArrayOutputStream()
             val buffer = ByteBuffer.allocate(READ_CHUNK)
             var large = false
@@ -648,6 +694,7 @@ class BrokerSocket private constructor(
                 if (out.size() > MAX_REQUEST_BYTES) return Read.Refused(TOO_LARGE_MESSAGE)
                 if (newline != null) break
             }
+            if (out.size() == 0 || !complete()) return Read.End
             val line = out.toString(Charsets.UTF_8).trim()
             return if (line.isEmpty()) Read.End else Read.Line(line)
         }
