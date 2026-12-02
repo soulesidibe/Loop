@@ -1,7 +1,10 @@
 package loop.core.orchestrator
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.ProjectId
@@ -22,6 +25,9 @@ import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Path
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.test.Test
@@ -104,6 +110,7 @@ class AttemptBrokerOrchestratorTest {
         broker: AttemptBroker,
         locks: ResourceLockStore = NotingLocks(),
         workflow: WorkflowFile = workflow(),
+        io: CoroutineContext = EmptyCoroutineContext,
     ): Orchestrator {
         val redactor = SecretRedactor()
         var next = 0
@@ -127,7 +134,32 @@ class AttemptBrokerOrchestratorTest {
             secretsOf = { emptyMap() },
             resourceLockStore = locks,
             broker = broker,
+            io = io,
         )
+    }
+
+    /**
+     * The orchestrator's `io`, run on [delegate]. Its first dispatch from inside the attempt's revoke cancels [target]
+     * first, as a `loop stop` or a SIGINT landing between the end of the turns and the revoke's dispatch would.
+     */
+    private class CancelAtRevoke(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        var target: Job? = null
+        var fired = false
+
+        override fun isDispatchNeeded(context: CoroutineContext): Boolean = true
+
+        override fun dispatch(
+            context: CoroutineContext,
+            block: Runnable,
+        ) {
+            if (!fired && Thread.currentThread().stackTrace.any { it.methodName == "revokeBroker" }) {
+                fired = true
+                target?.cancel()
+            }
+            delegate.dispatch(context, block)
+        }
     }
 
     @Test
@@ -146,6 +178,22 @@ class AttemptBrokerOrchestratorTest {
             assertEquals(listOf("grant", "revoke", "free"), order)
             val dir = assertNotNull(broker.granted).attemptDir
             assertFalse(dir.exists(), "the attempt directory is deleted even when the free is canceled")
+        }
+
+    @Test
+    fun `a cancel that lands between the end of the turns and the revoke still revokes the token`() =
+        runTest {
+            val broker = RecordingBroker()
+            val io = CancelAtRevoke(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
+            val orchestrator = orchestrator(FakeTracker(listOf(issue("m5-15"))), FakeRunner(), broker, io = io)
+
+            val run = launch { orchestrator.tick() }
+            io.target = run
+            run.join()
+
+            assertTrue(io.fired, "the cancel never landed at the revoke")
+            assertTrue(run.isCancelled)
+            assertEquals(listOf("grant", "revoke", "free"), order)
         }
 
     @Test
