@@ -427,193 +427,204 @@ class RunCommand(
             ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources, approvals = approvals)
         val brokerSocket =
             BrokerSocket
-                .open(brokerBase(host.rawEnv), toolBroker::answer)
-                .getOrElse { fail("cannot open the broker socket: ${it.sentence()}") }
-        val orchestrator =
-            Orchestrator(
-                workflow = workflow,
-                tracker = tracker,
-                runner = runner,
-                sink = sink,
-                log = log,
-                clock = clock,
-                workspaces = workspacesOf(workflow),
-                newId = { UUID.randomUUID().toString() },
-                runId = runId,
-                projectId = projectId,
-                launcher = launcher,
-                loopHome = host.loopHome,
-                hostPath = host.path,
-                templates = templates,
-                // m5-13: a reload can read a Keychain item and then fail, so every tick learns the values read, whatever its result,
-                // before the orchestrator logs or records it.
-                preflight =
-                    PreflightCheck {
-                        try {
-                            preflight.check()
-                        } finally {
-                            redactor.learn(keychainSecrets(host.keychain))
+                .open(brokerBase(host.rawEnv), toolBroker::answer) { reason ->
+                    // Loop-160: once per run of failed accepts, which back off until one works again.
+                    log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, context, reason = reason)
+                }.getOrElse { fail("cannot open the broker socket: ${it.sentence()}") }
+        // Loop-160: a throw before the use below takes the socket over closes it too, so it is never left to the next
+        // sweep with its pid file. A close is idempotent, so the one of the use makes this one a no op.
+        try {
+            val orchestrator =
+                Orchestrator(
+                    workflow = workflow,
+                    tracker = tracker,
+                    runner = runner,
+                    sink = sink,
+                    log = log,
+                    clock = clock,
+                    workspaces = workspacesOf(workflow),
+                    newId = { UUID.randomUUID().toString() },
+                    runId = runId,
+                    projectId = projectId,
+                    launcher = launcher,
+                    loopHome = host.loopHome,
+                    hostPath = host.path,
+                    templates = templates,
+                    // m5-13: a reload can read a Keychain item and then fail, so every tick learns the values read, whatever its result,
+                    // before the orchestrator logs or records it.
+                    preflight =
+                        PreflightCheck {
+                            try {
+                                preflight.check()
+                            } finally {
+                                redactor.learn(keychainSecrets(host.keychain))
+                            }
+                        },
+                    parked = store,
+                    redactor = redactor,
+                    secretsOf = { secretValues(it, host.rawEnv) },
+                    cancelReason = { cancelReason(runFiles) },
+                    // m4-10: `loop drain` names this run in its marker.
+                    drainRequested = { runFiles.drainRequested(runId.value) },
+                    toolConfigWriter = ToolConfigSnapshotWriter,
+                    io = Dispatchers.IO,
+                    loopVersion = host.loopVersion,
+                    // m1-13 and m2-18: the turn 1 prompt and every runner line, redacted by the run's redactor before they are written.
+                    attemptRecords = GzipAttemptRecords(redactor) { project, attempt -> attemptFile(host.loopHome, project, attempt) },
+                    // m1-38: a step the store already holds for an attempt is never recorded again.
+                    recordedThreshold = { attempt ->
+                        highestRecordedThreshold(store.eventsForAttempt(attempt).getOrThrow().map { it.event })
+                    },
+                    observer = RunObservers(humanLog, keepAwake),
+                    runnerFor = runnerOf,
+                    workspacesFor = workspacesOf,
+                    checkRunnerFor = checksOf,
+                    // Called once per applied reload: the trackers' required labels follow the new effective workflow too.
+                    reloadWarnings = { previous, reloaded ->
+                        trackersAt.set(reloaded.trackers)
+                        resourcesAt.set(reloaded.config.resources)
+                        allowedAt.set(agentEnvAllowedNames(reloaded))
+                        reloadWarnings(previous, reloaded, host.rawEnv)
+                    },
+                    // m2-02: the retry queue, its counters and the claims survive a restart.
+                    retryStates = store,
+                    claims = store,
+                    // m2-04: an issue whose checks run waits, and the wait survives a restart.
+                    waiting = store,
+                    // m2-05: each check's output, redacted by the run's redactor, beside the attempt file.
+                    evidence = EvidenceFiles(host.loopHome, redactor),
+                    // m2-19: a ledger line per turn, redacted before it is written, and a row per attempt in the store.
+                    turnLedger = JsonlTurnLedger(ledgerLines, redactor),
+                    attemptLedger = store,
+                    // m2-09: the acceptance command list of each issue, frozen at its first dispatch.
+                    frozenCommands = store,
+                    // m3-15: one executor per delivery settings for the life of the run, so a rate limit hold lasts across ticks.
+                    // m4-48: over the trackers' GitHub clients, so the hold is theirs too.
+                    deliveryFor = DeliveryExecutors(host.rawEnv, gitHub = gitHub)::of,
+                    // m2-28: the auto merge gate reads the delivered attempt's events, and its reviewer is read only.
+                    attemptEvents = { attempt -> store.eventsForAttempt(attempt).map { events -> events.map { it.event } } },
+                    riskReviewerFor = { wf -> riskReviewerFor(wf, host.rawEnv, agentEnvAllowedNames(wf), holdoutDir) },
+                    // m3-16: the machine limits of <LOOP_HOME>/config.yaml and the machine slots of the shared store.
+                    // bl-101: a run file a claim cannot read counts its slots, with a warning once until it reads again.
+                    machine =
+                        StoreMachine(host.loopHome, store, projectId, runId, ProcessHandle.current().pid(), clock) { other, error ->
+                            log.log(
+                                LogLevel.WARN,
+                                "machine_slot",
+                                LogOutcome.FAILED,
+                                context,
+                                fields = mapOf("project" to other.value),
+                                reason = "run file unreadable, its slots count: ${error.message ?: error::class.simpleName}",
+                            )
+                        },
+                    // bl-175: a pause of the delivery queue an earlier run left, which this restart ends.
+                    // m4-50: the resource locks of the shared store; an attempt's go at its end.
+                    resourceLockStore = store,
+                    // m4-25: and each provider gives back what an attempt prepared before its locks go.
+                    resourceGrants = resourceGrants,
+                    broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget),
+                    // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
+                    // `terminal` is the only channel kind in M4, so a reload never changes the channel.
+                    channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
+                    queuePausedBefore = {
+                        store.eventsOfKinds(projectId, DeliveryQueuePaused.QUEUE_KINDS).getOrNull()?.let { stored ->
+                            DeliveryQueuePaused.openIn(stored.map { it.event })
                         }
                     },
-                parked = store,
-                redactor = redactor,
-                secretsOf = { secretValues(it, host.rawEnv) },
-                cancelReason = { cancelReason(runFiles) },
-                // m4-10: `loop drain` names this run in its marker.
-                drainRequested = { runFiles.drainRequested(runId.value) },
-                toolConfigWriter = ToolConfigSnapshotWriter,
-                io = Dispatchers.IO,
-                loopVersion = host.loopVersion,
-                // m1-13 and m2-18: the turn 1 prompt and every runner line, redacted by the run's redactor before they are written.
-                attemptRecords = GzipAttemptRecords(redactor) { project, attempt -> attemptFile(host.loopHome, project, attempt) },
-                // m1-38: a step the store already holds for an attempt is never recorded again.
-                recordedThreshold = { attempt -> highestRecordedThreshold(store.eventsForAttempt(attempt).getOrThrow().map { it.event }) },
-                observer = RunObservers(humanLog, keepAwake),
-                runnerFor = runnerOf,
-                workspacesFor = workspacesOf,
-                checkRunnerFor = checksOf,
-                // Called once per applied reload: the trackers' required labels follow the new effective workflow too.
-                reloadWarnings = { previous, reloaded ->
-                    trackersAt.set(reloaded.trackers)
-                    resourcesAt.set(reloaded.config.resources)
-                    allowedAt.set(agentEnvAllowedNames(reloaded))
-                    reloadWarnings(previous, reloaded, host.rawEnv)
-                },
-                // m2-02: the retry queue, its counters and the claims survive a restart.
-                retryStates = store,
-                claims = store,
-                // m2-04: an issue whose checks run waits, and the wait survives a restart.
-                waiting = store,
-                // m2-05: each check's output, redacted by the run's redactor, beside the attempt file.
-                evidence = EvidenceFiles(host.loopHome, redactor),
-                // m2-19: a ledger line per turn, redacted before it is written, and a row per attempt in the store.
-                turnLedger = JsonlTurnLedger(ledgerLines, redactor),
-                attemptLedger = store,
-                // m2-09: the acceptance command list of each issue, frozen at its first dispatch.
-                frozenCommands = store,
-                // m3-15: one executor per delivery settings for the life of the run, so a rate limit hold lasts across ticks.
-                // m4-48: over the trackers' GitHub clients, so the hold is theirs too.
-                deliveryFor = DeliveryExecutors(host.rawEnv, gitHub = gitHub)::of,
-                // m2-28: the auto merge gate reads the delivered attempt's events, and its reviewer is read only.
-                attemptEvents = { attempt -> store.eventsForAttempt(attempt).map { events -> events.map { it.event } } },
-                riskReviewerFor = { wf -> riskReviewerFor(wf, host.rawEnv, agentEnvAllowedNames(wf), holdoutDir) },
-                // m3-16: the machine limits of <LOOP_HOME>/config.yaml and the machine slots of the shared store.
-                // bl-101: a run file a claim cannot read counts its slots, with a warning once until it reads again.
-                machine =
-                    StoreMachine(host.loopHome, store, projectId, runId, ProcessHandle.current().pid(), clock) { other, error ->
-                        log.log(
-                            LogLevel.WARN,
-                            "machine_slot",
-                            LogOutcome.FAILED,
-                            context,
-                            fields = mapOf("project" to other.value),
-                            reason = "run file unreadable, its slots count: ${error.message ?: error::class.simpleName}",
-                        )
+                    // m4-35: the ci_failed reactions of every run, so the retries of an issue are counted across a restart.
+                    // m4-36: and the changes_requested ones, sent and escalated, so no review is sent twice nor told twice.
+                    reactionsBefore = {
+                        store.eventsOfKinds(projectId, setOf(ReactionTriggered.name, ReactionSkipped.name)).map { stored ->
+                            stored.map { it.event }
+                        }
                     },
-                // bl-175: a pause of the delivery queue an earlier run left, which this restart ends.
-                // m4-50: the resource locks of the shared store; an attempt's go at its end.
-                resourceLockStore = store,
-                // m4-25: and each provider gives back what an attempt prepared before its locks go.
-                resourceGrants = resourceGrants,
-                broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget),
-                // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
-                // `terminal` is the only channel kind in M4, so a reload never changes the channel.
-                channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
-                queuePausedBefore = {
-                    store.eventsOfKinds(projectId, DeliveryQueuePaused.QUEUE_KINDS).getOrNull()?.let { stored ->
-                        DeliveryQueuePaused.openIn(stored.map { it.event })
-                    }
-                },
-                // m4-35: the ci_failed reactions of every run, so the retries of an issue are counted across a restart.
-                // m4-36: and the changes_requested ones, sent and escalated, so no review is sent twice nor told twice.
-                reactionsBefore = {
-                    store.eventsOfKinds(projectId, setOf(ReactionTriggered.name, ReactionSkipped.name)).map { stored ->
-                        stored.map { it.event }
-                    }
-                },
-                // bl-224: the reactions and counter resets of every run, so a restart keeps a reaction's failure counter.
-                retryEventsBefore = {
-                    store.eventsOfKinds(projectId, ReactionMarks.KINDS).map { stored -> stored.map { it.event } }
-                },
-                // m4-37: the merge checks of every run, so approved_green under ci: none knows the head the check passed on.
-                mergeChecksBefore = {
-                    store.eventsOfKinds(projectId, setOf(MergeCheckFinished.name)).map { stored -> stored.map { it.event } }
-                },
+                    // bl-224: the reactions and counter resets of every run, so a restart keeps a reaction's failure counter.
+                    retryEventsBefore = {
+                        store.eventsOfKinds(projectId, ReactionMarks.KINDS).map { stored -> stored.map { it.event } }
+                    },
+                    // m4-37: the merge checks of every run, so approved_green under ci: none knows the head the check passed on.
+                    mergeChecksBefore = {
+                        store.eventsOfKinds(projectId, setOf(MergeCheckFinished.name)).map { stored -> stored.map { it.event } }
+                    },
+                )
+            noticesOf.set(orchestrator)
+            log.log(
+                LogLevel.INFO,
+                "run",
+                LogOutcome.STARTED,
+                context,
+                // bl-210: and what the runner preflight read, such as the Claude Code version.
+                fields = mapOf("workflow" to workflow.path, "store" to project.storeFile, "once" to once) + runnerCheck.fields,
             )
-        noticesOf.set(orchestrator)
-        log.log(
-            LogLevel.INFO,
-            "run",
-            LogOutcome.STARTED,
-            context,
-            // bl-210: and what the runner preflight read, such as the Claude Code version.
-            fields = mapOf("workflow" to workflow.path, "store" to project.storeFile, "once" to once) + runnerCheck.fields,
-        )
-        humanLog.runStarted(workflow.path)
-        // Set when the run is canceled, for the run end line.
-        var stopReason: String? = null
-        val onEnd: (Boolean) -> Unit = { failed ->
-            try {
-                keepAwake.close()
-                if (!failed) {
-                    val reason = stopReason
-                    val fields = if (reason == null) emptyMap() else mapOf(RunStopped.ATTEMPTS_CANCELED to orchestrator.attemptsCanceled)
-                    log.log(LogLevel.INFO, "run", LogOutcome.COMPLETED, context, fields = fields, reason = reason)
+            humanLog.runStarted(workflow.path)
+            // Set when the run is canceled, for the run end line.
+            var stopReason: String? = null
+            val onEnd: (Boolean) -> Unit = { failed ->
+                try {
+                    keepAwake.close()
+                    if (!failed) {
+                        val reason = stopReason
+                        val fields =
+                            if (reason == null) emptyMap() else mapOf(RunStopped.ATTEMPTS_CANCELED to orchestrator.attemptsCanceled)
+                        log.log(LogLevel.INFO, "run", LogOutcome.COMPLETED, context, fields = fields, reason = reason)
+                    }
+                    humanLog.runEnded(if (failed) INTERNAL_ERROR else stopReason, orchestrator.attemptsCanceled)
+                } finally {
+                    runLock.release()
                 }
-                humanLog.runEnded(if (failed) INTERNAL_ERROR else stopReason, orchestrator.attemptsCanceled)
-            } finally {
-                runLock.release()
             }
-        }
-        var broken = 0
-        // The store closes inside untilSignal, so the shutdown hook waits for it.
-        untilSignal(log, context, redactor, onEnd, keepAwake::close) {
-            store.use {
-                // m4-42: the exporters take what their queues hold before the store closes, within about 2.5 s
-                // (ExportingSink.DRAIN_TIMEOUT and CLOSE_TIMEOUT), so a hanging collector never outlasts the stop grace.
-                // m5-15: the socket goes first, so no request comes in once the sink closes.
-                sink.use {
-                    brokerSocket.use {
-                        try {
-                            // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
-                            orchestrator.removeTerminalWorkspaces()
-                            withResourceTicks(resourceGrants, resourcesAt::get, log, context) {
-                                if (once) {
-                                    broken = printSummary(orchestrator.tick(), redactor)
-                                } else {
-                                    orchestrator.runUntilCancelled()
-                                    // m4-10: the daemon returns only once it drained after `loop drain`.
-                                    stopReason = DRAINED
+            var broken = 0
+            // The store closes inside untilSignal, so the shutdown hook waits for it.
+            untilSignal(log, context, redactor, onEnd, keepAwake::close) {
+                store.use {
+                    // m4-42: the exporters take what their queues hold before the store closes, within about 2.5 s
+                    // (ExportingSink.DRAIN_TIMEOUT and CLOSE_TIMEOUT), so a hanging collector never outlasts the stop grace.
+                    // m5-15: the socket goes first, so no request comes in once the sink closes.
+                    sink.use {
+                        brokerSocket.use {
+                            try {
+                                // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
+                                orchestrator.removeTerminalWorkspaces()
+                                withResourceTicks(resourceGrants, resourcesAt::get, log, context) {
+                                    if (once) {
+                                        broken = printSummary(orchestrator.tick(), redactor)
+                                    } else {
+                                        orchestrator.runUntilCancelled()
+                                        // m4-10: the daemon returns only once it drained after `loop drain`.
+                                        stopReason = DRAINED
+                                    }
                                 }
-                            }
-                        } catch (e: CancellationException) {
-                            // The attempts have unwound (each recorded canceled with this reason); the store is still open.
-                            val reason = cancelReason(runFiles)
-                            stopReason = reason
-                            withContext(NonCancellable) {
-                                val event =
-                                    RunStopped.event(
-                                        ts = clock.now(),
-                                        projectId = projectId,
-                                        data =
-                                            mapOf(
-                                                RunStopped.REASON to reason,
-                                                RunStopped.ATTEMPTS_CANCELED to orchestrator.attemptsCanceled.toString(),
-                                            ),
-                                        runId = runId,
-                                    )
-                                store.record(event).onFailure { error ->
-                                    log.log(LogLevel.WARN, "store", LogOutcome.FAILED, context, reason = error.sentence())
+                            } catch (e: CancellationException) {
+                                // The attempts have unwound (each recorded canceled with this reason); the store is still open.
+                                val reason = cancelReason(runFiles)
+                                stopReason = reason
+                                withContext(NonCancellable) {
+                                    val event =
+                                        RunStopped.event(
+                                            ts = clock.now(),
+                                            projectId = projectId,
+                                            data =
+                                                mapOf(
+                                                    RunStopped.REASON to reason,
+                                                    RunStopped.ATTEMPTS_CANCELED to orchestrator.attemptsCanceled.toString(),
+                                                ),
+                                            runId = runId,
+                                        )
+                                    store.record(event).onFailure { error ->
+                                        log.log(LogLevel.WARN, "store", LogOutcome.FAILED, context, reason = error.sentence())
+                                    }
                                 }
+                                throw e
                             }
-                            throw e
                         }
                     }
                 }
             }
+            // An attempt that broke on an internal error is a failure of Loop, not an attempt outcome.
+            if (broken > 0) throw ProgramResult(EXIT_INTERNAL_ERROR)
+        } finally {
+            brokerSocket.close()
         }
-        // An attempt that broke on an internal error is a failure of Loop, not an attempt outcome.
-        if (broken > 0) throw ProgramResult(EXIT_INTERNAL_ERROR)
     }
 
     /**

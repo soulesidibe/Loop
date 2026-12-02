@@ -22,6 +22,7 @@ import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
+import loop.core.broker.AttemptGate
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -409,5 +410,20 @@ class ApprovalRequestsTest {
             assertEquals(1, outcomes.count { it is ApprovalAnswerOutcome.AlreadyAnswered }, outcomes.toString())
             assertEquals(1, recorded.count { it.kind == "approval_request_answered" })
             assertEquals(1, recorded.count { it.kind == "human_touch" })
+        }
+
+    @Test
+    fun `once the attempt's gate is closed, a request records nothing and tells no one`() =
+        runTest {
+            val gate = AttemptGate().also { it.close() }
+
+            val host = approvals.request(attempt, "registry.npmjs.org", "needed", gate)
+            val denied = approvals.request(attempt, "git push origin HEAD:main", "needed", gate)
+
+            assertEquals("ended", host.error, host.json)
+            assertEquals("deny_list", denied.error, denied.json)
+            assertFalse("recorded" in denied.field("message").orEmpty(), denied.json)
+            assertEquals(emptyList(), kinds())
+            assertEquals(emptyList(), noticed)
         }
 }

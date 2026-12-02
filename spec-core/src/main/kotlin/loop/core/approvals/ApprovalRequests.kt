@@ -11,6 +11,7 @@ import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
+import loop.core.broker.AttemptGate
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.PolicyDenied
 import loop.core.events.PrintableText
@@ -71,6 +72,9 @@ data class ApprovalReply(
  *    recorded and outside the lock, so a slow `on_human_needed` hook holds no other request; a notice that fails is
  *    told to [warn].
  *
+ * Every record goes through the attempt's [AttemptGate] (Loop-160): once the attempt ended, a request records nothing,
+ * tells no one and answers `ended`, so no request is left pending for an attempt that can no longer poll it.
+ *
  * An approved host or command is not acted on yet: the proxy adds hosts (m5-33) and Loop runs commands (m5-31), and the
  * answer says so.
  */
@@ -87,11 +91,12 @@ class ApprovalRequests(
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
 
-    /** One `request_approval` of [action] for [reason] by [attempt], both already redacted. */
+    /** One `request_approval` of [action] for [reason] by [attempt], both already redacted, its records through [gate]. */
     suspend fun request(
         attempt: ApprovalAttempt,
         action: String,
         reason: String,
+        gate: AttemptGate = AttemptGate(),
     ): ApprovalReply {
         val asked = action.trim()
         // What the agent's own messages and a policy_denied show of the action, one printable line.
@@ -100,7 +105,7 @@ class ApprovalRequests(
         if (asked.length > ACTION_MAX) return failure("invalid", "The action is longer than $ACTION_MAX characters.")
         val why = PrintableText.oneLine(reason).take(REASON_MAX)
         if (why.isEmpty()) return failure("invalid", "The reason is empty. Say why your issue needs $shown.")
-        denied.idOf(attempt.deny, asked)?.let { id -> return refusedByDenyList(attempt, shown, id) }
+        denied.idOf(attempt.deny, asked)?.let { id -> return refusedByDenyList(attempt, shown, id, gate) }
         val (kind, wanted) =
             when (val check = askable(attempt, asked)) {
                 is Askable.Yes -> check.kind to check.action
@@ -109,30 +114,32 @@ class ApprovalRequests(
             }
         var recorded: ApprovalRequest? = null
         val reply =
-            serial.withLock {
-                val events = history(attempt.projectId).getOrElse { return@withLock storeFailure(it) }
-                val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
-                mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@withLock answerOf(it) }
-                if (mine.size >= MAX_PER_ATTEMPT) return@withLock tooMany()
-                val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
-                val id = generateSequence { newId() }.first { it !in ids }
-                val request =
-                    ApprovalRequest(
-                        id = id,
-                        projectId = attempt.projectId,
-                        runId = attempt.runId,
-                        issueId = attempt.issueId,
-                        identifier = attempt.identifier,
-                        attemptId = attempt.attemptId,
-                        kind = kind,
-                        action = wanted,
-                        reason = why,
-                        at = clock.now(),
-                    )
-                record(requested(request))?.let { return@withLock storeFailure(it) }
-                recorded = request
-                answerOf(request)
-            }
+            gate.write {
+                serial.withLock {
+                    val events = history(attempt.projectId).getOrElse { return@withLock storeFailure(it) }
+                    val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
+                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@withLock answerOf(it) }
+                    if (mine.size >= MAX_PER_ATTEMPT) return@withLock tooMany()
+                    val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
+                    val id = generateSequence { newId() }.first { it !in ids }
+                    val request =
+                        ApprovalRequest(
+                            id = id,
+                            projectId = attempt.projectId,
+                            runId = attempt.runId,
+                            issueId = attempt.issueId,
+                            identifier = attempt.identifier,
+                            attemptId = attempt.attemptId,
+                            kind = kind,
+                            action = wanted,
+                            reason = why,
+                            at = clock.now(),
+                        )
+                    record(requested(request))?.let { return@withLock storeFailure(it) }
+                    recorded = request
+                    answerOf(request)
+                }
+            } ?: return ended()
         recorded?.let { tell(it) }
         return reply
     }
@@ -179,6 +186,7 @@ class ApprovalRequests(
         attempt: ApprovalAttempt,
         action: String,
         id: String,
+        gate: AttemptGate,
     ): ApprovalReply {
         val event =
             PolicyDenied.event(
@@ -190,7 +198,7 @@ class ApprovalRequests(
                 issueIdentifier = attempt.identifier,
                 attemptId = attempt.attemptId,
             )
-        val kept = if (record(event) == null) " Loop recorded it as a policy denial." else ""
+        val kept = if (gate.write { record(event) == null } == true) " Loop recorded it as a policy denial." else ""
         return failure(
             "deny_list",
             "$action matches the deny list entry $id, which no approval can lift.$kept Do not try it another way: go on without it.",
@@ -231,6 +239,13 @@ class ApprovalRequests(
             "too_many_approvals",
             "You already asked for $MAX_PER_ATTEMPT approvals in this attempt, and Loop takes at most $MAX_PER_ATTEMPT per " +
                 "attempt. Call request_approval again with one of those actions to get its answer, or go on without it.",
+        )
+
+    private fun ended(): ApprovalReply =
+        failure(
+            "ended",
+            "This attempt ended before the request was recorded: Loop takes no request once an attempt's last turn is " +
+                "over. Nothing was asked.",
         )
 
     private fun storeFailure(error: Throwable): ApprovalReply =

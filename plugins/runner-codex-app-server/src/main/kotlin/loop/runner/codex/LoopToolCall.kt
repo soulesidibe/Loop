@@ -36,13 +36,15 @@ import kotlin.time.Duration.Companion.seconds
  * The reply is [Reply.text], the text of the tool result, and [Reply.success], false when the result is a tool error,
  * a refusal of `loop tool mcp` that queued nothing. A server that cannot start, exits before answering, answers with a
  * JSON-RPC error or does not answer within [timeout] is a failure too, whose text says why; its stderr, `loop tool`'s
- * refusal, is quoted cut to [MAX_STDERR_CHARS].
+ * refusal, is quoted cut to [MAX_STDERR_CHARS]. A `release_resource` call waits for [releaseTimeout] instead (Loop-160),
+ * above the release's own wait in `loop tool`, so the call is never cut while `loop run` still marks the release.
  */
 internal class LoopToolCall(
     private val launcher: Path,
     /** Sent as the MCP `clientInfo.version`. */
     private val loopVersion: String,
     private val timeout: Duration = TIMEOUT,
+    private val releaseTimeout: Duration = RELEASE_TIMEOUT,
 ) {
     /** What the tool answers the session. */
     data class Reply(
@@ -93,10 +95,11 @@ internal class LoopToolCall(
                     },
                 )
             }
+            val wait = if (tool == LoopClientTools.RELEASE_RESOURCE) releaseTimeout else timeout
             try {
-                exchange.get(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+                exchange.get(wait.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             } catch (e: TimeoutException) {
-                failure(tool, "loop tool mcp did not answer within ${timeout.inWholeSeconds} s. Check the issue before you call it again")
+                failure(tool, "loop tool mcp did not answer within ${wait.inWholeSeconds} s. Check the issue before you call it again")
             } catch (e: ExecutionException) {
                 failure(tool, "loop tool mcp failed (${e.cause?.javaClass?.simpleName})")
             } finally {
@@ -226,6 +229,12 @@ internal class LoopToolCall(
     companion object {
         /** How long a call may take, `loop tool mcp`'s start included. */
         val TIMEOUT: Duration = 60.seconds
+
+        /**
+         * How long a `release_resource` call may take (Loop-160): `loop tool` waits up to 120 s for it, the broker's
+         * 60 s and the read only check's 60 s, and 30 s more cover the start of `loop tool mcp` and its handshake.
+         */
+        val RELEASE_TIMEOUT: Duration = 150.seconds
 
         /** The MCP protocol version the client asks for, the one Claude Code's replay uses against `loop tool mcp`. */
         const val MCP_PROTOCOL_VERSION = "2025-06-18"
