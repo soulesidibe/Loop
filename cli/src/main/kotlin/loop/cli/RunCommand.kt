@@ -6,9 +6,12 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -410,7 +413,10 @@ class RunCommand(
             )
         // m5-30: request_approval, its requests in this run's store and each new one told to the human by the orchestrator,
         // set once it exists. A deny list entry is matched as the runners match it. A notice that failed is logged.
+        // Loop-179: each notice runs in its own scope once the request answered, so a hook that hangs never delays the
+        // answer past the client's timeout; the scope ends with the run.
         val noticesOf = AtomicReference<Orchestrator?>()
+        val approvalNotices = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val denyMatch = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) }
         val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.commands, workflow.config.deny.entries, denyMatch)
         approvalWarnings.forEach { warn(redactor.redact(it)) }
@@ -422,6 +428,7 @@ class RunCommand(
                 denied = denyMatch,
                 notify = { request -> noticesOf.get()?.approvalRequested(request) },
                 warn = { warning -> log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, context, reason = warning) },
+                notices = approvalNotices,
             )
         val toolBroker =
             ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources, approvals = approvals)
@@ -484,7 +491,9 @@ class RunCommand(
                         trackersAt.set(reloaded.trackers)
                         resourcesAt.set(reloaded.config.resources)
                         allowedAt.set(agentEnvAllowedNames(reloaded))
-                        reloadWarnings(previous, reloaded, host.rawEnv)
+                        // Loop-179: a command a reload adds to approvals.commands and the deny list is warned about too.
+                        reloadWarnings(previous, reloaded, host.rawEnv) +
+                            approvalReloadWarnings(previous.config, reloaded.config, denyMatch).map(redactor::redact)
                     },
                     // m2-02: the retry queue, its counters and the claims survive a restart.
                     retryStates = store,
@@ -624,6 +633,7 @@ class RunCommand(
             if (broken > 0) throw ProgramResult(EXIT_INTERNAL_ERROR)
         } finally {
             brokerSocket.close()
+            approvalNotices.cancel()
         }
     }
 

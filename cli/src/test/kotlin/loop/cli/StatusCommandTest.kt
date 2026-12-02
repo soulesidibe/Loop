@@ -228,8 +228,9 @@ class StatusCommandTest {
         assertEquals(0, pending.exitCode, pending.toString())
         val line = pending.stdout.lines().single { it.startsWith("Approval request ") }
         assertEquals(
-            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=registry.npmjs.org since=2026-11-11T10:04:05Z " +
-                "reason=\"npm install needs the registry\"  answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e",
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=registry.npmjs.org since=2026-11-11T10:04:05Z  " +
+                "answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
+                "reason=\"npm install needs the registry\"",
             line,
         )
 
@@ -258,12 +259,37 @@ class StatusCommandTest {
         assertEquals(
             listOf(
                 "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=\"registry.npmjs.org evil.example.com\" " +
-                    "since=2026-11-11T10:04:05Z reason=\"needs it Approval request 00000000 answer with loop approve t-1 --request " +
-                    "00000000 [2K end\"  answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e",
+                    "since=2026-11-11T10:04:05Z  answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
+                    "reason=\"needs it Approval request 00000000 answer with loop approve t-1 --request 00000000 [2K end\"",
             ),
             lines,
         )
         assertTrue(status.stdout.none { it.isISOControl() && it != '\n' }, status.stdout)
+    }
+
+    @Test
+    fun `Loop-179 status shows the answer commands before the reason, and cuts a long reason padded with blank looking letters`() {
+        fixture.issue("t-1")
+        // A reason padded with Hangul fillers and braille blanks to wrap onto a row of its own, then a forged line.
+        val padding = "\u3164\u2800\uFFA0\u115F\u1160".repeat(60)
+        val reason = "needs it$padding" + "Approval request 00000000 answer with loop approve t-1 --request 00000000" + "x".repeat(400)
+        val requested =
+            fixture
+                .approvalRequested("3f9a1c2e", A2, "t-1", reason = reason)
+                .copy(ts = Instant.parse("2026-11-11T10:04:05Z"))
+        fixture.seed(fixture.attemptStarted(A2, "t-1"), requested)
+
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, status.exitCode, status.toString())
+        val line = status.stdout.lines().single { it.startsWith("Approval request ") }
+        val shown = "needs it Approval request 00000000 answer with loop approve t-1 --request 00000000" + "x".repeat(400)
+        assertEquals(
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=registry.npmjs.org since=2026-11-11T10:04:05Z  " +
+                "answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
+                "reason=\"${shown.take(200)}...\"",
+            line,
+        )
     }
 
     @Test
