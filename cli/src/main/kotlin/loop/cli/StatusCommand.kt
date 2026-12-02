@@ -246,9 +246,10 @@ class StatusCommand(
 
     /**
      * The approval lines (m5-30): each pending mid run approval request, oldest first, with its id, its issue, its
-     * attempt, what it asks for and why, and the two commands that answer it. What the agent supplied, the action and
-     * the reason, is shown as one printable line ([PrintableText]), whatever the store holds, so it cannot forge a line
-     * or rewrite what the human approves.
+     * attempt, what it asks for, the two commands that answer it, then why. What the agent supplied, the action and the
+     * reason, is shown as one printable line ([PrintableText]), whatever the store holds, so it cannot forge a line or
+     * rewrite what the human approves. Since Loop-179 the reason comes last, after the commands, cut to [REASON_SHOWN]
+     * characters: a reason that wraps onto the next rows of the terminal comes after the real commands and is short.
      */
     private fun approvalLines(
         pending: List<ApprovalRequest>,
@@ -262,10 +263,12 @@ class StatusCommand(
                     "attempt" to id(request.attemptId.value),
                     request.kind.wire to PrintableText.oneLine(request.action),
                     "since" to seconds(request.at),
-                    "reason" to PrintableText.oneLine(request.reason),
                 )
+            val why = PrintableText.oneLine(request.reason)
+            val cut = PrintableText.cut(why, REASON_SHOWN)
+            val reason = details("reason" to if (cut.length < why.length) cut.trimEnd() + "..." else why)
             "Approval request ${request.id}  $details  answer with loop approve $issue --request ${request.id} " +
-                "or loop deny $issue --request ${request.id}"
+                "or loop deny $issue --request ${request.id}  $reason"
         }
 
     private fun of(limit: String?): String = limit?.let { " of $it" } ?: ""
@@ -385,6 +388,9 @@ class StatusCommand(
 
         const val STATE_WIDTH = 10
         const val SHORT_ID = 8
+
+        /** The characters of an approval request's reason `loop status` shows (Loop-179). */
+        const val REASON_SHOWN = 200
         const val TIME_START = 11
         const val SECONDS_PREFIX = 19
         const val EXIT_STORE = 3
