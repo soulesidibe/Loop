@@ -213,10 +213,12 @@ internal class ServerRequestPolicy(
                 "${LOOP}unsupported dynamic tool call, request $id, answered with a failure result",
             )
         }
+        // request_approval is never queued (m5-32): its refusal says nothing was asked, as `loop tool mcp` does.
+        val nothing = if (tool == LoopClientTools.REQUEST_APPROVAL) "Nothing asked." else "Nothing queued."
         val arguments =
             params?.get("arguments") as? JsonObject
                 ?: return Answer.Write(
-                    toolResult(id, false, "The arguments of $tool must be a JSON object. Nothing queued."),
+                    toolResult(id, false, "The arguments of $tool must be a JSON object. $nothing"),
                     "${LOOP}refused the Loop tool call request $id, its arguments are not an object",
                 )
         return Answer.CallTool(id, tool, arguments)

@@ -14,6 +14,7 @@ import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.core.approvals.ApprovalLog
+import loop.core.approvals.ApprovalRequest
 import loop.core.approvals.ApprovalRequests
 import loop.core.broker.AttemptGrant
 import loop.core.broker.AttemptTokens
@@ -377,6 +378,12 @@ class LoopFixture(
     /** The tokens [toolEnv] gave, each to its attempt. */
     private val brokerTokens = ConcurrentHashMap<String, BrokerAttempt>()
 
+    /**
+     * m5-32: what the broker does to tell the human of a new approval request, after it recorded it and before it
+     * answers, as `loop run`'s notice and `on_human_needed` hook do; a test sets a slow one. Nothing by default.
+     */
+    @Volatile var approvalNotice: suspend (ApprovalRequest) -> Unit = {}
+
     /** The store the broker's resource calls (m5-16) take, queue and mark locks in, open while the JVM runs. */
     private val brokerStore: SqliteEventStore by lazy {
         SqliteEventStore.open(loopHome, projectDir, Redactor.NONE).getOrThrow().also { store -> openStores += store }
@@ -403,13 +410,15 @@ class LoopFixture(
                 live = { project -> projectRunLive(loopHome, project) },
                 commands = ShellResourceCommands(cwd = { workflow.parent }, base = { mapOf("PATH" to System.getenv("PATH").orEmpty()) }),
             )
-        // m5-30: request_approval, its requests in the store, a deny list entry matched as the runners match it.
+        // m5-30: request_approval, its requests in the store, a deny list entry matched as the runners match it, each new
+        // one told through approvalNotice (m5-32).
         val approvals =
             ApprovalRequests(
                 history = { project -> brokerStore.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
                 sink = sink,
                 clock = Clock.System,
                 denied = { entries, action -> DenyMatcher(entries).idOf(action) },
+                notify = { request -> approvalNotice(request) },
             )
         val tools = ToolBroker(::grantOf, sink, Redactor.NONE, Clock.System, resources = resources, approvals = approvals)
         BrokerSocket.open(root, tools::answer).getOrThrow().also { socket -> openBrokers += socket }
