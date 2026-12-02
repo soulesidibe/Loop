@@ -88,6 +88,43 @@ class PolicyDenialEventsTest {
         assertEquals(RunnerEvent.TurnFailed(SESSION, TURN, 1, "turn_failed: error_during_execution"), events.last())
     }
 
+    @Test
+    fun `Loop-163 a denial that asked for input is an other event too, before turn_input_required`() {
+        val result =
+            StreamLine.Result(
+                "error_during_execution",
+                isError = true,
+                usage = null,
+                permissionDenials = listOf(StreamLine.Denial("WebFetch", null)),
+            )
+
+        val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 1, hidden, DENY_LIST)
+
+        assertEquals(
+            listOf(
+                RunnerEvent.PolicyDenied(SESSION, TURN, "other", "WebFetch"),
+                RunnerEvent.TurnInputRequired(SESSION, TURN, reason = "WebFetch"),
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `Loop-163 a failed turn whose only denial is an escaped git push fails, it does not ask for input`() {
+        val result =
+            StreamLine.Result(
+                "error_during_execution",
+                isError = true,
+                usage = null,
+                permissionDenials = listOf(bash("git\\ push origin main")),
+            )
+
+        val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 1, hidden, DENY_LIST)
+
+        assertEquals(RunnerEvent.PolicyDenied(SESSION, TURN, "push_base", "git\\ push origin main"), events.first())
+        assertEquals(RunnerEvent.TurnFailed(SESSION, TURN, 1, "turn_failed: error_during_execution"), events.last())
+    }
+
     private companion object {
         val SESSION = SessionId("s-1")
         val TURN = TurnId("t-1")

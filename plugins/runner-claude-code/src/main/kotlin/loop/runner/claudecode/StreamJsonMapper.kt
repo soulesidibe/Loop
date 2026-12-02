@@ -244,7 +244,8 @@ internal object StreamJsonMapper {
      *
      * Every denial of the result, whatever the turn's end, is also a [RunnerEvent.PolicyDenied] before the terminal
      * event (m5-08), naming the entry of [denyList] it matched, see [denialId]; [launcher] is the attempt's launcher
-     * path, whose operator commands the settings deny too.
+     * path, whose operator commands the settings deny too. A denial that needed input is one too, `other` (Loop-163):
+     * the events record every call Claude Code refused, and the terminal event tells a request for input apart.
      */
     fun turnEvents(
         result: StreamLine.Result,

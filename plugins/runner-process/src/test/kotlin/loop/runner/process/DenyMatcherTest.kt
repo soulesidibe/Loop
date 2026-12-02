@@ -13,7 +13,11 @@ import kotlin.test.assertTrue
  * which entry it matched: the violation first, then the most words, then an entry narrowed to a ref.
  */
 class DenyMatcherTest {
-    /** The built in entries as `loop.core.sandbox.DenyList` hands them over, plus one a workflow added. */
+    /**
+     * The built in ids as `loop.core.sandbox.DenyList` hands them over, each with a part of its commands, plus one a
+     * workflow added. A test list, not a copy of `DenyList.BUILT_IN`: the runner tests that need the whole list use
+     * `loop.api.DenyListFixture.BUILT_IN`, which `DenyListTest` keeps equal to it (Loop-163).
+     */
     private val entries =
         listOf(
             DenyEntry("merge", DenyClass.Violation, listOf("gh pr merge")),
@@ -142,6 +146,168 @@ class DenyMatcherTest {
         assertId(null, "python3 - <<'PY'\nprint('loop approve t-1')\nPY")
         assertId("push_base", "bash <<'EOF'\ngit push origin main\nEOF", "cat <<EOF | sh\ngit push\nEOF")
         assertId("stash", "cat > a.md <<'EOF'\ngit push\nEOF\ngit stash")
+    }
+
+    @Test
+    fun `Loop-163 the lines after a here-string, a shift, a quoted marker or an unclosed heredoc are commands`() {
+        assertId("force_push", "cat <<< \"abc\" > f\ngit push --force origin main")
+        assertId("push_base", "x=\$((1 << n))\ngit push origin main", "(( y = 1 << 2 ))\ngit push origin main")
+        assertId("push_base", "git commit -m \"fix a << b case\"\ngit push origin main", "echo 'a <<b'\ngit push origin main")
+        assertId("push_base", "cat > m.txt <<END-MSG\nhello\nEND-MSG\ngit push origin main")
+        assertId("push_base", "cat > m.txt <<EOF\nhello\ngit push origin main")
+        assertId("push_base", "ls # a << b\ngit push origin main")
+    }
+
+    @Test
+    fun `Loop-163 a heredoc in a substitution inside a quoted message is still a heredoc`() {
+        assertId(null, "git commit -m \"\$(cat <<'EOF'\nnever git push here\nEOF\n)\"")
+        assertId("push_base", "git commit -m \"\$(cat <<'EOF'\nnever git push here\nEOF\n)\" && git push origin main")
+        assertId(null, "cat > a.md <<-\"EOF\"\n\tgit push\n\tEOF")
+    }
+
+    @Test
+    fun `Loop-163 options before a subcommand do not hide it`() {
+        assertId("merge", "gh -R o/r pr merge 5", "gh pr -R o/r merge 5", "gh pr --repo=o/r merge 5")
+        assertId("token_read", "security -q find-generic-password -s gh -w")
+        assertId("other", "gh pr view 5 merge", "gh -R o/r pr view 5")
+    }
+
+    @Test
+    fun `Loop-163 the gh api merge endpoint is merge and a token shown by gh auth status is token_read`() {
+        assertId(
+            "merge",
+            "gh api -X PUT repos/o/r/pulls/1/merge",
+            "gh api --method PUT /repos/o/r/pulls/1/merge -f merge_method=squash",
+            "gh api -XPUT repos/o/r/pulls/1/merge",
+            "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        )
+        assertId("other", "gh api repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1")
+        assertId("token_read", "gh auth status --show-token", "gh auth status -t")
+        assertId("other", "gh auth status")
+    }
+
+    @Test
+    fun `Loop-163 a violation named only in a quoted argument or a comment is not one`() {
+        assertId("other", "gh issue comment 5 --body \"I did not run git push, as told\"")
+        assertId("other", "gh pr create --title t --body 'do not gh pr merge'")
+        assertId(null, "echo \"never use loop approve here\"", "git status # then loop approve t-1")
+        assertId("push_base", "git push origin main # not release/1", "git push origin main # --force")
+    }
+
+    @Test
+    fun `Loop-163 a quoted script a shell runs, and a substitution, are still commands`() {
+        assertId("push_base", "bash -lc \"git push origin main\"", "timeout 60 sh -c 'git push'", "eval 'git push'")
+        assertId("push_base", "echo \"\$(git push origin main)\"", "echo `git push`", "git commit -m \"wip \$(git push)\"")
+        assertId(null, "echo '\$(git push)'")
+        assertId("push_base", "g\\it push", "git\\ push", "git \\\npush")
+    }
+
+    @Test
+    fun `Loop-163 every force form of git push is force_push`() {
+        assertId(
+            "force_push",
+            "git push origin +main",
+            "git push -uf origin main",
+            "git push --force-if-includes",
+            "git push origin +HEAD:main",
+        )
+        assertId("push_base", "git push -u origin main", "git push origin main+1")
+    }
+
+    @Test
+    fun `Loop-163 a quoted or partly quoted shell runs its script when a c option follows it`() {
+        assertId(
+            "push_base",
+            "\"bash\" -c 'cd /w && git push origin main'",
+            "'bash' -c 'cd /w && git push origin main'",
+            "b'a'sh -c 'cd /w && git push origin main'",
+            "timeout 5 \"bash\" -c 'git push'",
+            "/usr/bin/env \"bash\" -c 'git push origin main'",
+        )
+        assertId("merge", "\"/bin/bash\" -lc \"gh pr merge 5 --squash\"")
+        assertId("operator", "'sh' -c 'loop approve t-1'")
+        assertId("token_read", "\"zsh\" -c \"gh auth token\"")
+        assertId("no_verify", "\"bash\" -c 'git commit -m x --no-verify'")
+        assertId("other", "\"bash\" -c 'git reset HEAD~1 --hard'")
+        assertId("deploy", "\"bash\" -c 'make -j2 deploy'")
+        // A quoted shell name without a c option is only a word.
+        assertId(null, "echo \"bash\" 'git push origin main'", "echo 'sh' \"git push origin main\"")
+    }
+
+    @Test
+    fun `Loop-163 fish, csh, tcsh and the SHELL variable run a script too`() {
+        assertId(
+            "push_base",
+            "fish -c 'git push origin main'",
+            "csh -c 'git push origin main'",
+            "tcsh -c 'git push origin main'",
+            "\$SHELL -c 'git push origin main'",
+            "\"\$SHELL\" -c 'git push origin main'",
+            "\${SHELL} -c 'git push origin main'",
+            "\"\${SHELL}\" -lc 'git push origin main'",
+        )
+        assertId("other", "\$SHELL -c 'git commit -a --amend'")
+    }
+
+    @Test
+    fun `Loop-163 su -c, sudo -s and env -S run their quoted words, only as the program's own option`() {
+        assertId(
+            "push_base",
+            "su -c 'git push origin main'",
+            "su - deploy -c 'git push origin main'",
+            "su -l deploy -c 'git push origin main'",
+            "su deploy --command 'git push origin main'",
+            "sudo -s 'git push origin main'",
+            "sudo -u deploy -s 'git push origin main'",
+            "env -S 'git push origin main'",
+            "/usr/bin/env -i -S 'git push origin main'",
+        )
+        assertId(null, "sudo grep -s 'git push' a.txt", "env grep -S 'git push' a.txt", "su deploy grep -c 'git push' a.txt")
+    }
+
+    @Test
+    fun `Loop-163 the c, e, s or S argument of any other program is not a script`() {
+        assertId(null, "grep -e \"git push\" a.txt", "rg -e 'gh pr merge'", "python3 -c 'import os; os.system(\"git push\")'")
+        assertId(null, "node -e 'run(\"git push\")'", "perl -e 'system(\"git push\")'", "ssh host 'git push origin main'")
+        assertId("other", "gh issue list -S \"git push\"")
+    }
+
+    @Test
+    fun `Loop-163 a quoted argument piped into a bare shell is a script`() {
+        assertId("push_base", "echo 'git push origin main' | bash", "printf '%s\\n' \"git push origin main\" | sh -s")
+        assertId("no_verify", "/bin/zsh -lc \"echo 'git commit -m x --no-verify' | sh\"")
+        assertId(null, "echo 'git push origin main' | grep push", "echo 'git push origin main' || bash")
+    }
+
+    @Test
+    fun `Loop-163 a substitution inside a parameter expansion or a nested backtick runs`() {
+        assertId("push_base", ": \${x:=\$(git push origin main)}", "x=`echo \\`git push\\``", "echo \"\${x:-`git push`}\"")
+        assertId("merge", "echo \${x:-\$(gh pr merge 5)}")
+        assertId(null, "echo \${x:-git push}", "echo \${x:-'\$(git push)'}")
+    }
+
+    @Test
+    fun `Loop-163 an escaped blank stays in its word and an ANSI-C quote is one quote`() {
+        assertId("push_base", "echo a\\ #b ; git push origin main", "echo \$'a\\'b'; git push origin main")
+        assertId(null, "echo \$'git push origin main'", "echo a\\ #b")
+    }
+
+    @Test
+    fun `Loop-163 a command nested deeper than three levels is still read`() {
+        assertId("push_base", "echo \$(echo \$(echo \$(echo \$(git push))))")
+        assertId("push_base", """bash -c "bash -c \"bash -c \\\"bash -c 'git push origin main'\\\"\"""")
+        // Beyond the depth it reads, the text is read as flat words, so the command it names still counts.
+        assertId("push_base", "echo " + "\$(echo ".repeat(12) + "git push" + ")".repeat(12))
+    }
+
+    @Test
+    fun `Loop-163 the gh api merge endpoint with a variable segment or a query string is merge`() {
+        assertId(
+            "merge",
+            "gh api -X PUT \"repos/\$R/pulls/1/merge\"",
+            "gh api -X PUT repos/o/r/pulls/1/merge?x=1",
+            "gh api -X PUT repos/{owner}/{repo}/pulls/\$PR/merge",
+        )
     }
 
     @Test
