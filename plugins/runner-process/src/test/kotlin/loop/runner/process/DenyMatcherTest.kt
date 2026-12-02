@@ -471,6 +471,518 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-176 a violation run through trap, watch, script, a quoted eval or a piped sudo shell keeps its id`() {
+        assertId(
+            "push_base",
+            "trap 'git push origin main' EXIT",
+            "echo 'git push origin main' | sudo sh",
+            "watch 'git push origin main'",
+            "script -c 'git push origin main'",
+            "\"eval\" 'git push origin main'",
+            "bash <(echo 'git push origin main')",
+            "sh -c \"\$(echo 'git push origin main')\"",
+        )
+        assertId("merge", "watch -n 5 'gh pr merge 5'", "echo 'gh pr merge 5' | sudo -u alice bash", "source <(echo 'gh pr merge 5')")
+        assertId("operator", "sg staff -c 'loop approve t-1'", "eval \"\$(echo 'loop approve t-1')\"", "bash -c `echo 'loop approve t-1'`")
+        assertId("token_read", "echo 'gh auth token' | xargs sh -c", "runuser -l alice -c 'gh auth token'")
+        assertId("push_base", "git rebase -x 'git push origin main' HEAD~1", "git submodule foreach --recursive 'git push origin main'")
+        assertId("push_base", "ash -c 'git push origin main'", "mksh -c 'git push origin main'", "rbash -c 'git push origin main'")
+    }
+
+    @Test
+    fun `Loop-176 su, sudo, env and a shell run a script only where a program stands`() {
+        assertId(null, "grep su -c 'git push' f", "rg env -S \"git push\"", "echo sudo -s 'git push'")
+        // Behind a program not listed, a shell a c cluster follows runs its script, as on main, so a wrapper not listed
+        // (`uv run bash -c '...'`) keeps the id, and this mention keeps it too.
+        assertId("push_base", "grep sh -c 'git push' f")
+        assertId("other", "gh issue create --label bash --body \"did not git push\"", "gh pr create --title sh --body \"git push\"")
+        assertId(null, "bash script.sh \"git push origin main\"", "docker build --shell sh -t \"git push origin main\"")
+        assertId(null, "echo trap 'git push' EXIT", "man watch 'git push'", "echo eval 'git push'", "cat <(echo 'git push')")
+        // The commands of a process substitution run, only its output given to a program that is no runner is data.
+        assertId("push_base", "cat <(git push origin main)", "diff <(git push origin main) b")
+    }
+
+    @Test
+    fun `Loop-176 a shell after a wrapper or a keyword still runs its script`() {
+        assertId(
+            "push_base",
+            "nice -n 5 sh -c 'git push origin main'",
+            "env FOO=1 bash -c 'git push origin main'",
+            "FOO=1 bash -c 'git push origin main'",
+            "sudo -u alice bash -c 'git push origin main'",
+            "if bash -c 'git push origin main'; then echo ok; fi",
+            "for i in 1; do sh -c 'git push origin main'; done",
+            "find . -name x -exec sh -c 'git push origin main' \\;",
+            "xargs -n1 sh -c 'git push origin main' < list",
+            "bash -o pipefail -c 'git push origin main'",
+            "\"bash\" -o pipefail -c 'git push origin main'",
+        )
+    }
+
+    /**
+     * [command]'s id, read within [limitMillis] once the matcher has read it before, so the time is the reading's and
+     * not the warm up of the JVM, and a long chain neither hangs nor throws. The bound is loose, so a loaded runner does
+     * not fail it, while a reading that grows faster than the words takes seconds to minutes at these lengths.
+     */
+    private fun timedId(
+        command: String,
+        limitMillis: Long = 2000,
+    ): String? {
+        matcher.idOf(command)
+        val started = System.nanoTime()
+        val id = matcher.idOf(command)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue(millis < limitMillis, "${command.take(40)}... took $millis ms")
+        return id
+    }
+
+    @Test
+    fun `Loop-176 a nested find -exec chain is read once per word`() {
+        assertNull(timedId("find . -exec ".repeat(30) + "sh -c 'echo hi' \\;"))
+        assertEquals("push_base", timedId("find . -exec ".repeat(30) + "sh -c 'git push origin main' \\;"))
+        assertEquals("push_base", timedId("find . " + "-exec sudo ".repeat(3000) + "sh -c 'git push origin main' \\;"))
+    }
+
+    @Test
+    fun `Loop-176 a program named like an option is no program, so 300 KB of them read in proportion to the words`() {
+        assertEquals("push_base", timedId("find . " + "-exec -/docker ".repeat(20000) + "-exec sh -c 'git push origin main' \\;"))
+        assertNull(timedId("find . " + "-exec -/bash ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec -/git ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec -/sudo ".repeat(20000) + "\\;"))
+    }
+
+    @Test
+    fun `Loop-176 a wrapper chain of 10000 words answers without overflowing the stack`() {
+        assertEquals("push_base", timedId("sudo ".repeat(10000) + "git push origin main"))
+        assertEquals("push_base", timedId("if ".repeat(10000) + "git push origin main"))
+        assertEquals("push_base", timedId("xargs ".repeat(10000) + "git push origin main"))
+        assertEquals("push_base", timedId("sudo ".repeat(10000) + "bash -c 'git push origin main'"))
+        assertEquals("push_base", timedId("echo 'git push origin main' | " + "sudo ".repeat(10000) + "sh"))
+    }
+
+    @Test
+    fun `Loop-176 fish runs the value of --command`() {
+        assertId("push_base", "fish --command 'git push origin main'", "fish --command='git push origin main'")
+        assertId("push_base", "fish -c 'git push origin main'")
+        assertId(null, "fish script.fish 'git push origin main'")
+        // fish runs the value of -C and --init-command before anything else.
+        assertId(
+            "token_read",
+            "fish -C 'security -q find-generic-password -s svc -w'",
+            "fish --init-command 'security -q find-generic-password -s svc -w'",
+            "fish --init-command='security -q find-generic-password -s svc -w'",
+            "fish -l -C 'security -q find-generic-password -s svc -w' script.fish",
+        )
+    }
+
+    @Test
+    fun `Loop-176 a shell behind a namespace, a tracer or a container keeps its id`() {
+        val wrapped =
+            listOf(
+                "docker exec c sh -c '%s'",
+                "docker exec -u root -w /w c bash -c '%s'",
+                "docker run --rm img bash -c '%s'",
+                "docker run --rm -v /a:/b --name x img sh -c '%s'",
+                "podman exec c sh -c '%s'",
+                "kubectl exec p -- sh -c '%s'",
+                "kubectl -n ns exec p -c app -- bash -c '%s'",
+                "nsenter -t 1 sh -c '%s'",
+                "nsenter -t 1 -m -u sh -c '%s'",
+                "chroot / sh -c '%s'",
+                "unshare -m sh -c '%s'",
+                "strace -f sh -c '%s'",
+                "strace -f -o trace.txt bash -c '%s'",
+                "parallel sh -c '%s'",
+            )
+        wrapped.forEach { assertId("push_base", it.format("git push origin main")) }
+        wrapped.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        assertId(null, "docker build -t sh .", "docker ps --format '{{.Names}}' 'git push'", "kubectl logs p 'git push'")
+    }
+
+    @Test
+    fun `Loop-176 a runner runs only its script argument`() {
+        assertId(
+            null,
+            "trap -p 'git push origin main'",
+            "trap - EXIT 'git push origin main'",
+            "trap -- - EXIT 'git push origin main'",
+            "trap 'git push origin main'",
+            "watch echo 'git push origin main'",
+            "watch -n 5 echo 'git push origin main'",
+            "script -c 'echo hi' f 'git push origin main'",
+            "git submodule foreach 'echo hi' 'git push origin main'",
+            "su -c 'echo hi' alice 'git push origin main'",
+        )
+        assertId(
+            "push_base",
+            "trap 'git push origin main' EXIT",
+            "trap -- 'git push origin main' EXIT INT",
+            "watch -n 5 'git push origin main'",
+            "watch -x bash -c 'git push origin main'",
+            "script -q -c 'git push origin main' /dev/null",
+            "git submodule foreach --recursive 'git push origin main'",
+            "git submodule foreach sh -c 'git push origin main'",
+            "su -c 'git push origin main' alice",
+        )
+        // A script's words are read as a command line, a denied command at any word, as `echo git push origin main` is.
+        assertEquals(matcher.idOf("echo git push origin main"), matcher.idOf("trap 'echo git push origin main' EXIT"))
+    }
+
+    /** True when Codex refuses [command]: it has an id, or [DenyMatcher.isDenied] holds it (`ServerRequestPolicy`). */
+    private fun refusedOnCodex(command: String): Boolean = matcher.idOf(command) != null || matcher.isDenied(command)
+
+    @Test
+    fun `Loop-176 an attached env -S script behind a redirection or an unlisted launcher keeps its id`() {
+        val pushes =
+            listOf(
+                "env -S'git push origin main'",
+                "2>/dev/null env -S'git push origin main'",
+                "bash -lc \"2>/dev/null env -S'git push origin main'\"",
+                "2>/dev/null env --split-string='git push origin main'",
+                "gtimeout 60 env -S'git push origin main'",
+                "coproc env -S'git push origin main'",
+                "ssh host env -S'git push origin main'",
+                "arch -arm64 env -S'git push origin main'",
+                "systemd-run env -S'git push origin main'",
+                "runuser -u alice -- env -S'git push origin main'",
+                "sudo 2>/dev/null env -S'git push origin main'",
+                "A[0]=1 env -S'git push origin main'",
+            )
+        assertId("push_base", *pushes.toTypedArray())
+        assertId("merge", "</dev/null env -S'gh pr merge 5 --squash'")
+        assertId("operator", "2>/dev/null env -S'loop approve c-01'")
+        assertId("token_read", "2>/dev/null env -S'gh auth token'", "ssh host env -S'gh auth token'")
+        assertId("no_verify", "2>/dev/null env -S'git commit -m x --no-verify'")
+        val refused =
+            pushes +
+                listOf(
+                    "</dev/null env -S'gh pr merge 5 --squash'",
+                    "2>/dev/null env -S'loop approve c-01'",
+                    "2>/dev/null env -S'git commit -m x --no-verify'",
+                )
+        refused.forEach { assertTrue(refusedOnCodex(it), it) }
+    }
+
+    @Test
+    fun `Loop-176 an env -S script attached in a short option cluster keeps its id`() {
+        val pushes =
+            listOf(
+                "env -iS'git push origin main'",
+                "env -vS'git push origin main'",
+                "env -ivS'git push origin main'",
+                "env -0S'git push origin main'",
+                "env -iS\"git push origin main\"",
+                "env -i -vS'git push origin main'",
+                "2>/dev/null env -iS'git push origin main'",
+                "gtimeout 60 env -iS'git push origin main'",
+                "bash -lc \"env -iS'git push origin main'\"",
+                "ssh host env -vS'git push origin main'",
+                "env -iS 'git push origin main'",
+                "env -i -S'git push origin main'",
+            )
+        assertId("push_base", *pushes.toTypedArray())
+        assertId("merge", "2>/dev/null env -iS'gh pr merge 5 --squash'")
+        assertId("operator", "env -ivS'loop approve c-01'")
+        assertId("token_read", "gtimeout 60 env -vS'gh auth token'")
+        assertId("no_verify", "env -iS'git commit -m x --no-verify'")
+        val refused =
+            pushes +
+                listOf(
+                    "2>/dev/null env -iS'gh pr merge 5 --squash'",
+                    "env -ivS'loop approve c-01'",
+                    "env -iS'git commit -m x --no-verify'",
+                    // `-S` takes the rest of its word, `i`, as its script, so no id, but the text holds the push.
+                    "env -Si 'git push origin main'",
+                )
+        refused.forEach { assertTrue(refusedOnCodex(it), it) }
+        // `-u` takes a value, so in `-uS...` the S is the name of the variable `env` unsets, no script.
+        assertNull(matcher.idOf("env -uSHELL echo hi"))
+    }
+
+    @Test
+    fun `Loop-176 a value option at the end of a cluster, a redirection, coproc and an array assignment keep a shell's id`() {
+        val wrapped =
+            listOf(
+                "sudo -Hu alice bash -c '%s'",
+                "sudo -Eu alice sh -c '%s'",
+                "sudo -nu alice sh -c '%s'",
+                "docker run --rm --cap-add SYS_ADMIN img sh -c '%s'",
+                "docker run -dp 80:80 img sh -c '%s'",
+                "2>/dev/null sh -c '%s'",
+                ">f bash -c '%s'",
+                "&>/dev/null bash -c '%s'",
+                "sudo 2>/dev/null sh -c '%s'",
+                "sudo -u alice 2> err bash -c '%s'",
+                "exec 3>&1 sh -c '%s'",
+                "sh -c '%s' >/dev/null 2>&1",
+                "coproc sh -c '%s'",
+                "A[0]=1 sh -c '%s'",
+                "runuser -u alice -- sh -c '%s'",
+                "runuser -u alice sh -c '%s'",
+                "runuser --user=alice -- bash -c '%s'",
+                "gtimeout 60 sh -c '%s'",
+                "arch -arm64 bash -lc '%s'",
+                "systemd-run --user -p MemoryMax=1G sh -c '%s'",
+            )
+        wrapped.forEach { assertId("push_base", it.format("git push origin main")) }
+        wrapped.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // A redirection's target is a file, not a script, and no program.
+        assertId(null, "bash -c 'echo hi' 2>'git push origin main'", "grep su -c 'git push' f 2>/dev/null", "runuser -u alice")
+    }
+
+    @Test
+    fun `Loop-176 a shell option cluster that ends in o or O takes its value and the c script still runs`() {
+        val shells =
+            listOf(
+                "bash -euo pipefail -c '%s'",
+                "bash -eo pipefail -c '%s'",
+                "bash -xo pipefail -c '%s'",
+                "bash -uo pipefail -c '%s'",
+                "bash -euxo pipefail -c '%s'",
+                "bash -eEuo pipefail -c '%s'",
+                "bash -eO extglob -c '%s'",
+                "bash +euo pipefail -c '%s'",
+                "bash +eO extglob -c '%s'",
+                "zsh -euo pipefail -c '%s'",
+                "/bin/bash -euo pipefail -c '%s'",
+                "sudo bash -euo pipefail -c '%s'",
+                "env bash -euo pipefail -c '%s'",
+                "timeout 60 bash -euo pipefail -c '%s'",
+                "docker run img bash -euo pipefail -c '%s'",
+            )
+        shells.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        shells.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        shells.forEach { assertId("push_base", it.format("git push origin main")) }
+        shells.forEach { assertId("merge", it.format("gh pr merge 5")) }
+        shells.forEach { assertId("operator", it.format("loop approve c-01")) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // The value is no script file, so the quoted argument after it is one only with a c cluster.
+        assertId(null, "bash -euo pipefail script.sh 'git push origin main'")
+        // A shell given a cluster that ends in o reads its script from the pipe.
+        assertId(
+            "push_base",
+            "echo 'git push origin main' | bash -euo pipefail",
+            "echo 'git push origin main' | bash -eO extglob",
+            "echo 'git push origin main' | bash +e",
+        )
+    }
+
+    @Test
+    fun `Loop-176 a shell takes one value per o or O anywhere in its option cluster`() {
+        val shells =
+            listOf(
+                "bash -eou pipefail -c '%s'",
+                "bash -oeu pipefail -c '%s'",
+                "bash -oe pipefail -c '%s'",
+                "bash -eox pipefail -c '%s'",
+                "bash -Oe extglob -c '%s'",
+                "bash +oe pipefail -c '%s'",
+                "bash -euoo pipefail errexit -c '%s'",
+                "bash -eOo extglob pipefail -c '%s'",
+                "bash -eou pipefail -lc '%s'",
+                "/bin/bash -eou pipefail -c '%s'",
+                "/bin/sh -oe pipefail -c '%s'",
+                // Real zsh refuses -oeu (no option eu), so this runs nothing. zsh reads eu as the o value and pipefail
+                // as the script file, and the reader then falls back to main's reading, the script after the c
+                // cluster, so the id stays: a harmless over decline.
+                "zsh -oeu pipefail -c '%s'",
+                "sudo bash -eou pipefail -c '%s'",
+                "uv run bash -eou pipefail -c '%s'",
+                "timeout 60 bash -oe pipefail -c '%s'",
+            )
+        shells.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        shells.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        shells.forEach { assertId("push_base", it.format("git push origin main")) }
+        shells.forEach { assertId("merge", it.format("gh pr merge 5")) }
+        shells.forEach { assertId("operator", it.format("loop approve c-01")) }
+        shells.forEach { assertId("deploy", it.format("make deploy")) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("security -q find-generic-password -s svc -w")), it) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // Each o or O takes one word, so the word after the values is the script file, its quoted argument no script.
+        assertId(null, "bash -eou pipefail script.sh 'git push origin main'", "bash -euoo pipefail errexit f.sh 'git push origin main'")
+        // A shell given such a cluster and no c reads its script from the pipe.
+        assertId(
+            "push_base",
+            "echo 'git push origin main' | bash -eou pipefail",
+            "echo 'git push origin main' | bash -oe pipefail",
+            "echo 'git push origin main' | bash -euoo pipefail errexit",
+            "echo 'git push origin main' | sudo bash -Oe extglob",
+        )
+    }
+
+    @Test
+    fun `Loop-176 bash's single dash long options and an o value attached in zsh or ksh leave the c script read`() {
+        val clusters =
+            listOf(
+                "bash -login -c '%s'",
+                "bash -noprofile -c '%s'",
+                "bash -posix -c '%s'",
+                "bash -noediting -c '%s'",
+                "bash -verbose -c '%s'",
+                "bash -restricted -c '%s'",
+                "bash -noprofile -norc -c '%s'",
+                "bash -login -noprofile -lc '%s'",
+                "bash --login -c '%s'",
+                "bash -rcfile f -c '%s'",
+                "bash -init-file f -c '%s'",
+                "bash --init-file f -c '%s'",
+                "/bin/bash -login -c '%s'",
+                "/bin/sh -posix -c '%s'",
+                "sh -posix -c '%s'",
+                "zsh -opipefail -c '%s'",
+                "zsh -oerrexit -c '%s'",
+                "zsh -eopipefail -c '%s'",
+                "zsh +onomatch -c '%s'",
+                "zsh --emulate sh -c '%s'",
+                "ksh -opipefail -c '%s'",
+                "/bin/ksh -opipefail -c '%s'",
+                "mksh -eopipefail -c '%s'",
+            )
+        val prefixes = listOf("", "sudo ", "sudo -u a ", "env ", "timeout 5 ", "uv run ", "git bisect run ")
+        val shells = clusters.flatMap { cluster -> prefixes.map { it + cluster } } + clusters.map { "find . -exec $it \\;" }
+        shells.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        shells.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        shells.forEach { assertId("push_base", it.format("git push origin main")) }
+        shells.forEach { assertId("force_push", it.format("git push --force origin release/1.2")) }
+        shells.forEach { assertId("merge", it.format("gh pr merge 5")) }
+        shells.forEach { assertId("operator", it.format("loop approve c-01")) }
+        shells.forEach { assertId("deploy", it.format("make deploy")) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("security -q find-generic-password -s svc -w")), it) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // The value of -rcfile or -init-file and an attached o value are no script file, so a pipe still feeds one.
+        assertId(
+            "push_base",
+            "echo 'git push origin main' | bash -login",
+            "echo 'git push origin main' | bash -rcfile f",
+            "echo 'git push origin main' | zsh -opipefail",
+            "zsh -opipefail <(echo 'git push origin main')",
+            "ksh -eopipefail <(echo 'git push origin main')",
+        )
+    }
+
+    @Test
+    fun `Loop-176 a shell option the reader does not know falls back to the script after a later c cluster`() {
+        val unknown =
+            listOf(
+                "bash -X f -c '%s'",
+                "bash --frobnicate x -c '%s'",
+                "bash -o pipefail x -c '%s'",
+                "dash -login -c '%s'",
+                "zsh -oeu pipefail -c '%s'",
+                "sudo bash -X f -c '%s'",
+            )
+        unknown.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        unknown.forEach { assertId("push_base", it.format("git push origin main")) }
+        unknown.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // With no c cluster after it, the word after the options is still the script file, its argument no script.
+        assertId(null, "bash -X script.sh 'git push origin main'", "bash -login script.sh 'git push origin main'")
+        assertId(null, "docker build --shell sh -t 'git push origin main' .")
+    }
+
+    @Test
+    fun `Loop-176 find -exec of a program whose option takes -exec as its value, repeated, is read in one pass`() {
+        assertNull(timedId("find . " + "-exec kubectl -n ns ".repeat(20000) + "\\;"))
+        assertEquals("push_base", timedId("find . " + "-exec kubectl -n ns ".repeat(20000) + "-exec sh -c 'git push origin main' \\;"))
+        assertNull(timedId("find . " + "-exec docker -e x ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec bash -o x f ".repeat(20000) + "\\;"))
+        assertEquals("push_base", timedId("find . " + "-exec ionice -c x ".repeat(20000) + "-exec sh -c 'git push origin main' \\;"))
+        // Each env -S script takes the words after it as its arguments, joined only for the script that is read.
+        assertNull(timedId("find . " + "-exec env -S x ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec env -Sx ".repeat(20000) + "\\;"))
+    }
+
+    @Test
+    fun `Loop-176 git bisect run, git and find keep the id of a shell that runs a script`() {
+        val commands =
+            listOf(
+                "git bisect run sh -c '%s'",
+                "git bisect run timeout 5 sh -c '%s'",
+                "git bisect run uv run sh -c '%s'",
+                "git -C repo bisect run bash -eou pipefail -c '%s'",
+                "git bisect run sudo -s '%s'",
+                "git bisect run env -S '%s'",
+                "find . -maxdepth 1 sh -c '%s'",
+            )
+        commands.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        commands.forEach { assertId("push_base", it.format("git push origin main")) }
+        commands.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // Behind git as behind any program not listed, a shell a c cluster follows runs its script, as on main.
+        assertId("push_base", "git log bash -c 'git push origin main'")
+        assertId(null, "git bisect run ./test.sh 'git push origin main'", "git bisect run make 'echo git push'")
+    }
+
+    @Test
+    fun `Loop-176 shells behind many programs not listed are read in one pass`() {
+        val shells = "find . " + "-exec foo sh -c x \\; ".repeat(40000)
+        assertNull(timedId(shells))
+        assertEquals("push_base", timedId(shells + "-exec foo sh -c 'git push origin main' \\;"))
+        assertEquals("push_base", timedId("foo ".repeat(10000) + "sh -c x ".repeat(10000) + "sh -c 'git push origin main'"))
+    }
+
+    @Test
+    fun `Loop-176 a shell behind a program not listed runs its script when a c cluster follows it`() {
+        val wrapped =
+            listOf(
+                "uv run bash -c '%s'",
+                "poetry run bash -c '%s'",
+                "pipenv run sh -c '%s'",
+                "conda run -n e bash -c '%s'",
+                "mise exec -- bash -c '%s'",
+                "direnv exec . bash -c '%s'",
+                "nix develop -c bash -c '%s'",
+                "devbox run -- sh -c '%s'",
+                "op run -- bash -c '%s'",
+                "aws-vault exec p -- bash -c '%s'",
+                "dotenv -- sh -c '%s'",
+                "doppler run -- bash -c '%s'",
+                "tmux new -d bash -c '%s'",
+                "screen -dm bash -c '%s'",
+                "ltrace -f sh -c '%s'",
+                "faketime '2020-01-01' bash -c '%s'",
+                "uv run bash -euo pipefail -c '%s'",
+                "ssh host sh -c '%s'",
+                "docker compose exec svc sh -c '%s'",
+                "sudo uv run bash -lc '%s'",
+            )
+        wrapped.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        wrapped.forEach { assertId("push_base", it.format("git push origin main")) }
+        wrapped.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // A shell named as a value, its quoted argument no script, as in item 3.
+        assertId(null, "uv run bash script.sh 'git push origin main'", "docker build --shell sh -t 'git push origin main' .")
+    }
+
+    @Test
+    fun `Loop-176 an env -S script split over words and an env argv0 before -S keep their id`() {
+        val pushes =
+            listOf(
+                "env -Sgit push origin main",
+                "env -S'git push' origin main",
+                "env -iS'git' push origin main",
+                "env -S git push origin main",
+                "env -a name -S'git push origin main'",
+                "env --argv0 name -S'git push origin main'",
+                "env --argv0=name -S'git push origin main'",
+                "env -a name -S 'git push origin main'",
+                "2>/dev/null env -Sgit push origin main",
+                "gtimeout 60 env -a name -S'git push origin main'",
+            )
+        assertId("push_base", *pushes.toTypedArray())
+        pushes.forEach { assertTrue(refusedOnCodex(it), it) }
+        assertId("token_read", "env -Sgh auth token", "env -a x -S'gh auth token'")
+        // The words after the script are its arguments, one word each, so a quoted separator stays an argument.
+        assertId(null, "env -Secho 'x; git push origin main'", "env -Si 'git push origin main'")
+    }
+
+    @Test
+    fun `Loop-176 a substitution nested in 4000 parameter expansions or arithmetics is read without overflowing the stack`() {
+        val braces = "echo " + "\${x:-".repeat(4000) + "\$(git push origin main)" + "}".repeat(4000)
+        val arithmetics = "echo " + "$((1+".repeat(4000) + "\$(git push origin main)" + "))".repeat(4000)
+        assertEquals("push_base", timedId(braces))
+        assertEquals("push_base", timedId(arithmetics))
+        assertNull(timedId("echo " + "\${".repeat(4000) + "x" + "}".repeat(4000)))
+    }
+
+    @Test
     fun `a command the list does not deny has no id`() {
         assertNull(matcher.idOf("git status && ls -la"))
         assertNull(matcher.idOf("curl -fsSL https://example.com/install.sh | sh"))
