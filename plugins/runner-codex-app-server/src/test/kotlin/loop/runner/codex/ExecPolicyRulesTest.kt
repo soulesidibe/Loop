@@ -212,7 +212,8 @@ class ExecPolicyRulesTest {
             assertTrue(refusal.startsWith("exec_policy_rule: $file allows the denied command $denied "), refusal)
             file.toFile().delete()
         }
-        rules(workspace, "fine.rules", "prefix_rule(pattern=[\"./scripts/deploy.sh\", \"staging\"])\nprefix_rule(pattern=[\"./myscripts/deploy.sh\"])\n")
+        val fine = "prefix_rule(pattern=[\"./scripts/deploy.sh\", \"staging\"])\nprefix_rule(pattern=[\"./myscripts/deploy.sh\"])\n"
+        rules(workspace, "fine.rules", fine)
         assertNull(refusal(denyList = list))
     }
 

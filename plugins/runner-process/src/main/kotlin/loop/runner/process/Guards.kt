@@ -389,9 +389,9 @@ class DenyMatcher(
                     }
                 method.equals("PUT", ignoreCase = true)
             }
-        val rest = put && suffixes.any(from, "merge endpoint") { MERGE_ENDPOINT.containsMatchIn(words[it]) }
-        return rest ||
-            (suffixes.any(from, "graphql") { words[it] == "graphql" } && suffixes.any(from, "merge mutation") { "mergePullRequest" in words[it] })
+        if (put && suffixes.any(from, "merge endpoint") { MERGE_ENDPOINT.containsMatchIn(words[it]) }) return true
+        val graphql = suffixes.any(from, "graphql") { words[it] == "graphql" }
+        return graphql && suffixes.any(from, "merge mutation") { "mergePullRequest" in words[it] }
     }
 
     /** How strongly an entry matched, see [idOf]. */

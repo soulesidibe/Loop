@@ -776,7 +776,8 @@ class AcpPermissionPolicyTest {
             "./bin/rails db:drop",
             "/app/bin/rails db:drop",
         ).forEach { command ->
-            val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST + relative).answer(commandRequest(command)), command)
+            val answer = policy(denyList = DENY_LIST + relative).answer(commandRequest(command))
+            val write = assertIs<AcpPermissionPolicy.Answer.Write>(answer, command)
             assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, command)
             assertEquals(AcpPermissionPolicy.Denial("rel", command), write.denial, command)
         }
