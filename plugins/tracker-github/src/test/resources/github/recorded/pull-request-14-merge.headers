@@ -1,0 +1,7 @@
+status: 200
+x-accepted-github-permissions: contents=write
+x-ratelimit-limit: 5000
+x-ratelimit-remaining: 4921
+x-ratelimit-reset: 1796238284
+x-ratelimit-resource: core
+x-ratelimit-used: 79
