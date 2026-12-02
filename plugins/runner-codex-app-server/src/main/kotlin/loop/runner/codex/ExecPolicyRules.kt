@@ -1,6 +1,8 @@
 package loop.runner.codex
 
+import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
+import loop.runner.process.DenyMatcher
 import java.io.IOException
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -22,7 +24,8 @@ import kotlin.io.path.readText
  * first thread Codex trusts the workspace, so they load in later sessions; the operator writes the others.
  *
  * A rule allows a denied command when its decision is `allow`, or absent, which Codex reads as `allow`, and its
- * pattern can match one of [DeniedCommands]: at each place both have, the pattern's word, or one of its alternatives,
+ * pattern can match a command or an executable of the deny list the runner was given (m5-09), the built in entries and
+ * those `deny:` adds, or of the shared [DeniedCommands] list when it was built without one: at each place both have, the pattern's word, or one of its alternatives,
  * is the denied word, the first also by a path to it. A `git` rule whose second word is an option allows a denied
  * command too, since `git -C . push` matches it. A file is read as literals only: a rule whose pattern or decision is
  * not a literal, a `prefix_rule` that is not called directly, or a file that does not parse, may allow anything, so it
@@ -59,8 +62,15 @@ internal object ExecPolicyRules {
         return listOfNotNull(codexHome.resolve("rules"), systemDir?.resolve("rules")) + project
     }
 
-    /** Why the rules files in [folders] refuse the session, null when none allows a denied command. */
-    fun refusal(folders: List<Path>): String? {
+    /**
+     * Why the rules files in [folders] refuse the session, null when none allows a command of [denyList], see
+     * [ExecPolicyRules].
+     */
+    fun refusal(
+        folders: List<Path>,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    ): String? {
+        val denied = DenyMatcher(denyList).words
         for (folder in folders.distinct()) {
             if (!folder.isDirectory()) continue
             val files =
@@ -76,15 +86,18 @@ internal object ExecPolicyRules {
                     } catch (e: IOException) {
                         return "exec_policy_rule: $file cannot be read (${e.javaClass.simpleName})"
                     }
-                val reason = refusalOf(text) ?: continue
+                val reason = refusalOf(text, denied) ?: continue
                 return "exec_policy_rule: $file $reason"
             }
         }
         return null
     }
 
-    /** Why the rules [text] refuses the session, after the file's name, null when it does not. */
-    private fun refusalOf(text: String): String? {
+    /** Why the rules [text] refuses the session, after the file's name, null when it allows none of [denied]. */
+    private fun refusalOf(
+        text: String,
+        denied: List<List<String>>,
+    ): String? {
         val rules =
             try {
                 Parser(Lexer(text).tokens()).rules()
@@ -93,8 +106,8 @@ internal object ExecPolicyRules {
             }
         for (rule in rules) {
             if (rule.decision != ALLOW) continue
-            val denied = DeniedCommands.words.firstOrNull { allows(rule.pattern, it) } ?: continue
-            return "allows the denied command ${denied.joinToString(" ")} with no approval request"
+            val command = denied.firstOrNull { allows(rule.pattern, it) } ?: continue
+            return "allows the denied command ${command.joinToString(" ")} with no approval request"
         }
         return null
     }

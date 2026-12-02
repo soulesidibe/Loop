@@ -1,9 +1,11 @@
 package loop.runner.acp
 
+import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.api.RunnerConfigException
+import loop.runner.process.DeniedCommands
 import java.nio.file.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -20,6 +22,10 @@ import kotlin.time.Duration.Companion.milliseconds
  * [readOnly], which is not a profile key, is the mode of the Gemini merge risk reviewer (bl-205): the permission policy
  * declines every command, write, edit, delete, move and MCP tool, no Loop tool is passed and the isolated folder is
  * never kept.
+ *
+ * [denyList], which is not a profile key either, is the deny list the core hands over (m5-10): the permission policy
+ * refuses its commands and each refusal's `policy_denied` event names one of its ids. The shared `DeniedCommands` list
+ * when the runner is built without it.
  */
 data class AcpSettings(
     val command: String,
@@ -30,6 +36,7 @@ data class AcpSettings(
     val strictMcp: Boolean = true,
     val holdoutDir: Path? = null,
     val readOnly: Boolean = false,
+    val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
 ) {
     /** [command] split into the words the runner launches; throws [RunnerConfigException]. */
     val argv: List<String> get() = CommandWords.of(command, "runners.$SECTION.command")
@@ -115,6 +122,7 @@ data class AcpSettings(
         fun of(
             config: Map<String, Any?>,
             holdoutDir: Path? = null,
+            denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
         ): AcpSettings {
             val command =
                 when (val value = config["command"]) {
@@ -174,6 +182,7 @@ data class AcpSettings(
                 readTimeout = readTimeout,
                 strictMcp = strictMcp,
                 holdoutDir = holdoutDir,
+                denyList = denyList,
             )
         }
 

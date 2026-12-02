@@ -44,7 +44,7 @@ class PullRequestDeliveryCommandTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val token = "ghp_m225DeliveryToken0123456789abcdefgh"
+    private val token = "github_pat_m225DeliveryToken0123456789abcdefgh"
 
     /** The env of every run: the delivery token, and git with no user or system config and no prompt. */
     private val env =

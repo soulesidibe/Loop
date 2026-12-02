@@ -36,7 +36,7 @@ class MultiTrackerRunCommandTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val token = "ghp_m413RunToken0123456789abcdefghijkl"
+    private val token = "github_pat_m413RunToken0123456789abcdefghijkl"
 
     private val recorded: Path =
         Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))

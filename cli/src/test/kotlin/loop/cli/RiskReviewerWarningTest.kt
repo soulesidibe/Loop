@@ -23,7 +23,7 @@ class RiskReviewerWarningTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val token = "ghp_m406WarnToken0123456789abcdefghijklmno"
+    private val token = "github_pat_m406WarnToken0123456789abcdefghijklmno"
 
     private fun host(): Host =
         Host(

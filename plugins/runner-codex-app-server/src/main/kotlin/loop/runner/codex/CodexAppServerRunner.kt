@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonElement
 import loop.api.AgentRunner
 import loop.api.AgentSession
 import loop.api.AttemptContext
+import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
@@ -35,6 +36,7 @@ import loop.runner.codex.protocol.v2.CodexErrorInfo
 import loop.runner.codex.protocol.v2.TurnCompletedNotification
 import loop.runner.codex.protocol.v2.TurnError
 import loop.runner.codex.protocol.v2.TurnStatus
+import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
@@ -61,6 +63,9 @@ import kotlin.time.TimeSource
  * the workflow names rather than the one of the operator's Codex config; null sends none and keeps Codex's choice.
  * [readOnly] (bl-214, no profile key) is the posture of the merge risk reviewer, [CodexRiskReviewer]: the thread runs
  * on the `read-only` sandbox and every command and file change approval is declined, see [ServerRequestPolicy].
+ * [denyList] is the deny list the core hands over (m5-09), which the approval answers and the exec policy rules check
+ * state and each `policy_denied` event names an entry of; the shared [DeniedCommands] list when the runner is built
+ * without it.
  */
 data class CodexAppServerSettings(
     val command: String = DEFAULT_COMMAND,
@@ -70,6 +75,7 @@ data class CodexAppServerSettings(
     val holdoutDir: Path? = null,
     val model: String? = null,
     val readOnly: Boolean = false,
+    val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
 ) {
     /** [command] split into the words the runner launches, see [CommandWords]; throws [RunnerConfigException]. */
     val argv: List<String> get() = CommandWords.of(command, "runners.$SECTION.command")
@@ -125,11 +131,12 @@ data class CodexAppServerSettings(
          * `turn_timeout_ms` and `read_timeout_ms`, positive integers, quoted or not, their defaults when absent, null or
          * blank; `strict_mcp`, `true` or `false` in any case, bare or quoted, true when absent, null or blank; `model`,
          * a string, trimmed, none when absent, null or blank. Throws [RunnerConfigException] naming the key.
-         * [holdoutDir] is the host's holdout folder.
+         * [holdoutDir] is the host's holdout folder, [denyList] the deny list the core hands over (m5-09).
          */
         fun of(
             config: Map<String, Any?>,
             holdoutDir: Path? = null,
+            denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
         ): CodexAppServerSettings {
             val defaults = CodexAppServerSettings()
             val command =
@@ -145,6 +152,7 @@ data class CodexAppServerSettings(
                 readTimeout = config.millis("read_timeout_ms") ?: defaults.readTimeout,
                 strictMcp = config.boolean("strict_mcp") ?: defaults.strictMcp,
                 holdoutDir = holdoutDir,
+                denyList = denyList,
                 model =
                     when (val value = config["model"]) {
                         null -> null
@@ -212,9 +220,10 @@ data class CodexAppServerSettings(
  * continuation turn's `turn/start` is read the same way.
  *
  * Server requests (m3-20, spec 10.5): every request the app server sends, an approval, a user input request or a
- * dynamic tool call, is answered at once by [ServerRequestPolicy], which declines `git push`, `gh`, history rewrites
- * and the [CodexAppServerSettings.holdoutDir] folder; each answer adds a `loop:` line on stderr. A user input request
- * is not answered: the turn ends with [RunnerEvent.TurnInputRequired] and the process group is killed.
+ * dynamic tool call, is answered at once by [ServerRequestPolicy], which declines the commands of the
+ * [CodexAppServerSettings.denyList] and the [CodexAppServerSettings.holdoutDir] folder; each answer adds a `loop:` line
+ * on stderr, and each declined approval a [RunnerEvent.PolicyDenied] naming its deny list id or `other` (m5-09). A user
+ * input request is not answered: the turn ends with [RunnerEvent.TurnInputRequired] and the process group is killed.
  *
  * Loop's tools (m3-22, 17.5 items 15 and 16): when the attempt env has `LOOP_LAUNCHER` and `LOOP_TOOL_CONFIG`, the
  * thread declares `submit_result`, `move` and `comment` as client tools, built by [LoopClientTools] from the tool
@@ -259,8 +268,8 @@ data class CodexAppServerSettings(
  * `computer_use` features off.
  *
  * Exec policy rules (bl-135): before a session starts an app server, its first or a respawned one, [ExecPolicyRules]
- * reads the Codex rules files it would load; one that allows a denied command, or cannot be read, fails the turn with
- * `exec_policy_rule`.
+ * reads the Codex rules files it would load; one that allows a command of the [CodexAppServerSettings.denyList], or
+ * cannot be read, fails the turn with `exec_policy_rule`.
  *
  * Failures: `invalid_workspace_cwd` (the workspace is not a directory, nothing is started), `exec_policy_rule` (a rules
  * file allows a denied command, nothing is started), `agent_not_found` (the
@@ -365,6 +374,8 @@ class CodexAppServerRunner internal constructor(
                 settings.holdoutDir?.let { HoldoutFolder(it, hostEnv["HOME"]?.let(Path::of)) },
                 ready?.tools?.names.orEmpty(),
                 settings.readOnly,
+                settings.denyList,
+                ctx.env[LoopClientTools.ENV_LAUNCHER],
             )
 
         // Usage and rate limits of the whole session, kept across turns, so a later turn's usage replaces the earlier (m3-21).
@@ -550,7 +561,7 @@ class CodexAppServerRunner internal constructor(
                     return true
                 }
                 // bl-135: a rule that allows a denied command would run it with no approval request to decline.
-                val refusal = ExecPolicyRules.refusal(ExecPolicyRules.folders(ctx.workspace, agentEnv())) ?: return false
+                val refusal = ExecPolicyRules.refusal(ExecPolicyRules.folders(ctx.workspace, agentEnv()), settings.denyList) ?: return false
                 fail(null, refusal)
                 return true
             }
@@ -665,6 +676,10 @@ class CodexAppServerRunner internal constructor(
                                     is ServerRequestPolicy.Answer.Write -> {
                                         process.stdin.send(answer.line)
                                         out(RunnerEvent.Output(Stream.Stderr, answer.note))
+                                        // m5-09: a declined approval is a policy denial, recorded with its deny list id.
+                                        answer.denial?.let { denial ->
+                                            out { RunnerEvent.PolicyDenied(sessionId, turnId, denial.id, denial.command) }
+                                        }
                                     }
                                     is ServerRequestPolicy.Answer.InputRequired ->
                                         return killAndEnd(process, RunnerEvent.TurnInputRequired(sessionId, turnId, answer.reason))

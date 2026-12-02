@@ -34,6 +34,7 @@ class GitHubTrackerProviderTest {
                 ProfileKey("labels", ProfileType.LIST, default = "empty"),
                 ProfileKey("handoff_labels", ProfileType.MAP, default = "review: needs-review, needs_info: needs-info"),
                 ProfileKey("trusted_associations", ProfileType.LIST, default = "OWNER, MEMBER, COLLABORATOR"),
+                ProfileKey("allow_classic_token", ProfileType.BOOLEAN, default = "false"),
             ),
             provider.profile.keys,
         )
