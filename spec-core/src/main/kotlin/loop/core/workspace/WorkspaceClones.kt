@@ -1,7 +1,11 @@
 package loop.core.workspace
 
 import loop.core.verify.CloneLayout
+import loop.core.verify.CloneRoots
+import loop.core.verify.CloneScope
 import loop.core.verify.WorkspaceGit
+import loop.core.workflow.WorkflowFile
+import loop.core.workflow.WorkspaceGitMode
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -443,6 +447,19 @@ class WorkspaceClones(
     }
 
     companion object {
+        /**
+         * m5-17: the clone steps of [workflow] in clone mode, null in `hooks` mode, where the hooks own the folder. The
+         * project is the folder of `WORKFLOW.md`, and the git keeps of [hostEnv] what [WorkspaceGit] keeps, pinned in
+         * the workflow's clone workspaces ([CloneScope]).
+         */
+        fun of(
+            workflow: WorkflowFile,
+            hostEnv: Map<String, String>,
+        ): WorkspaceClones? {
+            if (workflow.workspaceGit != WorkspaceGitMode.Clone) return null
+            return WorkspaceClones(workflow.path.toAbsolutePath().parent, WorkspaceGit(hostEnv, clones = CloneRoots.of(CloneScope.of(workflow))))
+        }
+
         /** The branch of the workspace [key], the one a verified commit is pushed to: `loop/<key>`. */
         fun branch(key: WorkspaceKey): String = "loop/${key.value}"
 
