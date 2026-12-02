@@ -7,6 +7,7 @@ import loop.core.approvals.ApprovalKind
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.DeniedAction
 import loop.core.approvals.RequestAnswers
+import loop.core.workflow.WorkflowConfig
 import kotlin.time.Clock
 
 /** What an operator's answer to a mid run approval request printed (m5-30): the [line] and the exit [code]. */
@@ -113,6 +114,20 @@ internal fun approvalCommandWarnings(
                 "refused at once and no human is asked, remove it from approvals.commands"
         }
     }
+
+/**
+ * The warnings of a reload of `loop run` about `approvals.commands` (Loop-179): those of [approvalCommandWarnings] for
+ * the [reloaded] config that the [previous] one did not give, so a command a reload adds to both the list and the deny
+ * list is warned about once, like at startup.
+ */
+internal fun approvalReloadWarnings(
+    previous: WorkflowConfig,
+    reloaded: WorkflowConfig,
+    denied: DeniedAction,
+): List<String> {
+    val before = approvalCommandWarnings(previous.approvals.commands, previous.deny.entries, denied).toSet()
+    return approvalCommandWarnings(reloaded.approvals.commands, reloaded.deny.entries, denied).filter { it !in before }
+}
 
 /** Who answers: the OS user of [env], or `human` when it names none. */
 internal fun operatorOf(env: Map<String, String>): String =

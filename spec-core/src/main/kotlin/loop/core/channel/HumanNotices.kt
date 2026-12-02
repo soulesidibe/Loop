@@ -132,10 +132,15 @@ class HumanNotices(
      * Tells the human that an agent asks for [request], a mid run approval (m5-30), answered with
      * `loop approve <issue> --request <id>` or `loop deny`. Called once per request, once it is recorded: a poll of the
      * same request tells nobody. The action and the reason the agent supplied are one printable line, so the channel
-     * and the hook show what is asked and nothing else.
+     * and the hook show what is asked and nothing else. Since Loop-179 only the agent's reason is cut, to
+     * [TerminalChannel.REASON_MAX] characters on a character boundary, never the action: the human always sees the
+     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice.
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
-        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.action)}: ${PrintableText.oneLine(request.reason)}"
+        val why = PrintableText.oneLine(request.reason)
+        val cut = PrintableText.cut(why, TerminalChannel.REASON_MAX)
+        val shown = if (cut.length < why.length) cut.trimEnd() + "..." else why
+        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.action)}: $shown"
         tell(
             request.issueId,
             request.identifier,
