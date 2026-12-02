@@ -843,7 +843,11 @@ internal object ShellCommands {
         return last
     }
 
-    /** The scripts of the substitutions in [text], a `${...}` or an arithmetic's content, quoted ones aside. */
+    /**
+     * The scripts of the substitutions in [text], a `${...}` or an arithmetic's content, quoted ones aside. A `${` or a
+     * `$((` nested in it is read in the same pass, its content being more of the same, so a deep nesting neither
+     * recurses nor reads a text twice (Loop-176).
+     */
     private fun scriptsIn(text: String): List<String> {
         val scripts = mutableListOf<String>()
         val ignored = StringBuilder()
@@ -854,7 +858,9 @@ internal object ShellCommands {
                 c == '\\' -> i++
                 c == '\'' -> i = text.indexOf('\'', i + 1).let { if (it < 0) text.length else it }
                 c == '"' -> i = doubleQuoted(text, i + 1, ignored, scripts)
-                c == '`' || text.startsWith("$(", i) || text.startsWith("\${", i) -> i = substitution(text, i, ignored, scripts)
+                text.startsWith("\${", i) -> i++
+                text.startsWith("$((", i) -> i += 2
+                c == '`' || text.startsWith("$(", i) -> i = substitution(text, i, ignored, scripts)
             }
             i++
         }
@@ -979,8 +985,11 @@ internal object ShellCommands {
  *
  * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, `rbash`, by name or path,
  *   `$SHELL` or `${SHELL}`, quoted or not, runs the quoted arguments after an option cluster that holds `c` (`bash
- *   -lc '...'`, `"bash" -o pipefail -c '...'`) or, for `fish`, after `--command`, and a `<(...)` given as its script
- *   file (`bash <(echo '...')`), so `bash script.sh "..."` runs nothing;
+ *   -lc '...'`, `"bash" -o pipefail -c '...'`, `bash -euo pipefail -c '...'`, a cluster ending in `o` or `O` taking a
+ *   value) or, for `fish`, after `--command`, and a `<(...)` given as its script file (`bash <(echo '...')`), so `bash
+ *   script.sh "..."` runs nothing. Behind a program not listed, a shell that a `c` cluster follows runs its script
+ *   wherever it stands (`uv run bash -c '...'`, `ssh host sh -c '...'`, also the mention `grep sh -c '...' f`), as on
+ *   main;
  * - `eval`, quoted or not, runs the quoted arguments after it; `trap` its first operand when a signal follows, not
  *   with `-p`, `-l` or `-`; `watch` its command when it is quoted (`watch -n 5 '...'`), not the arguments of an
  *   unquoted one (`watch echo '...'`); `source` and `.` a `<(...)`;
@@ -991,15 +1000,15 @@ internal object ShellCommands {
  *   arguments before it (`su - deploy -c '...'`, `sudo -u deploy -s '...'`), so `sudo grep -s 'git push' f` runs
  *   nothing. The script is the word after the option, or a value attached to it (`env -S'...'`, `env -iS'...'`, `su
  *   --command='...'`); after `sudo` and `doas`, every quoted word after it. An attached `env -S'...'` or `env
- *   -iS'...'` runs wherever `env` stands, also behind a program not listed (`ssh host env -S'...'`);
- * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash`, `| sudo sh`),
+ *   -iS'...'` runs wherever `env` stands, also behind a program not listed (`ssh host env -S'...'`), and the words
+ *   after `env`'s script are its arguments (`env -Sgit push origin main`);
+ * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash -euo pipefail`),
  *   or to `xargs` running a shell (`echo '...' | xargs sh -c`), runs its quoted arguments.
  *
  * A script that is a whole `$(...)`, backtick or `<(...)` runs that substitution's output, so its commands' quoted
  * arguments are scripts too (`sh -c "$(echo '...')"`). The `-c`, `-e`, `-s` or `-S` argument of any other program is
  * not a script (`grep -e "git push"`), and neither is the code an interpreter runs (`python3 -c`, `node -e`, `perl
- * -e`, `ruby -e`, `osascript -e`, `ssh host '...'`), nor a shell behind a program not listed (`ssh host sh -c`,
- * `docker compose exec svc sh -c`).
+ * -e`, `ruby -e`, `osascript -e`, `ssh host '...'`).
  */
 internal object ScriptRunners {
     /**
@@ -1053,7 +1062,8 @@ internal object ScriptRunners {
      * named with a [subcommand] (`docker exec`) is that program only when its first word after options is that
      * subcommand. When [all] is false only the word after the [script] option is a script, else every word after it is.
      * When [quotedCommand] is set and the word it wraps is quoted, that word is its script (`watch '...'`). An option of
-     * [wrapsWith] makes it wrap the command after that option's value (`runuser -u alice -- ...`).
+     * [wrapsWith] makes it wrap the command after that option's value (`runuser -u alice -- ...`). When [splits] is
+     * set the words after the script are its arguments (`env -Sgit push origin main` runs `git push origin main`).
      */
     private class Program(
         val name: String,
@@ -1066,6 +1076,7 @@ internal object ScriptRunners {
         val subcommand: String? = null,
         val quotedCommand: Boolean = false,
         val wrapsWith: Set<String> = emptySet(),
+        val splits: Boolean = false,
     )
 
     private val SU =
@@ -1081,10 +1092,11 @@ internal object ScriptRunners {
     private val ENV =
         Program(
             "env",
-            setOf("-u", "-C", "-P", "--unset", "--chdir"),
+            setOf("-u", "-C", "-P", "-a", "--unset", "--chdir", "--argv0"),
             script = Regex("-[0iv]*S|--split-string"),
             // `-S'...'`, also in a cluster of options that take no value (`-iS'...'`, `-ivS'...'`).
             attached = Regex("(?s)(?:--split-string=|-[0iv]*S(?=.))(.*)"),
+            splits = true,
         )
 
     private val DOCKER_EXEC = setOf("-e", "-u", "-w", "--env", "--env-file", "--user", "--workdir", "--detach-keys")
@@ -1249,7 +1261,7 @@ internal object ScriptRunners {
             when {
                 DeniedCommands.runs(text, ENV.name) -> options = true
                 !options -> {}
-                script != null -> return script
+                script != null -> return script + arguments(texts, i + 1)
                 text.startsWith("-") -> if (takesNextWord(text, ENV.withValue)) i++
                 else -> options = false
             }
@@ -1257,6 +1269,15 @@ internal object ScriptRunners {
         }
         return null
     }
+
+    /**
+     * The words of [texts] from [from] as the arguments of a script, each after a blank and in single quotes, so a word
+     * stays one word (`env -Secho 'a; b'` gives `echo` one argument); empty when there are none.
+     */
+    private fun arguments(
+        texts: List<String>,
+        from: Int,
+    ): String = texts.drop(from).joinToString("") { " '" + it.replace("'", "'\\''") + "'" }
 
     /** The script [text] holds when it is an option of [attached], its first group, null when it is none. */
     private fun attachedScript(
@@ -1279,6 +1300,9 @@ internal object ScriptRunners {
         work.add(0)
         // Every `-exec` from this index on is already in the work list.
         var execsFrom = words.size
+        // Every shell that runs a script from this index on is already in the work list.
+        var shellsFrom = words.size
+        val shells by lazy { shellsWithScript(words, texts) }
         while (work.isNotEmpty()) {
             var p = work.removeLast()
             while (p < words.size && !visited[p] && ASSIGNMENT.matches(texts[p])) visited[p++] = true
@@ -1295,10 +1319,46 @@ internal object ScriptRunners {
                 }
                 text in KEYWORDS -> work.add(p + 1)
                 DeniedCommands.runs(text, DeniedCommands.GIT) -> foreachCommand(texts, p)?.let(work::add)
-                else -> programAt(texts, p)?.let { (program, from) -> (scan(words, from, program) as? Wrapped)?.at }?.let(work::add)
+                else -> {
+                    val wrapped = programAt(texts, p)?.let { (program, from) -> (scan(words, from, program) as? Wrapped)?.at }
+                    when {
+                        wrapped != null -> work.add(wrapped)
+                        !runsScript(text) -> {
+                            // A program not listed may wrap a shell (`uv run bash -c '...'`), as main read it.
+                            for (i in shells) if (i in p + 1 until shellsFrom) work.add(i)
+                            shellsFrom = minOf(shellsFrom, p + 1)
+                        }
+                    }
+                }
             }
         }
         return words.indices.filter { found[it] }
+    }
+
+    /** True when [text] is a program [at] reads a script of by its name: a shell, `eval`, `trap`, `source` or `.`. */
+    private fun runsScript(text: String): Boolean = isShell(text) || text == EVAL || text == TRAP || text in SOURCE
+
+    /**
+     * The indices of [words] where a shell stands that a `c` cluster (or fish's `--command`) follows, its options and
+     * their values only between them (`bash -euo pipefail -c`), so it runs a script wherever it stands. One pass: a
+     * shell's options are read once, the next shell looked for after them.
+     */
+    private fun shellsWithScript(
+        words: List<ShellCommands.Word>,
+        texts: List<String>,
+    ): List<Int> {
+        val found = mutableListOf<Int>()
+        var i = 0
+        while (i < words.size) {
+            if (!isShell(texts[i])) {
+                i++
+                continue
+            }
+            val scripts = shell(words, i) ?: break
+            if (!scripts.file) found.add(i)
+            i = maxOf(i + 1, scripts.from)
+        }
+        return found
     }
 
     /** The program of [PROGRAMS] at [p] of [texts], with the index its options start [from], null when none is. */
@@ -1352,9 +1412,9 @@ internal object ScriptRunners {
             when {
                 C_CLUSTER.matches(text) || (fish && text == "--command") -> return Scripts(i + 1)
                 fish && text.startsWith("--command=") -> return Scripts(i + 1, text.removePrefix("--command="))
-                text in SHELL_OPTIONS_WITH_VALUE -> i++
+                isShellOption(text) && takesNextWord(text, SHELL_OPTIONS_WITH_VALUE) -> i++
                 text == "--" -> return Scripts(i + 1, until = i + 2, file = true)
-                !text.startsWith("-") && !text.startsWith("+") -> return Scripts(i, until = i + 1, file = true)
+                !isShellOption(text) -> return Scripts(i, until = i + 1, file = true)
             }
             i++
         }
@@ -1445,8 +1505,16 @@ internal object ScriptRunners {
             val attached = program.attached?.let { attachedScript(it, text) }
             val script = { at: Int -> Script(Scripts(at, until = if (program.all) Int.MAX_VALUE else at + 1)) }
             when {
+                program.script?.matches(text) == true && program.splits && i + 2 < words.size -> {
+                    // `env -S git push origin main`: the script's word, then its arguments.
+                    val split = words[i + 1].text + arguments(words.map { it.text }, i + 2)
+                    return Script(Scripts(i + 1, split, until = i + 2))
+                }
                 program.script?.matches(text) == true -> return script(i + 1)
-                attached != null -> return Script(Scripts(i + 1, attached, until = i + 1))
+                attached != null -> {
+                    val split = if (program.splits) attached + arguments(words.map { it.text }, i + 1) else attached
+                    return Script(Scripts(i + 1, split, until = i + 1))
+                }
                 text == "--" -> return if (wraps) Wrapped(i + 1).takeIf { i + 1 < words.size } else null
                 program.wrapsWith.any { text == it || text.startsWith("$it=") } -> {
                     // The option's value is the user, the command follows it.
@@ -1491,9 +1559,20 @@ internal object ScriptRunners {
         val texts = words.map { it.text }
         val chain = programs(words, texts)
         val last = chain.lastOrNull()?.takeIf { isShell(texts[it]) } ?: return false
-        return chain.any { DeniedCommands.runs(texts[it], XARGS) } ||
-            words.drop(last + 1).all { it.text.startsWith("-") && !C_CLUSTER.matches(it.text) }
+        if (chain.any { DeniedCommands.runs(texts[it], XARGS) }) return true
+        var i = last + 1
+        while (i < texts.size) {
+            val text = texts[i]
+            if (!isShellOption(text) || C_CLUSTER.matches(text)) return false
+            // The value of `-o`, `-euo` or `-O`, `pipefail`, is no script file.
+            if (takesNextWord(text, SHELL_OPTIONS_WITH_VALUE)) i++
+            i++
+        }
+        return true
     }
+
+    /** True when [text] is a shell's option word, `-e`, `+e`, `-euo`, `--norc`. */
+    private fun isShellOption(text: String): Boolean = text.startsWith("-") || text.startsWith("+")
 }
 
 /**
