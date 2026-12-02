@@ -88,14 +88,16 @@ object DeniedCommands {
     /**
      * True when [word] runs [name]: the name itself or a path to it, see [DeniedCommands], in any case, since a case
      * insensitive volume (macOS) runs `GIT` as `git` (Loop-169). A [name] that is a path, an executable of the deny
-     * list, runs as that path or as its bare file name, which a `PATH` lookup may resolve to it.
+     * list or a workflow command run by a relative path (`scripts/deploy.sh`), also runs as its bare file name, which a
+     * `PATH` lookup may resolve to it.
      */
     fun runs(
         word: String,
         name: String,
     ): Boolean {
-        if ('/' in name) return word.equals(name, ignoreCase = true) || word.equals(name.substringAfterLast('/'), ignoreCase = true)
-        return word.equals(name, ignoreCase = true) || word.endsWith(if (name == GH) "/bin/$GH" else "/$name", ignoreCase = true)
+        val path = if (name == GH) "/bin/$GH" else "/$name"
+        if (word.equals(name, ignoreCase = true) || word.endsWith(path, ignoreCase = true)) return true
+        return '/' in name && word.equals(name.substringAfterLast('/'), ignoreCase = true)
     }
 
     /** The index of the first of [words] after git's own options, from [from], see [GIT_OPTIONS_WITH_VALUE]. */
@@ -105,12 +107,14 @@ object DeniedCommands {
     ): Int {
         var i = from
         while (i < words.size && words[i].startsWith("-")) i += if (words[i] in GIT_OPTIONS_WITH_VALUE) 2 else 1
-        return i
+        // An option whose value is missing, `git -C` at the end, ends the words.
+        return minOf(i, words.size)
     }
 
     /**
      * [command] as words, without the message of each `git commit` it runs; each quoted word that holds a blank may be
-     * a script, so it is read the same way, down to [MAX_DEPTH] levels. A message that holds a substitution is kept.
+     * a script, so it is read the same way, down to [MAX_DEPTH] levels. A message that holds a substitution outside
+     * single quotes is kept, since it runs ([ShellTokens.Token.substitutes]), and so is a script word that holds one.
      */
     internal fun withoutCommitMessages(
         command: String,
@@ -134,26 +138,25 @@ object DeniedCommands {
                             kept += word
                             val value = tokens.getOrNull(i + 1)
                             if (value != null && !value.separator) {
-                                if (substitutes(value.text)) kept += value.text
+                                if (value.substitutes) kept += value.text
                                 i++
                             }
                         }
-                        word.startsWith("--message=") || cluster != null -> if (substitutes(word)) kept += word
+                        word.startsWith("--message=") || cluster != null -> if (tokens[i].substitutes) kept += word
                         else -> kept += word
                     }
                     i++
                 }
             } else {
-                val script = !token.separator && depth < MAX_DEPTH && token.text.any { it.isWhitespace() }
+                // A word whose substitution runs is kept whole: read again on its own, a single quote inside it would
+                // hide what the outer shell already ran, as in `bash -c "git commit -m 'a `git push`'"`.
+                val script = !token.separator && !token.substitutes && depth < MAX_DEPTH && token.text.any { it.isWhitespace() }
                 kept += if (script) withoutCommitMessages(token.text, depth + 1) else token.text
                 i++
             }
         }
         return kept.joinToString(" ")
     }
-
-    /** True when [text] holds a substitution, which a shell runs even inside a message. */
-    private fun substitutes(text: String): Boolean = "$(" in text || "`" in text
 
     internal const val GH = "gh"
 
@@ -209,25 +212,47 @@ class DenyMatcher(
                 .replace("`", " $ ")
                 .replace(COMMAND_END, " $END ")
         return DeniedCommands.WORD_BREAKS.any { breaks ->
-            val tokens = text.split(breaks).filter { it.isNotEmpty() }
-            val positions = tokens.indices.filter { tokens[it] != END }
-            val flat = Flat(tokens, positions)
-            positions.indices.any { start -> flat.holdsDeniedAt(start, launcherPath) }
+            val flat = Flat(text.split(breaks).filter { it.isNotEmpty() })
+            flat.words.indices.any { start -> flat.holdsDeniedAt(start, launcherPath) }
         }
     }
 
     /**
-     * A command's text as [isDenied] reads it: its [tokens], words and the [END] of each command, and the [positions]
-     * of its words among them. A prefix's words are matched on the words alone, as one flat run.
+     * A command's text as [isDenied] reads it: its [tokens], words and the [END] of each command. A prefix's words are
+     * matched on the [words] alone, as one flat run. Every lookup is by index and each option's places are found once,
+     * so a long command is read in linear time (Loop-169).
      */
-    private class Flat(
+    private inner class Flat(
         val tokens: List<String>,
-        val positions: List<Int>,
     ) {
+        /** The index among [tokens] of each word. */
+        private val positions: IntArray = tokens.indices.filter { tokens[it] != END }.toIntArray()
+
         val words: List<String> = positions.map { tokens[it] }
 
-        /** The tokens after the word at [index] up to the end of its command. */
-        fun argumentsAfter(index: Int): List<String> = tokens.drop(positions[index] + 1).takeWhile { it != END }
+        /** For each option, at each token index, the index of the first token from there that gives it, or -1. */
+        private val nextOption = mutableMapOf<String, IntArray>()
+
+        /** True when a token after the word at [index], up to the end of its command, gives [option]. */
+        fun optionAfter(
+            index: Int,
+            option: String,
+        ): Boolean {
+            val next =
+                nextOption.getOrPut(option) {
+                    val next = IntArray(tokens.size + 1) { -1 }
+                    for (i in tokens.indices.reversed()) {
+                        next[i] =
+                            when {
+                                tokens[i] == END -> -1
+                                sameOption(tokens[i], option) -> i
+                                else -> next[i + 1]
+                            }
+                    }
+                    next
+                }
+            return next[positions[index] + 1] >= 0
+        }
     }
 
     /**
@@ -257,10 +282,11 @@ class DenyMatcher(
         val launcherPath = launcherPath(launcher)
         var best: Pair<DenyEntry, Rank>? = null
         for (words in commandsOf(Heredocs.withoutBodies(command), depth = 0)) {
+            val suffixes = Suffixes(words)
             for (start in words.indices) {
-                val forms = equivalents(words.subList(start, words.size))
+                val forms = equivalents(suffixes, start)
                 for ((entry, prefix) in prefixes) {
-                    if (forms.none { it.matches(prefix, entry.refs, launcherPath) }) continue
+                    if (forms.none { (form, from) -> form.matches(from, prefix, entry.refs, launcherPath) }) continue
                     val rank = Rank(entry.denyClass == DenyClass.Violation, prefix.size, entry.refs.isNotEmpty())
                     if (best == null || rank > best.second) best = entry to rank
                 }
@@ -295,41 +321,77 @@ class DenyMatcher(
         if (word.escapedBlank) word.text.split(BLANKS).filter { it.isNotEmpty() } else listOf(word.text)
 
     /**
-     * [words] and, when they are a `gh` call that does what a denied one does another way, that call's words: a merge
-     * through `gh api`, by its REST endpoint with `PUT` or the `mergePullRequest` mutation, is `gh pr merge`, and
-     * `gh auth status --show-token` (or `-t`) is `gh auth token`.
+     * One command's [words], each test over the words from an index to the end answered once for the whole command,
+     * so [idOf] reads a long command in about linear time (Loop-169), not once for each word it starts at.
      */
-    private fun equivalents(words: List<String>): List<List<String>> {
-        val program = words[0]
-        if (!DeniedCommands.runs(program, DeniedCommands.GH)) return listOf(words)
-        val api = words.indexOfSubcommand("api", 1)
-        val auth = words.indexOfSubcommand("auth", 1)
+    private class Suffixes(
+        val words: List<String>,
+    ) {
+        private val tables = HashMap<String, BooleanArray>()
+
+        /** True when the word at an index from [from] on passes [test], whose answers are kept under [key]. */
+        fun any(
+            from: Int,
+            key: String,
+            test: (Int) -> Boolean,
+        ): Boolean {
+            val table =
+                tables.getOrPut(key) {
+                    val table = BooleanArray(words.size + 1)
+                    for (k in words.indices.reversed()) table[k] = table[k + 1] || test(k)
+                    table
+                }
+            return table[from.coerceIn(0, words.size)]
+        }
+    }
+
+    /**
+     * The command in [suffixes] from [start], and, when it is a `gh` call that does what a denied one does another
+     * way, that call's words: a merge through `gh api`, by its REST endpoint with `PUT` or the `mergePullRequest`
+     * mutation, is `gh pr merge`, and `gh auth status --show-token` (or `-t`) is `gh auth token`. Each with the index
+     * its program stands at.
+     */
+    private fun equivalents(
+        suffixes: Suffixes,
+        start: Int,
+    ): List<Pair<Suffixes, Int>> {
+        val words = suffixes.words
+        val program = words[start]
+        if (!DeniedCommands.runs(program, DeniedCommands.GH)) return listOf(suffixes to start)
+        val api = words.indexOfSubcommand("api", start + 1)
+        val auth = words.indexOfSubcommand("auth", start + 1)
         val status = auth?.let { words.indexOfSubcommand("status", it + 1) }
         val equivalent =
             when {
-                api != null && mergesByApi(words.drop(api + 1)) -> listOf(program, "pr", "merge")
-                status != null && words.drop(status + 1).any { it == "--show-token" || it == "-t" } -> listOf(program, "auth", "token")
+                api != null && mergesByApi(suffixes, api + 1) -> listOf(program, "pr", "merge")
+                status != null && suffixes.any(status + 1, "show token") { words[it] == "--show-token" || words[it] == "-t" } ->
+                    listOf(program, "auth", "token")
                 else -> null
             }
-        return listOfNotNull(words, equivalent)
+        return listOfNotNull(suffixes to start, equivalent?.let { Suffixes(it) to 0 })
     }
 
-    /** True when these `gh api` [arguments] merge a pull request, see [equivalents]. */
-    private fun mergesByApi(arguments: List<String>): Boolean {
+    /** True when the `gh api` arguments from [from] in [suffixes] merge a pull request, see [equivalents]. */
+    private fun mergesByApi(
+        suffixes: Suffixes,
+        from: Int,
+    ): Boolean {
+        val words = suffixes.words
         val put =
-            arguments.indices.any { k ->
-                val word = arguments[k]
+            suffixes.any(from, "put") { k ->
+                val word = words[k]
                 val method =
                     when {
-                        word == "-X" || word == "--method" -> arguments.getOrNull(k + 1)
+                        word == "-X" || word == "--method" -> words.getOrNull(k + 1)
                         word.startsWith("--method=") -> word.removePrefix("--method=")
                         word.startsWith("-X") -> word.removePrefix("-X")
                         else -> null
                     }
                 method.equals("PUT", ignoreCase = true)
             }
-        val rest = put && arguments.any { MERGE_ENDPOINT.containsMatchIn(it) }
-        return rest || ("graphql" in arguments && arguments.any { "mergePullRequest" in it })
+        val rest = put && suffixes.any(from, "merge endpoint") { MERGE_ENDPOINT.containsMatchIn(words[it]) }
+        return rest ||
+            (suffixes.any(from, "graphql") { words[it] == "graphql" } && suffixes.any(from, "merge mutation") { "mergePullRequest" in words[it] })
     }
 
     /** How strongly an entry matched, see [idOf]. */
@@ -341,28 +403,39 @@ class DenyMatcher(
         override fun compareTo(other: Rank): Int = compareValuesBy(this, other, { it.violation }, { it.words }, { it.narrowed })
     }
 
-    /** True when these words, one command from its program, match [prefix] and, when set, name a branch under [refs]. */
-    private fun List<String>.matches(
+    /**
+     * True when these words, one command from its program at [start], match [prefix] and, when set, name a branch
+     * under [refs].
+     */
+    private fun Suffixes.matches(
+        start: Int,
         prefix: List<String>,
         refs: List<String>,
         launcherPath: String?,
     ): Boolean {
         val program = prefix[0]
-        if (!DeniedCommands.runs(this[0], program) && !(program == DeniedCommands.LOOP && this[0] == launcherPath)) return false
-        var i = if (program == DeniedCommands.GIT) DeniedCommands.afterGitOptions(this, 1) else 1
+        if (!DeniedCommands.runs(words[start], program) && !(program == DeniedCommands.LOOP && words[start] == launcherPath)) return false
+        var i = if (program == DeniedCommands.GIT) DeniedCommands.afterGitOptions(words, start + 1) else start + 1
         val (options, positional) = prefix.drop(1).partition { it.startsWith("-") }
         if (positional.isNotEmpty()) {
-            if (program == DeniedCommands.GIT && i < size && (this[i].startsWith("$") || this[i].startsWith("`"))) {
+            if (program == DeniedCommands.GIT && i < words.size && (words[i].startsWith("$") || words[i].startsWith("`"))) {
                 // A subcommand from a substitution or a variable may be any one word subcommand.
                 if (positional.size != 1) return false
                 i++
             } else {
-                for (word in positional) i = (indexOfSubcommand(word, i) ?: return false) + 1
+                for (word in positional) i = (words.indexOfSubcommand(word, i) ?: return false) + 1
             }
         }
-        val arguments = drop(i).let { if (program == DeniedCommands.GIT && positional == listOf(PUSH)) it + forcedBy(it) else it }
-        if (options.any { option -> arguments.none { sameOption(it, option) } }) return false
-        return refs.isEmpty() || arguments.any { argument -> !argument.startsWith("-") && namesRef(argument, refs) }
+        // For a push, a word that forces counts as the force option too.
+        val push = program == DeniedCommands.GIT && positional == listOf(PUSH)
+        val given =
+            options.all { option ->
+                any(i, "option $push $option") { k ->
+                    sameOption(words[k], option) || (push && forces(words[k]) && sameOption(FORCE, option))
+                }
+            }
+        if (!given) return false
+        return refs.isEmpty() || any(i, "refs $refs") { k -> !words[k].startsWith("-") && namesRef(words[k], refs) }
     }
 
     /**
@@ -386,9 +459,8 @@ class DenyMatcher(
         return null
     }
 
-    /** `--force` once for each of these `git push` [arguments] that forces: a `+refspec` or a `--force` form. */
-    private fun forcedBy(arguments: List<String>): List<String> =
-        arguments.filter { (it.length > 1 && it.startsWith("+")) || it.startsWith(FORCE) }.map { FORCE }
+    /** True when this `git push` [argument] forces: a `+refspec` or a `--force` form. */
+    private fun forces(argument: String): Boolean = (argument.length > 1 && argument.startsWith("+")) || argument.startsWith(FORCE)
 
     /** True when [argument] gives the prefix's [option]: the option itself, with a value, or in a short cluster. */
     private fun sameOption(
@@ -451,8 +523,7 @@ class DenyMatcher(
     ): Boolean {
         val (options, positional) = rest.partition { it.startsWith("-") }
         if (options.isEmpty() || !inRow(positional, from)) return false
-        val arguments = argumentsAfter(from + positional.size - 1)
-        return options.all { option -> arguments.any { sameOption(it, option) } }
+        return options.all { option -> optionAfter(from + positional.size - 1, option) }
     }
 
     private companion object {
@@ -1085,10 +1156,14 @@ internal object ScriptRunners {
  * a shell.
  */
 internal object ShellTokens {
-    /** One word, or a separator between two commands. */
+    /**
+     * One word, or a separator between two commands. A word [substitutes] when it holds a `$(` or a backtick outside
+     * single quotes, which a shell runs (Loop-169).
+     */
     data class Token(
         val text: String,
         val separator: Boolean = false,
+        val substitutes: Boolean = false,
     )
 
     private const val SEPARATORS = ";&|\n"
@@ -1099,12 +1174,17 @@ internal object ShellTokens {
         val tokens = mutableListOf<Token>()
         val word = StringBuilder()
         var inWord = false
+        var substitutes = false
 
         fun endWord() {
-            if (inWord) tokens += Token(word.toString())
+            if (inWord) tokens += Token(word.toString(), substitutes = substitutes)
             word.clear()
             inWord = false
+            substitutes = false
         }
+
+        /** True when the character at [at], outside single quotes and not escaped, starts a substitution. */
+        fun startsSubstitution(at: Int): Boolean = command[at] == '`' || (command[at] == '$' && command.getOrNull(at + 1) == '(')
 
         var i = 0
         while (i < command.length) {
@@ -1124,7 +1204,11 @@ internal object ShellTokens {
                 c == '"' -> {
                     i++
                     while (i < command.length && command[i] != '"') {
-                        if (command[i] == '\\' && i + 1 < command.length && command[i + 1] in DOUBLE_QUOTE_ESCAPES) i++
+                        if (command[i] == '\\' && i + 1 < command.length && command[i + 1] in DOUBLE_QUOTE_ESCAPES) {
+                            i++
+                        } else if (startsSubstitution(i)) {
+                            substitutes = true
+                        }
                         word.append(command[i])
                         i++
                     }
@@ -1136,6 +1220,7 @@ internal object ShellTokens {
                     i++
                 }
                 else -> {
+                    if (startsSubstitution(i)) substitutes = true
                     word.append(c)
                     inWord = true
                 }

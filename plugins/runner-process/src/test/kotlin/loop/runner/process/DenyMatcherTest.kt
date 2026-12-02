@@ -311,9 +311,16 @@ class DenyMatcherTest {
         )
     }
 
-    /** [entries] and one a workflow added whose command has an option, as `deny:` may give it. */
+    /**
+     * [entries] and two a workflow added, as `deny:` may give them: a command with an option, and commands whose
+     * program is a relative path.
+     */
     private val withOption =
-        DenyMatcher(entries + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")))
+        DenyMatcher(
+            entries +
+                DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")) +
+                DenyEntry("rel", DenyClass.Violation, listOf("scripts/deploy.sh prod", "bin/rails db:drop")),
+        )
 
     @Test
     fun `Loop-169 an option word of a prefix is denied anywhere among the command's arguments`() {
@@ -357,6 +364,66 @@ class DenyMatcherTest {
                 "python3 -c 'import os; os.system(\"$command\")'",
             ).forEach { assertTrue(withOption.isDenied(it), it) }
         }
+    }
+
+    @Test
+    fun `Loop-169 a workflow command whose program is a relative path is matched when run by a longer path`() {
+        listOf(
+            "scripts/deploy.sh prod",
+            "./scripts/deploy.sh prod",
+            "/repo/scripts/deploy.sh prod",
+            "\$PWD/scripts/deploy.sh prod",
+            "./bin/rails db:drop",
+            "/app/bin/rails db:drop",
+            "bash -lc './scripts/deploy.sh prod'",
+        ).forEach { command ->
+            assertTrue(withOption.isDenied(command), command)
+            assertEquals("rel", withOption.idOf(command), command)
+        }
+        listOf("./scripts/deploy.sh staging", "/repo/scripts/deploy.sh.bak prod", "./myscripts/deploy.sh prod").forEach { command ->
+            assertFalse(withOption.isDenied(command), command)
+            assertNull(withOption.idOf(command), command)
+        }
+    }
+
+    @Test
+    fun `Loop-169 a git entry made only of options does not throw on git options at the end of a command`() {
+        val optionsOnly = DenyMatcher(entries + DenyEntry("git_option", DenyClass.Violation, listOf("git --no-verify")))
+        listOf("rg git -C", "git -C", "echo git -c", "git -C . status").forEach { command ->
+            assertFalse(optionsOnly.isDenied(command), command)
+        }
+        assertTrue(optionsOnly.isDenied("git -C . status --no-verify"))
+    }
+
+    @Test
+    fun `Loop-169 a long command is read in about linear time`() {
+        // Each about 50 KB, one command whose words start a denied program again and again.
+        listOf("git commit x ", "git reset x ", "gh api x ", "gh auth status x ", "terraform apply x ").forEach { words ->
+            val command = "echo " + words.repeat(50_000 / words.length)
+            val started = System.nanoTime()
+            withOption.isDenied(command)
+            withOption.idOf(command)
+            val millis = (System.nanoTime() - started) / 1_000_000
+            assertTrue(millis < 2_000, "isDenied and idOf took $millis ms on ${command.length} characters of $words")
+        }
+        val command = "echo " + "git commit x ".repeat(4_000)
+        assertFalse(withOption.isDenied(command))
+        assertNull(withOption.idOf(command))
+    }
+
+    @Test
+    fun `Loop-169 a backtick inside a single quoted commit message does not run, so the message is not read`() {
+        listOf(
+            "git commit -m 'grep: add `-rn` example'",
+            "git commit -m 'fix `--amend` docs'",
+            "git commit -m'fix `--amend` docs'",
+            "git commit --message='fix `--amend` docs'",
+            "git commit -m 'skip \$(echo --no-verify)'",
+        ).forEach { assertFalse(withOption.isDenied(it), it) }
+        // Outside single quotes a substitution runs, so its words are read.
+        assertTrue(withOption.isDenied("git commit -m \"x `git push`\""))
+        assertTrue(withOption.isDenied("git commit -m x\$(git push)"))
+        assertTrue(withOption.isDenied("bash -c \"git commit -m 'a `git push`'\""))
     }
 
     @Test
