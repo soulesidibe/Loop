@@ -262,7 +262,8 @@ class DenyMatcherTest {
             "env -S 'git push origin main'",
             "/usr/bin/env -i -S 'git push origin main'",
         )
-        assertId(null, "sudo grep -s 'git push' a.txt", "env grep -S 'git push' a.txt", "su deploy grep -c 'git push' a.txt")
+        // Not the user deploy here: the list denies the executable /usr/local/bin/deploy, also by its bare name.
+        assertId(null, "sudo grep -s 'git push' a.txt", "env grep -S 'git push' a.txt", "su ops grep -c 'git push' a.txt")
     }
 
     @Test
@@ -308,6 +309,82 @@ class DenyMatcherTest {
             "gh api -X PUT repos/o/r/pulls/1/merge?x=1",
             "gh api -X PUT repos/{owner}/{repo}/pulls/\$PR/merge",
         )
+    }
+
+    /** [entries] and one a workflow added whose command has an option, as `deny:` may give it. */
+    private val withOption =
+        DenyMatcher(entries + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")))
+
+    @Test
+    fun `Loop-169 an option word of a prefix is denied anywhere among the command's arguments`() {
+        listOf(
+            "git commit -m x --no-verify",
+            "git commit -nm x",
+            "git commit -a --no-verify",
+            "git merge feature --no-verify",
+            "git reset HEAD~1 --hard",
+            "git commit -a --amend",
+            "git push origin main -f",
+            "terraform apply tfplan -auto-approve",
+            "terraform apply -lock=false -auto-approve",
+        ).forEach { assertTrue(withOption.isDenied(it), it) }
+        assertId("no_verify", "git commit -m x --no-verify", "git commit -nm x", "git commit -a --no-verify")
+    }
+
+    @Test
+    fun `Loop-169 an option word counts only up to the end of its command, and never inside a commit message`() {
+        listOf(
+            "git commit -m x && echo --no-verify",
+            "git commit -m x; ls --amend",
+            "git reset HEAD~1 | grep --hard",
+            "git commit -m 'skip --no-verify'",
+            "git commit -m x\necho --amend",
+            "terraform apply tfplan && echo -auto-approve",
+        ).forEach { assertFalse(withOption.isDenied(it), it) }
+    }
+
+    @Test
+    fun `Loop-169 the wrappers the label misses still hold an option anywhere after the subcommand`() {
+        val commands = listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve")
+        for (command in commands) {
+            listOf(
+                "trap '$command' EXIT",
+                "watch '$command'",
+                "\"eval\" '$command'",
+                "bash <(echo '$command')",
+                "echo '$command' | xargs sh -c",
+                "echo '$command' | sudo sh",
+                "python3 -c 'import os; os.system(\"$command\")'",
+            ).forEach { assertTrue(withOption.isDenied(it), it) }
+        }
+    }
+
+    @Test
+    fun `Loop-169 a program name in another case runs the same program on a case insensitive volume`() {
+        listOf("GIT push origin main", "Git push", "/usr/bin/GIT push", "GH pr view 1").forEach { assertTrue(matcher.isDenied(it), it) }
+        assertId("push_base", "GIT push origin main", "/usr/bin/Git push")
+        assertId("merge", "GH pr merge 1")
+    }
+
+    @Test
+    fun `Loop-169 a denied executable is matched by its full path and by its bare name`() {
+        listOf("/usr/local/bin/deploy --prod", "deploy now", "bash -lc 'deploy now'").forEach { assertTrue(matcher.isDenied(it), it) }
+        assertId("deploy", "deploy now", "/usr/local/bin/deploy --prod", "sudo deploy")
+        assertFalse(matcher.isDenied("cat ./deployment.md"))
+    }
+
+    @Test
+    fun `Loop-169 an option before a token reader's subcommand does not hide it`() {
+        assertId("token_read", "security -q find-generic-password -s github -w")
+    }
+
+    @Test
+    fun `Loop-169 a refusal no entry labels stays other, and none of these runs the denied command`() {
+        // A newline runs git, then push; an assignment runs push; a heredoc body is text cat reads.
+        listOf("git\npush", "x=git push", "cat > notes.md <<'EOF'\ngit push\nEOF").forEach { command ->
+            assertTrue(matcher.isDenied(command), command)
+            assertNull(matcher.idOf(command), command)
+        }
     }
 
     @Test
