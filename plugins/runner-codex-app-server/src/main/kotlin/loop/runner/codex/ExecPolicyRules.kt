@@ -25,11 +25,14 @@ import kotlin.io.path.readText
  *
  * A rule allows a denied command when its decision is `allow`, or absent, which Codex reads as `allow`, and its
  * pattern can match a command or an executable of the deny list the runner was given (m5-09), the built in entries and
- * those `deny:` adds, or of the shared [DeniedCommands] list when it was built without one: at each place both have, the pattern's word, or one of its alternatives,
- * is the denied word, the first also by a path to it. A `git` rule whose second word is an option allows a denied
+ * those `deny:` adds, or of the shared [DeniedCommands] list when it was built without one: its first word, or one of
+ * its alternatives, runs the denied program, by a path, in any case or, for an executable, by its bare name, and its
+ * next words give the denied words that are not options, in order, with options between them, or stop before; the
+ * denied option words may then follow anywhere (Loop-169). A `git` rule whose second word is an option allows a denied
  * command too, since `git -C . push` matches it. A file is read as literals only: a rule whose pattern or decision is
  * not a literal, a `prefix_rule` that is not called directly, or a file that does not parse, may allow anything, so it
- * refuses the session as well. Not covered: a rule that allows another program that runs a denied command for it,
+ * refuses the session as well. The refusal names the file, the denied command and the rule's pattern. Not covered: a
+ * rule that allows another program that runs a denied command for it,
  * such as an interpreter, and a rules file written during a session, if Codex reads it before the session ends.
  */
 internal object ExecPolicyRules {
@@ -107,12 +110,25 @@ internal object ExecPolicyRules {
         for (rule in rules) {
             if (rule.decision != ALLOW) continue
             val command = denied.firstOrNull { allows(rule.pattern, it) } ?: continue
-            return "allows the denied command ${command.joinToString(" ")} with no approval request"
+            return "allows the denied command ${command.joinToString(" ")} with no approval request, by its $RULE of pattern " +
+                written(rule.pattern)
         }
         return null
     }
 
-    /** True when [pattern], each word a set of alternatives, can match the [denied] command, see [ExecPolicyRules]. */
+    /** [pattern] as a rules file writes it, `["git", ["stash", "status"], "list"]`, so the operator can find its rule. */
+    private fun written(pattern: List<List<String>>): String =
+        pattern.joinToString(", ", "[", "]") { word ->
+            if (word.size == 1) "\"${word[0]}\"" else word.joinToString(", ", "[", "]") { "\"$it\"" }
+        }
+
+    /**
+     * True when [pattern], each word a set of alternatives, can match a command the approval answers deny as [denied],
+     * see [ExecPolicyRules]. After the program, the pattern must give the denied words that are not options in order,
+     * with only options and an option's value between them, as `DenyMatcher` reads `security -q find-generic-password`.
+     * Once it gave them, or once it ends, a command it allows may add the denied option words after it, anywhere among
+     * its arguments, as `git commit -m x --no-verify` follows `["git", "commit", "-m"]` (Loop-169).
+     */
     private fun allows(
         pattern: List<List<String>>,
         denied: List<String>,
@@ -121,7 +137,22 @@ internal object ExecPolicyRules {
         val head = pattern[0].any { DeniedCommands.runs(it, denied[0]) }
         if (!head) return false
         if (denied[0] == "git" && pattern.size > 1 && pattern[1].any { it.startsWith("-") }) return true
-        return (1 until minOf(pattern.size, denied.size)).all { i -> denied[i] in pattern[i] }
+        val positional = denied.drop(1).filterNot { it.startsWith("-") }
+        var given = 0
+        var value = false
+        for (word in pattern.drop(1)) {
+            if (given == positional.size) return true
+            when {
+                positional[given] in word -> {
+                    given++
+                    value = false
+                }
+                word.any { it.length > 1 && it.startsWith("-") } -> value = word.any { '=' !in it }
+                value -> value = false
+                else -> return false
+            }
+        }
+        return true
     }
 
     /** One `prefix_rule`: its pattern, each word as its alternatives, and its decision. */

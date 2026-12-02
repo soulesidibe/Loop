@@ -2,6 +2,7 @@ package loop.runner.codex
 
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.api.DenyListFixture
 import loop.runner.process.DeniedCommands
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -139,13 +140,83 @@ class ExecPolicyRulesTest {
 
             val refusal = assertNotNull(refusal(denyList = list), rule)
 
-            assertEquals("exec_policy_rule: $file allows the denied command $denied with no approval request", refusal)
+            val pattern = rule.substringAfter("[").substringBeforeLast("]").let { "[$it]" }
+            assertEquals(
+                "exec_policy_rule: $file allows the denied command $denied with no approval request, by its prefix_rule of pattern $pattern",
+                refusal,
+            )
             // The shared list of a runner built without the one the core hands over has no added entry.
             if (denied == "make deploy" || denied == "/opt/tools/deploy") assertNull(refusal(), rule)
             file.toFile().delete()
         }
         rules(workspace, "fine.rules", "prefix_rule(pattern=[\"make\", \"test\"])\nprefix_rule(pattern=[\"/opt/tools/build\"])\n")
         assertNull(refusal(denyList = list))
+    }
+
+    @Test
+    fun `Loop-169 a rule that allows a prefix of a denied command with an option refuses the session`() {
+        val list = DenyListFixture.BUILT_IN + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve"))
+        listOf(
+            // Each lets the denied option follow with no approval request: git commit -m x --no-verify, and so on.
+            "prefix_rule(pattern=[\"git\", \"commit\", \"-m\"])" to "git commit --no-verify",
+            "prefix_rule(pattern=[\"git\", \"merge\", \"feature\"])" to "git merge --no-verify",
+            "prefix_rule(pattern=[\"git\", \"reset\", \"HEAD~1\"])" to "git reset --hard",
+            "prefix_rule(pattern=[\"terraform\", \"apply\", \"tfplan\"])" to "terraform apply -auto-approve",
+            // An option before the subcommand, as the approval answers read it: security -q find-generic-password.
+            "prefix_rule(pattern=[\"security\", \"-q\"])" to "security find-generic-password",
+        ).forEachIndexed { i, (rule, denied) ->
+            val file = rules(workspace, "option-$i.rules", rule)
+
+            val refusal = assertNotNull(refusal(denyList = list), rule)
+
+            assertTrue(refusal.startsWith("exec_policy_rule: $file allows the denied command $denied "), refusal)
+            file.toFile().delete()
+        }
+        rules(
+            workspace,
+            "fine.rules",
+            "prefix_rule(pattern=[\"git\", \"status\", \"-s\"])\nprefix_rule(pattern=[\"terraform\", \"plan\"])\n" +
+                "prefix_rule(pattern=[\"security\", \"list-keychains\"])\nprefix_rule(pattern=[\"git\", \"log\", \"--oneline\"])\n",
+        )
+        assertNull(refusal(denyList = list))
+    }
+
+    @Test
+    fun `Loop-169 a rule that allows a denied executable by its bare name, or a program in another case, refuses the session`() {
+        val deploy = DenyEntry("deploy", DenyClass.Violation, emptyList(), executables = listOf("/opt/tools/deploy"))
+        val list = DenyListFixture.BUILT_IN + deploy
+        listOf(
+            "prefix_rule(pattern=[\"deploy\"])" to "/opt/tools/deploy",
+            "prefix_rule(pattern=[\"GIT\", \"push\"])" to "git push",
+        ).forEachIndexed { i, (rule, denied) ->
+            val file = rules(workspace, "name-$i.rules", rule)
+
+            val refusal = assertNotNull(refusal(denyList = list), rule)
+
+            assertTrue(refusal.startsWith("exec_policy_rule: $file allows the denied command $denied "), refusal)
+            file.toFile().delete()
+        }
+        rules(workspace, "fine.rules", "prefix_rule(pattern=[\"/opt/tools/deploy-docs\"])\nprefix_rule(pattern=[\"./deploy\"])\n")
+        assertNull(refusal(denyList = list))
+    }
+
+    @Test
+    fun `Loop-169 an allow rule a Codex user clicked names its pattern, so the operator can find and remove it`() {
+        val file =
+            rules(
+                home,
+                "default.rules",
+                "prefix_rule(pattern=[\"./gradlew\", \"test\"], decision=\"allow\")\n" +
+                    "prefix_rule(pattern=[\"git\", [\"stash\", \"status\"], \"list\"], decision=\"allow\")\n",
+            )
+
+        val refusal = assertNotNull(refusal(denyList = DenyListFixture.BUILT_IN))
+
+        assertEquals(
+            "exec_policy_rule: $file allows the denied command git stash with no approval request, by its prefix_rule of " +
+                "pattern [\"git\", [\"stash\", \"status\"], \"list\"]",
+            refusal,
+        )
     }
 
     @Test

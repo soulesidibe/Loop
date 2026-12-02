@@ -3,11 +3,13 @@ package loop.runner.acp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import loop.api.DenyClass
 import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
@@ -724,6 +726,83 @@ class AcpPermissionPolicyTest {
         val allowed = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST).answer(commandRequest("./gradlew test")))
         assertEquals("opt-allow-once", outcomeOf(allowed)["optionId"]!!.jsonPrimitive.content)
         assertNull(allowed.denial)
+    }
+
+    @Test
+    fun `Loop-169 an option after the subcommand, an upper case program and an option first reader are refused with their id`() {
+        val cases =
+            listOf(
+                "git commit -m x --no-verify" to "no_verify",
+                "git commit -nm x" to "no_verify",
+                "git commit -a --no-verify" to "no_verify",
+                "git merge feature --no-verify" to "no_verify",
+                "git reset HEAD~1 --hard" to "other",
+                "GIT push origin main" to "push_base",
+                "Git push" to "push_base",
+                "security -q find-generic-password -s github -w" to "token_read",
+                "deploy-prod --now" to "deploy",
+            )
+        for ((command, id) in cases) {
+            assertEquals(AcpPermissionPolicy.Denial(id, command), denialOf(commandRequest(command), command), command)
+        }
+    }
+
+    @Test
+    fun `Loop-169 the wrappers of an option after the subcommand are refused, a workflow entry with an option too`() {
+        val list = DENY_LIST + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve"))
+        for (command in listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve")) {
+            listOf(
+                "trap '$command' EXIT",
+                "watch '$command'",
+                "\"eval\" '$command'",
+                "bash <(echo '$command')",
+                "echo '$command' | xargs sh -c",
+                "echo '$command' | sudo sh",
+                "python3 -c 'import os; os.system(\"$command\")'",
+            ).forEach { wrapped ->
+                val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = list).answer(commandRequest(wrapped)), wrapped)
+                assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, wrapped)
+                assertEquals(wrapped, write.denial?.command, wrapped)
+            }
+        }
+    }
+
+    @Test
+    fun `Loop-169 a command given as a program and its args array is read as one command line`() {
+        fun request(input: JsonObject) =
+            permissionRequest(
+                toolCall =
+                    buildJsonObject {
+                        put("name", "run_command")
+                        put("kind", "execute")
+                        put("rawInput", input)
+                    },
+            )
+        val split =
+            buildJsonObject {
+                put("command", "git")
+                put("args", buildJsonArray { add("push") })
+            }
+        assertEquals(AcpPermissionPolicy.Denial("push_base", "git push"), denialOf(request(split)))
+        val nested =
+            buildJsonObject {
+                put("command", buildJsonArray { add("git") })
+                put("args", buildJsonArray { add(buildJsonArray { add("push") }) })
+            }
+        assertEquals(AcpPermissionPolicy.Denial("push_base", "git push"), denialOf(request(nested)))
+        val allowed =
+            buildJsonObject {
+                put("command", "./gradlew")
+                put("args", buildJsonArray { add("test") })
+            }
+        assertNull(denialOf(request(allowed)))
+    }
+
+    @Test
+    fun `Loop-169 a refusal no entry labels is other, and none of these runs a push`() {
+        listOf("git\npush", "x=git push", "cat > notes.md <<'EOF'\ngit push\nEOF").forEach { command ->
+            assertEquals(AcpPermissionPolicy.Denial("other", command), denialOf(commandRequest(command), command), command)
+        }
     }
 
     @Test
