@@ -88,7 +88,7 @@ class CodexClientToolsTest {
                 .getValue("dynamicTools")
                 .jsonArray
                 .map { it.jsonObject }
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval"), tools.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, tools.map { it.string("name") })
         tools.forEach { tool ->
             assertEquals(emptyList(), schema.problems("v2/DynamicToolSpec", tool), "$tool")
             assertEquals("function", tool.string("type"))
@@ -137,7 +137,7 @@ class CodexClientToolsTest {
         assertEquals(listOf("review", "needs_info"), stateEnum(move))
         assertTrue("files tracker" in move.string("description").orEmpty(), "$move")
         assertTrue("files tracker" in stateProperty(move).string("description").orEmpty(), "$move")
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval"), tools.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, tools.map { it.string("name") })
     }
 
     @Test
@@ -148,7 +148,7 @@ class CodexClientToolsTest {
         assertEquals(listOf("review", "needs_info"), stateEnum(move))
         assertTrue("github tracker" in move.string("description").orEmpty(), "$move")
         assertTrue("files" !in move.toString() && "todo" !in move.toString(), "nothing of another tracker: $move")
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval"), tools.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, tools.map { it.string("name") })
     }
 
     @Test
@@ -447,7 +447,7 @@ class CodexClientToolsTest {
         val tools = advertised(snapshot("files", FILES_STATES, resources = listOf("pixel-7", "iphone-16")))
 
         assertEquals(
-            listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval", "request_resource", "release_resource"),
+            LOOP_TOOLS + listOf("request_resource", "release_resource"),
             tools.map { it.string("name") },
         )
         tools.drop(LoopClientTools.NAMES.size).forEach { tool ->
@@ -474,8 +474,8 @@ class CodexClientToolsTest {
         val absent = advertised(snapshot("files", FILES_STATES))
         val empty = advertised(snapshot("files", FILES_STATES, resources = emptyList()))
 
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval"), absent.map { it.string("name") })
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval"), empty.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, absent.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, empty.map { it.string("name") })
     }
 
     @Test
@@ -793,6 +793,9 @@ class CodexClientToolsTest {
 
     private companion object {
         const val TIMEOUT_SECONDS = 30L
+
+        /** The client tools every attempt gets (m3-22, m4-31, m4-33, m5-32), in their order. */
+        val LOOP_TOOLS = listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval")
 
         /** The broker values `loop run` gives the attempt (m5-15). */
         const val BROKER_SOCKET = "/tmp/loop/k3v9x2qa.sock"
