@@ -131,8 +131,9 @@ class RunCommand(
             host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.WRITE, scope) { loader, path ->
                 preflight =
                     Preflight(loader, path, templates, promptModel = { promptModel(it, host) }) {
-                        trackerProblem(it, trackers) ?: Holdouts.problem(it, holdoutDir) ?: deliveryProblem(it, host.rawEnv)
-                            ?: exporterProblem(it)
+                        // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
+                        trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: Holdouts.problem(it, holdoutDir)
+                            ?: deliveryProblem(it, host.rawEnv) ?: exporterProblem(it)
                     }
                 val checked = runBlocking { preflight.check() }
                 if (checked is PreflightResult.Ok) preflightWarnings = checked.warnings
@@ -249,7 +250,9 @@ class RunCommand(
                 } else {
                     null
                 }
-            WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, ShellHookRunner(), clones)
+            // m5-12: hooks keep of the host env only the basic names and hooks.env_allow, less the referenced names.
+            val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv)
+            WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, hookRunner, clones)
         }
         val launcher = host.launcher().getOrElse { fail(it.sentence()) }
         val store = project.store().getOrElse { fail(it.sentence()) }

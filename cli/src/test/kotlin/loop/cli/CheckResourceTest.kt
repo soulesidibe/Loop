@@ -269,7 +269,7 @@ class CheckResourceTest {
 
     // The merge check: a pull request delivered to a fake GitHub API and a bare repository served on loopback.
 
-    private val token = "ghp_m426CheckResourceToken0123456789abcd"
+    private val token = "github_pat_m426CheckResourceToken0123456789abcd"
 
     private val env =
         mapOf(

@@ -45,7 +45,14 @@ data class WorkflowConfig(
     val reactions: ReactionsConfig = ReactionsConfig(),
     /** m5-08: the deny list, its built in entries then those `deny:` adds, which Loop hands to the runner it creates. */
     val deny: DenyList = DenyList(),
-)
+) {
+    /**
+     * The host names a hook keeps beside the basic ones (m5-12): `hooks.env_allow` less every name `WORKFLOW.md`
+     * references as `$NAME` ([envRefs] and [referencedEnvNames]), so a tracker token never reaches a hook, even listed.
+     */
+    val hookEnvAllowed: Set<String>
+        get() = hooks.envAllow - envRefs.map { it.name }.toSet() - referencedEnvNames
+}
 
 /**
  * The `channel:` key (m4-30, PLAN 6.5 and 12): the [kind] of the channel through which Loop tells a human that a run
@@ -365,6 +372,12 @@ data class PullRequestConfig(
     val apiUrl: String? = null,
     /** `pull_request.merge` (m2-26): present, an approved pull request is merge checked and merged; null keeps m2-25. */
     val merge: MergeConfig? = null,
+    /**
+     * m5-14: `allow_classic_token`, true lets the preflight accept a token of its own that is neither fine grained
+     * (`github_pat_`) nor a GitHub App installation token (`ghs_`). False by default. With no token of its own the pull
+     * request uses the tracker's, which the tracker's own `allow_classic_token` covers.
+     */
+    val allowClassicToken: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_BASE: String = "main"
@@ -663,6 +676,12 @@ data class HooksConfig(
     val onTokenThreshold: String? = null,
     val onBudgetWarning: String? = null,
     val onHumanNeeded: String? = null,
+    /**
+     * `hooks.env_allow` (m5-12): the host variable names every hook keeps, notice hooks included, beside the basic
+     * names, the `LOOP_*` variables Loop sets and the git pins. Every other host variable is left out. A name
+     * `WORKFLOW.md` references as `$NAME` still never passes, see [WorkflowConfig.hookEnvAllowed].
+     */
+    val envAllow: Set<String> = emptySet(),
 )
 
 /**
