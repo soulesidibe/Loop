@@ -9,11 +9,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import loop.api.DenyEntry
 import loop.api.LedgerTokens
 import loop.api.RiskReview
 import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
+import loop.runner.process.DeniedCommands
 import loop.runner.process.agentEnvironment
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -25,7 +27,7 @@ import kotlin.io.path.writeText
  * The merge risk reviewer of Claude Code (m2-28): one headless, read only invocation, `<command> -p --output-format json
  * --model <reviewer> --permission-mode plan --allowedTools Read,Grep,Glob --disallowedTools <writers> --settings <file>`
  * in the workspace, the prompt on stdin. Plan mode and the tool lists keep it from writing; the generated settings deny
- * reads under the holdout folder, like an agent's. It is isolated from the workspace it judges: `--setting-sources user`
+ * reads under the holdout folder and state the workflow's [denyList], like an agent's (Loop-163). It is isolated from the workspace it judges: `--setting-sources user`
  * loads no project or local settings, `--strict-mcp-config` with an empty `--mcp-config` starts no MCP server,
  * `--disable-slash-commands` loads no skill, and the env turns off CLAUDE.md and the auto memory. Its env is the agent
  * env policy, of [hostEnv] only the basic names, [allowedEnvNames] and [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11),
@@ -39,12 +41,13 @@ class ClaudeCodeRiskReviewer(
     private val hostEnv: Map<String, String> = System.getenv(),
     private val allowedEnvNames: Set<String> = emptySet(),
     private val holdoutDir: Path? = null,
+    private val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val settingsDir = createTempDirectory(SETTINGS_DIR_PREFIX)
         try {
             val settings = settingsDir.resolve("settings.json")
-            settings.writeText(ClaudeSettingsFile.json(hiddenDirs = holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
+            settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
             val mcp = settingsDir.resolve("mcp.json")
             mcp.writeText(EMPTY_MCP_CONFIG)
             val argv =
