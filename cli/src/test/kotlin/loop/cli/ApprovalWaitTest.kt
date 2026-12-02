@@ -23,10 +23,10 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * m5-32: `loop run` answers a new `request_approval` once it recorded it and told the human, its `on_human_needed` hook
- * included, so `loop tool` waits for it longer than for the other tools ([ApprovalTool.TIMEOUT]). A reply lost on the
- * way, a notice slower than the wait, says the request stands and a repeat call with the same action only polls it,
- * never that calling again may apply it twice. The broker is the fixture's, over a real socket, with a slow notice.
+ * m5-32: `loop tool` waits for a `request_approval` longer than for the other tools ([ApprovalTool.TIMEOUT]), since a
+ * new request can answer late. A reply lost on the way says the request stands and a repeat call with the same action
+ * only polls it, never that calling again may apply it twice. The broker is the fixture's, over a real socket; its
+ * `ApprovalRequests` has no notice scope, so it tells the human before it answers, and a slow notice makes a late reply.
  */
 class ApprovalWaitTest {
     @TempDir

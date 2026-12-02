@@ -1,6 +1,7 @@
 package loop.core.channel
 
 import loop.api.HumanChannel
+import loop.api.HumanEvent
 import loop.api.HumanNotice
 import loop.core.events.PrintableText
 
@@ -25,16 +26,23 @@ class TerminalChannel(
         /** The characters of the reason kept on the line, so the line stays readable. */
         const val REASON_MAX: Int = 200
 
-        /** The one line of [notice], with no line break. */
+        /**
+         * The one line of [notice], with no line break. The reason of an approval request is never cut here (Loop-179):
+         * it holds the action, a host of up to 253 characters, which the human must see whole, and the agent's reason,
+         * which [HumanNotices] already cut. The next command is one printable line too, like every other part.
+         */
         fun line(notice: HumanNotice): String {
-            val reason = cut(oneLine(notice.reason).trimEnd('.'))
+            val printable = oneLine(notice.reason).trimEnd('.')
+            val reason = if (notice.event == HumanEvent.ApprovalRequestWaiting) printable else cut(printable)
             val about = listOfNotNull(reason.ifEmpty { null }, notice.url?.let(::oneLine)?.ifEmpty { null }).joinToString(", ")
             val what = if (about.isEmpty()) notice.event.wire else "${notice.event.wire}: $about"
-            val next = notice.nextCommand?.let { " Next: $it" }.orEmpty()
+            val next = notice.nextCommand?.let { " Next: ${oneLine(it)}" }.orEmpty()
             return "loop run: ${oneLine(notice.identifier)} needs you, $what.$next"
         }
 
-        private fun cut(text: String): String = if (text.length > REASON_MAX) text.take(REASON_MAX).trimEnd() + "..." else text
+        /** [text] cut to [REASON_MAX] characters on a character boundary (Loop-179), marked with `...` when it was. */
+        private fun cut(text: String): String =
+            if (text.length > REASON_MAX) PrintableText.cut(text, REASON_MAX).trimEnd() + "..." else text
 
         /** [text] as one printable line: no line break, control or format character reaches the terminal (m5-30). */
         private fun oneLine(text: String): String = PrintableText.oneLine(text)
