@@ -16,3 +16,7 @@ The clone's config is the agent's, so git run in a clone on the operator's behal
 ## Consequences
 
 The threat model is mistakes and casual misuse by an agent, not a hostile agent. Verification still runs the agent's build code unsandboxed as the operator, clean and smudge filters in the clone's config still run on a checkout, and the agent's own git can reach the project through a `commondir`, a link, an `extensions.refStorage` or a `core.worktree` it writes in its clone, as through `git push /abs/path` or any write by absolute path, until the M5 sandbox, for which a clone is the right shape. In the bl-28 triage measurement, with Loop's real hook sequence, a clone took about as long to create as a worktree (3.75 s against 3.55 s on 40,000 files, 15 to 25 s either way on 100,000). The operator's git hooks no longer run on agent commits, the project's `info/exclude` and `info/attributes`, LFS objects, submodules and git-crypt keys are not shared, and keep refs per live clone hold the objects it borrows through a gc.
+
+## Note, 2026-12-02
+
+The condition is met: the pilot app runs on clone workspaces since 2026-12-02, an issue there going from a clone workspace to a merged pull request with no manual step (evidence in m5-17, #130). m5-17 makes clone the default on a git repository.
