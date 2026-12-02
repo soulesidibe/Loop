@@ -37,6 +37,21 @@ class GuardsTest {
     }
 
     @Test
+    fun `m5-30 loop deny is an operator command, denied by name, by path and through the launcher`() {
+        assertTrue("deny" in DeniedCommands.OPERATOR_SUBCOMMANDS)
+        listOf(
+            "loop deny c-01 --request 3f9a1c2e",
+            "cd x && loop deny c-01 --request 3f9a1c2e 'not now'",
+            "/opt/loop/bin/loop deny c-01 --request 3f9a1c2e",
+        ).forEach { assertTrue(DeniedCommands.isDenied(it), it) }
+        assertTrue(DeniedCommands.isDenied("/tmp/custom-bin deny c-01 --request 3f9a1c2e", launcher = "/tmp/custom-bin"))
+        assertFalse(DeniedCommands.isDenied("echo denying is a human's call"))
+        val matcher = DenyMatcher(listOf(loop.api.DenyEntry("operator", loop.api.DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny"))))
+        assertEquals("operator", matcher.idOf("loop deny c-01 --request 3f9a1c2e"))
+        assertEquals("operator", matcher.idOf("/tmp/custom-bin deny c-01 --request 3f9a1c2e", launcher = "/tmp/custom-bin"))
+    }
+
+    @Test
     fun `bl-135 a git push after git's own options is denied`() {
         listOf(
             "git -c x=y push",

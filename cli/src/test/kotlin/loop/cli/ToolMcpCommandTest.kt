@@ -243,6 +243,48 @@ class ToolMcpCommandTest {
     }
 
     @Test
+    fun `m5-30 request_approval goes over the broker of loop run, pending then approved, and a deny list entry is refused`() {
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
+        val env = fixture.toolEnv(ATTEMPT, "t-1")
+        val ask = """{"action":"registry.npmjs.org","reason":"npm install needs the registry"}"""
+
+        fun JsonObject.answer(): JsonObject = Json.parseToJsonElement(text()).jsonObject
+
+        fun JsonObject.field(key: String): String? = answer()[key]?.jsonPrimitive?.content
+
+        val (pending, _) = submit(env, ask, "request_approval")
+        assertFalse(pending.isError(), "$pending")
+        assertEquals("pending", pending.field("status"), pending.text())
+        val id = pending.field("request") ?: fail("no request id: ${pending.text()}")
+        assertEquals(listOf(ATTEMPT), events("approval_requested_mid_run").map { it["attempt_id"] })
+        val (polled, _) = submit(env, ask, "request_approval")
+        assertEquals("pending", polled.field("status"), polled.text())
+        assertEquals(1, events("approval_requested_mid_run").size, "a poll is not a new request")
+
+        val approve = fixture.inProcess("approve", "t-1", "--request", id, "--workflow", fixture.workflow.toString())
+        assertEquals(0, approve.exitCode, approve.toString())
+        val (approved, _) = submit(env, ask, "request_approval")
+
+        assertFalse(approved.isError(), "$approved")
+        assertEquals("approved", approved.field("status"), approved.text())
+        assertContains(approved.field("message").orEmpty(), "Loop does not act on an approval yet")
+
+        val (refused, _) = submit(env, """{"action":"git push origin HEAD:main","reason":"ship it"}""", "request_approval")
+        assertTrue(refused.isError(), "$refused")
+        assertEquals("deny_list", refused.field("error"), refused.text())
+        assertEquals("push_base", refused.field("entry"))
+        assertEquals(
+            """{"runner":"command","id":"push_base","command":"git push origin HEAD:main"}""",
+            events("policy_denied").single()["data"],
+        )
+        val (missing, _) = submit(env, """{"action":"registry.npmjs.org"}""", "request_approval")
+        assertTrue(missing.isError(), "$missing")
+        assertEquals("reason is required, a string. Nothing asked.", missing.text())
+        assertEquals(1, events("approval_requested_mid_run").size)
+    }
+
+    @Test
     fun `m5-16 with LOOP_HOME and the store read only for the tool process, every tool still works`() {
         fixture.writeWorkflow(
             extra =

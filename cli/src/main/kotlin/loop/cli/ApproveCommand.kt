@@ -27,21 +27,36 @@ import kotlin.time.Clock
  * `approval_given` name `on_delivered.move_to`, where the merged issue ends (bl-69). The project and the issue are resolved like
  * `loop resume`. It refuses to run inside an attempt, see [insideAttempt]. Exit codes: 1 startup, 2 unknown issue,
  * 3 store, 4 not waiting for approval, sent back (bl-221) or moved by a human since it waited (bl-252), 5 inside an attempt.
+ *
+ * Since m5-30 `loop approve <issue> --request <id>` approves instead the mid run approval request `<id>` an agent of the
+ * issue made with `request_approval`, which `loop status` lists, see [answerApprovalRequest]: exit 2 for no such request
+ * of the issue, 4 for a request already answered.
  */
 class ApproveCommand(
     private val host: Host,
 ) : GuardedCommand("approve", host) {
     private val issue by argument(name = "issue", help = "The issue identifier")
     private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md").default("WORKFLOW.md")
+    private val request by option("--request", help = "The id of an agent's approval request to approve, as loop status lists it")
 
-    override fun help(context: Context): String = "Approve the delivery of a verified result waiting for approval"
+    override fun help(context: Context): String =
+        "Approve the delivery of a verified result waiting for approval, or with --request an agent's approval request"
 
     override fun body(scope: RedactorScope) {
         // Before anything is read: an agent must not approve its own result, whatever path reached this command.
         if (insideAttempt(host.rawEnv)) {
-            fail("refused inside a Loop attempt, only an operator approves a delivery. Nothing changed", EXIT_IN_ATTEMPT)
+            val what = if (request != null) "an approval request" else "a delivery"
+            fail("refused inside a Loop attempt, only an operator approves $what. Nothing changed", EXIT_IN_ATTEMPT)
         }
         val project = host.openProject(workflowPath, Access.WRITE, scope)
+        // m5-30: an agent's mid run approval request, not a delivery.
+        request?.let { id ->
+            val answered = answerApprovalRequest(project, issue, id, approved = true, by = approver(), reason = null)
+            answered.warning?.let { echo(redact(it), err = true) }
+            echo(redact(answered.line), err = answered.err)
+            if (answered.code != 0) throw ProgramResult(answered.code)
+            return
+        }
         val ids = project.ids
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
         val typed = ids.typed(issue).getOrElse { fail("${it.message}. Nothing changed", EXIT_ISSUE) }
@@ -169,11 +184,8 @@ class ApproveCommand(
             "Loop delivers its pull request on its next tick, runs the merge check and merges it, then moves it to $mergeTo"
         }
 
-    /** Who approves: the OS user of the environment, or [UNKNOWN_HUMAN] when it names none. */
-    private fun approver(): String =
-        listOf("USER", "LOGNAME")
-            .firstNotNullOfOrNull { name -> host.rawEnv[name]?.takeIf { it.isNotBlank() } }
-            ?: UNKNOWN_HUMAN
+    /** Who approves: the OS user of the environment, or `human` when it names none. */
+    private fun approver(): String = operatorOf(host.rawEnv)
 
     /**
      * Fails unless [wait] waits for approval: a wait for its checks is not a result anyone can approve yet, and a sent
@@ -215,8 +227,6 @@ class ApproveCommand(
     }
 
     private companion object {
-        /** The approver when the environment names no user. */
-        const val UNKNOWN_HUMAN = "human"
         const val SECONDS_PREFIX = 19
         const val EXIT_ISSUE = 2
         const val EXIT_STORE = 3
