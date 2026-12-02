@@ -16,7 +16,8 @@ import java.nio.file.Path
  * and those `deny:` adds: one `Bash(<prefix>:*)` rule per command and per executable of every entry, so they block
  * `git push`, `gh`, the history rewrites, `git stash`, `--no-verify` and the token readers. A runner built without the
  * list uses the shared [DeniedCommands]. The rules hold under `--permission-mode bypassPermissions`. This is a
- * guardrail, not a sandbox: a prefix rule can be dodged, for example with `sh -c "gh ..."` or `git -C . push`.
+ * guardrail, not a sandbox: a prefix rule can be dodged, for example with `sh -c "gh ..."` or `git -C . push`, and an
+ * option word only counts where the prefix puts it, so `git commit -m x --no-verify` is not denied.
  *
  * It also denies the operator commands of the list, `loop approve` and `loop resume` (m2-24), by the bare name on
  * `PATH` and by the attempt's launcher path: an approval and a resume are the operator's, and the evidence summary an
@@ -35,18 +36,21 @@ internal object ClaudeSettingsFile {
      * text: a [deniedCommands] prefix, or an operator command of the list run through a launcher path, which ends in
      * `/loop`, whatever the attempt's launcher was. Claude Code matches its rules on the text of the whole command, so
      * it also denies a command that only quotes one, in a heredoc body, a quoted string, after `&&` or `;`, or in a
-     * `python3 -` script (bl-33). The command is split into words at blanks, quotes and the shell's operators, and a
-     * denied command matches as a run of whole words at any place. Matching more than Claude Code does only keeps a
-     * turn going after a denial the agent already saw; matching less would fail the turn as `turn_input_required`.
+     * `python3 -` script (bl-33). The command is split into words at blanks, quotes, backslashes and the shell's
+     * operators, and a denied command, split the same way, matches as a run of whole words at any place, so `git\ push`
+     * and an added `npm publish --tag=x` match too (Loop-163). Matching more than Claude Code does only keeps a turn
+     * going after a denial the agent already saw; matching less would fail the turn as `turn_input_required`.
      */
     fun isDenied(
         command: String,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
     ): Boolean {
-        val prefixes = deniedCommands(denyList).map { it.split(" ") }
-        val words = command.split(WORD_BREAK).filter { it.isNotEmpty() }
+        val prefixes = deniedCommands(denyList).map { wordsOf(it) }.filter { it.isNotEmpty() }
+        val words = wordsOf(command)
         return words.indices.any { start -> startsDenied(words.subList(start, words.size), prefixes) }
     }
+
+    private fun wordsOf(text: String): List<String> = text.split(WORD_BREAK).filter { it.isNotEmpty() }
 
     /** True when [words] start with one of [prefixes], an operator one also through a launcher path. */
     private fun startsDenied(
@@ -60,7 +64,7 @@ internal object ClaudeSettingsFile {
         }
 
     /** What splits a command into words: blanks, quotes, backslashes, the shell's operators and list punctuation. */
-    private val WORD_BREAK = Regex("""[\s'"`\;|&<>(){}\[\],=]+""")
+    private val WORD_BREAK = Regex("""[\s'"`\\;|&<>(){}\[\],=]+""")
 
     /**
      * The settings as JSON text: a Bash rule per command of [denyList], `Read` and `Edit` denied under each of
