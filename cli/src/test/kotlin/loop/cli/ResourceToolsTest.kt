@@ -31,9 +31,10 @@ import kotlin.time.Clock
 
 /**
  * m4-25: `request_resource` and `release_resource` on `loop tool mcp`, answered inside the turn. The agents are scripts
- * that speak JSON-RPC to the real server over stdio, so the grants run without a model. The tool process takes, queues
- * or marks the lock in the store from the tool config snapshot alone; `loop run`, here in process so the fake provider
- * of the test classpath serves its `fake-device` kind, prepares and gives back each resource on its tick.
+ * that speak JSON-RPC to the real server over stdio, so the grants run without a model. Since m5-16 the tool process
+ * sends each call to the broker of `loop run`, which takes, queues or marks the lock in the store, and `loop run`, here
+ * in process so the fake provider of the test classpath serves its `fake-device` kind, prepares and gives back each
+ * resource on its tick.
  */
 class ResourceToolsTest {
     @TempDir
@@ -172,6 +173,46 @@ class ResourceToolsTest {
         assertEquals("preparing", replies[1].answer().status(), "${replies[1]}")
         val locks = fixture.query("SELECT attempt_id, resource_id FROM resource_locks")
         assertEquals(listOf(mapOf("attempt_id" to ATTEMPT, "resource_id" to resource)), locks)
+    }
+
+    @Test
+    fun `m5-16 the resource tools go over the broker of loop run, answered within the turn, and the tool process opens no store`() {
+        fixture.issue("t-1")
+        resourcesWorkflow(fixture)
+        fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
+        // A Loop home the tool process cannot use: the locks live in the broker's store.
+        val noStore = root.resolve("no-store-here")
+        val env = fixture.toolEnv(ATTEMPT, "t-1") + ("LOOP_HOME" to noStore.toString())
+
+        val first = session(env, request(resource))
+        // What loop run writes on its tick: the prepare result.
+        withLocks { locks ->
+            val lock =
+                locks
+                    .rows()
+                    .getOrThrow()
+                    .locks
+                    .single()
+            locks.prepared(lock, Result.success(mapOf("serial" to "fake-$resource"))).getOrThrow()
+        }
+        val second = session(env, request(resource), release(resource))
+
+        assertEquals("preparing", first.single().answer().status(), "${first.single()}")
+        assertGranted(second[0].answer())
+        assertEquals("released", second[1].answer().status(), "${second[1]}")
+        assertEquals(emptyList(), fixture.queuedRequests(ATTEMPT), "answered within the turn, never queued")
+        val calls =
+            fixture
+                .query("SELECT data FROM events WHERE kind = 'broker_call' AND attempt_id = '$ATTEMPT' ORDER BY seq")
+                .map { Json.parseToJsonElement(it.getValue("data")!!).jsonObject }
+                .map { it.getValue("tool").jsonPrimitive.content to it.getValue("outcome").jsonPrimitive.content }
+        assertEquals(
+            listOf("request_resource" to "accepted", "request_resource" to "accepted", "release_resource" to "accepted"),
+            calls,
+        )
+        val requested = fixture.query("SELECT attempt_id, issue_identifier FROM events WHERE kind = 'resource_requested'")
+        assertEquals(listOf(mapOf("attempt_id" to ATTEMPT, "issue_identifier" to "t-1")), requested)
+        assertTrue(!noStore.exists(), "the tool process created a Loop home at $noStore")
     }
 
     @Test

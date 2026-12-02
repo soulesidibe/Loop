@@ -9,9 +9,9 @@ import java.nio.file.Path
 /**
  * Runs the `read_only_check` and `restore` commands of a resource (m4-26) with `sh -lc` in the folder [cwd] gives,
  * with exactly the env [base] gives plus the `LOOP_RESOURCE_<KEY>` env of the resource, nothing inherited, and a
- * [timeoutMs] past which the command fails. Both processes run them in the folder of `WORKFLOW.md`: `loop tool mcp`
- * runs the check of a release with the agent's own env, `loop run` the check and the restore at the end of an attempt
- * or of a check with the agent env policy.
+ * [timeoutMs] past which the command fails. `loop run` runs them in the folder of `WORKFLOW.md` with the agent env
+ * policy: the check of a release (since m5-16, through the broker, before m5-16 in `loop tool mcp` with the agent's
+ * own env), and the check and the restore at the end of an attempt or of a check.
  */
 internal class ShellResourceCommands(
     private val cwd: () -> Path,
