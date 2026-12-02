@@ -986,11 +986,12 @@ internal object ShellCommands {
  *   unquoted one (`watch echo '...'`); `source` and `.` a `<(...)`;
  * - `git rebase -x` (or `--exec`) runs its value and `git submodule foreach` its command when it is quoted;
  * - `su` and `runuser` with `-c` or `--command`, `sudo` with `-s`, `-i`, `--shell` or `--login`, `doas -s`, `env`
- *   with `-S` or `--split-string`, `script -c`, `sg <group> -c` and `flock <file> -c`, when the option is one of the
- *   program's own, with only options, their values and its own arguments before it (`su - deploy -c '...'`, `sudo -u
- *   deploy -s '...'`), so `sudo grep -s 'git push' f` runs nothing. The script is the word after the option, or a
- *   value attached to it (`env -S'...'`, `su --command='...'`); after `sudo` and `doas`, every quoted word after it.
- *   An attached `env -S'...'` runs wherever `env` stands, also behind a program not listed (`ssh host env -S'...'`);
+ *   with `-S` or `--split-string`, also in a cluster of `-i`, `-v` or `-0` (`-iS`), `script -c`, `sg <group> -c` and
+ *   `flock <file> -c`, when the option is one of the program's own, with only options, their values and its own
+ *   arguments before it (`su - deploy -c '...'`, `sudo -u deploy -s '...'`), so `sudo grep -s 'git push' f` runs
+ *   nothing. The script is the word after the option, or a value attached to it (`env -S'...'`, `env -iS'...'`, `su
+ *   --command='...'`); after `sudo` and `doas`, every quoted word after it. An attached `env -S'...'` or `env
+ *   -iS'...'` runs wherever `env` stands, also behind a program not listed (`ssh host env -S'...'`);
  * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash`, `| sudo sh`),
  *   or to `xargs` running a shell (`echo '...' | xargs sh -c`), runs its quoted arguments.
  *
@@ -1046,8 +1047,9 @@ internal object ScriptRunners {
     private const val XARGS = "xargs"
 
     /**
-     * A program that runs a script by its own [script] option, a value [attached] to it, or that [wraps] a command:
-     * the word after its options, their values ([withValue]) and its own [positionals] runs as a program. A program
+     * A program that runs a script by its own [script] option, a value [attached] to it (an option word it matches,
+     * its first group the script), or that [wraps] a command: the word after its options, their values ([withValue])
+     * and its own [positionals] runs as a program. A program
      * named with a [subcommand] (`docker exec`) is that program only when its first word after options is that
      * subcommand. When [all] is false only the word after the [script] option is a script, else every word after it is.
      * When [quotedCommand] is set and the word it wraps is quoted, that word is its script (`watch '...'`). An option of
@@ -1059,7 +1061,7 @@ internal object ScriptRunners {
         val positionals: Int = 0,
         val wraps: Boolean = true,
         val script: Regex? = null,
-        val attached: List<String> = emptyList(),
+        val attached: Regex? = null,
         val all: Boolean = false,
         val subcommand: String? = null,
         val quotedCommand: Boolean = false,
@@ -1073,15 +1075,16 @@ internal object ScriptRunners {
             positionals = 1,
             wraps = false,
             script = Regex("-[A-Za-z]*c|--command|--session-command"),
-            attached = listOf("--command=", "--session-command="),
+            attached = Regex("(?s)--(?:session-)?command=(.*)"),
         )
 
     private val ENV =
         Program(
             "env",
             setOf("-u", "-C", "-P", "--unset", "--chdir"),
-            script = Regex("-S|--split-string"),
-            attached = listOf("--split-string=", "-S"),
+            script = Regex("-[0iv]*S|--split-string"),
+            // `-S'...'`, also in a cluster of options that take no value (`-iS'...'`, `-ivS'...'`).
+            attached = Regex("(?s)(?:--split-string=|-[0iv]*S(?=.))(.*)"),
         )
 
     private val DOCKER_EXEC = setOf("-e", "-u", "-w", "--env", "--env-file", "--user", "--workdir", "--detach-keys")
@@ -1136,7 +1139,7 @@ internal object ScriptRunners {
                 positionals = 1,
                 wraps = false,
                 script = Regex("-[A-Za-z]*c|--command"),
-                attached = listOf("--command="),
+                attached = Regex("(?s)--command=(.*)"),
             ),
             Program("sg", positionals = 1, wraps = false, script = Regex("-c")),
             Program(
@@ -1144,7 +1147,7 @@ internal object ScriptRunners {
                 setOf("-w", "-E", "--timeout", "--conflict-exit-code"),
                 positionals = 1,
                 script = Regex("-c|--command"),
-                attached = listOf("--command="),
+                attached = Regex("(?s)--command=(.*)"),
             ),
             Program("watch", setOf("-n", "-q", "--interval", "--equexit"), quotedCommand = true),
             Program("timeout", setOf("-s", "-k", "--signal", "--kill-after"), positionals = 1),
@@ -1233,19 +1236,20 @@ internal object ScriptRunners {
 
     /**
      * The script of an attached `env -S'...'` or `--split-string=...` wherever `env` stands, also behind a program not
-     * listed (`ssh host env -S'...'`, `gtimeout 60 env -S'...'`): `-S'...'` is one word no other program gives. One
-     * pass, `env`'s options read until a word that is none.
+     * listed (`ssh host env -S'...'`, `gtimeout 60 env -S'...'`): `-S'...'` is one word no other program gives, also
+     * in a cluster (`env -iS'...'`). One pass, `env`'s options read until a word that is none.
      */
     private fun splitString(texts: List<String>): String? {
+        val attached = ENV.attached ?: return null
         var options = false
         var i = 0
         while (i < texts.size) {
             val text = texts[i]
+            val script = if (options) attachedScript(attached, text) else null
             when {
                 DeniedCommands.runs(text, ENV.name) -> options = true
                 !options -> {}
-                text.startsWith("--split-string=") -> return text.removePrefix("--split-string=")
-                text.startsWith("-S") && text.length > 2 -> return text.removePrefix("-S")
+                script != null -> return script
                 text.startsWith("-") -> if (takesNextWord(text, ENV.withValue)) i++
                 else -> options = false
             }
@@ -1253,6 +1257,12 @@ internal object ScriptRunners {
         }
         return null
     }
+
+    /** The script [text] holds when it is an option of [attached], its first group, null when it is none. */
+    private fun attachedScript(
+        attached: Regex,
+        text: String,
+    ): String? = attached.matchEntire(text)?.groupValues?.get(1)
 
     /**
      * The indices of [words] where a program stands, in order, see [ScriptRunners]. A work list, not a recursion: each
@@ -1432,11 +1442,11 @@ internal object ScriptRunners {
         var i = from
         while (i < words.size) {
             val text = words[i].text
-            val attached = program.attached.firstOrNull { text.startsWith(it) }
+            val attached = program.attached?.let { attachedScript(it, text) }
             val script = { at: Int -> Script(Scripts(at, until = if (program.all) Int.MAX_VALUE else at + 1)) }
             when {
                 program.script?.matches(text) == true -> return script(i + 1)
-                attached != null -> return Script(Scripts(i + 1, text.removePrefix(attached), until = i + 1))
+                attached != null -> return Script(Scripts(i + 1, attached, until = i + 1))
                 text == "--" -> return if (wraps) Wrapped(i + 1).takeIf { i + 1 < words.size } else null
                 program.wrapsWith.any { text == it || text.startsWith("$it=") } -> {
                     // The option's value is the user, the command follows it.
