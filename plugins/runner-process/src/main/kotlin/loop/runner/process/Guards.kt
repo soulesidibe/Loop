@@ -28,6 +28,10 @@ import kotlin.io.path.exists
  * - not a commit message: the message of a `git commit -m` or `--message` is left out, so `git commit -m "use gh"`
  *   is not denied, unless it holds a substitution, which runs.
  *
+ * Since Loop-169 also: a program name in any case (`GIT push`), an executable of the list by its bare file name, and
+ * an option word of a prefix anywhere among the command's arguments, up to the next `;`, `&`, `|` or newline (`git
+ * commit -m x --no-verify`, `git commit -nm x`).
+ *
  * Matching more only declines a request. This is a guardrail, not a sandbox: a command can still dodge the words, as
  * a script file written first and run next does.
  */
@@ -81,11 +85,18 @@ object DeniedCommands {
         launcher: String? = null,
     ): Boolean = matcher.isDenied(command, launcher)
 
-    /** True when [word] runs [name]: the name itself or a path to it, see [DeniedCommands]. */
+    /**
+     * True when [word] runs [name]: the name itself or a path to it, see [DeniedCommands], in any case, since a case
+     * insensitive volume (macOS) runs `GIT` as `git` (Loop-169). A [name] that is a path, an executable of the deny
+     * list, runs as that path or as its bare file name, which a `PATH` lookup may resolve to it.
+     */
     fun runs(
         word: String,
         name: String,
-    ): Boolean = word == name || word.endsWith(if (name == GH) "/bin/$GH" else "/$name")
+    ): Boolean {
+        if ('/' in name) return word.equals(name, ignoreCase = true) || word.equals(name.substringAfterLast('/'), ignoreCase = true)
+        return word.equals(name, ignoreCase = true) || word.endsWith(if (name == GH) "/bin/$GH" else "/$name", ignoreCase = true)
+    }
 
     /** The index of the first of [words] after git's own options, from [from], see [GIT_OPTIONS_WITH_VALUE]. */
     internal fun afterGitOptions(
@@ -162,7 +173,9 @@ object DeniedCommands {
 /**
  * The matcher fed from the deny list (m5-08): [entries] as the core hands them to a runner, the built in ones and those
  * `deny:` adds. [isDenied] matches as [DeniedCommands] always did, a run of whole words at any place, every command and
- * executable of the list. [idOf] tells which entry a denied command matched, for its `policy_denied` event.
+ * executable of the list, a prefix's option words also anywhere after its other words in the same command (Loop-169).
+ * [idOf] tells which entry a denied command matched, for its `policy_denied` event. A runner declines a command that
+ * either one holds: [idOf] reads wrappers the flat words miss, [isDenied] flat text [idOf] does not read as a command.
  */
 class DenyMatcher(
     val entries: List<DenyEntry>,
@@ -187,12 +200,34 @@ class DenyMatcher(
         launcher: String? = null,
     ): Boolean {
         val launcherPath = launcherPath(launcher)
-        // A backslash a shell drops is dropped, and a backtick is read as the `$` of a substitution.
-        val text = DeniedCommands.withoutCommitMessages(command, depth = 0).replace("\\", "").replace("`", " $ ")
+        // A backslash a shell drops is dropped, a backtick is read as the `$` of a substitution, and the end of each
+        // command is marked for the option words of a prefix.
+        val text =
+            DeniedCommands
+                .withoutCommitMessages(command, depth = 0)
+                .replace("\\", "")
+                .replace("`", " $ ")
+                .replace(COMMAND_END, " $END ")
         return DeniedCommands.WORD_BREAKS.any { breaks ->
             val tokens = text.split(breaks).filter { it.isNotEmpty() }
-            tokens.indices.any { start -> tokens.holdsDeniedAt(start, launcherPath) }
+            val positions = tokens.indices.filter { tokens[it] != END }
+            val flat = Flat(tokens, positions)
+            positions.indices.any { start -> flat.holdsDeniedAt(start, launcherPath) }
         }
+    }
+
+    /**
+     * A command's text as [isDenied] reads it: its [tokens], words and the [END] of each command, and the [positions]
+     * of its words among them. A prefix's words are matched on the words alone, as one flat run.
+     */
+    private class Flat(
+        val tokens: List<String>,
+        val positions: List<Int>,
+    ) {
+        val words: List<String> = positions.map { tokens[it] }
+
+        /** The tokens after the word at [index] up to the end of its command. */
+        fun argumentsAfter(index: Int): List<String> = tokens.drop(positions[index] + 1).takeWhile { it != END }
     }
 
     /**
@@ -374,28 +409,50 @@ class DenyMatcher(
             refs.any { branch.startsWith(it) }
         }
 
-    /** True when these words, from [start], hold a denied command or an operator command via [launcherPath]. */
-    private fun List<String>.holdsDeniedAt(
+    /**
+     * True when these words, from [start], hold a denied command or an operator command via [launcherPath]: a prefix's
+     * words in a row, or its words that are not options in a row and each of its option words anywhere after them up
+     * to the end of the command (Loop-169), `;`, `&`, `|` or a newline, in a short cluster too, so `git commit -m x
+     * --no-verify` and `git commit -nm x` hold `git commit --no-verify` and `git commit -n`.
+     */
+    private fun Flat.holdsDeniedAt(
         start: Int,
         launcherPath: String?,
     ): Boolean {
         if (launcherPath != null &&
-            this[start] == launcherPath &&
-            start + 1 < size &&
-            this[start + 1] in DeniedCommands.OPERATOR_SUBCOMMANDS
+            words[start] == launcherPath &&
+            start + 1 < words.size &&
+            words[start + 1] in DeniedCommands.OPERATOR_SUBCOMMANDS
         ) {
             return true
         }
-        return words.any { prefix ->
-            if (!DeniedCommands.runs(this[start], prefix[0])) return@any false
-            var i = start + 1
+        return this@DenyMatcher.words.any { prefix ->
+            if (!DeniedCommands.runs(words[start], prefix[0])) return@any false
+            var from = start + 1
             if (prefix[0] == DeniedCommands.GIT) {
-                i = DeniedCommands.afterGitOptions(this, i)
+                from = DeniedCommands.afterGitOptions(words, from)
                 // A subcommand from a substitution or a variable may be any of them.
-                if (i < size && this[i].startsWith("$")) return@any true
+                if (from < words.size && words[from].startsWith("$")) return@any true
             }
-            prefix.drop(1).all { word -> (i < size && this[i] == word).also { i++ } }
+            inRow(prefix.drop(1), from) || withOptionsAnywhere(prefix.drop(1), from)
         }
+    }
+
+    /** True when [rest], a prefix's words after its program, stand in a row from the word at [from]. */
+    private fun Flat.inRow(
+        rest: List<String>,
+        from: Int,
+    ): Boolean = rest.indices.all { k -> from + k < words.size && words[from + k] == rest[k] }
+
+    /** True when [rest]'s words that are not options stand in a row from [from], and each option word after them. */
+    private fun Flat.withOptionsAnywhere(
+        rest: List<String>,
+        from: Int,
+    ): Boolean {
+        val (options, positional) = rest.partition { it.startsWith("-") }
+        if (options.isEmpty() || !inRow(positional, from)) return false
+        val arguments = argumentsAfter(from + positional.size - 1)
+        return options.all { option -> arguments.any { sameOption(it, option) } }
     }
 
     private companion object {
@@ -405,6 +462,10 @@ class DenyMatcher(
         const val PUSH = "push"
 
         const val FORCE = "--force"
+
+        /** What ends a command in the flat text [isDenied] reads, and the token it becomes, which no word break splits. */
+        val COMMAND_END = Regex("[;&|\n]")
+        const val END = "\u0001"
 
         val BLANKS = Regex("""\s+""")
 
