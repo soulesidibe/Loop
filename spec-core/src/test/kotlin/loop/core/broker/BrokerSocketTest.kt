@@ -8,6 +8,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.io.ByteArrayOutputStream
@@ -20,6 +22,7 @@ import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -355,6 +358,116 @@ class BrokerSocketTest {
     }
 
     @Test
+    fun `decoy token keys at the head of a line get no extra share, the token the broker reads counts`() {
+        val share = BrokerSocket.MAX_CONNECTIONS_PER_ATTEMPT
+        val entered = CountDownLatch(share)
+        val release = CompletableDeferred<Unit>()
+        val socket =
+            open(tmp, BrokerSocket.Options(fallbackBase = tmp)) { line ->
+                if (tokenOf(line) == "slow") {
+                    entered.countDown()
+                    release.await()
+                }
+            }
+        val pool = Executors.newFixedThreadPool(share + 1)
+        try {
+            // The broker reads the last of two keys: each line starts with a decoy, then names the slow attempt.
+            val slow = List(share) { i -> pool.submit<BrokerReply?> { exchange(socket, decoy("decoy-$i")) } }
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "the slow requests were never all served")
+
+            val more = pool.submit<BrokerReply?> { exchange(socket, decoy("decoy-more")) }.get(5, TimeUnit.SECONDS)
+
+            assertEquals(false, more?.ok, "$more")
+            assertEquals(
+                "this attempt already has $share requests in flight: wait for their replies, then call again. Nothing queued.",
+                more?.message,
+            )
+            release.complete(Unit)
+            slow.forEach { assertEquals(true, it.get(5, TimeUnit.SECONDS)?.ok) }
+        } finally {
+            release.complete(Unit)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a connection whose request line is read in full is never closed for a new one`() {
+        val read = CountDownLatch(1)
+        val next = CompletableDeferred<Unit>()
+        val first = AtomicBoolean(true)
+        val served = AtomicInteger()
+        val socket =
+            open(
+                tmp,
+                BrokerSocket.Options(
+                    fallbackBase = tmp,
+                    maxConnections = 1,
+                    lineRead = {
+                        // The first line waits, read in full, until the next client got its answer.
+                        if (first.compareAndSet(true, false)) {
+                            read.countDown()
+                            withTimeout(10.seconds) { next.await() }
+                        }
+                    },
+                ),
+            ) { served.incrementAndGet() }
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val complete = pool.submit<BrokerReply?> { exchange(socket, encodeRequest(request()) + "\n") }
+            assertTrue(read.await(5, TimeUnit.SECONDS), "the first line was never read")
+
+            val reply = runBlocking { BrokerClient(socket.path, 5.seconds).send(request()) }
+            next.complete(Unit)
+
+            assertEquals(
+                "loop run is busy with other requests: wait a few seconds, then call again. Nothing queued.",
+                reply.getOrThrow().message,
+            )
+            val answer =
+                try {
+                    complete.get(5, TimeUnit.SECONDS)
+                } catch (e: ExecutionException) {
+                    throw AssertionError("the connection read in full got no reply", e.cause)
+                }
+            assertEquals(true, answer?.ok, "$answer")
+            assertEquals(1, served.get())
+        } finally {
+            next.complete(Unit)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a busy refusal past the cap of waiting refusals is still answered, not closed with no reply`() {
+        val entered = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        val socket =
+            open(tmp, BrokerSocket.Options(fallbackBase = tmp, maxConnections = 1, maxRefusals = 0)) { line ->
+                if ("\"slow\"" in line) {
+                    entered.countDown()
+                    release.await()
+                }
+            }
+        try {
+            runBlocking {
+                val slow = async(Dispatchers.IO) { BrokerClient(socket.path, 10.seconds).send(request().copy(token = "slow")) }
+                assertTrue(entered.await(5, TimeUnit.SECONDS), "the first request was never served")
+
+                val reply = BrokerClient(socket.path, 5.seconds).send(request())
+
+                assertEquals(
+                    "loop run is busy with other requests: wait a few seconds, then call again. Nothing queued.",
+                    reply.getOrThrow().message,
+                )
+                release.complete(Unit)
+                assertTrue(slow.await().getOrThrow().ok)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test
     fun `a socket whose pid file names a live process started at another time is removed`() {
         val folder = Files.createDirectories(tmp.resolve("loop"))
         val reused = folder.resolve("reused01.sock")
@@ -396,6 +509,13 @@ class BrokerSocketTest {
             .open(base, { serve(it).let { "{\"ok\":true}" } }, options = options)
             .getOrThrow()
             .also { synchronized(opened) { opened += it } }
+
+    /** A comment request line whose first `token` key holds [head] and whose last, the one the broker reads, `slow`. */
+    private fun decoy(head: String): String =
+        "{\"token\":\"$head\",\"token\":\"slow\",\"tool\":\"comment\",\"text\":\"hi\",\"request_id\":\"r-1\"}\n"
+
+    /** The token of [line] as the broker reads it. */
+    private fun tokenOf(line: String): String? = (brokerJson.parseToJsonElement(line) as? JsonObject)?.get("token")?.jsonPrimitive?.content
 
     private fun request() = BrokerRequest(token = "t", tool = BrokerTools.COMMENT, text = "hi", requestId = "r-1")
 

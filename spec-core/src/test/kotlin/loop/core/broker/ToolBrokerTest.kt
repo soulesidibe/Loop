@@ -1,12 +1,19 @@
 package loop.core.broker
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import loop.api.AttemptId
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
+import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.DeniedAction
 import loop.core.orchestrator.QueuedRequest
 import loop.core.orchestrator.REQUESTS_DIR
 import loop.core.orchestrator.TOOL_OUTPUTS_DIR
@@ -65,9 +72,38 @@ class ToolBrokerTest {
                 issueIdentifier = "t-1",
                 attemptDir = attemptDir,
                 definedStates = listOf("todo", "review", "needs_info"),
+                runner = "claude-code",
+                deny = listOf(DenyEntry("push_base", DenyClass.Violation, listOf("git push"))),
             ),
         )
     }
+
+    /** What the approvals' deny list check was given, the action as the broker passed it on. */
+    private val checked = mutableListOf<String>()
+
+    /** The approvals on the events the sink recorded, an entry matched when its command prefix starts the action. */
+    private fun approvals(
+        history: suspend (ProjectId) -> Result<List<RecordedEvent>> = { project -> Result.success(all.filter { it.projectId == project }) },
+        denied: DeniedAction =
+            DeniedAction { entries, action ->
+                checked += action
+                entries.firstOrNull { e -> e.commands.any { action.startsWith(it) } }?.id
+            },
+    ) = ApprovalRequests(history = history, sink = sink, clock = clock, denied = denied, newId = { "req1" })
+
+    private fun approvalBroker(
+        approvals: ApprovalRequests = approvals(),
+        redactor: Redactor = Redactor.NONE,
+    ) = ToolBroker({ tokens.of(it) }, sink, redactor, clock, approvals = approvals)
+
+    private fun BrokerReply.answerField(key: String): String? =
+        answer?.let {
+            Json
+                .parseToJsonElement(it)
+                .jsonObject[key]
+                ?.jsonPrimitive
+                ?.content
+        }
 
     private fun broker(redactor: Redactor = Redactor.NONE) = ToolBroker({ tokens.of(it) }, sink, redactor, clock)
 
@@ -264,6 +300,96 @@ class ToolBrokerTest {
 
             val calls = all.filter { it.kind == "broker_call" }.map { "${it.data["outcome"]} ${it.data["reason"].orEmpty()}".trim() }
             assertEquals(listOf("refused illegal_move", "refused invalid_request_id", "accepted", "replayed", "accepted"), calls)
+        }
+
+    @Test
+    fun `the action of request_approval is redacted before the approvals see it or record it`() =
+        runTest {
+            val token = grant()
+            val broker = approvalBroker(redactor = Redactor { it.replace("s3cret", "[REDACTED]") })
+
+            val reply =
+                broker.send(
+                    BrokerRequest(
+                        token,
+                        BrokerTools.REQUEST_APPROVAL,
+                        action = "git push https://s3cret@github.com/o/r",
+                        reason = "ship it",
+                    ),
+                )
+
+            assertEquals("deny_list", reply.answerField("error"), reply.toString())
+            assertEquals(listOf("git push https://[REDACTED]@github.com/o/r"), checked)
+            val denial = recorded.single { it.kind == "policy_denied" }
+            assertEquals("git push https://[REDACTED]@github.com/o/r", denial.data["command"])
+            assertTrue(all.none { event -> event.data.values.any { "s3cret" in it } }, all.toString())
+        }
+
+    @Test
+    fun `request_approval records through the attempt's gate, so a request whose attempt ends on its way answers ended`() =
+        runTest {
+            val token = grant()
+            lateinit var broker: ToolBroker
+            // The attempt ends while the request is checked, after the broker found its ledger.
+            val ending =
+                approvals(
+                    denied =
+                        DeniedAction { _, _ ->
+                            broker.forget(AttemptId("attempt-1"))
+                            null
+                        },
+                )
+            broker = approvalBroker(ending)
+
+            val reply = broker.send(BrokerRequest(token, BrokerTools.REQUEST_APPROVAL, action = "registry.npmjs.org", reason = "npm"))
+
+            assertEquals("ended", reply.answerField("error"), reply.toString())
+            assertEquals(emptyList(), recorded)
+        }
+
+    @Test
+    fun `an approval store failure is the broker's transient store error, not kept for its request id`() =
+        runTest {
+            val token = grant()
+            var down = true
+            val flaky =
+                approvals(
+                    history = { project ->
+                        if (down) {
+                            Result.failure(IllegalStateException("database is locked"))
+                        } else {
+                            Result.success(all.filter { it.projectId == project })
+                        }
+                    },
+                )
+            val broker = approvalBroker(flaky)
+            val request =
+                BrokerRequest(token, BrokerTools.REQUEST_APPROVAL, action = "registry.npmjs.org", reason = "npm", requestId = "same-id")
+
+            val failed = broker.handle(request)
+            down = false
+            val retried = broker.handle(request)
+
+            assertEquals(BrokerResources.STORE_ERROR, failed.answerField("error"), failed.toString())
+            assertEquals("pending", retried.answerField("status"), retried.toString())
+            assertEquals(1, recorded.count { it.kind == "approval_requested_mid_run" })
+        }
+
+    @Test
+    fun `deny list requests record one policy_denied per entry in a window`() =
+        runTest {
+            val token = grant()
+            val broker = approvalBroker()
+
+            val replies =
+                listOf("git push", "git push origin main", "git push --tags").map { action ->
+                    broker.send(BrokerRequest(token, BrokerTools.REQUEST_APPROVAL, action = action, reason = "ship it"))
+                }
+
+            assertEquals(listOf("deny_list", "deny_list", "deny_list"), replies.map { it.answerField("error") })
+            assertEquals(1, recorded.count { it.kind == "policy_denied" }, recorded.toString())
+            assertTrue("Loop recorded it" in replies.first().answerField("message").orEmpty())
+            assertTrue(replies.drop(1).none { "recorded" in it.answerField("message").orEmpty() })
         }
 
     @Test
