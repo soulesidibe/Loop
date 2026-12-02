@@ -200,12 +200,13 @@ class DenyMatcher(
      * then the one of the most words, then one narrowed to a ref (`release_branch` over `push_base`).
      *
      * The command is read as the commands it runs ([ShellCommands], Loop-163): a quoted argument is one word, read as
-     * a script only when a shell runs it ([ScriptRunners], `bash -lc 'git push'`, `"bash" -c '...'`, `su -c '...'`,
-     * `echo '...' | sh`), so a body, a title or an `echo` that only names a command is not one; a `$(...)` or a
-     * backtick outside single quotes runs, so it is read, also inside a `${...}`; a `#` comment and the body of a
-     * heredoc not fed to a shell ([Heredocs]) are not commands. A word with an escaped blank is also read as the words
-     * around the blank (`git\ push`). Scripts are read down to [MAX_DEPTH] levels, a deeper one as flat words, so a
-     * command it names still counts. A denied command may start at any word of a command (`env git push`).
+     * a script only when a runner where a program stands runs it ([ScriptRunners], Loop-176: `bash -lc 'git push'`,
+     * `sudo -u x bash -c '...'`, `su -c '...'`, `trap '...' EXIT`, `echo '...' | sh`), so a body, a title or an
+     * `echo` that only names a command is not one; a `$(...)`, a backtick or a `<(...)` outside single quotes runs, so
+     * it is read, also inside a `${...}`, and when it is a runner's whole script its output runs too; a `#` comment and
+     * the body of a heredoc not fed to a shell ([Heredocs]) are not commands. A word with an escaped blank is also read
+     * as the words around the blank (`git\ push`). Scripts are read down to [MAX_DEPTH] levels, a deeper one as flat
+     * words, so a command it names still counts. A denied command may start at any word of a command (`env git push`).
      *
      * After the program, git's own options aside, the subcommand words of a prefix may have options and an option's
      * value between them (`gh -R o/r pr merge`). An option word of a prefix (`--force`) may stand anywhere among the
@@ -236,22 +237,28 @@ class DenyMatcher(
 
     /**
      * The commands [text] runs, each as its words, see [idOf]: its own, then those of each substitution, and of each
-     * quoted argument a shell runs ([ScriptRunners]), down to [MAX_DEPTH] levels. Deeper, the text is one command of
-     * flat words, so what it names still matches.
+     * quoted argument a runner runs ([ScriptRunners]), down to [MAX_DEPTH] levels. Deeper, the text is one command of
+     * flat words, so what it names still matches. When the [output] of [text] runs, as that of a substitution that is a
+     * runner's whole script, each command that is no runner runs its quoted arguments (`sh -c "$(echo '...')"`).
      */
     private fun commandsOf(
         text: String,
         depth: Int,
+        output: Boolean = false,
     ): List<List<String>> {
         if (depth > MAX_DEPTH) return listOf(text.split(DeniedCommands.WORD_BREAKS[1]).filter { it.isNotEmpty() })
         val commands = ShellCommands.of(text)
         return commands.flatMapIndexed { index, command ->
-            val runner = ScriptRunners.of(command, commands.getOrNull(index + 1))
+            val runner = ScriptRunners.of(command, commands.getOrNull(index + 1)) ?: ScriptRunners.Scripts(0).takeIf { output }
             val scripts =
                 command.words.flatMapIndexed { k, word ->
-                    word.scripts + listOfNotNull(word.text.takeIf { word.quoted && runner != null && k >= runner.from })
-                } + listOfNotNull(runner?.attached)
-            listOf(command.words.flatMap(::wordsOf)) + scripts.flatMap { commandsOf(it, depth + 1) }
+                    val run = runner != null && runner.holds(k)
+                    val ranOutput = run && word.substitution && (!runner.file || word.text.startsWith("<("))
+                    // A quoted substitution whose output runs holds nothing its output reading does not read.
+                    val quotedScript = run && word.quoted && !runner.file && !ranOutput
+                    word.scripts.map { it to ranOutput } + listOfNotNull((word.text to false).takeIf { quotedScript })
+                } + listOfNotNull(runner?.attached?.let { it to false })
+            listOf(command.words.flatMap(::wordsOf)) + scripts.flatMap { (script, ran) -> commandsOf(script, depth + 1, ran) }
         }
     }
 
@@ -584,7 +591,8 @@ internal object Heredocs {
  * Quotes are removed, `$'...'` read as one quote, a backslash outside quotes keeps the next character (an escaped blank
  * stays in the word, an escaped newline joins the lines), and a `#` that starts a word comments out the rest of its
  * line. A `$(...)` and a backtick outside single quotes stay in their word as written and are given as the word's
- * scripts, so are those inside a `$((...))` or a `${...}`, which stay in their word too. Nothing is expanded, and an
+ * scripts, so are those inside a `$((...))` or a `${...}`, which stay in their word too, and a process substitution
+ * `<(...)` or `>(...)` is a word of its own with its script (Loop-176). Nothing is expanded, and an
  * unterminated quote or substitution runs to the end of the text. It reads which commands a text runs, it is not a
  * shell.
  */
@@ -598,7 +606,10 @@ internal object ShellCommands {
         val quoted: Boolean,
         val scripts: List<String>,
         val escapedBlank: Boolean = false,
-    )
+    ) {
+        /** True when the word is one substitution and nothing else, a `$(...)`, a backtick or a `<(...)` (Loop-176). */
+        val substitution: Boolean get() = scripts.size == 1 && WHOLE_SUBSTITUTION.matches(text)
+    }
 
     /** One command: its [words], and whether a pipe, `|` or `|&`, feeds its output to the next command ([pipe]). */
     data class Command(
@@ -612,6 +623,9 @@ internal object ShellCommands {
 
     /** The characters a backslash escapes inside backticks, `\``, `\$` and `\\`. */
     private const val BACKTICK_ESCAPES = "`\$\\"
+
+    /** A word that is one substitution, an arithmetic aside, see [Word.substitution]. */
+    private val WHOLE_SUBSTITUTION = Regex("""\$\((?!\().*\)|`.*`|<\(.*\)""", RegexOption.DOT_MATCHES_ALL)
 
     fun of(text: String): List<Command> {
         val commands = mutableListOf<Command>()
@@ -648,6 +662,12 @@ internal object ShellCommands {
                 }
                 c in COMMAND_ENDS -> endCommand()
                 (c == '{' || c == '}') && !inWord -> endCommand()
+                (c == '<' || c == '>') && text.getOrNull(i + 1) == '(' -> {
+                    // A process substitution is a word of its own, its script read as a `$(...)` is.
+                    endWord()
+                    i = substitution(text, i, word, scripts)
+                    inWord = true
+                }
                 c.isWhitespace() || c == '<' || c == '>' -> endWord()
                 c == '#' && !inWord -> {
                     i = text.indexOf('\n', i).let { if (it < 0) text.length else it }
@@ -897,123 +917,305 @@ internal object ShellCommands {
 }
 
 /**
- * The programs that run a quoted argument of their command as a script (Loop-163), for [DenyMatcher.idOf]:
+ * The programs that run a script, for [DenyMatcher.idOf]: a quoted argument they run as a script, or the output of a
+ * substitution they run (Loop-163, Loop-176). A runner counts only where a program stands ([programs]): the first word
+ * of a command once its assignments (`FOO=1`) are skipped, the word after a shell keyword (`if`, `then`, `do`, `!`),
+ * the command a wrapper runs (`env`, `sudo`, `doas`, `timeout`, `nice`, `nohup`, `exec`, `command`, `xargs`,
+ * `stdbuf`, `setsid`, `time`, ..., after their options, their values and their own arguments), and the command after
+ * a `find -exec`. So `grep su -c 'git push' f` and `gh issue create --label bash --body "..."` run nothing.
  *
- * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, by name or path, `$SHELL` or `${SHELL}`, and
- *   `eval`. Found by a word's text once its quotes are removed: an unquoted word runs every quoted argument after it
- *   (`bash -lc '...'`, `timeout 60 sh -c '...'`), a quoted or partly quoted one only when the next word is an option
- *   cluster ending in `c` (`"bash" -c '...'`, `b'a'sh -lc '...'`), so `echo "bash" 'git push'` runs nothing;
- * - `su` with `-c` or `--command`, `sudo` with `-s`, `-i`, `--shell` or `--login`, `env` with `-S` or
- *   `--split-string`, when the option is one of the program's own, with only options, their values and, for `su`, a
- *   user name before it (`su - deploy -c '...'`, `sudo -u deploy -s '...'`); the quoted arguments after it are
- *   scripts, and so is a value attached to it (`env -S'...'`, `su --command='...'`);
- * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash`, `| sh -s`).
+ * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, `rbash`, by name or path,
+ *   `$SHELL` or `${SHELL}`, quoted or not, runs the quoted arguments after an option cluster that holds `c` (`bash
+ *   -lc '...'`, `"bash" -o pipefail -c '...'`), and a `<(...)` given as its script file (`bash <(echo '...')`), so
+ *   `bash script.sh "..."` runs nothing;
+ * - `eval`, quoted or not, `trap` and `watch` run the quoted arguments after them; `source` and `.` a `<(...)`;
+ * - `git rebase -x` (or `--exec`) runs its value and `git submodule foreach` its quoted arguments;
+ * - `su` and `runuser` with `-c` or `--command`, `sudo` with `-s`, `-i`, `--shell` or `--login`, `doas -s`, `env`
+ *   with `-S` or `--split-string`, `script -c`, `sg <group> -c` and `flock <file> -c`, when the option is one of the
+ *   program's own, with only options, their values and its own arguments before it (`su - deploy -c '...'`, `sudo -u
+ *   deploy -s '...'`), so `sudo grep -s 'git push' f` runs nothing; a value attached to the option is a script too
+ *   (`env -S'...'`, `su --command='...'`);
+ * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash`, `| sudo sh`),
+ *   or to `xargs` running a shell (`echo '...' | xargs sh -c`), runs its quoted arguments.
  *
- * The `-c`, `-e`, `-s` or `-S` argument of any other program is not a script (`grep -e "git push"`), and neither is
- * the code an interpreter runs (`python3 -c`, `node -e`, `perl -e`, `ruby -e`, `osascript -e`, `ssh host '...'`).
+ * A script that is a whole `$(...)`, backtick or `<(...)` runs that substitution's output, so its commands' quoted
+ * arguments are scripts too (`sh -c "$(echo '...')"`). The `-c`, `-e`, `-s` or `-S` argument of any other program is
+ * not a script (`grep -e "git push"`), and neither is the code an interpreter runs (`python3 -c`, `node -e`, `perl
+ * -e`, `ruby -e`, `osascript -e`, `ssh host '...'`), nor a shell behind a program not listed (`ssh host sh -c`,
+ * `docker exec c sh -c`).
  */
 internal object ScriptRunners {
-    /** Where a command's scripts start: the quoted words from index [from], and the [attached] value of an option. */
+    /**
+     * Where a command's scripts are: the words from index [from] until [until], exclusive, and the [attached] value of
+     * an option. When [file] is set the words are a file a shell reads, so only a `<(...)` among them runs.
+     */
     data class Scripts(
         val from: Int,
         val attached: String? = null,
-    )
+        val until: Int = Int.MAX_VALUE,
+        val file: Boolean = false,
+    ) {
+        fun holds(index: Int): Boolean = index in from until until
+    }
 
     /** The shells, by name. */
-    val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh")
+    val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "ash", "mksh", "rbash")
 
     private val SHELL_VARIABLES = setOf("\$SHELL", "\${SHELL}")
 
-    private const val EVAL = "eval"
+    /** A shell's options that take a separate value. */
+    private val SHELL_OPTIONS_WITH_VALUE = setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
 
-    /** An option cluster ending in `c`, `-c` or `-lc`. */
-    private val C_CLUSTER = Regex("-[A-Za-z]*c")
+    /** An option cluster that holds `c`, `-c`, `-lc` or `-ce`. */
+    private val C_CLUSTER = Regex("-[A-Za-z]*c[A-Za-z]*")
 
-    /** A program whose own [script] option makes the quoted words after it a script, see [ScriptRunners]. */
-    private class OwnOption(
+    /** A variable assignment before a command, `FOO=1`, `PATH+=:/x`. */
+    private val ASSIGNMENT = Regex("[A-Za-z_][A-Za-z0-9_]*\\+?=.*", RegexOption.DOT_MATCHES_ALL)
+
+    /** The shell keywords a command may follow. */
+    private val KEYWORDS = setOf("if", "then", "else", "elif", "do", "while", "until", "!")
+
+    /** The builtins that run their quoted arguments as a script. */
+    private val RUN_ARGUMENTS = setOf("eval", "trap")
+
+    private const val WATCH = "watch"
+
+    private val SOURCE = setOf("source", ".")
+
+    private const val FIND = "find"
+
+    private val FIND_EXEC = setOf("-exec", "-execdir", "-ok", "-okdir")
+
+    private const val XARGS = "xargs"
+
+    /**
+     * A program that runs a script by its own [script] option, a value [attached] to it, or that [wraps] a command:
+     * the word after its options, their values ([withValue]) and its own [positionals] runs as a program.
+     */
+    private class Program(
         val name: String,
-        val script: Regex,
-        val attached: List<String>,
-        val withValue: Set<String>,
-        val positionals: Int,
+        val withValue: Set<String> = emptySet(),
+        val positionals: Int = 0,
+        val wraps: Boolean = true,
+        val script: Regex? = null,
+        val attached: List<String> = emptyList(),
     )
 
-    private val OWN_OPTIONS =
+    private val SU =
+        Program(
+            "su",
+            setOf("-s", "-g", "-G", "-w", "--shell", "--group", "--supp-group", "--whitelist-environment"),
+            positionals = 1,
+            wraps = false,
+            script = Regex("-[A-Za-z]*c|--command|--session-command"),
+            attached = listOf("--command=", "--session-command="),
+        )
+
+    private val PROGRAMS =
         listOf(
-            OwnOption(
-                "su",
-                Regex("-[A-Za-z]*c|--command|--session-command"),
-                listOf("--command=", "--session-command="),
-                setOf("-s", "-g", "-G", "-w", "--shell", "--group", "--supp-group", "--whitelist-environment"),
+            SU,
+            Program(
+                "runuser",
+                SU.withValue + setOf("-u", "--user"),
                 positionals = 1,
+                wraps = false,
+                script = SU.script,
+                attached = SU.attached,
             ),
-            OwnOption(
+            Program(
                 "sudo",
-                Regex("-[A-Za-z]*[si]|--shell|--login"),
-                emptyList(),
                 (
                     "-u -g -C -D -h -p -r -t -U -T --user --group --close-from --chdir --host --prompt --role --type --other-user " +
                         "--command-timeout"
                 ).split(" ").toSet(),
-                positionals = 0,
+                script = Regex("-[A-Za-z]*[si]|--shell|--login"),
             ),
-            OwnOption(
+            Program("doas", setOf("-u", "-C"), script = Regex("-[A-Za-z]*s")),
+            Program(
                 "env",
-                Regex("-S|--split-string"),
-                listOf("--split-string=", "-S"),
                 setOf("-u", "-C", "-P", "--unset", "--chdir"),
-                positionals = 0,
+                script = Regex("-S|--split-string"),
+                attached = listOf("--split-string=", "-S"),
             ),
+            Program(
+                "script",
+                "-E -I -O -B -T -m --echo --log-in --log-out --log-io --log-timing --logging-format".split(" ").toSet(),
+                positionals = 1,
+                wraps = false,
+                script = Regex("-[A-Za-z]*c|--command"),
+                attached = listOf("--command="),
+            ),
+            Program("sg", positionals = 1, wraps = false, script = Regex("-c")),
+            Program(
+                "flock",
+                setOf("-w", "-E", "--timeout", "--conflict-exit-code"),
+                positionals = 1,
+                script = Regex("-c|--command"),
+                attached = listOf("--command="),
+            ),
+            Program("timeout", setOf("-s", "-k", "--signal", "--kill-after"), positionals = 1),
+            Program("nice", setOf("-n", "--adjustment")),
+            Program(
+                XARGS,
+                (
+                    "-I -n -P -L -d -E -s -a --max-args --max-procs --max-lines --delimiter --eof --arg-file --max-chars " +
+                        "--process-slot-var"
+                ).split(" ").toSet(),
+            ),
+            Program("stdbuf", setOf("-i", "-o", "-e", "--input", "--output", "--error")),
+            Program("ionice", setOf("-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid")),
+            Program("chrt", positionals = 1),
+            Program("taskset", positionals = 1),
+            Program("caffeinate", setOf("-t", "-w")),
+            Program("exec", setOf("-a")),
+            Program("time", setOf("-f", "-o", "--format", "--output")),
+            Program("nohup"),
+            Program("setsid"),
+            Program("command"),
+            Program("builtin"),
+            Program("unbuffer"),
+            Program("busybox"),
         )
 
     /** True when [word], its quotes removed, names a shell, see [ScriptRunners]. */
     fun isShell(word: String): Boolean = word in SHELL_VARIABLES || SHELLS.any { DeniedCommands.runs(word, it) }
 
-    /** Where the scripts of [command] start, null when it runs none; [next] is the command after it. */
+    /** Where the scripts of [command] are, null when it runs none; [next] is the command after it. */
     fun of(
         command: ShellCommands.Command,
         next: ShellCommands.Command?,
     ): Scripts? {
-        if (command.pipe && next != null && bare(next)) return Scripts(0)
+        if (command.pipe && next != null && readsInput(next.words)) return Scripts(0)
         val words = command.words
-        return words.indices.firstNotNullOfOrNull { k -> at(words, k) }
+        return programs(words, 0).firstNotNullOfOrNull { at(words, it) }
     }
 
-    /** The scripts the word at [k] of [words] starts, see [ScriptRunners]. */
+    /** The indices of [words], from [start], where a program stands, see [ScriptRunners]. */
+    private fun programs(
+        words: List<ShellCommands.Word>,
+        start: Int,
+    ): List<Int> {
+        var p = start
+        while (p < words.size && ASSIGNMENT.matches(words[p].text)) p++
+        if (p >= words.size) return emptyList()
+        val text = words[p].text
+        if (DeniedCommands.runs(text, FIND)) {
+            return listOf(p) + (p + 1 until words.size).filter { words[it].text in FIND_EXEC }.flatMap { programs(words, it + 1) }
+        }
+        val next =
+            when {
+                text in KEYWORDS -> p + 1
+                else -> PROGRAMS.firstOrNull { DeniedCommands.runs(text, it.name) }?.let { scan(words, p, it) as? Wrapped }?.at
+            }
+        return listOf(p) + next?.let { programs(words, it) }.orEmpty()
+    }
+
+    /** The scripts the program at [p] of [words] runs, see [ScriptRunners]. */
     private fun at(
         words: List<ShellCommands.Word>,
-        k: Int,
+        p: Int,
     ): Scripts? {
-        val word = words[k]
-        if (isShell(word.text) || word.text == EVAL) {
-            val next = words.getOrNull(k + 1)?.text.orEmpty()
-            return Scripts(k + 1).takeIf { !word.quoted || C_CLUSTER.matches(next) }
+        val text = words[p].text
+        return when {
+            isShell(text) -> shell(words, p)
+            text in RUN_ARGUMENTS || DeniedCommands.runs(text, WATCH) -> Scripts(p + 1)
+            text in SOURCE -> firstArgument(words, p + 1)?.let { Scripts(it, until = it + 1, file = true) }
+            DeniedCommands.runs(text, DeniedCommands.GIT) -> git(words, p)
+            else -> PROGRAMS.firstOrNull { DeniedCommands.runs(text, it.name) }?.let { (scan(words, p, it) as? Script)?.scripts }
         }
-        val program = OWN_OPTIONS.firstOrNull { DeniedCommands.runs(word.text, it.name) } ?: return null
-        var positionals = 0
-        var i = k + 1
+    }
+
+    /** What a shell at [p] of [words] runs: the words after a `c` cluster, else its script file. */
+    private fun shell(
+        words: List<ShellCommands.Word>,
+        p: Int,
+    ): Scripts? {
+        var i = p + 1
         while (i < words.size) {
             val text = words[i].text
-            val attached = program.attached.firstOrNull { text.startsWith(it) }
             when {
-                program.script.matches(text) -> return Scripts(i + 1)
-                attached != null -> return Scripts(i + 1, text.removePrefix(attached))
-                text == "--" -> return null
-                text.startsWith("-") -> if (text in program.withValue) i++
-                positionals < program.positionals -> positionals++
-                else -> return null
+                C_CLUSTER.matches(text) -> return Scripts(i + 1)
+                text in SHELL_OPTIONS_WITH_VALUE -> i++
+                text == "--" -> return Scripts(i + 1, until = i + 2, file = true)
+                !text.startsWith("-") && !text.startsWith("+") -> return Scripts(i, until = i + 1, file = true)
             }
             i++
         }
         return null
     }
 
-    /** True when [command] is a bare shell, a shell given only options, none of them a `-c` cluster. */
-    private fun bare(command: ShellCommands.Command): Boolean {
-        val words = command.words
-        return words.isNotEmpty() &&
-            isShell(words[0].text) &&
-            words.drop(1).all { it.text.startsWith("-") && !C_CLUSTER.matches(it.text) }
+    /** The index of the first word of [words] from [from] that is not an option, null when none is. */
+    private fun firstArgument(
+        words: List<ShellCommands.Word>,
+        from: Int,
+    ): Int? = (from until words.size).firstOrNull { !words[it].text.startsWith("-") }
+
+    /** What `git` at [p] of [words] runs: the value of `rebase -x` or `--exec`, the arguments of `submodule foreach`. */
+    private fun git(
+        words: List<ShellCommands.Word>,
+        p: Int,
+    ): Scripts? {
+        val texts = words.map { it.text }
+        val sub = DeniedCommands.afterGitOptions(texts, p + 1)
+        return when (texts.getOrNull(sub)) {
+            "rebase" ->
+                (sub + 1 until texts.size).firstNotNullOfOrNull { i ->
+                    when {
+                        texts[i] == "-x" || texts[i] == "--exec" -> Scripts(i + 1, until = i + 2)
+                        texts[i].startsWith("--exec=") -> Scripts(i + 1, texts[i].removePrefix("--exec="), until = i + 1)
+                        else -> null
+                    }
+                }
+            "submodule" -> firstArgument(words, sub + 1)?.takeIf { texts[it] == "foreach" }?.let { Scripts(it + 1) }
+            else -> null
+        }
+    }
+
+    private sealed interface Scan
+
+    /** The program runs the scripts it gives by its own option. */
+    private data class Script(
+        val scripts: Scripts,
+    ) : Scan
+
+    /** The program wraps the command whose program stands [at]. */
+    private data class Wrapped(
+        val at: Int,
+    ) : Scan
+
+    /** Reads the options and arguments of [program] at [p] of [words], see [Program]; null when it runs nothing. */
+    private fun scan(
+        words: List<ShellCommands.Word>,
+        p: Int,
+        program: Program,
+    ): Scan? {
+        var positionals = 0
+        var i = p + 1
+        while (i < words.size) {
+            val text = words[i].text
+            val attached = program.attached.firstOrNull { text.startsWith(it) }
+            when {
+                program.script?.matches(text) == true -> return Script(Scripts(i + 1))
+                attached != null -> return Script(Scripts(i + 1, text.removePrefix(attached)))
+                text == "--" -> return if (program.wraps) Wrapped(i + 1) else null
+                text.startsWith("-") -> if (text in program.withValue) i++
+                positionals < program.positionals -> positionals++
+                else -> return if (program.wraps) Wrapped(i) else null
+            }
+            i++
+        }
+        return null
+    }
+
+    /**
+     * True when the command of [words] reads a script from its input: a bare shell, one given only options, none of
+     * them a `c` cluster, or a shell `xargs` runs, see [ScriptRunners].
+     */
+    private fun readsInput(words: List<ShellCommands.Word>): Boolean {
+        val chain = programs(words, 0)
+        val last = chain.lastOrNull()?.takeIf { isShell(words[it].text) } ?: return false
+        return chain.any { DeniedCommands.runs(words[it].text, XARGS) } ||
+            words.drop(last + 1).all { it.text.startsWith("-") && !C_CLUSTER.matches(it.text) }
     }
 }
 
