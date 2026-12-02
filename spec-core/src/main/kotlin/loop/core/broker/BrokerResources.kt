@@ -1,5 +1,6 @@
 package loop.core.broker
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -34,6 +35,10 @@ import loop.core.resources.ResourceLocks
  * without the tool process cannot skip it. A failure is `read_only_check_failed`, with the `difference` and the
  * `restore` entries the agent must run, and the attempt keeps the lock. [live] says whether another project's run is
  * alive (bl-204).
+ *
+ * Since Loop-160 the releases of one resource by one attempt run one at a time, so a looping agent never runs its
+ * check more than once at a time, and a lock is taken or marked only through the attempt's [AttemptGate]: once the
+ * attempt ends, a call is the structured failure `ended` and changes nothing.
  */
 class BrokerResources(
     private val locks: (RunId) -> ResourceLocks,
@@ -46,35 +51,49 @@ class BrokerResources(
         val error: String? = null,
     )
 
-    /** One `request_resource` of [name] by the attempt of [grant]. */
+    /** One `request_resource` of [name] by the attempt of [grant], whose writes go through [gate]. */
     suspend fun request(
         grant: AttemptGrant,
         name: String,
         redactor: Redactor,
+        gate: AttemptGate = AttemptGate(),
     ): Answer {
         val words = Words(redactor)
         val resource = declared(grant, name) ?: return words.unknown(grant, name)
-        val answer =
-            locks(grant.runId)
-                .ask(grant.projectId, grant.issueId, grant.issueIdentifier, grant.attemptId, resource.kind, resource.id, live)
-                .getOrElse { return words.storeFailure(resource, it) }
+        val asked =
+            gate.write {
+                locks(grant.runId)
+                    .ask(grant.projectId, grant.issueId, grant.issueIdentifier, grant.attemptId, resource.kind, resource.id, live)
+            } ?: return words.ended(resource)
+        val answer = asked.getOrElse { return words.storeFailure(resource, it) }
         return words.answer(resource, answer)
     }
 
-    /** One `release_resource` of [name] by the attempt of [grant]. */
+    /**
+     * One `release_resource` of [name] by the attempt of [grant], whose writes go through [gate], one at a time per
+     * resource (Loop-160).
+     */
     suspend fun release(
         grant: AttemptGrant,
         name: String,
         redactor: Redactor,
+        gate: AttemptGate = AttemptGate(),
     ): Answer {
         val words = Words(redactor)
         val resource = declared(grant, name) ?: return words.unknown(grant, name)
+        return gate.serial("${resource.kind}/${resource.id}").withLock { release(grant, resource, words, gate) }
+    }
+
+    private suspend fun release(
+        grant: AttemptGrant,
+        resource: ResourceDeclaration,
+        words: Words,
+        gate: AttemptGate,
+    ): Answer {
         val locks = locks(grant.runId)
         checkBeforeRelease(grant, locks, resource, words)?.let { return it }
-        val answer =
-            locks
-                .requestRelease(grant.attemptId, resource.kind, resource.id)
-                .getOrElse { return words.storeFailure(resource, it) }
+        val released = gate.write { locks.requestRelease(grant.attemptId, resource.kind, resource.id) } ?: return words.ended(resource)
+        val answer = released.getOrElse { return words.storeFailure(resource, it) }
         return when (answer) {
             is ReleaseAnswer.Marked ->
                 words.reply(
@@ -231,8 +250,12 @@ class BrokerResources(
             error: Throwable,
         ): Answer {
             val reason = (error.message ?: error::class.simpleName ?: "unknown error").trimEnd('.')
-            return failure("store", resource, "The store refused the change: $reason. Nothing changed; call again.")
+            return failure(STORE_ERROR, resource, "The store refused the change: $reason. Nothing changed; call again.")
         }
+
+        /** A call that came once the attempt ended (Loop-160). */
+        fun ended(resource: ResourceDeclaration): Answer =
+            failure("ended", resource, "Your attempt ended, so Loop takes or gives back no resource for it. Nothing changed.")
 
         fun reply(
             status: String,
@@ -266,6 +289,9 @@ class BrokerResources(
         const val STATUS_QUEUED = "queued"
         const val STATUS_RELEASED = "released"
         const val STATUS_ERROR = "error"
+
+        /** The error code of a store that refused the change, a transient failure. */
+        const val STORE_ERROR = "store"
 
         /** The longest name an `unknown_resource` answer quotes. */
         private const val NAME_MAX = 128
