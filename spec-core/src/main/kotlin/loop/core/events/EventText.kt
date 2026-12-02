@@ -114,15 +114,30 @@ object HumanText {
  * Text an agent supplied, made printable before a human reads it (m5-30): every run of whitespace, line breaks, control
  * characters (C0 and C1, ESC and U+009B included), format characters (bidi marks, zero width ones) and other
  * separators becomes one space, and the ends are trimmed. A newline cannot forge a second line, a backspace or a
- * carriage return cannot overwrite what is shown, and an escape sequence cannot reach the terminal.
+ * carriage return cannot overwrite what is shown, and an escape sequence cannot reach the terminal. Since Loop-179 the
+ * letters and symbols a terminal draws blank (U+2800, U+115F, U+1160, U+3164 and U+FFA0) become a space too, so a run
+ * of them cannot pad a reason onto a row of its own.
  */
 object PrintableText {
     fun oneLine(text: String): String = text.replace(NOT_PRINTABLE, " ").trim()
 
-    /** True when [text] holds no line break, control, format or separator character but the plain space. */
+    /** True when [text] holds no line break, control, format, separator or blank looking character but the plain space. */
     fun isPrintable(text: String): Boolean = !UNPRINTABLE.containsMatchIn(text)
 
-    private val NOT_PRINTABLE = Regex("[\\s\\p{C}\\p{Z}]+")
+    /** The first [max] characters of [text] at most, never ending inside a surrogate pair (Loop-179). */
+    fun cut(
+        text: String,
+        max: Int,
+    ): String {
+        if (text.length <= max) return text
+        val end = if (max > 0 && text[max - 1].isHighSurrogate()) max - 1 else max
+        return text.take(end)
+    }
 
-    private val UNPRINTABLE = Regex("[\\p{C}\\p{Z}&&[^ ]]")
+    /** The letters and symbols drawn blank. */
+    private const val BLANKS = "\\u115F\\u1160\\u2800\\u3164\\uFFA0"
+
+    private val NOT_PRINTABLE = Regex("[\\s\\p{C}\\p{Z}$BLANKS]+")
+
+    private val UNPRINTABLE = Regex("[[\\p{C}\\p{Z}$BLANKS]&&[^ ]]")
 }

@@ -413,7 +413,8 @@ class ToolBroker(
 
     /**
      * A `request_approval` (m5-30): its action and reason redacted, then asked through [approvals], which answers inside
-     * the turn, never through the request queue, and records through the attempt's gate (Loop-160).
+     * the turn, never through the request queue, and records through the attempt's gate (Loop-160). A deny list refusal
+     * records its `policy_denied` once per entry in a window (Loop-179), the rule every refusal of the broker follows.
      */
     private suspend fun approval(
         grant: AttemptGrant,
@@ -435,7 +436,10 @@ class ToolBroker(
                 commands = grant.approvalCommands,
                 deny = grant.deny,
             )
-        val answer = approvals.request(attempt, redactor.redact(action), redactor.redact(reason), ledger.gate)
+        val answer =
+            approvals.request(attempt, redactor.redact(action), redactor.redact(reason), ledger.gate) { entry ->
+                ledger.records("$POLICY_DENIED_KEY$entry", clock.now())
+            }
         return Outcome(
             BrokerReply(
                 ok = true,
@@ -715,8 +719,14 @@ class ToolBroker(
         const val QUEUE_FULL = "queue_full"
         private const val MIB_SHIFT = 20
 
-        /** The reasons of a failure a retry may not meet, never kept for a replay (Loop-160). */
-        val TRANSIENT = setOf(FAILURE, QUEUE_FAILED, QUEUE_FULL, BrokerResources.STORE_ERROR)
+        /**
+         * The reasons of a failure a retry may not meet, never kept for a replay (Loop-160). A store failure of the
+         * resources and of the approvals shares one code (Loop-179).
+         */
+        val TRANSIENT = setOf(FAILURE, QUEUE_FAILED, QUEUE_FULL, BrokerResources.STORE_ERROR, ApprovalRequests.STORE_ERROR)
+
+        /** What a recorded `policy_denied` of a deny list entry is kept under in the ledger's window, before the entry id. */
+        const val POLICY_DENIED_KEY = "policy_denied:"
         const val STATUS_PENDING = "pending"
         const val STATUS_QUEUED = "queued"
         const val STATUS_ERROR = "error"

@@ -40,8 +40,8 @@ import kotlin.time.Duration.Companion.seconds
  * refusal, is quoted cut to [MAX_STDERR_CHARS]. A `release_resource` call waits for [releaseTimeout] instead
  * (Loop-160), above the release's own wait in `loop tool`, so the call is never cut while `loop run` still marks the
  * release. A `request_approval` call waits for [approvalTimeout] (m5-32), above `loop tool`'s own wait for a new
- * request, which `loop run` answers once it told the human; past it, the failure says the request stands and a repeat
- * call with the same action only polls it, since a request is never asked twice.
+ * request; past it, the failure says the request stands and a repeat call with the same action only polls it, since a
+ * request is never asked twice.
  */
 internal class LoopToolCall(
     private val launcher: Path,
@@ -248,9 +248,9 @@ internal class LoopToolCall(
         val RELEASE_TIMEOUT: Duration = 150.seconds
 
         /**
-         * How long a `request_approval` call may take (m5-32): `loop run` answers a new request once it told the human,
-         * its `on_human_needed` hook included, so `loop tool` waits up to 120 s for it, the broker's 60 s and the 60 s
-         * of the default `hooks.timeout_ms`, under the broker's 150 s serve limit; 30 s more cover the start of
+         * How long a `request_approval` call may take (m5-32): `loop tool` waits up to 120 s for it, the broker's 60 s
+         * and the 60 s of the default `hooks.timeout_ms`, under the broker's 150 s serve limit, a margin for a new
+         * request that waits for a slow store or another attempt's request; 30 s more cover the start of
          * `loop tool mcp` and its handshake.
          */
         val APPROVAL_TIMEOUT: Duration = 150.seconds
