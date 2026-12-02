@@ -231,7 +231,7 @@ class CodexThreadResumeTest {
                 .getValue("dynamicTools")
                 .jsonArray
                 .map { it.jsonObject }
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval"), tools.map { it.string("name") })
+        assertEquals(LoopClientTools.NAMES, tools.map { it.string("name") })
         tools.forEach { assertEquals(emptyList(), schema.problems("v2/DynamicToolSpec", it), "$it") }
         val stable = JsonObject(resume + ("params" to JsonObject(resume.obj("params") - "dynamicTools")))
         assertEquals(emptyList(), schema.problems("ClientRequest", stable))
