@@ -68,7 +68,10 @@ class ToolBroker(
 ) {
     private val ledgers = AttemptLedgers()
 
-    /** Drops what the broker kept of [attemptId], once its token is revoked. */
+    /**
+     * Drops what the broker kept of [attemptId], once its token is revoked. Its writes are closed first, and this
+     * returns once the ones in flight are done (Loop-160), so a later request queues nothing.
+     */
     fun forget(attemptId: AttemptId) = ledgers.forget(attemptId)
 
     /** Answers one protocol [line], always with one reply line. */
@@ -93,7 +96,8 @@ class ToolBroker(
         bytes: Int,
     ): BrokerReply {
         val grant = json.string("token")?.let { grantOf(it) } ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
-        val ledger = ledgers.of(grant.attemptId)
+        // Loop-160: a token revoked while this request was on its way has no ledger any more.
+        val ledger = ledgers.of(grant.attemptId) ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
         val call = Call(grant, json, BrokerRules.label(json.string("tool").orEmpty()), json.string("request_id"))
         when (val admission = ledger.admit(clock.now())) {
             is AttemptLedger.Admission.Limited -> {
@@ -105,13 +109,15 @@ class ToolBroker(
         }
         val requestId =
             call.requestId?.takeIf(BrokerRules::isRequestId)
-                ?: return refuse(NO_REQUEST_ID, "invalid_request_id", BrokerReply.EXIT_REJECTED_ARGUMENT).also { record(call, it) }.reply
+                ?: return refuse(NO_REQUEST_ID, "invalid_request_id", BrokerReply.EXIT_REJECTED_ARGUMENT)
+                    .also { recordOnce(ledger, call, it) }
+                    .reply
         when (val replay = ledger.replayOf(requestId)) {
             AttemptLedger.Replay.First -> Unit
             AttemptLedger.Replay.Full ->
-                return refuse(TOO_MANY_IDS, "too_many_requests", BrokerReply.EXIT_FAILURE).also { record(call, it) }.reply
+                return refuse(TOO_MANY_IDS, "too_many_requests", BrokerReply.EXIT_FAILURE).also { recordOnce(ledger, call, it) }.reply
             is AttemptLedger.Replay.Of -> {
-                record(call, Outcome(replay.reply, null), BrokerCall.REPLAYED)
+                if (ledger.records(BrokerCall.REPLAYED, clock.now())) record(call, Outcome(replay.reply, null), BrokerCall.REPLAYED)
                 return replay.reply
             }
         }
@@ -121,12 +127,27 @@ class ToolBroker(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            outcome = refuse("the broker failed: ${describe(e)}. $NOTHING_QUEUED", "failure", BrokerReply.EXIT_FAILURE)
+            outcome = refuse("the broker failed: ${describe(e)}. $NOTHING_QUEUED", FAILURE, BrokerReply.EXIT_FAILURE)
         } finally {
-            ledger.settle(requestId, outcome?.reply ?: BrokerReply.refused(STOPPED, BrokerReply.EXIT_FAILURE))
+            // Loop-160: a transient failure, or a request stopped on its way, is not kept, so a retry runs again.
+            val settled = outcome
+            if (settled == null) {
+                ledger.settle(requestId, BrokerReply.refused(STOPPED, BrokerReply.EXIT_FAILURE), keep = false)
+            } else {
+                ledger.settle(requestId, settled.reply, keep = settled.reason !in TRANSIENT)
+            }
         }
-        record(call, outcome)
+        if (outcome.reason == null) record(call, outcome) else recordOnce(ledger, call, outcome)
         return outcome.reply
+    }
+
+    /** Records the refusal [outcome] of [call] when it is the first of its reason in the window (Loop-160). */
+    private suspend fun recordOnce(
+        ledger: AttemptLedger,
+        call: Call,
+        outcome: Outcome,
+    ) {
+        if (ledger.records(outcome.reason ?: BrokerCall.REFUSED, clock.now())) record(call, outcome)
     }
 
     /** The checks every request goes through, then its tool's. */
@@ -187,18 +208,19 @@ class ToolBroker(
             if (grant.issueId !in expected) return Outcome(otherIssue(grant, request), "other_issue")
         }
         return when (name) {
-            BrokerTools.MOVE -> move(grant, request)
-            BrokerTools.COMMENT -> comment(grant, request)
-            BrokerTools.SUBMIT_RESULT -> submit(grant, request)
+            BrokerTools.MOVE -> move(grant, ledger, request)
+            BrokerTools.COMMENT -> comment(grant, ledger, request)
+            BrokerTools.SUBMIT_RESULT -> submit(grant, ledger, request)
             BrokerTools.ASK -> ask(grant, ledger, request)
             BrokerTools.FILE_FOLLOWUP -> followup(grant, ledger, request)
-            BrokerTools.REQUEST_RESOURCE, BrokerTools.RELEASE_RESOURCE -> resource(grant, request, name)
-            else -> toolOutput(grant, request)
+            BrokerTools.REQUEST_RESOURCE, BrokerTools.RELEASE_RESOURCE -> resource(grant, ledger, request, name)
+            else -> toolOutput(grant, ledger, request)
         }
     }
 
     private suspend fun move(
         grant: AttemptGrant,
+        ledger: AttemptLedger,
         request: BrokerRequest,
     ): Outcome {
         val state = request.state ?: return missing("state")
@@ -219,26 +241,35 @@ class ToolBroker(
                 BrokerReply.EXIT_REJECTED_ARGUMENT,
             )
         }
-        return queue(grant, request, ToolRequest.Move(state), IssueMoveRequested, mapOf(Tracker.TO to state)) {
+        return queue(grant, ledger, request, ToolRequest.Move(state), IssueMoveRequested, mapOf(Tracker.TO to state)) {
             BrokerReply(ok = true, issue = grant.issueIdentifier)
         }
     }
 
     private suspend fun comment(
         grant: AttemptGrant,
+        ledger: AttemptLedger,
         request: BrokerRequest,
     ): Outcome {
         val text = request.text ?: return missing("text")
         val written = redactor.redact(text).trim()
         if (written.isEmpty()) return refuse("the comment is empty. $NOTHING_QUEUED", "invalid", BrokerReply.EXIT_REJECTED_ARGUMENT)
         val chars = written.length
-        return queue(grant, request, ToolRequest.Comment(written), IssueCommentRequested, mapOf(Tracker.CHARS to chars.toString())) {
+        return queue(
+            grant,
+            ledger,
+            request,
+            ToolRequest.Comment(written),
+            IssueCommentRequested,
+            mapOf(Tracker.CHARS to chars.toString()),
+        ) {
             BrokerReply(ok = true, issue = grant.issueIdentifier, chars = chars)
         }
     }
 
     private suspend fun submit(
         grant: AttemptGrant,
+        ledger: AttemptLedger,
         request: BrokerRequest,
     ): Outcome {
         val text = request.result ?: return missing("result")
@@ -254,7 +285,7 @@ class ToolBroker(
                 )
             }
         val status = result.status.value
-        return queue(grant, request, ToolRequest.Result(text), ResultRequested, mapOf(Results.STATUS to status)) {
+        return queue(grant, ledger, request, ToolRequest.Result(text), ResultRequested, mapOf(Results.STATUS to status)) {
             BrokerReply(ok = true, issue = grant.issueIdentifier, status = status)
         }
     }
@@ -292,7 +323,7 @@ class ToolBroker(
                     "You already asked a question in this attempt, and Loop posts one question per attempt. End your turn now.",
                 )
             }
-            queue(grant, request, ToolRequest.Ask(kind, question, options, recommendation), null, emptyMap()) {
+            queue(grant, ledger, request, ToolRequest.Ask(kind, question, options, recommendation), null, emptyMap()) {
                 answered(
                     grant,
                     STATUS_PENDING,
@@ -337,7 +368,7 @@ class ToolBroker(
                 )
             }
             val chars = mapOf(Tracker.CHARS to title.length.toString())
-            queue(grant, request, ToolRequest.Followup(title, body), FollowupRequested, chars) {
+            queue(grant, ledger, request, ToolRequest.Followup(title, body), FollowupRequested, chars) {
                 answered(
                     grant,
                     STATUS_QUEUED,
@@ -350,6 +381,7 @@ class ToolBroker(
 
     private suspend fun resource(
         grant: AttemptGrant,
+        ledger: AttemptLedger,
         request: BrokerRequest,
         tool: String,
     ): Outcome {
@@ -357,7 +389,11 @@ class ToolBroker(
             resources ?: return refuse("loop run serves no resource. $NOTHING_QUEUED", "no_resources", BrokerReply.EXIT_REJECTED_ARGUMENT)
         val name = request.name ?: return missing("name")
         val answer =
-            if (tool == BrokerTools.REQUEST_RESOURCE) resources.request(grant, name, redactor) else resources.release(grant, name, redactor)
+            if (tool == BrokerTools.REQUEST_RESOURCE) {
+                resources.request(grant, name, redactor, ledger.gate)
+            } else {
+                resources.release(grant, name, redactor, ledger.gate)
+            }
         return Outcome(
             BrokerReply(ok = true, issue = grant.issueIdentifier, answer = answer.json, answerError = answer.error != null),
             answer.error,
@@ -367,6 +403,7 @@ class ToolBroker(
     /** The full text of a reply the tool process trimmed (m3-14), kept for the attempt file. */
     private suspend fun toolOutput(
         grant: AttemptGrant,
+        ledger: AttemptLedger,
         request: BrokerRequest,
     ): Outcome {
         val tool = request.name ?: return missing("name")
@@ -375,23 +412,25 @@ class ToolBroker(
         }
         val text = request.text ?: return missing("text")
         try {
-            withContext(io) { ToolOutputQueue(grant.attemptDir).save(SavedToolOutput(tool, redactor.redact(text))) }
+            ledger.gate.write { withContext(io) { ToolOutputQueue(grant.attemptDir).save(SavedToolOutput(tool, redactor.redact(text))) } }
+                ?: return ended(grant)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoSuchFileException) {
             return notLive(grant)
         } catch (e: Exception) {
-            return refuse("cannot keep the full reply of $tool: ${describe(e)}. $NOTHING_QUEUED", "queue_failed", BrokerReply.EXIT_FAILURE)
+            return refuse("cannot keep the full reply of $tool: ${describe(e)}. $NOTHING_QUEUED", QUEUE_FAILED, BrokerReply.EXIT_FAILURE)
         }
         return Outcome(BrokerReply(ok = true, issue = grant.issueIdentifier), null)
     }
 
     /**
      * Queues [toolRequest] in the grant's attempt directory, records [definition] with [data] when there is one, then
-     * answers [ok].
+     * answers [ok]. An attempt whose gate is closed, at its end, queues nothing (Loop-160).
      */
     private suspend fun queue(
         grant: AttemptGrant,
+        ledger: AttemptLedger,
         request: BrokerRequest,
         toolRequest: ToolRequest,
         definition: EventDefinition?,
@@ -399,7 +438,7 @@ class ToolBroker(
         ok: () -> BrokerReply,
     ): Outcome {
         try {
-            withContext(io) { ToolRequestQueue(grant.attemptDir).enqueue(toolRequest) }
+            ledger.gate.write { withContext(io) { ToolRequestQueue(grant.attemptDir).enqueue(toolRequest) } } ?: return ended(grant)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoSuchFileException) {
@@ -407,7 +446,7 @@ class ToolBroker(
         } catch (e: Exception) {
             return refuse(
                 "cannot queue the ${toolRequest.kind} of ${grant.issueIdentifier}: ${describe(e)}. $NOTHING_QUEUED",
-                "queue_failed",
+                QUEUE_FAILED,
                 BrokerReply.EXIT_FAILURE,
             )
         }
@@ -416,6 +455,15 @@ class ToolBroker(
         val failure = record(event(grant, request.sessionId, request.turnId, definition, data))
         return Outcome(if (failure == null) reply else reply.copy(warning = "the store did not record it: ${describe(failure)}"), null)
     }
+
+    /** The refusal of a request that came once its attempt ended, after the last drain of its queue (Loop-160). */
+    private fun ended(grant: AttemptGrant): Outcome =
+        refuse(
+            "attempt ${grant.attemptId.value.take(SHORT_ID)} ended before this request was queued: Loop applies no request " +
+                "once an attempt's last turn is over. $NOTHING_QUEUED",
+            "ended",
+            BrokerReply.EXIT_NOT_LIVE,
+        )
 
     private fun notLive(grant: AttemptGrant): Outcome =
         refuse(
@@ -560,6 +608,11 @@ class ToolBroker(
             "a field of the request has the wrong type: every field is a string, expect_issue_ids and options lists of strings. " +
                 NOTHING_QUEUED
         const val STOPPED = "the broker stopped before it answered. $NOTHING_QUEUED"
+        const val FAILURE = "failure"
+        const val QUEUE_FAILED = "queue_failed"
+
+        /** The reasons of a failure a retry may not meet, never kept for a replay (Loop-160). */
+        val TRANSIENT = setOf(FAILURE, QUEUE_FAILED, BrokerResources.STORE_ERROR)
         const val STATUS_PENDING = "pending"
         const val STATUS_QUEUED = "queued"
         const val STATUS_ERROR = "error"
