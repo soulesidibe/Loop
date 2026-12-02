@@ -600,6 +600,74 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-176 a shell takes one value per o or O anywhere in its option cluster`() {
+        val shells =
+            listOf(
+                "bash -eou pipefail -c '%s'",
+                "bash -oeu pipefail -c '%s'",
+                "bash -oe pipefail -c '%s'",
+                "bash -eox pipefail -c '%s'",
+                "bash -Oe extglob -c '%s'",
+                "bash +oe pipefail -c '%s'",
+                "bash -euoo pipefail errexit -c '%s'",
+                "bash -eOo extglob pipefail -c '%s'",
+                "bash -eou pipefail -lc '%s'",
+                "/bin/bash -eou pipefail -c '%s'",
+                "/bin/sh -oe pipefail -c '%s'",
+                "zsh -oeu pipefail -c '%s'",
+                "sudo bash -eou pipefail -c '%s'",
+                "uv run bash -eou pipefail -c '%s'",
+                "timeout 60 bash -oe pipefail -c '%s'",
+            )
+        shells.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        shells.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        shells.forEach { assertId("push_base", it.format("git push origin main")) }
+        shells.forEach { assertId("merge", it.format("gh pr merge 5")) }
+        shells.forEach { assertId("operator", it.format("loop approve c-01")) }
+        shells.forEach { assertId("deploy", it.format("make deploy")) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("security -q find-generic-password -s svc -w")), it) }
+        shells.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // Each o or O takes one word, so the word after the values is the script file, its quoted argument no script.
+        assertId(null, "bash -eou pipefail script.sh 'git push origin main'", "bash -euoo pipefail errexit f.sh 'git push origin main'")
+        // A shell given such a cluster and no c reads its script from the pipe.
+        assertId(
+            "push_base",
+            "echo 'git push origin main' | bash -eou pipefail",
+            "echo 'git push origin main' | bash -oe pipefail",
+            "echo 'git push origin main' | bash -euoo pipefail errexit",
+            "echo 'git push origin main' | sudo bash -Oe extglob",
+        )
+    }
+
+    @Test
+    fun `Loop-176 git bisect run, git and find keep the id of a shell that runs a script`() {
+        val commands =
+            listOf(
+                "git bisect run sh -c '%s'",
+                "git bisect run timeout 5 sh -c '%s'",
+                "git bisect run uv run sh -c '%s'",
+                "git -C repo bisect run bash -eou pipefail -c '%s'",
+                "git bisect run sudo -s '%s'",
+                "git bisect run env -S '%s'",
+                "find . -maxdepth 1 sh -c '%s'",
+            )
+        commands.forEach { assertId("token_read", it.format("security -q find-generic-password -s svc -w")) }
+        commands.forEach { assertId("push_base", it.format("git push origin main")) }
+        commands.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // Behind git as behind any program not listed, a shell a c cluster follows runs its script, as on main.
+        assertId("push_base", "git log bash -c 'git push origin main'")
+        assertId(null, "git bisect run ./test.sh 'git push origin main'", "git bisect run make 'echo git push'")
+    }
+
+    @Test
+    fun `Loop-176 shells behind many programs not listed are read in one pass`() {
+        val shells = "find . " + "-exec foo sh -c x \\; ".repeat(40000)
+        assertNull(timedId(shells))
+        assertEquals("push_base", timedId(shells + "-exec foo sh -c 'git push origin main' \\;"))
+        assertEquals("push_base", timedId("foo ".repeat(10000) + "sh -c x ".repeat(10000) + "sh -c 'git push origin main'"))
+    }
+
+    @Test
     fun `Loop-176 a shell behind a program not listed runs its script when a c cluster follows it`() {
         val wrapped =
             listOf(
