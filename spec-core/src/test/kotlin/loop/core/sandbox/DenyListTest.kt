@@ -3,6 +3,7 @@ package loop.core.sandbox
 import kotlinx.coroutines.runBlocking
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.api.DenyListFixture
 import loop.core.template.TemplateEngine
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightResult
@@ -126,7 +127,7 @@ class DenyListTest {
     }
 
     @Test
-    fun `operator is a violation, loop approve and loop resume, and loop deny since m5-30`() {
+    fun `operator is a violation, loop approve and loop resume`() {
         assertEquals(DenyClass.Violation, builtIn("operator").denyClass)
         assertEquals(listOf("loop approve", "loop resume", "loop deny"), builtIn("operator").commands)
     }
@@ -149,6 +150,11 @@ class DenyListTest {
             ),
             builtIn("other").commands,
         )
+    }
+
+    @Test
+    fun `Loop-163 the copy the runner tests use is the built in list`() {
+        assertEquals(DenyList.BUILT_IN, DenyListFixture.BUILT_IN)
     }
 
     @Test

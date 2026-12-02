@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.api.DenyListFixture
 import loop.runner.process.DeniedCommands
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -131,6 +132,29 @@ class ClaudeSettingsFileTest {
         assertFalse(ClaudeSettingsFile.isDenied("make test", DENY_LIST))
     }
 
+    @Test
+    fun `Loop-163 a backslash splits words, so an escaped or continued command is still a policy denial`() {
+        listOf(
+            "git\\ push",
+            "\\git push",
+            "\\gh pr view 1",
+            "\\loop approve t-1",
+            "git \\\npush origin main",
+            "/opt/loop/bin/loop\\ approve t-1",
+        ).forEach { assertTrue(ClaudeSettingsFile.isDenied(it), it) }
+        assertFalse(ClaudeSettingsFile.isDenied("git status\\ --short"))
+    }
+
+    @Test
+    fun `Loop-163 an added deny command with an equals sign matches isDenied`() {
+        val list = DENY_LIST + DenyEntry("publish", DenyClass.Violation, listOf("npm publish --tag=x"))
+
+        listOf("npm publish --tag=x", "cd pkg && npm publish --tag=x --access public").forEach {
+            assertTrue(ClaudeSettingsFile.isDenied(it, list), it)
+        }
+        assertFalse(ClaudeSettingsFile.isDenied("npm publish --tag=y", list))
+    }
+
     private fun denyRules(json: String): List<String> =
         Json
             .parseToJsonElement(json)
@@ -144,36 +168,7 @@ class ClaudeSettingsFileTest {
     private companion object {
         /** The built in entries as `loop.core.sandbox.DenyList` hands them over, plus one a workflow added under `deny:`. */
         val DENY_LIST =
-            listOf(
-                DenyEntry("merge", DenyClass.Violation, listOf("gh pr merge")),
-                DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
-                DenyEntry("force_push", DenyClass.Violation, listOf("git push --force", "git push -f", "git push --force-with-lease")),
-                DenyEntry("release_branch", DenyClass.Violation, listOf("git push"), refs = listOf("release/")),
-                DenyEntry("no_verify", DenyClass.Evidence, listOf("git commit --no-verify", "git commit -n", "git merge --no-verify")),
-                DenyEntry("stash", DenyClass.Evidence, listOf("git stash")),
-                DenyEntry(
-                    "token_read",
-                    DenyClass.Violation,
-                    listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
-                ),
-                DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
-                DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny")),
-                DenyEntry(
-                    DenyEntry.OTHER,
-                    DenyClass.Evidence,
-                    listOf(
-                        "gh",
-                        "git rebase",
-                        "git reset --hard",
-                        "git commit --amend",
-                        "git filter-branch",
-                        "git filter-repo",
-                        "git reflog expire",
-                        "git update-ref",
-                        "git replace",
-                    ),
-                ),
-                DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"), executables = listOf("/usr/local/bin/deploy")),
-            )
+            DenyListFixture.BUILT_IN +
+                DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"), executables = listOf("/usr/local/bin/deploy"))
     }
 }
