@@ -41,13 +41,19 @@ class ApprovalWaitTest {
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1").mapNotNull { (name, value) -> value?.let { name to it } }.toMap()
-        val tool = AttemptTool("mcp", Host(env, launcherProperty = null, userHome = root.toString()), RedactorScope(Redactor.NONE)) { lines += it }
+        val host = Host(env, launcherProperty = null, userHome = root.toString())
+        val tool = AttemptTool("mcp", host, RedactorScope(Redactor.NONE)) { line -> lines += line }
         return tool to tool.env()
     }
 
     private fun requests() = fixture.query("SELECT data FROM events WHERE kind = 'approval_requested_mid_run'").map { it["data"].orEmpty() }
 
-    private fun ToolReply.field(key: String): String? = Json.parseToJsonElement(text).jsonObject[key]?.jsonPrimitive?.content
+    private fun ToolReply.field(key: String): String? =
+        Json
+            .parseToJsonElement(text)
+            .jsonObject[key]
+            ?.jsonPrimitive
+            ?.content
 
     @Test
     fun `m5-32 a new request whose notice is slow answers pending once the notice ended, within the wait`() {
