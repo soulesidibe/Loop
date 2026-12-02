@@ -201,7 +201,7 @@ public object HumanTouch {
     /** `loop resume` made a parked issue dispatchable again. */
     public const val RESUME: String = "resume"
 
-    /** `loop approve` approved a delivery. */
+    /** `loop approve` approved a delivery, or since m5-30 an agent's mid run approval request. */
     public const val APPROVE: String = "approve"
 
     /** `loop deny --request` denied an agent's mid run approval request (m5-30). */
