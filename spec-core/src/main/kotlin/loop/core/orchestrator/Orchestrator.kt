@@ -2317,16 +2317,13 @@ class Orchestrator(
          */
         suspend fun revokeBroker() {
             if (brokerRevoked) return
-            val broker = broker
-            if (broker == null) {
-                brokerRevoked = true
-                return
-            }
             withContext(NonCancellable) {
-                try {
-                    withContext(io) { broker.revoke(attemptId) }
-                } catch (e: Exception) {
-                    log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+                broker?.let { broker ->
+                    try {
+                        withContext(io) { broker.revoke(attemptId) }
+                    } catch (e: Exception) {
+                        log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+                    }
                 }
                 brokerRevoked = true
             }
