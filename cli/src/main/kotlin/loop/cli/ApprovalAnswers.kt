@@ -1,10 +1,12 @@
 package loop.cli
 
 import kotlinx.coroutines.runBlocking
+import loop.api.DenyEntry
 import loop.core.approvals.ApprovalAnswerOutcome
 import loop.core.approvals.ApprovalKind
 import loop.core.approvals.ApprovalLog
-import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.DeniedAction
+import loop.core.approvals.RequestAnswers
 import kotlin.time.Clock
 
 /** What an operator's answer to a mid run approval request printed (m5-30): the [line] and the exit [code]. */
@@ -12,16 +14,16 @@ internal data class RequestAnswerLine(
     val line: String,
     val code: Int,
     val err: Boolean,
-    /** A warning to print on stderr before [line], when the store did not record the human touch. */
-    val warning: String? = null,
 )
 
 /**
  * Answers the mid run approval request [requestId] of [issue] in [project] (m5-30), [approved] or denied, as [by], with
- * the [reason] of a denial: the `--request` of `loop approve` and `loop deny`. The request must belong to the issue the
- * operator named. The answer is recorded in the store, where the broker of the running `loop run` reads it the next
- * time the agent calls `request_approval` with the same action, so it survives a restart. Exit codes: 0 answered, 2 no
- * such request for that issue, 3 store, 4 answered before.
+ * the [reason] of a denial, already redacted: the `--request` of `loop approve` and `loop deny`. The request must belong
+ * to the issue the operator named. The answer and its human touch are recorded in the store in one write transaction
+ * with the check that the request is still pending (`SqliteEventStore.recordDecided`), so of an approval and a denial at
+ * once only one is recorded. The broker of the running `loop run` reads it the next time the agent calls
+ * `request_approval` with the same action, so it survives a restart. Exit codes: 0 answered, 2 no such request for that
+ * issue, 3 store, 4 answered before.
  */
 internal fun answerApprovalRequest(
     project: OpenedProject,
@@ -41,12 +43,9 @@ internal fun answerApprovalRequest(
         project.store().getOrElse { return RequestAnswerLine("loop $verb: ${it.sentence()}.", EXIT_REQUEST_STORE, err = true) }
     return store.use {
         val requests =
-            ApprovalRequests(
-                history = { projectId -> store.eventsOfKinds(projectId, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
-                sink = store,
+            RequestAnswers(
+                transaction = { projectId, decide -> store.recordDecided(projectId, ApprovalLog.KINDS, decide) },
                 clock = Clock.System,
-                // An answer matches nothing against the deny list: a request on it was refused when it was asked.
-                denied = { _, _ -> null },
             )
         val outcome =
             runBlocking {
@@ -85,11 +84,7 @@ internal fun answerApprovalRequest(
                     } else {
                         "Denied $what for $name, request ${request.id}. The agent gets the answer the next time it asks."
                     }
-                val warning =
-                    outcome.touchFailure?.let {
-                        "loop $verb: the human touch was not recorded in the store at ${project.storeFile}: ${it.sentence()}."
-                    }
-                RequestAnswerLine(line, 0, err = false, warning = warning)
+                RequestAnswerLine(line, 0, err = false)
             }
         }
     }
@@ -100,6 +95,23 @@ private fun notActedOn(kind: ApprovalKind): String =
     when (kind) {
         ApprovalKind.Host -> "Loop does not open the host to the attempt yet."
         ApprovalKind.Command -> "Loop does not run the command yet."
+    }
+
+/**
+ * The startup warnings of `loop run` about `approvals.commands` (m5-30): one per listed command that is itself on the
+ * [deny] list as [denied] matches it, which an agent's request is refused at once with a `policy_denied`, so no human is
+ * ever asked. Each a sentence without its final period.
+ */
+internal fun approvalCommandWarnings(
+    commands: List<String>,
+    deny: List<DenyEntry>,
+    denied: DeniedAction,
+): List<String> =
+    commands.mapNotNull { command ->
+        denied.idOf(deny, command)?.let { id ->
+            "approvals.commands lists \"$command\", which matches the deny list entry $id, so an agent asking for it is " +
+                "refused at once and no human is asked, remove it from approvals.commands"
+        }
     }
 
 /** Who answers: the OS user of [env], or `human` when it names none. */

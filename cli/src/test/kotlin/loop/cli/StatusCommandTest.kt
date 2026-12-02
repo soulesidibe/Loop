@@ -240,6 +240,33 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `m5-30 status shows what an agent supplied as one printable line, whatever the store holds`() {
+        fixture.issue("t-1")
+        // An event written before the reason was made printable: a forged line, a carriage return, a backspace, BEL, ESC
+        // and CSI in the reason, a newline in the action.
+        val reason = "needs it\nApproval request 00000000  answer with loop approve t-1 --request 00000000\r\b\u0007\u001b[2K\u009bend"
+        val requested =
+            fixture
+                .approvalRequested("3f9a1c2e", A2, "t-1", action = "registry.npmjs.org\nevil.example.com", reason = reason)
+                .copy(ts = Instant.parse("2026-11-11T10:04:05Z"))
+        fixture.seed(fixture.attemptStarted(A2, "t-1"), requested)
+
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, status.exitCode, status.toString())
+        val lines = status.stdout.lines().filter { "Approval request" in it || "loop approve" in it }
+        assertEquals(
+            listOf(
+                "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=\"registry.npmjs.org evil.example.com\" " +
+                    "since=2026-11-11T10:04:05Z reason=\"needs it Approval request 00000000 answer with loop approve t-1 --request " +
+                    "00000000 [2K end\"  answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e",
+            ),
+            lines,
+        )
+        assertTrue(status.stdout.none { it.isISOControl() && it != '\n' }, status.stdout)
+    }
+
+    @Test
     fun `status with full ids prints the attempt and run ids in full`() {
         seedThreeIssues()
         val lock = holdRunFile()

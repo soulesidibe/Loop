@@ -1,7 +1,14 @@
 package loop.cli
 
+import loop.api.DenyClass
+import loop.api.DenyEntry
+import loop.core.approvals.DeniedAction
+import loop.runner.process.DenyMatcher
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -71,6 +78,77 @@ class DenyCommandTest {
 
         assertEquals(0, deny("t-1", "--request", "3f9a1c2e").exitCode)
         assertEquals("""{"request":"3f9a1c2e","answer":"denied","by":"soule"}""", events("approval_request_answered").single()["data"])
+    }
+
+    @Test
+    fun `the human's denial reason is redacted before it is recorded`() {
+        requested()
+        val token = "ghp_" + "A1b2C3d4".repeat(5)
+
+        val denied = deny("t-1", "--request", "3f9a1c2e", "use $token yourself")
+
+        assertEquals(0, denied.exitCode, denied.toString())
+        assertEquals(
+            """{"request":"3f9a1c2e","answer":"denied","by":"soule","reason":"use [redacted:github-token] yourself"}""",
+            events("approval_request_answered").single()["data"],
+        )
+    }
+
+    @Test
+    fun `of an approval and a denial at once, one answers and the other is told the request was already answered`() {
+        repeat(3) { round ->
+            val request = "0000000$round"
+            fixture.issue("t-$round")
+            fixture.seed(
+                fixture.attemptStarted("attempt-$round", "t-$round"),
+                fixture.approvalRequested(request, "attempt-$round", "t-$round"),
+            )
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val start = CountDownLatch(1)
+                val answers =
+                    listOf("approve", "deny").map { verb ->
+                        pool.submit<LoopResult> {
+                            start.await()
+                            fixture.inProcess(
+                                verb,
+                                "t-$round",
+                                "--request",
+                                request,
+                                "--workflow",
+                                fixture.workflow.toString(),
+                                env = operator,
+                            )
+                        }
+                    }
+                start.countDown()
+                val results = answers.map { it.get(60, TimeUnit.SECONDS) }
+
+                assertEquals(listOf(0, 4), results.map { it.exitCode }.sorted(), results.toString())
+                assertContains(results.single { it.exitCode == 4 }.stderr, "was already")
+                val mine = fixture.query("SELECT data FROM events WHERE attempt_id = 'attempt-$round' ORDER BY seq")
+                assertEquals(1, mine.count { "\"answer\":" in it["data"].orEmpty() }, mine.toString())
+                assertEquals(1, mine.count { "\"touch\":" in it["data"].orEmpty() }, mine.toString())
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun `loop run warns at startup about a command of approvals commands that is on the deny list`() {
+        val deny = listOf(DenyEntry("push_base", DenyClass.Violation, listOf("git push")))
+        val denied = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action) }
+
+        val warnings = approvalCommandWarnings(listOf("make deploy-staging", "git push origin main"), deny, denied)
+
+        assertEquals(
+            listOf(
+                "approvals.commands lists \"git push origin main\", which matches the deny list entry push_base, so an agent " +
+                    "asking for it is refused at once and no human is asked, remove it from approvals.commands",
+            ),
+            warnings,
+        )
     }
 
     @Test

@@ -2,6 +2,7 @@ package loop.core.channel
 
 import loop.api.HumanChannel
 import loop.api.HumanNotice
+import loop.core.events.PrintableText
 
 /**
  * The `terminal` channel (m4-30, PLAN 12), the core [HumanChannel] and the default of `channel:`: one line per notice,
@@ -35,8 +36,7 @@ class TerminalChannel(
 
         private fun cut(text: String): String = if (text.length > REASON_MAX) text.take(REASON_MAX).trimEnd() + "..." else text
 
-        private fun oneLine(text: String): String = text.trim().replace(WHITESPACE, " ")
-
-        private val WHITESPACE = Regex("\\s+")
+        /** [text] as one printable line: no line break, control or format character reaches the terminal (m5-30). */
+        private fun oneLine(text: String): String = PrintableText.oneLine(text)
     }
 }

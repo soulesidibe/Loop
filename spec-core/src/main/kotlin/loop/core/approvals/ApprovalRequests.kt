@@ -8,14 +8,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import loop.api.AttemptId
 import loop.api.DenyEntry
 import loop.api.EventSink
-import loop.api.HumanTouch
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
-import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
-import loop.core.events.HumanTouched
 import loop.core.events.PolicyDenied
+import loop.core.events.PrintableText
 import java.security.SecureRandom
 import java.util.HexFormat
 import kotlin.time.Clock
@@ -52,42 +50,29 @@ data class ApprovalReply(
     val error: String? = null,
 )
 
-/** What an operator's answer did (m5-30). */
-sealed interface ApprovalAnswerOutcome {
-    /** The answer is recorded; [touchFailure] says why its `human_touch` was not, null when it was. */
-    data class Answered(
-        val request: ApprovalRequest,
-        val touchFailure: Throwable? = null,
-    ) : ApprovalAnswerOutcome
-
-    /** The request was answered before, and that first answer stands: nothing changed. */
-    data class AlreadyAnswered(
-        val request: ApprovalRequest,
-    ) : ApprovalAnswerOutcome
-
-    /** No request of that id for that issue: nothing changed. */
-    data object Unknown : ApprovalAnswerOutcome
-}
-
 /**
- * Approvals in the middle of a run, the request and the human side (m5-30, stories 161 and 162): an agent asks with
- * `request_approval(action, reason)`, served by the broker of `loop run` and answered inside the turn, never queued,
- * and an operator answers with `loop approve <issue> --request <id>` or `loop deny <issue> --request <id> [reason]`.
+ * Approvals in the middle of a run, the request (m5-30, stories 161 and 162): an agent asks with
+ * `request_approval(action, reason)`, served by the broker of `loop run` and answered inside the turn, never queued.
+ * An operator answers with `loop approve <issue> --request <id>` or `loop deny <issue> --request <id> [reason]`, see
+ * [RequestAnswers].
  *
  * The requests are the store's events ([ApprovalLog]), read through [history], so a restart keeps them. A request:
  *
  * 1. An action on the deny list ([denied], the attempt's list) is refused at once, `deny_list`, and recorded as a
  *    `policy_denied` of the attempt's runner: no approval lifts it.
- * 2. The action must be a command of `approvals.commands`, its blanks collapsed, or else a network host, a name with
- *    an optional port, asked for the rest of the attempt. Anything else is `not_askable`.
+ * 2. The action, its ends trimmed, must be a command of `approvals.commands` exactly as written, or else a network host
+ *    [ApprovalHosts] takes, asked for the rest of the attempt. A local, loopback, link local or private host and
+ *    anything else are `not_askable`.
  * 3. The same action asked again in the same attempt is the same request, a poll: it answers `pending` until a human
  *    answered it, then `approved` or `denied`, and records nothing.
  * 4. A new one past [MAX_PER_ATTEMPT] in the attempt is `too_many_approvals`. Otherwise it is recorded as
- *    `approval_requested_mid_run`, the human is told through [notify], once, and it answers `pending`.
+ *    `approval_requested_mid_run`, its reason made one printable line ([PrintableText]) so the human sees what is
+ *    asked and nothing else, and it answers `pending`. The human is told through [notify], once, after the request is
+ *    recorded and outside the lock, so a slow `on_human_needed` hook holds no other request; a notice that fails is
+ *    told to [warn].
  *
  * An approved host or command is not acted on yet: the proxy adds hosts (m5-33) and Loop runs commands (m5-31), and the
- * answer says so. A request is not a human touch until it is answered: an answer records `approval_request_answered`,
- * then a `human_touch` of `approve` or `deny`.
+ * answer says so.
  */
 class ApprovalRequests(
     private val history: suspend (ProjectId) -> Result<List<RecordedEvent>>,
@@ -95,9 +80,11 @@ class ApprovalRequests(
     private val clock: Clock,
     private val denied: DeniedAction,
     private val notify: suspend (ApprovalRequest) -> Unit = {},
+    /** Told a notice that failed, as one sentence without its final period. */
+    private val warn: (String) -> Unit = {},
     private val newId: () -> String = ::randomId,
 ) {
-    /** Held while a request counts and records, so two at once cannot both pass the bound. */
+    /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
 
     /** One `request_approval` of [action] for [reason] by [attempt], both already redacted. */
@@ -106,90 +93,86 @@ class ApprovalRequests(
         action: String,
         reason: String,
     ): ApprovalReply {
-        val asked = ApprovalsConfig.collapse(action)
+        val asked = action.trim()
+        // What the agent's own messages and a policy_denied show of the action, one printable line.
+        val shown = PrintableText.oneLine(asked).take(ACTION_MAX)
         if (asked.isEmpty()) return failure("invalid", "The action is empty. Name the host or the command you need approved.")
         if (asked.length > ACTION_MAX) return failure("invalid", "The action is longer than $ACTION_MAX characters.")
-        val why = reason.trim().take(REASON_MAX)
-        if (why.isEmpty()) return failure("invalid", "The reason is empty. Say why your issue needs $asked.")
-        denied.idOf(attempt.deny, asked)?.let { id -> return refusedByDenyList(attempt, asked, id) }
-        val (kind, wanted) = askable(attempt, asked) ?: return notAskable(attempt, asked)
-        return serial.withLock {
-            val events = history(attempt.projectId).getOrElse { return@withLock storeFailure(it) }
-            val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
-            mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@withLock answerOf(it) }
-            if (mine.size >= MAX_PER_ATTEMPT) return@withLock tooMany()
-            val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
-            val id = generateSequence { newId() }.first { it !in ids }
-            val request =
-                ApprovalRequest(
-                    id = id,
-                    projectId = attempt.projectId,
-                    runId = attempt.runId,
-                    issueId = attempt.issueId,
-                    identifier = attempt.identifier,
-                    attemptId = attempt.attemptId,
-                    kind = kind,
-                    action = wanted,
-                    reason = why,
-                    at = clock.now(),
-                )
-            record(requested(request))?.let { return@withLock storeFailure(it) }
-            try {
-                notify(request)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // The request stands and `loop status` lists it: a notice that failed changes nothing for the agent.
+        val why = PrintableText.oneLine(reason).take(REASON_MAX)
+        if (why.isEmpty()) return failure("invalid", "The reason is empty. Say why your issue needs $shown.")
+        denied.idOf(attempt.deny, asked)?.let { id -> return refusedByDenyList(attempt, shown, id) }
+        val (kind, wanted) =
+            when (val check = askable(attempt, asked)) {
+                is Askable.Yes -> check.kind to check.action
+                is Askable.Local -> return local(shown, check.why)
+                Askable.No -> return notAskable(attempt, shown)
             }
-            answerOf(request)
+        var recorded: ApprovalRequest? = null
+        val reply =
+            serial.withLock {
+                val events = history(attempt.projectId).getOrElse { return@withLock storeFailure(it) }
+                val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
+                mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@withLock answerOf(it) }
+                if (mine.size >= MAX_PER_ATTEMPT) return@withLock tooMany()
+                val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
+                val id = generateSequence { newId() }.first { it !in ids }
+                val request =
+                    ApprovalRequest(
+                        id = id,
+                        projectId = attempt.projectId,
+                        runId = attempt.runId,
+                        issueId = attempt.issueId,
+                        identifier = attempt.identifier,
+                        attemptId = attempt.attemptId,
+                        kind = kind,
+                        action = wanted,
+                        reason = why,
+                        at = clock.now(),
+                    )
+                record(requested(request))?.let { return@withLock storeFailure(it) }
+                recorded = request
+                answerOf(request)
+            }
+        recorded?.let { tell(it) }
+        return reply
+    }
+
+    /** Tells the human about [request] through [notify]. The request stands and `loop status` lists it whatever happens. */
+    private suspend fun tell(request: ApprovalRequest) {
+        try {
+            notify(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            warn("the notice of approval request ${request.id} of ${request.identifier} failed: ${describe(e)}")
         }
     }
 
-    /**
-     * Answers the request [requestId] of [projectId], [approved] or denied, as [by], with the [reason] of a denial,
-     * when [belongs] holds for it, the issue the operator named. A failure is a store that could not be read or did
-     * not record the answer.
-     */
-    suspend fun answer(
-        projectId: ProjectId,
-        requestId: String,
-        approved: Boolean,
-        by: String,
-        reason: String?,
-        belongs: (ApprovalRequest) -> Boolean,
-    ): Result<ApprovalAnswerOutcome> {
-        val events = history(projectId).getOrElse { return Result.failure(it) }
-        val request =
-            ApprovalLog.requests(events).firstOrNull { it.id == requestId && belongs(it) }
-                ?: return Result.success(ApprovalAnswerOutcome.Unknown)
-        if (!request.pending) return Result.success(ApprovalAnswerOutcome.AlreadyAnswered(request))
-        val now = clock.now()
-        val said = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(REASON_MAX)
-        val data =
-            buildMap {
-                put(ApprovalRequestAnswered.REQUEST, request.id)
-                put(ApprovalRequestAnswered.ANSWER, if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED)
-                put(ApprovalRequestAnswered.BY, by)
-                said?.let { put(ApprovalRequestAnswered.REASON, it) }
-            }
-        record(
-            event(request, ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data)),
-        )?.let { return Result.failure(it) }
-        // An answer is a human touch, counted by the next ledger row of the issue (m2-19); the request was not.
-        val touch = HumanTouched.event(ts = now, projectId = projectId, data = mapOf(HumanTouched.TOUCH to touchOf(approved)))
-        val touchFailure = record(event(request, touch))
-        val answered = request.copy(answer = ApprovalAnswer(approved, by, said, now))
-        return Result.success(ApprovalAnswerOutcome.Answered(answered, touchFailure))
+    /** Whether a request may ask for an action, and as what. */
+    private sealed interface Askable {
+        data class Yes(
+            val kind: ApprovalKind,
+            val action: String,
+        ) : Askable
+
+        data class Local(
+            val why: String,
+        ) : Askable
+
+        data object No : Askable
     }
 
-    /** [action] as a request may ask it, with its kind: a command of the attempt's list first, else a host. */
+    /** [action] as a request may ask it: a command of the attempt's list exactly as written first, else a host. */
     private fun askable(
         attempt: ApprovalAttempt,
         action: String,
-    ): Pair<ApprovalKind, String>? {
-        if (attempt.commands.any { ApprovalsConfig.collapse(it) == action }) return ApprovalKind.Command to action
-        if (action.length <= HOST_MAX && HOST.matches(action)) return ApprovalKind.Host to action.lowercase()
-        return null
+    ): Askable {
+        if (action in attempt.commands) return Askable.Yes(ApprovalKind.Command, action)
+        return when (val host = ApprovalHosts.parse(action)) {
+            is HostCheck.Askable -> Askable.Yes(ApprovalKind.Host, host.host)
+            is HostCheck.Local -> Askable.Local(host.why)
+            HostCheck.NotHost -> Askable.No
+        }
     }
 
     private suspend fun refusedByDenyList(
@@ -207,11 +190,10 @@ class ApprovalRequests(
                 issueIdentifier = attempt.identifier,
                 attemptId = attempt.attemptId,
             )
-        record(event)
+        val kept = if (record(event) == null) " Loop recorded it as a policy denial." else ""
         return failure(
             "deny_list",
-            "$action matches the deny list entry $id, which no approval can lift. Loop recorded it as a policy denial. " +
-                "Do not try it another way: go on without it.",
+            "$action matches the deny list entry $id, which no approval can lift.$kept Do not try it another way: go on without it.",
             "entry" to id,
         )
     }
@@ -224,14 +206,25 @@ class ApprovalRequests(
             if (attempt.commands.isEmpty()) {
                 "The workflow lists no command under approvals.commands, so only a host can be asked for."
             } else {
-                "The commands that can be asked for are: ${attempt.commands.joinToString("; ")}."
+                "The commands that can be asked for, each exactly as written, are: ${attempt.commands.joinToString("; ")}."
             }
         return failure(
             "not_askable",
             "\"$action\" is neither a network host nor a command of the workflow's approvals.commands, so no one can approve " +
-                "it. Ask for a host name, such as registry.npmjs.org or a host with its port. $commands",
+                "it. Ask for a host name with a dot, such as registry.npmjs.org, or a public IP address, with a port from 1 " +
+                "to 65535 when it needs one. $commands",
         )
     }
+
+    private fun local(
+        action: String,
+        why: String,
+    ): ApprovalReply =
+        failure(
+            "not_askable",
+            "$why. Loop never opens a local, loopback, link local or private address, nor a metadata service, so no one can " +
+                "approve \"$action\". Ask for a public host, or go on without it.",
+        )
 
     private fun tooMany(): ApprovalReply =
         failure(
@@ -240,15 +233,14 @@ class ApprovalRequests(
                 "attempt. Call request_approval again with one of those actions to get its answer, or go on without it.",
         )
 
-    private fun storeFailure(error: Throwable): ApprovalReply {
-        val reason = (error.message ?: error::class.simpleName ?: "unknown error").trimEnd('.')
-        return failure("store", "The store could not keep the request: $reason. Nothing was asked; call again.")
-    }
+    private fun storeFailure(error: Throwable): ApprovalReply =
+        failure("store", "The store could not keep the request: ${describe(error)}. Nothing was asked; call again.")
 
     /** The answer the agent gets for [request] as it stands: pending, approved or denied. */
     private fun answerOf(request: ApprovalRequest): ApprovalReply {
         val what = "${request.kind.wire} ${request.action}"
         val answer = request.answer
+        // The agent is told a human answered, never who: the operator's user name is not the agent's to know.
         val (status, message) =
             when {
                 answer == null ->
@@ -257,11 +249,11 @@ class ApprovalRequests(
                         "Go on with the rest of your work, then call request_approval again later with the same action to " +
                         "get the answer."
                 answer.approved ->
-                    STATUS_APPROVED to "${answer.by} approved $what, request ${request.id}. ${notActedOn(request.kind)}"
+                    STATUS_APPROVED to "A human approved $what, request ${request.id}. ${notActedOn(request.kind)}"
                 else -> {
                     val reason = answer.reason?.let { ": $it" }.orEmpty()
                     STATUS_DENIED to
-                        "${answer.by} denied $what, request ${request.id}$reason. Do not try it another way: go on without it, " +
+                        "A human denied $what, request ${request.id}$reason. Do not try it another way: go on without it, " +
                         "or end with needs_info if your issue cannot be done without it."
                 }
             }
@@ -303,9 +295,8 @@ class ApprovalRequests(
     }
 
     private fun requested(request: ApprovalRequest): RecordedEvent =
-        event(
-            request,
-            ApprovalRequestedMidRun.event(
+        ApprovalRequestedMidRun
+            .event(
                 ts = request.at,
                 projectId = request.projectId,
                 data =
@@ -315,15 +306,7 @@ class ApprovalRequests(
                         ApprovalRequestedMidRun.ACTION to request.action,
                         ApprovalRequestedMidRun.REASON to request.reason,
                     ),
-            ),
-        )
-
-    /** [event] with the ids of [request]: its run, its issue and its attempt. */
-    private fun event(
-        request: ApprovalRequest,
-        event: RecordedEvent,
-    ): RecordedEvent =
-        event.copy(runId = request.runId, issueId = request.issueId, issueIdentifier = request.identifier, attemptId = request.attemptId)
+            ).of(request)
 
     /** Records [event]; the failure, null when it was recorded. */
     private suspend fun record(event: RecordedEvent): Throwable? =
@@ -335,7 +318,7 @@ class ApprovalRequests(
             e
         }
 
-    private fun touchOf(approved: Boolean): String = if (approved) HumanTouch.APPROVE else HumanTouch.DENY
+    private fun describe(error: Throwable): String = (error.message ?: error::class.simpleName ?: "unknown error").trimEnd('.')
 
     companion object {
         /** The most requests one attempt makes, like `file_followup`. */
@@ -351,13 +334,6 @@ class ApprovalRequests(
 
         /** The longest reason kept. */
         const val REASON_MAX = 2000
-
-        /** The longest host name with its port. */
-        private const val HOST_MAX = 260
-
-        /** A host name or an IPv4 address, its labels of letters, digits and inner `-`, with an optional port. */
-        private val HOST =
-            Regex("""[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?""")
 
         private const val ID_BYTES = 4
 
