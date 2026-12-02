@@ -182,6 +182,41 @@ class ExecPolicyRulesTest {
     }
 
     @Test
+    fun `Loop-169 the refusal writes the rule's pattern printable, its quotes and control characters escaped`() {
+        // A quote, a newline escape, a raw escape character that would color a terminal, and a right to left override.
+        val file = rules(workspace, "odd.rules", "prefix_rule(pattern=[[\"git\", \"a\\\"b\\n\u001b[31mred\u202e\"], \"push\"])")
+
+        val refusal = assertNotNull(refusal())
+
+        assertEquals(
+            "exec_policy_rule: $file allows the denied command git push with no approval request, by its prefix_rule of pattern " +
+                "[[\"git\", \"a\\\"b\\n\\u001b[31mred\\u202e\"], \"push\"]",
+            refusal,
+        )
+        assertTrue(refusal.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }, refusal)
+    }
+
+    @Test
+    fun `Loop-169 a rule that allows a workflow command run by a longer relative path refuses the session`() {
+        val list = DenyListFixture.BUILT_IN + DenyEntry("rel", DenyClass.Violation, listOf("scripts/deploy.sh prod", "bin/rails db:drop"))
+        listOf(
+            "prefix_rule(pattern=[\"./scripts/deploy.sh\", \"prod\"])" to "scripts/deploy.sh prod",
+            "prefix_rule(pattern=[\"/repo/scripts/deploy.sh\"])" to "scripts/deploy.sh prod",
+            "prefix_rule(pattern=[\"./bin/rails\", \"db:drop\"])" to "bin/rails db:drop",
+            "prefix_rule(pattern=[\"/app/bin/rails\"])" to "bin/rails db:drop",
+        ).forEachIndexed { i, (rule, denied) ->
+            val file = rules(workspace, "relative-$i.rules", rule)
+
+            val refusal = assertNotNull(refusal(denyList = list), rule)
+
+            assertTrue(refusal.startsWith("exec_policy_rule: $file allows the denied command $denied "), refusal)
+            file.toFile().delete()
+        }
+        rules(workspace, "fine.rules", "prefix_rule(pattern=[\"./scripts/deploy.sh\", \"staging\"])\nprefix_rule(pattern=[\"./myscripts/deploy.sh\"])\n")
+        assertNull(refusal(denyList = list))
+    }
+
+    @Test
     fun `Loop-169 a rule that allows a denied executable by its bare name, or a program in another case, refuses the session`() {
         val deploy = DenyEntry("deploy", DenyClass.Violation, emptyList(), executables = listOf("/opt/tools/deploy"))
         val list = DenyListFixture.BUILT_IN + deploy

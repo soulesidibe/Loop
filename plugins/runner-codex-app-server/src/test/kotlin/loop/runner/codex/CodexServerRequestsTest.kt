@@ -317,8 +317,8 @@ class CodexServerRequestsTest {
 
     @Test
     fun `Loop-169 the wrappers of an option after the subcommand are declined, a workflow entry with an option too`() {
-        val list = DENY_LIST + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve"))
-        listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve")
+        val list = DENY_LIST + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")) + relative
+        listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve", "./scripts/deploy.sh prod")
             .flatMap { command ->
                 listOf(
                     "trap '$command' EXIT",
@@ -335,6 +335,22 @@ class CodexServerRequestsTest {
                 assertEquals(decision("decline"), answer, command)
                 assertEquals(listOf(command), denials(events).map { it.command }, command)
             }
+    }
+
+    @Test
+    fun `Loop-169 a workflow command whose program is a relative path is declined when run by a longer path`() {
+        listOf(
+            "./scripts/deploy.sh prod",
+            "/repo/scripts/deploy.sh prod",
+            "\$PWD/scripts/deploy.sh prod",
+            "./bin/rails db:drop",
+            "/app/bin/rails db:drop",
+        ).forEachIndexed { index, command ->
+            val (events, answer) = commandApproval(command, subdir = "relative-$index", denyList = DENY_LIST + relative)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied("rel", command, events)
+        }
     }
 
     @Test
@@ -1086,6 +1102,9 @@ class CodexServerRequestsTest {
             workspace = workspace,
             env = env,
         )
+
+    /** A workflow entry whose programs are relative paths, as `deny:` may give them. */
+    private val relative = DenyEntry("rel", DenyClass.Violation, listOf("scripts/deploy.sh prod", "bin/rails db:drop"))
 
     private fun denials(events: List<RunnerEvent>): List<RunnerEvent.PolicyDenied> = events.filterIsInstance<RunnerEvent.PolicyDenied>()
 

@@ -80,17 +80,17 @@ internal object ExecPolicyRules {
                 try {
                     folder.listDirectoryEntries("*.rules").filter { it.isRegularFile() }.sortedBy { it.name }
                 } catch (e: IOException) {
-                    return "exec_policy_rule: $folder cannot be listed (${e.javaClass.simpleName})"
+                    return printable("exec_policy_rule: $folder cannot be listed (${e.javaClass.simpleName})")
                 }
             for (file in files) {
                 val text =
                     try {
                         file.readText()
                     } catch (e: IOException) {
-                        return "exec_policy_rule: $file cannot be read (${e.javaClass.simpleName})"
+                        return printable("exec_policy_rule: $file cannot be read (${e.javaClass.simpleName})")
                     }
                 val reason = refusalOf(text, denied) ?: continue
-                return "exec_policy_rule: $file $reason"
+                return printable("exec_policy_rule: $file $reason")
             }
         }
         return null
@@ -116,10 +116,33 @@ internal object ExecPolicyRules {
         return null
     }
 
-    /** [pattern] as a rules file writes it, `["git", ["stash", "status"], "list"]`, so the operator can find its rule. */
-    private fun written(pattern: List<List<String>>): String =
-        pattern.joinToString(", ", "[", "]") { word ->
-            if (word.size == 1) "\"${word[0]}\"" else word.joinToString(", ", "[", "]") { "\"$it\"" }
+    /**
+     * [pattern] as a rules file writes it, `["git", ["stash", "status"], "list"]`, so the operator can find its rule. A
+     * quote or a backslash in a word is escaped as the file escapes it (Loop-169).
+     */
+    private fun written(pattern: List<List<String>>): String {
+        fun quoted(word: String) = "\"" + word.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        return pattern.joinToString(", ", "[", "]") { word ->
+            if (word.size == 1) quoted(word[0]) else word.joinToString(", ", "[", "]") { quoted(it) }
+        }
+    }
+
+    /**
+     * [text] with each control or format character written as its escape, `\n` or `\u001b`, so a refusal that quotes a
+     * file the agent may write prints as one plain line, with nothing a terminal would act on (Loop-169).
+     */
+    private fun printable(text: String): String =
+        buildString {
+            for (c in text) {
+                when {
+                    c == '\n' -> append("\\n")
+                    c == '\t' -> append("\\t")
+                    c == '\r' -> append("\\r")
+                    c.isISOControl() || Character.getType(c) == Character.FORMAT.toInt() || c == '\u2028' || c == '\u2029' ->
+                        append("\\u%04x".format(c.code))
+                    else -> append(c)
+                }
+            }
         }
 
     /**

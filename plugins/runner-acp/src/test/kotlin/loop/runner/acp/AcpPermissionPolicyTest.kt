@@ -749,8 +749,8 @@ class AcpPermissionPolicyTest {
 
     @Test
     fun `Loop-169 the wrappers of an option after the subcommand are refused, a workflow entry with an option too`() {
-        val list = DENY_LIST + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve"))
-        for (command in listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve")) {
+        val list = DENY_LIST + DenyEntry("terraform", DenyClass.Violation, listOf("terraform apply -auto-approve")) + relative
+        for (command in listOf("git commit -m x --no-verify", "terraform apply tfplan -auto-approve", "./scripts/deploy.sh prod")) {
             listOf(
                 "trap '$command' EXIT",
                 "watch '$command'",
@@ -766,6 +766,24 @@ class AcpPermissionPolicyTest {
             }
         }
     }
+
+    @Test
+    fun `Loop-169 a workflow command whose program is a relative path is refused when run by a longer path`() {
+        listOf(
+            "./scripts/deploy.sh prod",
+            "/repo/scripts/deploy.sh prod",
+            "\$PWD/scripts/deploy.sh prod",
+            "./bin/rails db:drop",
+            "/app/bin/rails db:drop",
+        ).forEach { command ->
+            val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST + relative).answer(commandRequest(command)), command)
+            assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, command)
+            assertEquals(AcpPermissionPolicy.Denial("rel", command), write.denial, command)
+        }
+    }
+
+    /** A workflow entry whose programs are relative paths, as `deny:` may give them. */
+    private val relative = DenyEntry("rel", DenyClass.Violation, listOf("scripts/deploy.sh prod", "bin/rails db:drop"))
 
     @Test
     fun `Loop-169 a command given as a program and its args array is read as one command line`() {
