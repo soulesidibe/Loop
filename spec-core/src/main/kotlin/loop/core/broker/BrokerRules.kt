@@ -79,6 +79,29 @@ object BrokerRules {
     /** The largest request line of [tool], in bytes. */
     fun maxBytes(tool: String): Int = if (tool in LARGE_TOOLS) BrokerSocket.MAX_REQUEST_BYTES else SMALL_REQUEST_BYTES
 
+    /**
+     * The refusal of a request line that passed [SMALL_REQUEST_BYTES] before it was read in full, judged by its
+     * [prefix]: null when it names one of [LARGE_TOOLS] as its `tool`, right after its `token`, as `loop tool` sends it,
+     * so it may go on to [BrokerSocket.MAX_REQUEST_BYTES]. The tool is still checked again once the line is parsed.
+     */
+    fun largeRefusal(prefix: ByteArray): String? {
+        val head = String(prefix, 0, minOf(prefix.size, HEAD_BYTES), Charsets.UTF_8)
+        val tool = HEAD.find(head)?.groupValues?.get(1)
+        return when {
+            tool == null ->
+                "the request is larger than ${SMALL_REQUEST_BYTES shr KIB_SHIFT} KiB and does not name " +
+                    "${LARGE_TOOLS.joinToString(" or ")} right after its token, the only tools whose request may be larger. " +
+                    "Nothing queued."
+            tool in LARGE_TOOLS -> null
+            else -> "the ${label(tool)} request is larger than ${SMALL_REQUEST_BYTES shr KIB_SHIFT} KiB. Nothing queued."
+        }
+    }
+
+    /** The start of a request line as `loop tool` sends it: its token, then its tool. */
+    private val HEAD = Regex("""^\s*\{\s*"token"\s*:\s*"[^"\\]{0,256}"\s*,\s*"tool"\s*:\s*"([^"\\]{1,64})"""")
+    private const val HEAD_BYTES = 1024
+    private const val KIB_SHIFT = 10
+
     /** True when [id] is a request id: letters, digits, `-` and `_`, 1 to [REQUEST_ID_MAX] characters. */
     fun isRequestId(id: String): Boolean = id.length in 1..REQUEST_ID_MAX && id.all(::isLabelChar)
 
