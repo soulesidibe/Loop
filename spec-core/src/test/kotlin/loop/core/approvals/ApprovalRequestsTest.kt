@@ -2,13 +2,13 @@ package loop.core.approvals
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -417,7 +417,10 @@ class ApprovalRequestsTest {
                         notices = scope,
                     )
 
-                val reply = withContext(Dispatchers.Default) { withTimeout(5.seconds) { detached.request(attempt, "registry.npmjs.org", "needed") } }
+                val reply =
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5.seconds) { detached.request(attempt, "registry.npmjs.org", "needed") }
+                    }
 
                 assertEquals("pending", reply.field("status"), reply.json)
                 assertEquals("req1", withContext(Dispatchers.Default) { withTimeout(5.seconds) { started.await() } })

@@ -97,7 +97,13 @@ class ToolBrokerTest {
     ) = ToolBroker({ tokens.of(it) }, sink, redactor, clock, approvals = approvals)
 
     private fun BrokerReply.answerField(key: String): String? =
-        answer?.let { Json.parseToJsonElement(it).jsonObject[key]?.jsonPrimitive?.content }
+        answer?.let {
+            Json
+                .parseToJsonElement(it)
+                .jsonObject[key]
+                ?.jsonPrimitive
+                ?.content
+        }
 
     private fun broker(redactor: Redactor = Redactor.NONE) = ToolBroker({ tokens.of(it) }, sink, redactor, clock)
 
@@ -304,7 +310,12 @@ class ToolBrokerTest {
 
             val reply =
                 broker.send(
-                    BrokerRequest(token, BrokerTools.REQUEST_APPROVAL, action = "git push https://s3cret@github.com/o/r", reason = "ship it"),
+                    BrokerRequest(
+                        token,
+                        BrokerTools.REQUEST_APPROVAL,
+                        action = "git push https://s3cret@github.com/o/r",
+                        reason = "ship it",
+                    ),
                 )
 
             assertEquals("deny_list", reply.answerField("error"), reply.toString())
