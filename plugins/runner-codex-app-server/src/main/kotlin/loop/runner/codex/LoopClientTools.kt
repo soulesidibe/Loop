@@ -248,8 +248,9 @@ class LoopClientTools(
             "Ask Loop to add a comment to your issue, like loop tool comment, for example a question for a human. " +
                 "Loop queues the comment, redacted, and adds it when this turn ends. Call it once per comment."
 
-        // The texts of `loop tool mcp` (`LoopMcpServer` in the `mcp` module), `request_approval`'s below too; the cli
-        // test `CodexClientToolsRunTest` keeps them equal.
+        // The texts of `loop tool mcp` (`LoopMcpServer` in the `mcp` module), `request_approval`'s below too, copied:
+        // this module and `mcp` share no module, and one would take a build script change. The cli test
+        // `CodexClientToolsRunTest` keeps them equal.
         private const val ASK_DESCRIPTION =
             "Ask a human a question. Use it only for a question a human must answer, such as a product decision the issue " +
                 "and the docs leave open, where a wrong guess would ship the wrong thing. Technical choices are your own: make " +
