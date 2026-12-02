@@ -322,9 +322,9 @@ class DenyMatcherTest {
             "bash <(echo 'git push origin main')",
             "sh -c \"\$(echo 'git push origin main')\"",
         )
-        assertId("merge", "watch -n 5 'gh pr merge 5'", "echo 'gh pr merge 5' | sudo -u deploy bash", "source <(echo 'gh pr merge 5')")
+        assertId("merge", "watch -n 5 'gh pr merge 5'", "echo 'gh pr merge 5' | sudo -u alice bash", "source <(echo 'gh pr merge 5')")
         assertId("operator", "sg staff -c 'loop approve t-1'", "eval \"\$(echo 'loop approve t-1')\"", "bash -c `echo 'loop approve t-1'`")
-        assertId("token_read", "echo 'gh auth token' | xargs sh -c", "runuser -l deploy -c 'gh auth token'")
+        assertId("token_read", "echo 'gh auth token' | xargs sh -c", "runuser -l alice -c 'gh auth token'")
         assertId("push_base", "git rebase -x 'git push origin main' HEAD~1", "git submodule foreach --recursive 'git push origin main'")
         assertId("push_base", "ash -c 'git push origin main'", "mksh -c 'git push origin main'", "rbash -c 'git push origin main'")
     }
@@ -346,7 +346,7 @@ class DenyMatcherTest {
             "nice -n 5 sh -c 'git push origin main'",
             "env FOO=1 bash -c 'git push origin main'",
             "FOO=1 bash -c 'git push origin main'",
-            "sudo -u deploy bash -c 'git push origin main'",
+            "sudo -u alice bash -c 'git push origin main'",
             "if bash -c 'git push origin main'; then echo ok; fi",
             "for i in 1; do sh -c 'git push origin main'; done",
             "find . -name x -exec sh -c 'git push origin main' \\;",
@@ -358,11 +358,12 @@ class DenyMatcherTest {
 
     /**
      * [command]'s id, read within [limitMillis] once the matcher has read it before, so the time is the reading's and
-     * not the warm up of the JVM, and a long chain neither hangs nor throws.
+     * not the warm up of the JVM, and a long chain neither hangs nor throws. The bound is loose, so a loaded runner does
+     * not fail it, while a reading that grows faster than the words takes seconds to minutes at these lengths.
      */
     private fun timedId(
         command: String,
-        limitMillis: Long = 100,
+        limitMillis: Long = 2000,
     ): String? {
         matcher.idOf(command)
         val started = System.nanoTime()
@@ -377,6 +378,14 @@ class DenyMatcherTest {
         assertNull(timedId("find . -exec ".repeat(30) + "sh -c 'echo hi' \\;"))
         assertEquals("push_base", timedId("find . -exec ".repeat(30) + "sh -c 'git push origin main' \\;"))
         assertEquals("push_base", timedId("find . " + "-exec sudo ".repeat(3000) + "sh -c 'git push origin main' \\;"))
+    }
+
+    @Test
+    fun `Loop-176 a program named like an option is no program, so 300 KB of them read in proportion to the words`() {
+        assertEquals("push_base", timedId("find . " + "-exec -/docker ".repeat(20000) + "-exec sh -c 'git push origin main' \\;"))
+        assertNull(timedId("find . " + "-exec -/bash ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec -/git ".repeat(20000) + "\\;"))
+        assertNull(timedId("find . " + "-exec -/sudo ".repeat(20000) + "\\;"))
     }
 
     @Test
@@ -431,7 +440,7 @@ class DenyMatcherTest {
             "watch -n 5 echo 'git push origin main'",
             "script -c 'echo hi' f 'git push origin main'",
             "git submodule foreach 'echo hi' 'git push origin main'",
-            "su -c 'echo hi' deploy 'git push origin main'",
+            "su -c 'echo hi' alice 'git push origin main'",
         )
         assertId(
             "push_base",
@@ -442,10 +451,76 @@ class DenyMatcherTest {
             "script -q -c 'git push origin main' /dev/null",
             "git submodule foreach --recursive 'git push origin main'",
             "git submodule foreach sh -c 'git push origin main'",
-            "su -c 'git push origin main' deploy",
+            "su -c 'git push origin main' alice",
         )
         // A script's words are read as a command line, a denied command at any word, as `echo git push origin main` is.
         assertEquals(matcher.idOf("echo git push origin main"), matcher.idOf("trap 'echo git push origin main' EXIT"))
+    }
+
+    /** True when Codex refuses [command]: it has an id, or [DenyMatcher.isDenied] holds it (`ServerRequestPolicy`). */
+    private fun refusedOnCodex(command: String): Boolean = matcher.idOf(command) != null || matcher.isDenied(command)
+
+    @Test
+    fun `Loop-176 an attached env -S script behind a redirection or an unlisted launcher keeps its id`() {
+        val pushes =
+            listOf(
+                "env -S'git push origin main'",
+                "2>/dev/null env -S'git push origin main'",
+                "bash -lc \"2>/dev/null env -S'git push origin main'\"",
+                "2>/dev/null env --split-string='git push origin main'",
+                "gtimeout 60 env -S'git push origin main'",
+                "coproc env -S'git push origin main'",
+                "ssh host env -S'git push origin main'",
+                "arch -arm64 env -S'git push origin main'",
+                "systemd-run env -S'git push origin main'",
+                "runuser -u alice -- env -S'git push origin main'",
+                "sudo 2>/dev/null env -S'git push origin main'",
+                "A[0]=1 env -S'git push origin main'",
+            )
+        assertId("push_base", *pushes.toTypedArray())
+        assertId("merge", "</dev/null env -S'gh pr merge 5 --squash'")
+        assertId("operator", "2>/dev/null env -S'loop approve c-01'")
+        assertId("token_read", "2>/dev/null env -S'gh auth token'", "ssh host env -S'gh auth token'")
+        assertId("no_verify", "2>/dev/null env -S'git commit -m x --no-verify'")
+        val refused =
+            pushes +
+                listOf(
+                    "</dev/null env -S'gh pr merge 5 --squash'",
+                    "2>/dev/null env -S'loop approve c-01'",
+                    "2>/dev/null env -S'git commit -m x --no-verify'",
+                )
+        refused.forEach { assertTrue(refusedOnCodex(it), it) }
+    }
+
+    @Test
+    fun `Loop-176 a value option at the end of a cluster, a redirection, coproc and an array assignment keep a shell's id`() {
+        val wrapped =
+            listOf(
+                "sudo -Hu alice bash -c '%s'",
+                "sudo -Eu alice sh -c '%s'",
+                "sudo -nu alice sh -c '%s'",
+                "docker run --rm --cap-add SYS_ADMIN img sh -c '%s'",
+                "docker run -dp 80:80 img sh -c '%s'",
+                "2>/dev/null sh -c '%s'",
+                ">f bash -c '%s'",
+                "&>/dev/null bash -c '%s'",
+                "sudo 2>/dev/null sh -c '%s'",
+                "sudo -u alice 2> err bash -c '%s'",
+                "exec 3>&1 sh -c '%s'",
+                "sh -c '%s' >/dev/null 2>&1",
+                "coproc sh -c '%s'",
+                "A[0]=1 sh -c '%s'",
+                "runuser -u alice -- sh -c '%s'",
+                "runuser -u alice sh -c '%s'",
+                "runuser --user=alice -- bash -c '%s'",
+                "gtimeout 60 sh -c '%s'",
+                "arch -arm64 bash -lc '%s'",
+                "systemd-run --user -p MemoryMax=1G sh -c '%s'",
+            )
+        wrapped.forEach { assertId("push_base", it.format("git push origin main")) }
+        wrapped.forEach { assertTrue(refusedOnCodex(it.format("git commit -m x --no-verify")), it) }
+        // A redirection's target is a file, not a script, and no program.
+        assertId(null, "bash -c 'echo hi' 2>'git push origin main'", "grep su -c 'git push' f 2>/dev/null", "runuser -u alice")
     }
 
     @Test

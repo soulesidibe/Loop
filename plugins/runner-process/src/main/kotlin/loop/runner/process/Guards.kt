@@ -224,6 +224,8 @@ class DenyMatcher(
         var best: Pair<DenyEntry, Rank>? = null
         for (words in commandsOf(Heredocs.withoutBodies(command), depth = 0)) {
             for (start in words.indices) {
+                // A word that starts with `-` is an option, never a program (Loop-176), so no option run is read twice.
+                if (words[start].startsWith("-")) continue
                 val forms = equivalents(words.subList(start, words.size))
                 for ((entry, prefix) in prefixes) {
                     if (forms.none { it.matches(prefix, entry.refs, launcherPath) }) continue
@@ -252,7 +254,7 @@ class DenyMatcher(
             val runner = ScriptRunners.of(command, commands.getOrNull(index + 1)) ?: ScriptRunners.Scripts(0).takeIf { output }
             val scripts =
                 command.words.flatMapIndexed { k, word ->
-                    val run = runner != null && runner.holds(k)
+                    val run = runner != null && runner.holds(k) && !word.redirect
                     val ranOutput = run && word.substitution && (!runner.file || word.text.startsWith("<("))
                     // A quoted substitution whose output runs holds nothing its output reading does not read.
                     val quotedScript = run && word.quoted && !runner.file && !ranOutput
@@ -587,25 +589,29 @@ internal object Heredocs {
 
 /**
  * A shell command as the commands it runs (Loop-163), for [DenyMatcher.idOf]: each [Command] its [Word]s, a command
- * ending at `;`, `&`, `|`, a newline, `(`, `)`, or a `{` or `}` that starts a word. Blanks, `<` and `>` end a word.
- * Quotes are removed, `$'...'` read as one quote, a backslash outside quotes keeps the next character (an escaped blank
- * stays in the word, an escaped newline joins the lines), and a `#` that starts a word comments out the rest of its
- * line. A `$(...)` and a backtick outside single quotes stay in their word as written and are given as the word's
- * scripts, so are those inside a `$((...))` or a `${...}`, which stay in their word too, and a process substitution
- * `<(...)` or `>(...)` is a word of its own with its script (Loop-176). Nothing is expanded, and an
- * unterminated quote or substitution runs to the end of the text. It reads which commands a text runs, it is not a
- * shell.
+ * ending at `;`, `&`, `|`, a newline, `(`, `)`, or a `{` or `}` that starts a word. Blanks end a word. A redirection
+ * (`>f`, `2>/dev/null`, `<in`, `>>log`, `2>&1`, `&>f`, `<<EOF`, `<<<x`) is its operator, with its file descriptor, and
+ * a target word marked [Word.redirect], so `>&` and `&>` end no command (Loop-176); a `<` whose target is a `<(...)`
+ * leaves that word unmarked, as the file a shell before it reads. Quotes are removed, `$'...'` read as one quote, a
+ * backslash outside quotes keeps the next character (an escaped blank stays in the word, an escaped newline joins the
+ * lines), and a `#` that starts a word comments out the rest of its line. A `$(...)` and a backtick outside single
+ * quotes stay in their word as written and are given as the word's scripts, so are those inside a `$((...))` or a
+ * `${...}`, which stay in their word too, and a process substitution `<(...)` or `>(...)` is a word of its own with its
+ * script (Loop-176). Nothing is expanded, and an unterminated quote or substitution runs to the end of the text. It
+ * reads which commands a text runs, it is not a shell.
  */
 internal object ShellCommands {
     /**
-     * One word: its [text] without quotes, whether any part of it was [quoted], the [scripts] it substitutes, and
-     * whether it holds a blank a backslash escaped ([escapedBlank]).
+     * One word: its [text] without quotes, whether any part of it was [quoted], the [scripts] it substitutes, whether
+     * it holds a blank a backslash escaped ([escapedBlank]), and whether it is the target of a redirection
+     * ([redirect]), a file and no argument (Loop-176).
      */
     data class Word(
         val text: String,
         val quoted: Boolean,
         val scripts: List<String>,
         val escapedBlank: Boolean = false,
+        val redirect: Boolean = false,
     ) {
         /** True when the word is one substitution and nothing else, a `$(...)`, a backtick or a `<(...)` (Loop-176). */
         val substitution: Boolean get() = scripts.size == 1 && WHOLE_SUBSTITUTION.matches(text)
@@ -624,6 +630,9 @@ internal object ShellCommands {
     /** The characters a backslash escapes inside backticks, `\``, `\$` and `\\`. */
     private const val BACKTICK_ESCAPES = "`\$\\"
 
+    /** The file descriptor of a redirection, `2` in `2>/dev/null`. */
+    private val FILE_DESCRIPTOR = Regex("[0-9]+")
+
     /** A word that is one substitution, an arithmetic aside, see [Word.substitution]. */
     private val WHOLE_SUBSTITUTION = Regex("""\$\((?!\().*\)|`.*`|<\(.*\)""", RegexOption.DOT_MATCHES_ALL)
 
@@ -635,9 +644,14 @@ internal object ShellCommands {
         var inWord = false
         var quoted = false
         var escapedBlank = false
+        // The next word is the target of a redirection.
+        var redirect = false
 
         fun endWord() {
-            if (inWord) command += Word(word.toString(), quoted, scripts.toList(), escapedBlank)
+            if (inWord) {
+                command += Word(word.toString(), quoted, scripts.toList(), escapedBlank, redirect)
+                redirect = false
+            }
             word.clear()
             scripts.clear()
             inWord = false
@@ -647,6 +661,7 @@ internal object ShellCommands {
 
         fun endCommand(pipe: Boolean = false) {
             endWord()
+            redirect = false
             if (command.isNotEmpty()) commands += Command(command, pipe)
             command = mutableListOf()
         }
@@ -660,6 +675,18 @@ internal object ShellCommands {
                     if (next == '|' || next == '&') i++
                     endCommand(pipe = next != '|')
                 }
+                c == '&' && text.getOrNull(i + 1) == '>' || (c == '<' || c == '>') && text.getOrNull(i + 1) != '(' -> {
+                    // A file descriptor before the operator, `2>`, is part of it, not a word.
+                    if (inWord && !quoted && scripts.isEmpty() && FILE_DESCRIPTOR.matches(word)) {
+                        word.clear()
+                        inWord = false
+                    }
+                    endWord()
+                    val end = redirectionEnd(text, i)
+                    redirect = !(text.substring(i, end) == "<" && text.startsWith("<(", skipBlanks(text, end)))
+                    i = end
+                    continue
+                }
                 c in COMMAND_ENDS -> endCommand()
                 (c == '{' || c == '}') && !inWord -> endCommand()
                 (c == '<' || c == '>') && text.getOrNull(i + 1) == '(' -> {
@@ -668,7 +695,7 @@ internal object ShellCommands {
                     i = substitution(text, i, word, scripts)
                     inWord = true
                 }
-                c.isWhitespace() || c == '<' || c == '>' -> endWord()
+                c.isWhitespace() -> endWord()
                 c == '#' && !inWord -> {
                     i = text.indexOf('\n', i).let { if (it < 0) text.length else it }
                     continue
@@ -712,6 +739,28 @@ internal object ShellCommands {
         }
         endCommand()
         return commands
+    }
+
+    /** The index after the redirection operator at [start] of [text], `>`, `>>`, `>&`, `>|`, `&>`, `<`, `<<-`, `<<<`, `<&`. */
+    private fun redirectionEnd(
+        text: String,
+        start: Int,
+    ): Int {
+        var i = start + 1
+        while (i < text.length && text[i] in "<>") i++
+        if (i < text.length && text[i] in "&|" && text[start] != '&') i++
+        if (text.startsWith("<<", start) && !text.startsWith("<<<", start) && text.getOrNull(i) == '-') i++
+        return i
+    }
+
+    /** The index of the first character of [text] from [from] that is no blank of a line. */
+    private fun skipBlanks(
+        text: String,
+        from: Int,
+    ): Int {
+        var i = from
+        while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+        return i
     }
 
     /**
@@ -918,13 +967,15 @@ internal object ShellCommands {
 
 /**
  * The programs that run a script, for [DenyMatcher.idOf]: a quoted argument they run as a script, or the output of a
- * substitution they run (Loop-163, Loop-176). A runner counts only where a program stands ([programs]): the first word
- * of a command once its assignments (`FOO=1`) are skipped, the word after a shell keyword (`if`, `then`, `do`, `!`),
- * the command a wrapper runs (`env`, `sudo`, `doas`, `timeout`, `nice`, `nohup`, `exec`, `command`, `xargs`,
- * `stdbuf`, `setsid`, `time`, `watch`, `nsenter`, `chroot`, `unshare`, `strace`, `parallel`, `docker exec`, `docker
- * run`, `podman exec`, `podman run`, `kubectl exec`, ..., after their options, their values and their own arguments),
- * the command after a `find -exec` and the unquoted command of `git submodule foreach`. So `grep su -c 'git push' f`
- * and `gh issue create --label bash --body "..."` run nothing.
+ * substitution they run (Loop-163, Loop-176). A runner counts only where a program stands ([programs]), found with the
+ * command's redirections set aside, and no word that starts with `-` is a program: the first word of a command once
+ * its assignments (`FOO=1`, `A[0]=1`) are skipped, the word after a shell keyword (`if`, `then`, `do`, `!`,
+ * `coproc`), the command a wrapper runs (`env`, `sudo`, `doas`, `timeout`, `gtimeout`, `arch`, `systemd-run`, `nice`,
+ * `nohup`, `exec`, `command`, `xargs`, `stdbuf`, `setsid`, `time`, `watch`, `nsenter`, `chroot`, `unshare`, `strace`,
+ * `parallel`, `docker exec`, `docker run`, `podman exec`, `podman run`, `kubectl exec`, `runuser -u <user>`, ...,
+ * after their options, their values and their own arguments, `sudo -Hu alice` giving `-u` its value), the command
+ * after a `find -exec` and the unquoted command of `git submodule foreach`. So `grep su -c 'git push' f` and `gh issue
+ * create --label bash --body "..."` run nothing.
  *
  * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, `rbash`, by name or path,
  *   `$SHELL` or `${SHELL}`, quoted or not, runs the quoted arguments after an option cluster that holds `c` (`bash
@@ -938,7 +989,8 @@ internal object ShellCommands {
  *   with `-S` or `--split-string`, `script -c`, `sg <group> -c` and `flock <file> -c`, when the option is one of the
  *   program's own, with only options, their values and its own arguments before it (`su - deploy -c '...'`, `sudo -u
  *   deploy -s '...'`), so `sudo grep -s 'git push' f` runs nothing. The script is the word after the option, or a
- *   value attached to it (`env -S'...'`, `su --command='...'`); after `sudo` and `doas`, every quoted word after it;
+ *   value attached to it (`env -S'...'`, `su --command='...'`); after `sudo` and `doas`, every quoted word after it.
+ *   An attached `env -S'...'` runs wherever `env` stands, also behind a program not listed (`ssh host env -S'...'`);
  * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash`, `| sudo sh`),
  *   or to `xargs` running a shell (`echo '...' | xargs sh -c`), runs its quoted arguments.
  *
@@ -973,11 +1025,11 @@ internal object ScriptRunners {
     /** An option cluster that holds `c`, `-c`, `-lc` or `-ce`. */
     private val C_CLUSTER = Regex("-[A-Za-z]*c[A-Za-z]*")
 
-    /** A variable assignment before a command, `FOO=1`, `PATH+=:/x`. */
-    private val ASSIGNMENT = Regex("[A-Za-z_][A-Za-z0-9_]*\\+?=.*", RegexOption.DOT_MATCHES_ALL)
+    /** A variable assignment before a command, `FOO=1`, `PATH+=:/x`, `A[0]=1`. */
+    private val ASSIGNMENT = Regex("[A-Za-z_][A-Za-z0-9_]*(\\[[^]]*])?\\+?=.*", RegexOption.DOT_MATCHES_ALL)
 
     /** The shell keywords a command may follow. */
-    private val KEYWORDS = setOf("if", "then", "else", "elif", "do", "while", "until", "!")
+    private val KEYWORDS = setOf("if", "then", "else", "elif", "do", "while", "until", "!", "coproc")
 
     private const val EVAL = "eval"
 
@@ -998,7 +1050,8 @@ internal object ScriptRunners {
      * the word after its options, their values ([withValue]) and its own [positionals] runs as a program. A program
      * named with a [subcommand] (`docker exec`) is that program only when its first word after options is that
      * subcommand. When [all] is false only the word after the [script] option is a script, else every word after it is.
-     * When [quotedCommand] is set and the word it wraps is quoted, that word is its script (`watch '...'`).
+     * When [quotedCommand] is set and the word it wraps is quoted, that word is its script (`watch '...'`). An option of
+     * [wrapsWith] makes it wrap the command after that option's value (`runuser -u alice -- ...`).
      */
     private class Program(
         val name: String,
@@ -1010,6 +1063,7 @@ internal object ScriptRunners {
         val all: Boolean = false,
         val subcommand: String? = null,
         val quotedCommand: Boolean = false,
+        val wrapsWith: Set<String> = emptySet(),
     )
 
     private val SU =
@@ -1022,16 +1076,30 @@ internal object ScriptRunners {
             attached = listOf("--command=", "--session-command="),
         )
 
+    private val ENV =
+        Program(
+            "env",
+            setOf("-u", "-C", "-P", "--unset", "--chdir"),
+            script = Regex("-S|--split-string"),
+            attached = listOf("--split-string=", "-S"),
+        )
+
     private val DOCKER_EXEC = setOf("-e", "-u", "-w", "--env", "--env-file", "--user", "--workdir", "--detach-keys")
 
     private val DOCKER_RUN =
         DOCKER_EXEC +
             (
-                "-a -c -h -l -m -p -v --add-host --attach --cidfile --cpus --cpu-shares --cpuset-cpus --device --dns " +
-                    "--entrypoint --expose --group-add --hostname --ip --label --label-file --link --log-driver --log-opt " +
-                    "--memory --memory-swap --mount --name --network --net --platform --publish --pull --restart --runtime " +
-                    "--security-opt --shm-size --stop-signal --stop-timeout --tmpfs --ulimit --volume --volumes-from --pid " +
-                    "--ipc --uts --userns --cgroupns --gpus --isolation"
+                "-a -c -h -l -m -p -v --add-host --annotation --attach --blkio-weight --blkio-weight-device --cap-add " +
+                    "--cap-drop --cgroup-parent --cgroupns --cidfile --cpu-period --cpu-quota --cpu-rt-period " +
+                    "--cpu-rt-runtime --cpu-shares --cpus --cpuset-cpus --cpuset-mems --device --device-cgroup-rule " +
+                    "--device-read-bps --device-read-iops --device-write-bps --device-write-iops --dns --dns-option " +
+                    "--dns-search --domainname --entrypoint --expose --gpus --group-add --health-cmd --health-interval " +
+                    "--health-retries --health-start-interval --health-start-period --health-timeout --hostname --ip --ip6 " +
+                    "--ipc --isolation --kernel-memory --label --label-file --link --link-local-ip --log-driver --log-opt " +
+                    "--mac-address --memory --memory-reservation --memory-swap --memory-swappiness --mount --name --net " +
+                    "--network --network-alias --oom-score-adj --pid --pids-limit --platform --publish --pull --restart " +
+                    "--runtime --security-opt --shm-size --stop-signal --stop-timeout --storage-opt --sysctl --tmpfs " +
+                    "--ulimit --userns --uts --volume --volume-driver --volumes-from"
             ).split(" ").toSet()
 
     private val KUBECTL_EXEC =
@@ -1049,6 +1117,7 @@ internal object ScriptRunners {
                 wraps = false,
                 script = SU.script,
                 attached = SU.attached,
+                wrapsWith = setOf("-u", "--user"),
             ),
             Program(
                 "sudo",
@@ -1060,12 +1129,7 @@ internal object ScriptRunners {
                 all = true,
             ),
             Program("doas", setOf("-u", "-C"), script = Regex("-[A-Za-z]*s"), all = true),
-            Program(
-                "env",
-                setOf("-u", "-C", "-P", "--unset", "--chdir"),
-                script = Regex("-S|--split-string"),
-                attached = listOf("--split-string=", "-S"),
-            ),
+            ENV,
             Program(
                 "script",
                 "-E -I -O -B -T -m --echo --log-in --log-out --log-io --log-timing --logging-format".split(" ").toSet(),
@@ -1084,6 +1148,16 @@ internal object ScriptRunners {
             ),
             Program("watch", setOf("-n", "-q", "--interval", "--equexit"), quotedCommand = true),
             Program("timeout", setOf("-s", "-k", "--signal", "--kill-after"), positionals = 1),
+            Program("gtimeout", setOf("-s", "-k", "--signal", "--kill-after"), positionals = 1),
+            Program("arch", setOf("-arch", "-e", "-d")),
+            Program(
+                "systemd-run",
+                (
+                    "-u -p -E -M -H --unit --property --description --slice --uid --gid --nice --setenv --working-directory " +
+                        "--machine --host --on-active --on-boot --on-startup --on-unit-active --on-unit-inactive " +
+                        "--on-calendar --timer-property --path-property --socket-property"
+                ).split(" ").toSet(),
+            ),
             Program("nice", setOf("-n", "--adjustment")),
             Program(
                 XARGS,
@@ -1137,15 +1211,47 @@ internal object ScriptRunners {
     /** True when [word], its quotes removed, names a shell, see [ScriptRunners]. */
     fun isShell(word: String): Boolean = word in SHELL_VARIABLES || SHELLS.any { DeniedCommands.runs(word, it) }
 
-    /** Where the scripts of [command] are, null when it runs none; [next] is the command after it. */
+    /**
+     * Where the scripts of [command] are, null when it runs none; [next] is the command after it. A redirection's
+     * target is no word of the command here, so `2>/dev/null sh -c '...'` is a shell where a program stands.
+     */
     fun of(
         command: ShellCommands.Command,
         next: ShellCommands.Command?,
     ): Scripts? {
-        if (command.pipe && next != null && readsInput(next.words)) return Scripts(0)
-        val words = command.words
+        if (command.pipe && next != null && readsInput(next.words.filterNot { it.redirect })) return Scripts(0)
+        val kept = command.words.indices.filterNot { command.words[it].redirect }
+        val words = kept.map { command.words[it] }
         val texts = words.map { it.text }
-        return programs(words, texts).firstNotNullOfOrNull { at(words, texts, it) }
+        val found = programs(words, texts).firstNotNullOfOrNull { at(words, texts, it) }
+        val split = splitString(texts)
+        val scripts = if (found?.attached == null && split != null) (found ?: Scripts(words.size)).copy(attached = split) else found
+        // Back to the indices of the command's words, redirections included.
+        val index = { i: Int -> if (i == Int.MAX_VALUE) i else kept.getOrElse(i) { command.words.size } }
+        return scripts?.let { it.copy(from = index(it.from), until = index(it.until)) }
+    }
+
+    /**
+     * The script of an attached `env -S'...'` or `--split-string=...` wherever `env` stands, also behind a program not
+     * listed (`ssh host env -S'...'`, `gtimeout 60 env -S'...'`): `-S'...'` is one word no other program gives. One
+     * pass, `env`'s options read until a word that is none.
+     */
+    private fun splitString(texts: List<String>): String? {
+        var options = false
+        var i = 0
+        while (i < texts.size) {
+            val text = texts[i]
+            when {
+                DeniedCommands.runs(text, ENV.name) -> options = true
+                !options -> {}
+                text.startsWith("--split-string=") -> return text.removePrefix("--split-string=")
+                text.startsWith("-S") && text.length > 2 -> return text.removePrefix("-S")
+                text.startsWith("-") -> if (takesNextWord(text, ENV.withValue)) i++
+                else -> options = false
+            }
+            i++
+        }
+        return null
     }
 
     /**
@@ -1168,6 +1274,8 @@ internal object ScriptRunners {
             while (p < words.size && !visited[p] && ASSIGNMENT.matches(texts[p])) visited[p++] = true
             if (p >= words.size || visited[p]) continue
             visited[p] = true
+            // A word that starts with `-` is an option, no program, so no option run is read twice.
+            if (texts[p].startsWith("-")) continue
             found[p] = true
             val text = texts[p]
             when {
@@ -1193,7 +1301,7 @@ internal object ScriptRunners {
             if (!DeniedCommands.runs(text, program.name)) return@firstNotNullOfOrNull null
             val subcommand = program.subcommand ?: return@firstNotNullOfOrNull program to p + 1
             var i = p + 1
-            while (i < texts.size && texts[i].startsWith("-")) i += if (texts[i] in program.withValue) 2 else 1
+            while (i < texts.size && texts[i].startsWith("-")) i += if (takesNextWord(texts[i], program.withValue)) 2 else 1
             (program to i + 1).takeIf { texts.getOrNull(i) == subcommand }
         }
     }
@@ -1319,22 +1427,50 @@ internal object ScriptRunners {
         program: Program,
     ): Scan? {
         var positionals = 0
+        var wanted = program.positionals
+        var wraps = program.wraps
         var i = from
         while (i < words.size) {
             val text = words[i].text
             val attached = program.attached.firstOrNull { text.startsWith(it) }
+            val script = { at: Int -> Script(Scripts(at, until = if (program.all) Int.MAX_VALUE else at + 1)) }
             when {
-                program.script?.matches(text) == true ->
-                    return Script(Scripts(i + 1, until = if (program.all) Int.MAX_VALUE else i + 2))
+                program.script?.matches(text) == true -> return script(i + 1)
                 attached != null -> return Script(Scripts(i + 1, text.removePrefix(attached), until = i + 1))
-                text == "--" -> return if (program.wraps) Wrapped(i + 1).takeIf { i + 1 < words.size } else null
-                text.startsWith("-") -> if (text in program.withValue) i++
-                positionals < program.positionals -> positionals++
-                else -> return if (program.wraps) Wrapped(i) else null
+                text == "--" -> return if (wraps) Wrapped(i + 1).takeIf { i + 1 < words.size } else null
+                program.wrapsWith.any { text == it || text.startsWith("$it=") } -> {
+                    // The option's value is the user, the command follows it.
+                    wraps = true
+                    wanted = 0
+                    if ('=' !in text) i++
+                }
+                text.startsWith("-") && takesNextWord(text, program.withValue) -> {
+                    // A cluster whose script option comes before the value option, `sudo -su alice '...'`.
+                    if (text !in program.withValue && program.script?.matches(text.dropLast(1)) == true) return script(i + 2)
+                    i++
+                }
+                text.startsWith("-") -> {}
+                positionals < wanted -> positionals++
+                else -> return if (wraps) Wrapped(i) else null
             }
             i++
         }
         return null
+    }
+
+    /**
+     * True when the option word [text] takes the next word as its value: it is one of [withValue], or a cluster of
+     * short options whose first option of [withValue] is its last letter (`-Hu alice`, `-dp 80:80`; in `-ualice` the
+     * value is attached).
+     */
+    private fun takesNextWord(
+        text: String,
+        withValue: Set<String>,
+    ): Boolean {
+        if (text in withValue) return true
+        if (text.startsWith("--") || text.length < 3) return false
+        val first = (1 until text.length).firstOrNull { "-${text[it]}" in withValue } ?: return false
+        return first == text.length - 1
     }
 
     /**
