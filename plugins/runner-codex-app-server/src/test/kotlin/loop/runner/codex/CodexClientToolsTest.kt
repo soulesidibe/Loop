@@ -40,7 +40,8 @@ import kotlin.time.Duration.Companion.seconds
  * m4-33 `file_followup`, are
  * the Codex thread's client tools. The thread start declares them, built from the attempt's tool config snapshot, so `move` accepts the
  * states of the workflow's tracker; a call is run through `loop tool mcp`, here a [FakeLoopTool], and its reply goes
- * back to the session. Since m4-51 a workflow with `resources:` adds `request_resource` and `release_resource`, whose
+ * back to the session. Since m5-32 every thread also declares `request_approval`, whose answers, those of m5-30, reach
+ * the session unchanged inside the turn. Since m4-51 a workflow with `resources:` adds `request_resource` and `release_resource`, whose
  * answers, those of m4-25, reach the session unchanged. Every message is checked against the pinned schema; the tool
  * list against `DynamicToolSpec`, which the pinned schema holds although only the experimental `thread/start` refers
  * to it.
@@ -87,7 +88,7 @@ class CodexClientToolsTest {
                 .getValue("dynamicTools")
                 .jsonArray
                 .map { it.jsonObject }
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), tools.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, tools.map { it.string("name") })
         tools.forEach { tool ->
             assertEquals(emptyList(), schema.problems("v2/DynamicToolSpec", tool), "$tool")
             assertEquals("function", tool.string("type"))
@@ -136,7 +137,7 @@ class CodexClientToolsTest {
         assertEquals(listOf("review", "needs_info"), stateEnum(move))
         assertTrue("files tracker" in move.string("description").orEmpty(), "$move")
         assertTrue("files tracker" in stateProperty(move).string("description").orEmpty(), "$move")
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), tools.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, tools.map { it.string("name") })
     }
 
     @Test
@@ -147,7 +148,7 @@ class CodexClientToolsTest {
         assertEquals(listOf("review", "needs_info"), stateEnum(move))
         assertTrue("github tracker" in move.string("description").orEmpty(), "$move")
         assertTrue("files" !in move.toString() && "todo" !in move.toString(), "nothing of another tracker: $move")
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), tools.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, tools.map { it.string("name") })
     }
 
     @Test
@@ -336,7 +337,7 @@ class CodexClientToolsTest {
 
         val text = text(call.answer)
         assertEquals(failure(text), call.answer)
-        assertTrue("deploy_to_production" in text && "submit_result, move, comment, ask and file_followup" in text, text)
+        assertTrue("deploy_to_production" in text && "submit_result, move, comment, ask, file_followup and request_approval" in text, text)
         assertEquals(0, call.loop.runs())
         assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
     }
@@ -355,14 +356,101 @@ class CodexClientToolsTest {
     }
 
     @Test
+    fun `m5-32 request_approval has action and reason required strings and names the deny list and the bound of 3`() {
+        val approval = advertised(snapshot("github", GITHUB_STATES)).single { it.string("name") == "request_approval" }
+
+        assertEquals(emptyList(), schema.problems("v2/DynamicToolSpec", approval), "$approval")
+        val input = approval.obj("inputSchema")
+        assertEquals(listOf("action", "reason"), input.obj("properties").keys.toList())
+        assertEquals(listOf("action", "reason"), input.getValue("required").jsonArray.map { it.jsonPrimitive.content })
+        input.obj("properties").values.forEach { assertEquals("string", it.jsonObject.string("type"), "$it") }
+        val description = approval.string("description").orEmpty()
+        assertTrue("status pending" in description && "status approved or denied" in description, description)
+        assertTrue("deny list is refused at once" in description, description)
+        assertTrue("at most 3 times per attempt" in description, description)
+    }
+
+    @Test
+    fun `m5-32 a request_approval call runs through loop tool mcp and its pending answer reaches the turn unchanged`() {
+        val reply =
+            """{"status":"pending","request":"3f9a1c2e","kind":"host","action":"registry.npmjs.org",""" +
+                """"message":"A human was asked. Go on with other work and call request_approval again later with the same action."}"""
+        val arguments =
+            buildJsonObject {
+                put("action", "registry.npmjs.org")
+                put("reason", "npm install needs the registry")
+            }
+
+        val call = call("request_approval", arguments, FakeLoopTool.reply(reply))
+
+        assertEquals(success(reply), call.answer)
+        assertMcpCall(call.loop, "request_approval", arguments)
+        assertBrokerEnv(call.loop)
+        assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
+        assertEquals(1, call.events.count(::isTerminal), "${call.events}")
+        assertTrue(
+            loopLines(call.events).any { it == "loop: ran the Loop tool request_approval for the tool call request 7" },
+            "${call.events}",
+        )
+    }
+
+    @Test
+    fun `m5-32 a deny list refusal of request_approval reaches the turn unchanged as a failure result, and the turn goes on`() {
+        val reply =
+            """{"status":"error","error":"deny_list","entry":"push_base","action":"git push origin HEAD:main",""" +
+                """"message":"git push origin HEAD:main is on the deny list. No approval can lift it."}"""
+        val arguments =
+            buildJsonObject {
+                put("action", "git push origin HEAD:main")
+                put("reason", "ship it")
+            }
+
+        val call = call("request_approval", arguments, FakeLoopTool.reply(reply, isError = true))
+
+        assertEquals(failure(reply), call.answer)
+        assertMcpCall(call.loop, "request_approval", arguments)
+        assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
+        assertEquals(1, call.events.count(::isTerminal), "${call.events}")
+        assertTrue(
+            loopLines(call.events).any { "ran the Loop tool request_approval for the tool call request 7, refused" in it },
+            "${call.events}",
+        )
+    }
+
+    @Test
+    fun `m5-32 a request_approval call whose arguments are not an object gets a failure result without running loop tool mcp`() {
+        val call = call("request_approval", JsonPrimitive("registry.npmjs.org"))
+
+        val text = text(call.answer)
+        assertEquals(failure(text), call.answer)
+        assertEquals("The arguments of request_approval must be a JSON object. Nothing asked.", text)
+        assertEquals(0, call.loop.runs())
+        assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
+        assertEquals(1, call.events.count(::isTerminal), "${call.events}")
+    }
+
+    @Test
+    fun `m5-32 a request_approval call loop tool mcp refuses for a missing reason gets a failure result and the turn goes on`() {
+        val refusal = "reason is required, a string. Nothing asked."
+        val arguments = buildJsonObject { put("action", "registry.npmjs.org") }
+
+        val call = call("request_approval", arguments, FakeLoopTool.reply(refusal, isError = true))
+
+        assertEquals(failure(refusal), call.answer)
+        assertMcpCall(call.loop, "request_approval", arguments)
+        assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
+        assertEquals(1, call.events.count(::isTerminal), "${call.events}")
+    }
+
+    @Test
     fun `m4-51 with resources the thread start carries request_resource and release_resource after Loop's three tools`() {
         val tools = advertised(snapshot("files", FILES_STATES, resources = listOf("pixel-7", "iphone-16")))
 
         assertEquals(
-            listOf("submit_result", "move", "comment", "ask", "file_followup", "request_resource", "release_resource"),
+            LOOP_TOOLS + listOf("request_resource", "release_resource"),
             tools.map { it.string("name") },
         )
-        tools.drop(5).forEach { tool ->
+        tools.drop(LoopClientTools.NAMES.size).forEach { tool ->
             assertEquals("function", tool.string("type"))
             assertTrue(tool.string("description").orEmpty().isNotBlank(), "$tool")
             val input = tool.obj("inputSchema")
@@ -375,7 +463,7 @@ class CodexClientToolsTest {
             assertNull(name["enum"], "$tool")
             assertEquals("The name of a resource of the workflow: pixel-7, iphone-16.", name.string("description"))
         }
-        val (request, release) = tools.drop(5).map { it.string("description").orEmpty() }
+        val (request, release) = tools.drop(LoopClientTools.NAMES.size).map { it.string("description").orEmpty() }
         assertTrue("status granted" in request && "status queued" in request && "position" in request, request)
         assertTrue("release_resource" in request, request)
         assertTrue("Give back a resource" in release, release)
@@ -386,8 +474,8 @@ class CodexClientToolsTest {
         val absent = advertised(snapshot("files", FILES_STATES))
         val empty = advertised(snapshot("files", FILES_STATES, resources = emptyList()))
 
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), absent.map { it.string("name") })
-        assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), empty.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, absent.map { it.string("name") })
+        assertEquals(LOOP_TOOLS, empty.map { it.string("name") })
     }
 
     @Test
@@ -480,7 +568,7 @@ class CodexClientToolsTest {
 
         val text = text(call.answer)
         assertEquals(failure(text), call.answer)
-        assertTrue("request_resource" in text && "submit_result, move, comment, ask and file_followup" in text, text)
+        assertTrue("request_resource" in text && "submit_result, move, comment, ask, file_followup and request_approval" in text, text)
         assertEquals(0, call.loop.runs())
         assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
     }
@@ -705,6 +793,9 @@ class CodexClientToolsTest {
 
     private companion object {
         const val TIMEOUT_SECONDS = 30L
+
+        /** The client tools every attempt gets (m3-22, m4-31, m4-33, m5-32), in their order. */
+        val LOOP_TOOLS = listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval")
 
         /** The broker values `loop run` gives the attempt (m5-15). */
         const val BROKER_SOCKET = "/tmp/loop/k3v9x2qa.sock"

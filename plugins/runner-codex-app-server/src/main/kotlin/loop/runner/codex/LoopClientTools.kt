@@ -29,6 +29,12 @@ import kotlin.io.path.readText
  * it also gets `file_followup`, for a follow up issue filed when the turn ends, with the arguments and the description of
  * `loop tool mcp`, whose answers it gets too.
  *
+ * Since m5-32 every attempt also gets `request_approval` (m5-30), to ask a human for a host or a listed command outside
+ * the sandbox, with the arguments and the description `loop tool mcp` gives it. Like the resource tools it is answered
+ * inside the call, never queued: `pending`, then `approved` or `denied` on a later call with the same action, a deny
+ * list entry refused at once, at most 3 per attempt. Those answers are `loop tool mcp`'s, through the broker of
+ * `loop run`; nothing is answered here.
+ *
  * Since m4-51 a workflow that declares `resources:`, whose ids the snapshot holds as [resources] (m4-25), adds
  * `request_resource` and `release_resource`, the tools `loop tool mcp` serves then, with the same argument and the same
  * descriptions. Their answers, `granted`, `preparing`, `queued` or a structured failure, are those of `loop tool mcp`:
@@ -41,8 +47,9 @@ class LoopClientTools(
     val resources: List<String> = emptyList(),
 ) {
     /**
-     * The `dynamicTools` of `thread/start`: [SUBMIT_RESULT], [MOVE], [COMMENT], [ASK] and [FILE_FOLLOWUP], then
-     * [REQUEST_RESOURCE] and [RELEASE_RESOURCE] when the workflow declares resources, in that order.
+     * The `dynamicTools` of `thread/start`: [SUBMIT_RESULT], [MOVE], [COMMENT], [ASK], [FILE_FOLLOWUP] and
+     * [REQUEST_APPROVAL], then [REQUEST_RESOURCE] and [RELEASE_RESOURCE] when the workflow declares resources, in that
+     * order.
      */
     val specs: JsonArray
         get() =
@@ -52,6 +59,7 @@ class LoopClientTools(
                 add(function(COMMENT, COMMENT_DESCRIPTION, objectSchema(commentProperties(), listOf(TEXT))))
                 add(function(ASK, ASK_DESCRIPTION, objectSchema(askProperties(), listOf(KIND, QUESTION))))
                 add(function(FILE_FOLLOWUP, FILE_FOLLOWUP_DESCRIPTION, objectSchema(followupProperties(), listOf(TITLE, BODY))))
+                add(function(REQUEST_APPROVAL, REQUEST_APPROVAL_DESCRIPTION, objectSchema(approvalProperties(), listOf(ACTION, REASON))))
                 if (resources.isNotEmpty()) {
                     add(function(REQUEST_RESOURCE, REQUEST_RESOURCE_DESCRIPTION, objectSchema(nameProperties(), listOf(NAME))))
                     add(function(RELEASE_RESOURCE, RELEASE_RESOURCE_DESCRIPTION, objectSchema(nameProperties(), listOf(NAME))))
@@ -125,6 +133,22 @@ class LoopClientTools(
             }
         }
 
+    private fun approvalProperties(): JsonObject =
+        buildJsonObject {
+            putJsonObject(ACTION) {
+                put("type", "string")
+                put(
+                    "description",
+                    "The host you need, a name with an optional port such as registry.npmjs.org, or a command exactly as " +
+                        "approvals.commands lists it.",
+                )
+            }
+            putJsonObject(REASON) {
+                put("type", "string")
+                put("description", "Why your issue needs it, in one or two sentences a human can judge without reading your session.")
+            }
+        }
+
     private fun nameProperties(): JsonObject =
         buildJsonObject {
             putJsonObject(NAME) {
@@ -161,6 +185,9 @@ class LoopClientTools(
         /** The tool of a follow up issue (m4-33). */
         const val FILE_FOLLOWUP = "file_followup"
 
+        /** The tool of an approval a human gives inside the turn (m5-30, m5-32). */
+        const val REQUEST_APPROVAL = "request_approval"
+
         const val REQUEST_RESOURCE = "request_resource"
         const val RELEASE_RESOURCE = "release_resource"
 
@@ -168,7 +195,7 @@ class LoopClientTools(
         val AGENT_STATES: List<String> = listOf("review", "needs_info")
 
         /** The names of the tools every attempt gets, in the order of [specs]. */
-        val NAMES: List<String> = listOf(SUBMIT_RESULT, MOVE, COMMENT, ASK, FILE_FOLLOWUP)
+        val NAMES: List<String> = listOf(SUBMIT_RESULT, MOVE, COMMENT, ASK, FILE_FOLLOWUP, REQUEST_APPROVAL)
 
         /** The names of the resource tools (m4-51), listed after [NAMES] when the workflow declares resources. */
         val RESOURCE_NAMES: List<String> = listOf(REQUEST_RESOURCE, RELEASE_RESOURCE)
@@ -192,6 +219,13 @@ class LoopClientTools(
         /** The values of `ask`'s `kind`, those of `loop tool mcp`. */
         val ASK_KINDS: List<String> = listOf("engineering", "design", "product", "human")
 
+        /** The arguments of `request_approval` (m5-30), as `loop tool mcp` reads them, both required strings. */
+        const val ACTION = "action"
+        const val REASON = "reason"
+
+        /** The most approvals one attempt asks for, `loop tool mcp`'s bound (m5-30), named in the description. */
+        const val APPROVALS_PER_ATTEMPT = 3
+
         /** The one argument of the resource tools, a resource id, as `loop tool mcp` reads it (m4-25). */
         const val NAME = "name"
 
@@ -214,8 +248,9 @@ class LoopClientTools(
             "Ask Loop to add a comment to your issue, like loop tool comment, for example a question for a human. " +
                 "Loop queues the comment, redacted, and adds it when this turn ends. Call it once per comment."
 
-        // The texts of `loop tool mcp` (`LoopMcpServer` in the `mcp` module); the cli test `CodexClientToolsRunTest`
-        // keeps them equal.
+        // The texts of `loop tool mcp` (`LoopMcpServer` in the `mcp` module), `request_approval`'s below too, copied:
+        // this module and `mcp` share no module, and one would take a build script change. The cli test
+        // `CodexClientToolsRunTest` keeps them equal.
         private const val ASK_DESCRIPTION =
             "Ask a human a question. Use it only for a question a human must answer, such as a product decision the issue " +
                 "and the docs leave open, where a wrong guess would ship the wrong thing. Technical choices are your own: make " +
@@ -229,6 +264,15 @@ class LoopClientTools(
                 "missing test elsewhere. Do not use it for your own issue's work. Loop queues it and, when this turn ends, " +
                 "creates the issue labelled needs-triage, so a human triages it, with a last line naming your issue and " +
                 "attempt, and comments its id on your issue. You may file at most 3 per attempt."
+
+        private const val REQUEST_APPROVAL_DESCRIPTION =
+            "Ask a human to approve a risky action outside your sandbox: a network host you need for the rest of this " +
+                "attempt, such as registry.npmjs.org, or a command the workflow lists under approvals.commands. Loop answers " +
+                "at once with a JSON object. status pending: a human was asked; go on with other work and call " +
+                "request_approval again later with the same action to get the answer. status approved or denied: the " +
+                "human's answer, with what to do next in message. A command on the deny list is refused at once and recorded " +
+                "as a policy denial, and no approval can lift it. You may ask at most $APPROVALS_PER_ATTEMPT times per " +
+                "attempt; asking again for the same action is not a new request."
 
         private const val REQUEST_RESOURCE_DESCRIPTION =
             "Ask Loop for a resource of the workflow, such as a device or a simulator, by its name, before you use it. " +
