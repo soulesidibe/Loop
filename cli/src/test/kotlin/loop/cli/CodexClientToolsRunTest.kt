@@ -31,8 +31,8 @@ import kotlin.test.fail
  * server that calls Loop's client tools. Each call goes through the real `loop tool mcp` of the installed launcher, so
  * it is queued, recorded and applied at the drain with the `files` tracker exactly like the Claude Code runner's MCP
  * calls ([ClaudeCodeTrackerToolsTest], [ClaudeCodeSubmitResultTest]), and the session gets the server's reply. The
- * last tests check that the client tools take the arguments `loop tool mcp` declares, with the resource tools of
- * m4-51 when the workflow declares `resources:`.
+ * last tests check that the client tools take the arguments `loop tool mcp` declares, `request_approval` of m5-32
+ * included, with the resource tools of m4-51 when the workflow declares `resources:`.
  */
 class CodexClientToolsRunTest {
     @TempDir
@@ -197,8 +197,9 @@ class CodexClientToolsRunTest {
             assertEquals(mcpSchema["required"], codexSchema["required"], name)
             val mcpProperties = mcpSchema.getValue("properties").jsonObject
             val codexProperties = codexSchema.getValue("properties").jsonObject
-            // m4-31: ask, and since m4-33 file_followup, have the same arguments and description on both runners.
-            if (name == "submit_result" || name == "ask" || name == "file_followup") {
+            // m4-31: ask, since m4-33 file_followup and since m5-32 request_approval, have the same arguments and
+            // description on both runners.
+            if (name in setOf("submit_result", "ask", "file_followup", "request_approval")) {
                 assertEquals(mcpProperties, codexProperties, name)
                 assertEquals(mcp["description"], codex["description"], name)
             } else {
@@ -396,10 +397,7 @@ class CodexClientToolsRunTest {
 
     private fun dataOf(kind: String) = fixture.query("SELECT data FROM events WHERE kind = '$kind'").single()["data"].orEmpty()
 
-    /**
-     * The tools `loop tool mcp` lists in the attempt [env]: the handshake, then `tools/list`. Less `request_approval`
-     * (m5-30), which Codex gets as a client tool only with m5-32.
-     */
+    /** The tools `loop tool mcp` lists in the attempt [env]: the handshake, then `tools/list`. */
     private fun listTools(env: Map<String, String?>): List<JsonObject> {
         val run = fixture.start("tool", "mcp", cwd = root, env = env)
         val stdin = run.process.outputStream.bufferedWriter()
@@ -431,7 +429,6 @@ class CodexClientToolsRunTest {
             .getValue("tools")
             .jsonArray
             .map { it.jsonObject }
-            .filter { it["name"]?.jsonPrimitive?.content != "request_approval" }
     }
 
     private fun host(githubToken: String? = null): Host =
@@ -448,7 +445,7 @@ class CodexClientToolsRunTest {
             runnerPreflight = { PreflightResult() },
         )
 
-    private companion object {
+    internal companion object {
         const val ATTEMPT = "attempt-codex-tools"
         const val GITHUB_TOKEN = "github_pat_m414CodexToken0123456789abcdefghij"
         val FILES_STATES = listOf("todo", "in_progress", "review", "needs_info", "done", "canceled")
