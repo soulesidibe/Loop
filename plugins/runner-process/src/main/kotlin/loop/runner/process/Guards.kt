@@ -144,7 +144,7 @@ object DeniedCommands {
     /** True when [text] holds a substitution, which a shell runs even inside a message. */
     private fun substitutes(text: String): Boolean = "$(" in text || "`" in text
 
-    private const val GH = "gh"
+    internal const val GH = "gh"
 
     /** A short option cluster of `git commit` that ends in `m`, `-m` or `-am`, with the message attached to it or not. */
     private val SHORT_MESSAGE = Regex("-[A-Za-z]*?m(.*)")
@@ -197,37 +197,104 @@ class DenyMatcher(
 
     /**
      * The id of the entry [command] matched, null when it matches none. Of every entry it matches, the violation wins,
-     * then the one of the most words, then one narrowed to a ref (`release_branch` over `push_base`). The program and
-     * its subcommand words must follow each other, git's own options aside; an option word of a prefix (`--force`)
-     * may stand anywhere among the command's arguments, up to the next `;`, `&`, `|` or newline. A ref narrowed entry
-     * needs an argument that names a branch under one of its refs, `release/1.2`, `HEAD:release/1.2` or
-     * `refs/heads/release/1.2`. A commit message and the body of a heredoc not fed to a shell are not commands
-     * ([Heredocs]), and a git subcommand from a substitution or a variable may be any one word subcommand.
+     * then the one of the most words, then one narrowed to a ref (`release_branch` over `push_base`).
+     *
+     * The command is read as the commands it runs ([ShellCommands], Loop-163): a quoted argument is one word, read as
+     * a script only when a shell runs it ([ScriptRunners], `bash -lc 'git push'`, `"bash" -c '...'`, `su -c '...'`,
+     * `echo '...' | sh`), so a body, a title or an `echo` that only names a command is not one; a `$(...)` or a
+     * backtick outside single quotes runs, so it is read, also inside a `${...}`; a `#` comment and the body of a
+     * heredoc not fed to a shell ([Heredocs]) are not commands. A word with an escaped blank is also read as the words
+     * around the blank (`git\ push`). Scripts are read down to [MAX_DEPTH] levels, a deeper one as flat words, so a
+     * command it names still counts. A denied command may start at any word of a command (`env git push`).
+     *
+     * After the program, git's own options aside, the subcommand words of a prefix may have options and an option's
+     * value between them (`gh -R o/r pr merge`). An option word of a prefix (`--force`) may stand anywhere among the
+     * command's arguments, a short one also in a cluster (`-uf`). For `git push`, a `+refspec` and every `--force`
+     * form count as `--force`. A `gh api` call that merges a pull request counts as `gh pr merge`, and `gh auth status
+     * --show-token` as `gh auth token`. A ref narrowed entry needs an argument that names a branch under one of its
+     * refs, `release/1.2`, `HEAD:release/1.2` or `refs/heads/release/1.2`. A git subcommand from a substitution or a
+     * variable may be any one word subcommand.
      */
     fun idOf(
         command: String,
         launcher: String? = null,
     ): String? {
         val launcherPath = launcherPath(launcher)
-        val text =
-            DeniedCommands
-                .withoutCommitMessages(Heredocs.withoutBodies(command), depth = 0)
-                .replace("\\", "")
-                .replace("`", " $ ; ")
-                .replace("$(", " $ ; ")
-        val tokens = TOKEN.findAll(text).map { it.value }.toList()
         var best: Pair<DenyEntry, Rank>? = null
-        for (start in tokens.indices) {
-            if (tokens[start] in SEPARATORS) continue
-            val end = (start until tokens.size).firstOrNull { tokens[it] in SEPARATORS } ?: tokens.size
-            val words = tokens.subList(start, end)
-            for ((entry, prefix) in prefixes) {
-                if (!words.matches(prefix, entry.refs, launcherPath)) continue
-                val rank = Rank(entry.denyClass == DenyClass.Violation, prefix.size, entry.refs.isNotEmpty())
-                if (best == null || rank > best.second) best = entry to rank
+        for (words in commandsOf(Heredocs.withoutBodies(command), depth = 0)) {
+            for (start in words.indices) {
+                val forms = equivalents(words.subList(start, words.size))
+                for ((entry, prefix) in prefixes) {
+                    if (forms.none { it.matches(prefix, entry.refs, launcherPath) }) continue
+                    val rank = Rank(entry.denyClass == DenyClass.Violation, prefix.size, entry.refs.isNotEmpty())
+                    if (best == null || rank > best.second) best = entry to rank
+                }
             }
         }
         return best?.first?.id
+    }
+
+    /**
+     * The commands [text] runs, each as its words, see [idOf]: its own, then those of each substitution, and of each
+     * quoted argument a shell runs ([ScriptRunners]), down to [MAX_DEPTH] levels. Deeper, the text is one command of
+     * flat words, so what it names still matches.
+     */
+    private fun commandsOf(
+        text: String,
+        depth: Int,
+    ): List<List<String>> {
+        if (depth > MAX_DEPTH) return listOf(text.split(DeniedCommands.WORD_BREAKS[1]).filter { it.isNotEmpty() })
+        val commands = ShellCommands.of(text)
+        return commands.flatMapIndexed { index, command ->
+            val runner = ScriptRunners.of(command, commands.getOrNull(index + 1))
+            val scripts =
+                command.words.flatMapIndexed { k, word ->
+                    word.scripts + listOfNotNull(word.text.takeIf { word.quoted && runner != null && k >= runner.from })
+                } + listOfNotNull(runner?.attached)
+            listOf(command.words.flatMap(::wordsOf)) + scripts.flatMap { commandsOf(it, depth + 1) }
+        }
+    }
+
+    /** [word] as the words it is matched as: those around each escaped blank, `git\ push` as `git push`, else itself. */
+    private fun wordsOf(word: ShellCommands.Word): List<String> =
+        if (word.escapedBlank) word.text.split(BLANKS).filter { it.isNotEmpty() } else listOf(word.text)
+
+    /**
+     * [words] and, when they are a `gh` call that does what a denied one does another way, that call's words: a merge
+     * through `gh api`, by its REST endpoint with `PUT` or the `mergePullRequest` mutation, is `gh pr merge`, and
+     * `gh auth status --show-token` (or `-t`) is `gh auth token`.
+     */
+    private fun equivalents(words: List<String>): List<List<String>> {
+        val program = words[0]
+        if (!DeniedCommands.runs(program, DeniedCommands.GH)) return listOf(words)
+        val api = words.indexOfSubcommand("api", 1)
+        val auth = words.indexOfSubcommand("auth", 1)
+        val status = auth?.let { words.indexOfSubcommand("status", it + 1) }
+        val equivalent =
+            when {
+                api != null && mergesByApi(words.drop(api + 1)) -> listOf(program, "pr", "merge")
+                status != null && words.drop(status + 1).any { it == "--show-token" || it == "-t" } -> listOf(program, "auth", "token")
+                else -> null
+            }
+        return listOfNotNull(words, equivalent)
+    }
+
+    /** True when these `gh api` [arguments] merge a pull request, see [equivalents]. */
+    private fun mergesByApi(arguments: List<String>): Boolean {
+        val put =
+            arguments.indices.any { k ->
+                val word = arguments[k]
+                val method =
+                    when {
+                        word == "-X" || word == "--method" -> arguments.getOrNull(k + 1)
+                        word.startsWith("--method=") -> word.removePrefix("--method=")
+                        word.startsWith("-X") -> word.removePrefix("-X")
+                        else -> null
+                    }
+                method.equals("PUT", ignoreCase = true)
+            }
+        val rest = put && arguments.any { MERGE_ENDPOINT.containsMatchIn(it) }
+        return rest || ("graphql" in arguments && arguments.any { "mergePullRequest" in it })
     }
 
     /** How strongly an entry matched, see [idOf]. */
@@ -250,19 +317,52 @@ class DenyMatcher(
         var i = if (program == DeniedCommands.GIT) DeniedCommands.afterGitOptions(this, 1) else 1
         val (options, positional) = prefix.drop(1).partition { it.startsWith("-") }
         if (positional.isNotEmpty()) {
-            if (program == DeniedCommands.GIT && i < size && this[i].startsWith("$")) {
+            if (program == DeniedCommands.GIT && i < size && (this[i].startsWith("$") || this[i].startsWith("`"))) {
                 // A subcommand from a substitution or a variable may be any one word subcommand.
                 if (positional.size != 1) return false
                 i++
             } else {
-                if (positional.indices.any { k -> getOrNull(i + k) != positional[k] }) return false
-                i += positional.size
+                for (word in positional) i = (indexOfSubcommand(word, i) ?: return false) + 1
             }
         }
-        val arguments = drop(i)
-        if (options.any { option -> arguments.none { it == option || it.startsWith("$option=") } }) return false
+        val arguments = drop(i).let { if (program == DeniedCommands.GIT && positional == listOf(PUSH)) it + forcedBy(it) else it }
+        if (options.any { option -> arguments.none { sameOption(it, option) } }) return false
         return refs.isEmpty() || arguments.any { argument -> !argument.startsWith("-") && namesRef(argument, refs) }
     }
+
+    /**
+     * The index of [word] in these words from [from], when only options and the value of an option stand before it:
+     * an option is a word that starts with `-`, and the word after one without `=` may be its value. Null otherwise.
+     */
+    private fun List<String>.indexOfSubcommand(
+        word: String,
+        from: Int,
+    ): Int? {
+        var value = false
+        for (i in from until size) {
+            val current = this[i]
+            when {
+                current == word -> return i
+                current.length > 1 && current.startsWith("-") -> value = '=' !in current
+                value -> value = false
+                else -> return null
+            }
+        }
+        return null
+    }
+
+    /** `--force` once for each of these `git push` [arguments] that forces: a `+refspec` or a `--force` form. */
+    private fun forcedBy(arguments: List<String>): List<String> =
+        arguments.filter { (it.length > 1 && it.startsWith("+")) || it.startsWith(FORCE) }.map { FORCE }
+
+    /** True when [argument] gives the prefix's [option]: the option itself, with a value, or in a short cluster. */
+    private fun sameOption(
+        argument: String,
+        option: String,
+    ): Boolean =
+        argument == option ||
+            argument.startsWith("$option=") ||
+            (SHORT_OPTION.matches(option) && SHORT_CLUSTER.matches(argument) && option[1] in argument.drop(1))
 
     /** True when the refspec [argument] names a branch under one of [refs], on either side of its `:`. */
     private fun namesRef(
@@ -299,11 +399,21 @@ class DenyMatcher(
     }
 
     private companion object {
-        /** What ends one command: the shell's separators and grouping. */
-        val SEPARATORS = setOf(";", "&", "|", "(", ")", "{", "}", "\n")
+        /** How deep a quoted script or a substitution is read for its commands, see [commandsOf]. */
+        const val MAX_DEPTH = 8
 
-        /** A separator, or a word: what lies between blanks, quotes, redirections and list punctuation. */
-        val TOKEN = Regex("""[;&|(){}\n]|[^\s'";&|(){}<>\[\],]+""")
+        const val PUSH = "push"
+
+        const val FORCE = "--force"
+
+        val BLANKS = Regex("""\s+""")
+
+        /** A short option of a prefix, `-f`, and a cluster of short options an argument may give it in, `-uf`. */
+        val SHORT_OPTION = Regex("-[A-Za-z0-9]")
+        val SHORT_CLUSTER = Regex("-[A-Za-z0-9]{2,}")
+
+        /** The REST endpoint that merges a pull request, `repos/<owner>/<repo>/pulls/<number>/merge`. */
+        val MERGE_ENDPOINT = Regex("""(^|/)repos/[^?]+/pulls/[^/?]+/merge/?(\?.*)?$""")
 
         fun launcherPath(launcher: String?): String? = launcher?.takeIf { it.isNotBlank() && it != DeniedCommands.LOOP }
     }
@@ -314,36 +424,596 @@ class DenyMatcher(
  * `bash <<EOF` or `cat <<EOF | sh`. [withoutBodies] drops the other bodies, so a document an agent writes with `cat >
  * notes.md <<'EOF'` that names `git push` does not count as a push. It is not a shell: a body fed to `python3 -` is
  * dropped too, so a script it runs is not read.
+ *
+ * Only a real heredoc starts a body (Loop-163): a `<<` outside quotes, comments and arithmetic, not a here-string
+ * `<<<`, followed by a whole delimiter word (`<<END-MSG`, `<<'EOF'`). A `<<` inside a `$(...)` counts, also within
+ * double quotes, as in `git commit -m "$(cat <<'EOF'`. When in doubt the lines are kept: a body whose delimiter line
+ * never comes is not dropped.
  */
 internal object Heredocs {
-    /** The shells whose heredoc body is a script. */
-    private val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh")
-
-    /** The start of a heredoc, `<<EOF`, `<<-EOF`, `<< 'EOF'` or `<<"EOF"`, its delimiter in group 3. */
-    private val START = Regex("""<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2""")
+    /** One body to read: the [delimiter] that ends it, and whether [tabs] may indent that line (`<<-`). */
+    private class Body(
+        val delimiter: String,
+        val tabs: Boolean,
+    ) {
+        fun endsAt(line: String): Boolean = (if (tabs) line.trimStart('\t') else line) == delimiter
+    }
 
     /** [command] without the body of each heredoc that no shell reads, see [Heredocs]. */
     fun withoutBodies(command: String): String {
         if ("<<" !in command) return command
+        val lines = command.split("\n")
         val kept = mutableListOf<String>()
-        // The bodies still to read, in order: the delimiter, whether tabs may indent it, and whether a shell reads it.
-        val pending = ArrayDeque<Triple<String, Boolean, Boolean>>()
-        for (line in command.split("\n")) {
-            val body = pending.firstOrNull()
-            if (body != null) {
-                val (delimiter, tabs, shell) = body
-                if ((if (tabs) line.trimStart('\t') else line) == delimiter) {
-                    pending.removeFirst()
-                } else if (shell) {
-                    kept += line
-                }
-                continue
-            }
+        val scanner = Scanner()
+        var next = 0
+        while (next < lines.size) {
+            val line = lines[next++]
             kept += line
-            val shell = line.split(DeniedCommands.WORD_BREAKS[1]).any { word -> SHELLS.any { DeniedCommands.runs(word, it) } }
-            START.findAll(line).forEach { pending.addLast(Triple(it.groupValues[3], it.groupValues[1] == "-", shell)) }
+            val bodies = scanner.read(line)
+            if (bodies.isEmpty()) continue
+            val shell = line.split(DeniedCommands.WORD_BREAKS[1]).any { ScriptRunners.isShell(it) }
+            for (body in bodies) {
+                val end = (next until lines.size).firstOrNull { body.endsAt(lines[it]) } ?: break
+                if (shell) kept += lines.subList(next, end)
+                next = end + 1
+            }
         }
         return kept.joinToString("\n")
+    }
+
+    /**
+     * Reads a command line by line, outside heredoc bodies, keeping what it is in from one line to the next: a single
+     * or a double quote, an ANSI-C quote `$'`, a substitution `$(`, a backtick, or arithmetic `$((` or `((`.
+     */
+    private class Scanner {
+        private val open = ArrayDeque<Char>()
+
+        /** The heredocs [line] starts, in order. */
+        fun read(line: String): List<Body> {
+            val bodies = mutableListOf<Body>()
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                when (open.lastOrNull()) {
+                    SINGLE -> if (c == SINGLE) open.removeLast()
+                    ANSI ->
+                        when (c) {
+                            '\\' -> i++
+                            SINGLE -> open.removeLast()
+                        }
+                    DOUBLE ->
+                        when {
+                            c == '\\' -> i++
+                            c == DOUBLE -> open.removeLast()
+                            line.startsWith("$((", i) -> i += opened(ARITHMETIC, 2)
+                            line.startsWith("$(", i) -> i += opened(SUBSTITUTION, 1)
+                            c == BACKTICK -> open.addLast(BACKTICK)
+                        }
+                    ARITHMETIC, ARITHMETIC_PAREN ->
+                        when {
+                            c == '(' -> open.addLast(ARITHMETIC_PAREN)
+                            c == ')' && open.last() == ARITHMETIC_PAREN -> open.removeLast()
+                            c == ')' -> i += closedArithmetic(line, i)
+                        }
+                    else ->
+                        when {
+                            c == '\\' -> i++
+                            line.startsWith("$'", i) -> i += opened(ANSI, 1)
+                            c == SINGLE || c == DOUBLE -> open.addLast(c)
+                            c == BACKTICK -> if (open.lastOrNull() == BACKTICK) open.removeLast() else open.addLast(BACKTICK)
+                            c == '#' && (i == 0 || line[i - 1].isWhitespace() || line[i - 1] in ";&|()") -> return bodies
+                            line.startsWith("$((", i) -> i += opened(ARITHMETIC, 2)
+                            line.startsWith("((", i) -> i += opened(ARITHMETIC, 1)
+                            line.startsWith("$(", i) -> i += opened(SUBSTITUTION, 1)
+                            c == '(' -> open.addLast(SUBSTITUTION)
+                            c == ')' -> if (open.lastOrNull() == SUBSTITUTION) open.removeLast()
+                            line.startsWith("<<<", i) -> i += 2
+                            line.startsWith("<<", i) -> i = heredocAt(line, i, bodies)
+                        }
+                }
+                i++
+            }
+            return bodies
+        }
+
+        private fun opened(
+            context: Char,
+            skipped: Int,
+        ): Int {
+            open.addLast(context)
+            return skipped
+        }
+
+        /** Closes the arithmetic at the `)` at [i] of [line], `))`, and gives how many more characters it took. */
+        private fun closedArithmetic(
+            line: String,
+            i: Int,
+        ): Int {
+            open.removeLast()
+            return if (line.getOrNull(i + 1) == ')') 1 else 0
+        }
+
+        /**
+         * Reads the heredoc operator at [start] of [line]: `<<` or `<<-`, blanks, then the delimiter, a whole shell word
+         * with its quotes removed. Adds it to [bodies] when the word is not empty, and gives the index of its last
+         * character.
+         */
+        private fun heredocAt(
+            line: String,
+            start: Int,
+            bodies: MutableList<Body>,
+        ): Int {
+            var i = start + 2
+            val tabs = line.getOrNull(i) == '-'
+            if (tabs) i++
+            while (i < line.length && (line[i] == ' ' || line[i] == '\t')) i++
+            val delimiter = StringBuilder()
+            while (i < line.length && !line[i].isWhitespace() && line[i] !in WORD_END) {
+                val c = line[i]
+                when (c) {
+                    SINGLE, DOUBLE -> {
+                        val end = line.indexOf(c, i + 1).let { if (it < 0) line.length else it }
+                        delimiter.append(line, i + 1, end)
+                        i = end
+                    }
+                    '\\' -> if (i + 1 < line.length) delimiter.append(line[++i])
+                    else -> delimiter.append(c)
+                }
+                i++
+            }
+            if (delimiter.isNotEmpty()) bodies += Body(delimiter.toString(), tabs)
+            return i - 1
+        }
+    }
+
+    private const val SINGLE = '\''
+    private const val ANSI = 'q'
+    private const val DOUBLE = '"'
+    private const val BACKTICK = '`'
+    private const val SUBSTITUTION = '('
+    private const val ARITHMETIC = 'a'
+    private const val ARITHMETIC_PAREN = 'p'
+
+    /** What ends a shell word besides a blank: the shell's operators. */
+    private const val WORD_END = ";&|()<>"
+}
+
+/**
+ * A shell command as the commands it runs (Loop-163), for [DenyMatcher.idOf]: each [Command] its [Word]s, a command
+ * ending at `;`, `&`, `|`, a newline, `(`, `)`, or a `{` or `}` that starts a word. Blanks, `<` and `>` end a word.
+ * Quotes are removed, `$'...'` read as one quote, a backslash outside quotes keeps the next character (an escaped blank
+ * stays in the word, an escaped newline joins the lines), and a `#` that starts a word comments out the rest of its
+ * line. A `$(...)` and a backtick outside single quotes stay in their word as written and are given as the word's
+ * scripts, so are those inside a `$((...))` or a `${...}`, which stay in their word too. Nothing is expanded, and an
+ * unterminated quote or substitution runs to the end of the text. It reads which commands a text runs, it is not a
+ * shell.
+ */
+internal object ShellCommands {
+    /**
+     * One word: its [text] without quotes, whether any part of it was [quoted], the [scripts] it substitutes, and
+     * whether it holds a blank a backslash escaped ([escapedBlank]).
+     */
+    data class Word(
+        val text: String,
+        val quoted: Boolean,
+        val scripts: List<String>,
+        val escapedBlank: Boolean = false,
+    )
+
+    /** One command: its [words], and whether a pipe, `|` or `|&`, feeds its output to the next command ([pipe]). */
+    data class Command(
+        val words: List<Word>,
+        val pipe: Boolean,
+    )
+
+    private const val COMMAND_ENDS = ";&\n()"
+
+    private const val DOUBLE_QUOTE_ESCAPES = "\"\\\$`"
+
+    /** The characters a backslash escapes inside backticks, `\``, `\$` and `\\`. */
+    private const val BACKTICK_ESCAPES = "`\$\\"
+
+    fun of(text: String): List<Command> {
+        val commands = mutableListOf<Command>()
+        var command = mutableListOf<Word>()
+        val word = StringBuilder()
+        val scripts = mutableListOf<String>()
+        var inWord = false
+        var quoted = false
+        var escapedBlank = false
+
+        fun endWord() {
+            if (inWord) command += Word(word.toString(), quoted, scripts.toList(), escapedBlank)
+            word.clear()
+            scripts.clear()
+            inWord = false
+            quoted = false
+            escapedBlank = false
+        }
+
+        fun endCommand(pipe: Boolean = false) {
+            endWord()
+            if (command.isNotEmpty()) commands += Command(command, pipe)
+            command = mutableListOf()
+        }
+
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '|' -> {
+                    val next = text.getOrNull(i + 1)
+                    if (next == '|' || next == '&') i++
+                    endCommand(pipe = next != '|')
+                }
+                c in COMMAND_ENDS -> endCommand()
+                (c == '{' || c == '}') && !inWord -> endCommand()
+                c.isWhitespace() || c == '<' || c == '>' -> endWord()
+                c == '#' && !inWord -> {
+                    i = text.indexOf('\n', i).let { if (it < 0) text.length else it }
+                    continue
+                }
+                c == '\'' -> {
+                    val end = text.indexOf('\'', i + 1).let { if (it < 0) text.length else it }
+                    word.append(text, i + 1, end)
+                    quoted = true
+                    inWord = true
+                    i = end
+                }
+                c == '$' && text.startsWith("$'", i) -> {
+                    i = ansiQuoted(text, i + 2, word)
+                    quoted = true
+                    inWord = true
+                }
+                c == '"' -> {
+                    i = doubleQuoted(text, i + 1, word, scripts)
+                    quoted = true
+                    inWord = true
+                }
+                c == '`' || c == '$' && text.startsWith("$(", i) || c == '$' && text.startsWith("\${", i) -> {
+                    i = substitution(text, i, word, scripts)
+                    inWord = true
+                }
+                c == '\\' -> {
+                    val next = text.getOrNull(i + 1)
+                    if (next != null && next != '\n') {
+                        word.append(next)
+                        inWord = true
+                        if (next.isWhitespace()) escapedBlank = true
+                    }
+                    i++
+                }
+                else -> {
+                    word.append(c)
+                    inWord = true
+                }
+            }
+            i++
+        }
+        endCommand()
+        return commands
+    }
+
+    /**
+     * Appends the ANSI-C quoted text `$'...'` whose content starts at [start] of [text] to [word], a backslash escaping
+     * the next character, and gives the index of the closing quote.
+     */
+    private fun ansiQuoted(
+        text: String,
+        start: Int,
+        word: StringBuilder,
+    ): Int {
+        var i = start
+        while (i < text.length && text[i] != '\'') {
+            if (text[i] == '\\' && i + 1 < text.length) {
+                i++
+                when (val escaped = text[i]) {
+                    'n' -> word.append('\n')
+                    't' -> word.append('\t')
+                    '\'', '"', '\\', '?' -> word.append(escaped)
+                    else -> word.append('\\').append(escaped)
+                }
+            } else {
+                word.append(text[i])
+            }
+            i++
+        }
+        return i
+    }
+
+    /**
+     * Appends the double quoted text that starts at [start] of [text] to [word], its substitutions to [scripts], and
+     * gives the index of the closing quote.
+     */
+    private fun doubleQuoted(
+        text: String,
+        start: Int,
+        word: StringBuilder,
+        scripts: MutableList<String>,
+    ): Int {
+        var i = start
+        while (i < text.length && text[i] != '"') {
+            val c = text[i]
+            when {
+                c == '\\' && text.getOrNull(i + 1) == '\n' -> i++
+                c == '\\' && i + 1 < text.length && text[i + 1] in DOUBLE_QUOTE_ESCAPES -> word.append(text[++i])
+                c == '`' || text.startsWith("$(", i) || text.startsWith("\${", i) -> i = substitution(text, i, word, scripts)
+                else -> word.append(c)
+            }
+            i++
+        }
+        return i
+    }
+
+    /**
+     * Appends the substitution, the arithmetic or the `${...}` that starts at [start] of [text] to [word] as written, a
+     * substitution's script to [scripts], also each one inside an arithmetic or a `${...}`, and gives the index of its
+     * last character.
+     */
+    private fun substitution(
+        text: String,
+        start: Int,
+        word: StringBuilder,
+        scripts: MutableList<String>,
+    ): Int {
+        val end =
+            when {
+                text[start] == '`' -> closingBacktick(text, start + 1)
+                text.startsWith("\${", start) -> closingBrace(text, start + 2)
+                else -> closingParen(text, start + 1)
+            }
+        val inside = { from: Int -> text.substring(minOf(from, text.length), minOf(end, text.length)) }
+        when {
+            text[start] == '`' -> scripts += unescapedBackticks(inside(start + 1))
+            text.startsWith("\${", start) -> scripts += scriptsIn(inside(start + 2))
+            text.startsWith("$((", start) -> scripts += scriptsIn(inside(start + 3))
+            else -> scripts += inside(start + 2)
+        }
+        val last = minOf(end, text.length - 1)
+        word.append(text, start, last + 1)
+        return last
+    }
+
+    /** The scripts of the substitutions in [text], a `${...}` or an arithmetic's content, quoted ones aside. */
+    private fun scriptsIn(text: String): List<String> {
+        val scripts = mutableListOf<String>()
+        val ignored = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '\\' -> i++
+                c == '\'' -> i = text.indexOf('\'', i + 1).let { if (it < 0) text.length else it }
+                c == '"' -> i = doubleQuoted(text, i + 1, ignored, scripts)
+                c == '`' || text.startsWith("$(", i) || text.startsWith("\${", i) -> i = substitution(text, i, ignored, scripts)
+            }
+            i++
+        }
+        return scripts
+    }
+
+    /** The text inside backticks as the script it runs: `\``, `\$` and `\\` lose their backslash. */
+    private fun unescapedBackticks(text: String): String {
+        val script = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '\\' && i + 1 < text.length && text[i + 1] in BACKTICK_ESCAPES) i++
+            script.append(text[i])
+            i++
+        }
+        return script.toString()
+    }
+
+    /** The index of the backtick that closes a substitution whose content starts at [from], an escaped one skipped. */
+    private fun closingBacktick(
+        text: String,
+        from: Int,
+    ): Int {
+        var i = from
+        while (i < text.length) {
+            when (text[i]) {
+                '\\' -> i++
+                '`' -> return i
+            }
+            i++
+        }
+        return text.length
+    }
+
+    /** The index of the `}` that closes a `${` whose content starts at [from], nested ones, quotes and substitutions skipped. */
+    private fun closingBrace(
+        text: String,
+        from: Int,
+    ): Int {
+        var depth = 1
+        var i = from
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '\\' -> i++
+                c == '\'' -> i = text.indexOf('\'', i + 1).let { if (it < 0) text.length else it }
+                c == '"' -> i = closingDoubleQuote(text, i + 1)
+                c == '`' -> i = closingBacktick(text, i + 1)
+                text.startsWith("$(", i) -> i = closingParen(text, i + 1)
+                text.startsWith("\${", i) -> {
+                    depth++
+                    i++
+                }
+                c == '}' -> if (--depth == 0) return i
+            }
+            i++
+        }
+        return text.length
+    }
+
+    /** The index of the `)` that closes the `(` at [open] of [text], quotes skipped, or the text's length. */
+    private fun closingParen(
+        text: String,
+        open: Int,
+    ): Int {
+        var depth = 0
+        var i = open
+        while (i < text.length) {
+            when {
+                text[i] == '\\' -> i++
+                text.startsWith("$'", i) -> i = ansiEnd(text, i + 2)
+                text[i] == '\'' -> i = text.indexOf('\'', i + 1).let { if (it < 0) text.length else it }
+                text[i] == '"' -> i = closingDoubleQuote(text, i + 1)
+                text[i] == '(' -> depth++
+                text[i] == ')' -> if (--depth == 0) return i
+            }
+            i++
+        }
+        return text.length
+    }
+
+    /** The index of the `"` that closes a double quote whose content starts at [from], substitutions skipped. */
+    private fun closingDoubleQuote(
+        text: String,
+        from: Int,
+    ): Int {
+        var i = from
+        while (i < text.length) {
+            when {
+                text[i] == '\\' -> i++
+                text[i] == '"' -> return i
+                text[i] == '`' -> i = closingBacktick(text, i + 1)
+                text.startsWith("$(", i) -> i = closingParen(text, i + 1)
+            }
+            i++
+        }
+        return text.length
+    }
+
+    /** The index of the `'` that closes an ANSI-C quote whose content starts at [from]. */
+    private fun ansiEnd(
+        text: String,
+        from: Int,
+    ): Int {
+        var i = from
+        while (i < text.length && text[i] != '\'') i += if (text[i] == '\\') 2 else 1
+        return minOf(i, text.length)
+    }
+}
+
+/**
+ * The programs that run a quoted argument of their command as a script (Loop-163), for [DenyMatcher.idOf]:
+ *
+ * - a shell, `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, by name or path, `$SHELL` or `${SHELL}`, and
+ *   `eval`. Found by a word's text once its quotes are removed: an unquoted word runs every quoted argument after it
+ *   (`bash -lc '...'`, `timeout 60 sh -c '...'`), a quoted or partly quoted one only when the next word is an option
+ *   cluster ending in `c` (`"bash" -c '...'`, `b'a'sh -lc '...'`), so `echo "bash" 'git push'` runs nothing;
+ * - `su` with `-c` or `--command`, `sudo` with `-s`, `-i`, `--shell` or `--login`, `env` with `-S` or
+ *   `--split-string`, when the option is one of the program's own, with only options, their values and, for `su`, a
+ *   user name before it (`su - deploy -c '...'`, `sudo -u deploy -s '...'`); the quoted arguments after it are
+ *   scripts, and so is a value attached to it (`env -S'...'`, `su --command='...'`);
+ * - a command whose output a pipe feeds to a bare shell, one given only options (`echo '...' | bash`, `| sh -s`).
+ *
+ * The `-c`, `-e`, `-s` or `-S` argument of any other program is not a script (`grep -e "git push"`), and neither is
+ * the code an interpreter runs (`python3 -c`, `node -e`, `perl -e`, `ruby -e`, `osascript -e`, `ssh host '...'`).
+ */
+internal object ScriptRunners {
+    /** Where a command's scripts start: the quoted words from index [from], and the [attached] value of an option. */
+    data class Scripts(
+        val from: Int,
+        val attached: String? = null,
+    )
+
+    /** The shells, by name. */
+    val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh")
+
+    private val SHELL_VARIABLES = setOf("\$SHELL", "\${SHELL}")
+
+    private const val EVAL = "eval"
+
+    /** An option cluster ending in `c`, `-c` or `-lc`. */
+    private val C_CLUSTER = Regex("-[A-Za-z]*c")
+
+    /** A program whose own [script] option makes the quoted words after it a script, see [ScriptRunners]. */
+    private class OwnOption(
+        val name: String,
+        val script: Regex,
+        val attached: List<String>,
+        val withValue: Set<String>,
+        val positionals: Int,
+    )
+
+    private val OWN_OPTIONS =
+        listOf(
+            OwnOption(
+                "su",
+                Regex("-[A-Za-z]*c|--command|--session-command"),
+                listOf("--command=", "--session-command="),
+                setOf("-s", "-g", "-G", "-w", "--shell", "--group", "--supp-group", "--whitelist-environment"),
+                positionals = 1,
+            ),
+            OwnOption(
+                "sudo",
+                Regex("-[A-Za-z]*[si]|--shell|--login"),
+                emptyList(),
+                (
+                    "-u -g -C -D -h -p -r -t -U -T --user --group --close-from --chdir --host --prompt --role --type --other-user " +
+                        "--command-timeout"
+                ).split(" ").toSet(),
+                positionals = 0,
+            ),
+            OwnOption(
+                "env",
+                Regex("-S|--split-string"),
+                listOf("--split-string=", "-S"),
+                setOf("-u", "-C", "-P", "--unset", "--chdir"),
+                positionals = 0,
+            ),
+        )
+
+    /** True when [word], its quotes removed, names a shell, see [ScriptRunners]. */
+    fun isShell(word: String): Boolean = word in SHELL_VARIABLES || SHELLS.any { DeniedCommands.runs(word, it) }
+
+    /** Where the scripts of [command] start, null when it runs none; [next] is the command after it. */
+    fun of(
+        command: ShellCommands.Command,
+        next: ShellCommands.Command?,
+    ): Scripts? {
+        if (command.pipe && next != null && bare(next)) return Scripts(0)
+        val words = command.words
+        return words.indices.firstNotNullOfOrNull { k -> at(words, k) }
+    }
+
+    /** The scripts the word at [k] of [words] starts, see [ScriptRunners]. */
+    private fun at(
+        words: List<ShellCommands.Word>,
+        k: Int,
+    ): Scripts? {
+        val word = words[k]
+        if (isShell(word.text) || word.text == EVAL) {
+            val next = words.getOrNull(k + 1)?.text.orEmpty()
+            return Scripts(k + 1).takeIf { !word.quoted || C_CLUSTER.matches(next) }
+        }
+        val program = OWN_OPTIONS.firstOrNull { DeniedCommands.runs(word.text, it.name) } ?: return null
+        var positionals = 0
+        var i = k + 1
+        while (i < words.size) {
+            val text = words[i].text
+            val attached = program.attached.firstOrNull { text.startsWith(it) }
+            when {
+                program.script.matches(text) -> return Scripts(i + 1)
+                attached != null -> return Scripts(i + 1, text.removePrefix(attached))
+                text == "--" -> return null
+                text.startsWith("-") -> if (text in program.withValue) i++
+                positionals < program.positionals -> positionals++
+                else -> return null
+            }
+            i++
+        }
+        return null
+    }
+
+    /** True when [command] is a bare shell, a shell given only options, none of them a `-c` cluster. */
+    private fun bare(command: ShellCommands.Command): Boolean {
+        val words = command.words
+        return words.isNotEmpty() &&
+            isShell(words[0].text) &&
+            words.drop(1).all { it.text.startsWith("-") && !C_CLUSTER.matches(it.text) }
     }
 }
 

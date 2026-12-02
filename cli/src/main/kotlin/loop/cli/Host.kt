@@ -534,6 +534,7 @@ fun runnerFor(
  * merge gate falls back naming the reviewer setup, and the startup warns
  * ([riskReviewerWarning]). Its env is the agent env policy, of [hostEnv] only the basic names, [allowedEnvNames] (see
  * [agentEnvAllowedNames]) and its runtime's own names (m5-11), and it refuses reads under [holdoutDir], like an agent.
+ * Claude Code's states the workflow's deny list in its settings too (Loop-163).
  */
 fun riskReviewerFor(
     workflow: WorkflowFile,
@@ -544,7 +545,7 @@ fun riskReviewerFor(
     when (riskReviewerRuntime(workflow)) {
         RiskReviewerRuntime.ClaudeCode ->
             resolveCommand(riskReviewerCommand(workflow), hostEnv)?.let { command ->
-                ClaudeCodeRiskReviewer(command, hostEnv, allowedEnvNames, holdoutDir)
+                ClaudeCodeRiskReviewer(command, hostEnv, allowedEnvNames, holdoutDir, workflow.config.deny.entries)
             }
         RiskReviewerRuntime.Codex -> {
             val settings = codexReviewerSettings(workflow, holdoutDir).getOrNull()
