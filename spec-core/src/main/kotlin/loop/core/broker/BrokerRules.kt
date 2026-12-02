@@ -5,6 +5,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.JsonObject
 import loop.api.AttemptId
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -116,13 +118,17 @@ object BrokerRules {
 
 /**
  * What the broker keeps of one live attempt (m5-16), in memory, dropped when its token is revoked: the times of its
- * last requests for the rate limit, the reply of each request id for the replays, and the follow ups it filed.
+ * last requests for the rate limit, the reply of each request id for the replays, the follow ups it filed, the reasons
+ * it recorded in the current window (Loop-160), and its [gate].
  */
 internal class AttemptLedger {
     private val arrivals = ArrayDeque<Instant>()
 
     /** The start of the window whose rate limited refusal was recorded, so a flood records one per window. */
     private var floodRecordedAt: Instant? = null
+
+    /** When each refusal reason, or a replay, was last recorded. */
+    private val recordedAt = HashMap<String, Instant>()
 
     private val replies = ConcurrentHashMap<String, CompletableDeferred<BrokerReply>>()
 
@@ -131,6 +137,9 @@ internal class AttemptLedger {
 
     /** Held by an `ask` and a `file_followup` while they count and queue, so two at once cannot both pass the count. */
     val serial: Mutex = Mutex()
+
+    /** The attempt's writes, closed when it ends (Loop-160). */
+    val gate: AttemptGate = AttemptGate()
 
     /**
      * Counts a request arriving at [now]: [Admission.Admitted] within the limit, else [Admission.Limited], with
@@ -150,9 +159,24 @@ internal class AttemptLedger {
     }
 
     /**
+     * True when a call refused for [reason], or replayed, at [now] is recorded (Loop-160): the first of its reason in
+     * [BrokerRules.RATE_WINDOW], so a hostile attempt cannot fill the store with refusals and replays.
+     */
+    @Synchronized
+    fun records(
+        reason: String,
+        now: Instant,
+    ): Boolean {
+        val last = recordedAt[reason]
+        if (last != null && now - last < BrokerRules.RATE_WINDOW) return false
+        recordedAt[reason] = now
+        return true
+    }
+
+    /**
      * The reply of the first request with [requestId] when there was one, which a replay waits for if it is still in
-     * flight; else null, and the id is taken: [settle] gives its reply. Null too, with [full] true, when the attempt
-     * used [BrokerRules.REQUESTS_PER_ATTEMPT] ids already.
+     * flight; else [Replay.First], and the id is taken: [settle] gives its reply. [Replay.Full] when the attempt used
+     * [BrokerRules.REQUESTS_PER_ATTEMPT] ids already.
      */
     suspend fun replayOf(requestId: String): Replay {
         val mine = CompletableDeferred<BrokerReply>()
@@ -164,12 +188,18 @@ internal class AttemptLedger {
         return Replay.Of(first.await())
     }
 
-    /** The reply of the request [requestId], which [replayOf] took. */
+    /**
+     * The reply of the request [requestId], which [replayOf] took. A replay in flight gets it; a later one gets it too
+     * when [keep], else the id is free again (Loop-160), so a retry after a transient failure runs again.
+     */
     fun settle(
         requestId: String,
         reply: BrokerReply,
+        keep: Boolean = true,
     ) {
-        replies[requestId]?.complete(reply)
+        val deferred = replies[requestId] ?: return
+        if (!keep) replies.remove(requestId, deferred)
+        deferred.complete(reply)
     }
 
     sealed interface Admission {
@@ -191,13 +221,73 @@ internal class AttemptLedger {
     }
 }
 
-/** The ledgers of the live attempts, by attempt id. */
+/**
+ * The writes of one attempt from `loop run`'s side of the broker (Loop-160): what a request queues in the attempt
+ * directory, a full reply it keeps, a resource lock it takes or marks. Once [close]d at the attempt's end, before its
+ * final drain and its resource free, every write is refused, and [close] returns only once the writes in flight are
+ * done, so no request lands after the drain to be dropped after an ok reply, and no lock is taken after the free.
+ */
+class AttemptGate {
+    private val lock = ReentrantLock()
+    private val idle = lock.newCondition()
+    private var closed = false
+    private var writing = 0
+    private val serials = ConcurrentHashMap<String, Mutex>()
+
+    /** The mutex of [key], so the calls that hold it run one at a time for this attempt. */
+    fun serial(key: String): Mutex = serials.computeIfAbsent(key) { Mutex() }
+
+    /** [block]'s value, or null without running it when the attempt is closed. */
+    suspend fun <T> write(block: suspend () -> T): T? {
+        lock.withLock {
+            if (closed) return null
+            writing++
+        }
+        try {
+            return block()
+        } finally {
+            lock.withLock {
+                writing--
+                if (writing == 0) idle.signalAll()
+            }
+        }
+    }
+
+    /** Refuses every later write, then waits up to [wait] for the writes in flight. Idempotent. */
+    fun close(wait: Duration = CLOSE_WAIT) {
+        lock.withLock {
+            closed = true
+            var left = wait.inWholeNanoseconds
+            while (writing > 0 && left > 0) left = idle.awaitNanos(left)
+        }
+    }
+
+    companion object {
+        /** The longest a close waits for the writes in flight: a queue write or a store change, each short. */
+        val CLOSE_WAIT: Duration = 10.seconds
+    }
+}
+
+/**
+ * The ledgers of the live attempts, by attempt id. A forgotten attempt never gets a new one (Loop-160), so a request
+ * that passed its token check just before the revoke finds the attempt ended.
+ */
 internal class AttemptLedgers {
     private val ledgers = ConcurrentHashMap<AttemptId, AttemptLedger>()
+    private val forgotten = ConcurrentHashMap.newKeySet<AttemptId>()
 
-    fun of(attemptId: AttemptId): AttemptLedger = ledgers.computeIfAbsent(attemptId) { AttemptLedger() }
+    /** The ledger of [attemptId], null once it is forgotten. */
+    fun of(attemptId: AttemptId): AttemptLedger? {
+        if (attemptId in forgotten) return null
+        val ledger = ledgers.computeIfAbsent(attemptId) { AttemptLedger() }
+        if (attemptId !in forgotten) return ledger
+        ledgers.remove(attemptId, ledger)
+        return null
+    }
 
+    /** Closes the attempt's [AttemptLedger.gate], waiting for its writes in flight, then drops its ledger. */
     fun forget(attemptId: AttemptId) {
-        ledgers.remove(attemptId)
+        forgotten += attemptId
+        ledgers.remove(attemptId)?.gate?.close()
     }
 }

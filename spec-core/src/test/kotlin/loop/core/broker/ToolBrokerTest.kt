@@ -205,4 +205,60 @@ class ToolBrokerTest {
             assertEquals(5, broker().send(BrokerRequest(second, BrokerTools.COMMENT, text = "late")).exit)
             assertEquals(emptyList(), queued())
         }
+
+    @Test
+    fun `a request on its way when the attempt ends is refused, never queued after the last drain`() =
+        runTest {
+            val token = grant()
+            // The grant as a request read it just before the revoke: the token check passed, the queue write had not run.
+            val seen = tokens.of(token)
+            val broker = ToolBroker({ seen }, sink, Redactor.NONE, clock)
+            assertEquals(true, broker.send(BrokerRequest(token, BrokerTools.COMMENT, text = "first")).ok)
+
+            tokens.revoke(AttemptId("attempt-1"))
+            broker.forget(AttemptId("attempt-1"))
+            val late = broker.send(BrokerRequest(token, BrokerTools.COMMENT, text = "late"))
+
+            assertEquals(false, late.ok)
+            assertEquals(5, late.exit)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Comment("first")), queued())
+        }
+
+    @Test
+    fun `a transient queue failure is not kept for its request id, so a retry with that id queues`() =
+        runTest {
+            val token = grant()
+            val requests = dir.resolve("attempt").resolve(REQUESTS_DIR)
+            // A queue that cannot take a file for now: its folder is a file.
+            requests.toFile().deleteRecursively()
+            requests.toFile().writeText("")
+            val broker = broker()
+            val request = BrokerRequest(token, BrokerTools.COMMENT, text = "retried", requestId = "same-id")
+
+            val failed = broker.handle(request)
+            requests.toFile().delete()
+            requests.createDirectories()
+            val retried = broker.handle(request)
+
+            assertEquals(false, failed.ok, "$failed")
+            assertEquals(1, failed.exit)
+            assertEquals(BrokerReply(ok = true, issue = "t-1", chars = 7), retried)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Comment("retried")), queued())
+        }
+
+    @Test
+    fun `refusals and replays are recorded once per reason in a window, accepted calls every time`() =
+        runTest {
+            val token = grant()
+            val broker = broker()
+
+            repeat(5) { broker.send(BrokerRequest(token, BrokerTools.MOVE, state = "todo")) }
+            repeat(3) { broker.handle(BrokerRequest(token, BrokerTools.COMMENT, text = "hi")) }
+            val accepted = BrokerRequest(token, BrokerTools.COMMENT, text = "once", requestId = "kept")
+            repeat(4) { broker.handle(accepted) }
+            broker.send(BrokerRequest(token, BrokerTools.COMMENT, text = "twice"))
+
+            val calls = all.filter { it.kind == "broker_call" }.map { "${it.data["outcome"]} ${it.data["reason"].orEmpty()}".trim() }
+            assertEquals(listOf("refused illegal_move", "refused invalid_request_id", "accepted", "replayed", "accepted"), calls)
+        }
 }
