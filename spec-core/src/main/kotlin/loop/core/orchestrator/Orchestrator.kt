@@ -2309,18 +2309,24 @@ class Orchestrator(
 
         /**
          * Revokes the attempt's token (m5-15), once: the broker refuses every later request of the attempt and waits
-         * for the ones in flight to finish their writes (Loop-160). Never throws: a failure is logged.
+         * for the ones in flight to finish their writes (Loop-160). Never throws: a failure is logged. Loop-178: it
+         * runs to its end even when the attempt is canceled meanwhile, and only then counts as done, so a `loop stop`
+         * landing as the turns end never skips it.
          */
         suspend fun revokeBroker() {
             if (brokerRevoked) return
-            brokerRevoked = true
-            val broker = broker ?: return
-            try {
-                withContext(io) { broker.revoke(attemptId) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+            val broker = broker
+            if (broker == null) {
+                brokerRevoked = true
+                return
+            }
+            withContext(NonCancellable) {
+                try {
+                    withContext(io) { broker.revoke(attemptId) }
+                } catch (e: Exception) {
+                    log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, logContext(), reason = e.describe())
+                }
+                brokerRevoked = true
             }
         }
 
