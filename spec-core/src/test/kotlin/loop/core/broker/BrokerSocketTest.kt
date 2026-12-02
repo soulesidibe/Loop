@@ -222,7 +222,7 @@ class BrokerSocketTest {
     }
 
     @Test
-    fun `a request still served after the serve timeout is answered that it may be queued yet`() {
+    fun `a request still served after the serve timeout is answered that it may have been queued`() {
         val socket =
             open(tmp, BrokerSocket.Options(fallbackBase = tmp, serveTimeout = 300.milliseconds)) {
                 delay(10.seconds)

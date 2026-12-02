@@ -407,8 +407,10 @@ class RunCommand(
         val toolBroker = ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources)
         val brokerSocket =
             BrokerSocket
-                .open(brokerBase(host.rawEnv), toolBroker::answer)
-                .getOrElse { fail("cannot open the broker socket: ${it.sentence()}") }
+                .open(brokerBase(host.rawEnv), toolBroker::answer) { reason ->
+                    // Loop-160: once per run of failed accepts, which back off until one works again.
+                    log.log(LogLevel.WARN, "broker", LogOutcome.FAILED, context, reason = reason)
+                }.getOrElse { fail("cannot open the broker socket: ${it.sentence()}") }
         val orchestrator =
             Orchestrator(
                 workflow = workflow,
