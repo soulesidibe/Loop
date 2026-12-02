@@ -233,8 +233,7 @@ class BrokerSocketTest {
         assertEquals(false, reply.ok)
         assertEquals(BrokerReply.EXIT_FAILURE, reply.exit)
         assertEquals(
-            "loop run is still handling the request, so it may be queued yet. Call again with the same arguments in " +
-                "this turn to get its reply.",
+            "loop run is still handling the request, so it may have been queued. Calling again may apply it twice.",
             reply.message,
         )
     }

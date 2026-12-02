@@ -43,7 +43,7 @@ public class SecretRedactor(
     private val snapshot = AtomicReference(Snapshot(emptySet()))
 
     /**
-     * Adds [secrets], env name to value, to the known secrets. A run never forgets a secret.
+     * Adds [secrets], env name to value, to the known secrets. A value stays known until [forget] drops it.
      * A value under [MIN_SECRET_LENGTH] characters, blank included, is ignored: it would
      * mangle every line.
      */
@@ -55,6 +55,16 @@ public class SecretRedactor(
         if (kept.isEmpty()) return
         // Nothing new keeps the current snapshot, so a tick's learn does not recompile the regex.
         snapshot.updateAndGet { current -> if (current.secrets.containsAll(kept)) current else Snapshot(current.secrets + kept) }
+    }
+
+    /**
+     * Drops [secrets], env name to value, from the known secrets: only a value that means nothing once its use ends,
+     * such as the broker token of an attempt that ended (Loop-160), so a long run does not keep one per attempt. A
+     * value known under another name stays redacted under it.
+     */
+    public fun forget(secrets: Map<String, String>) {
+        val dropped = secrets.entries.mapTo(mutableSetOf()) { (name, value) -> name to value }
+        snapshot.updateAndGet { current -> if (current.secrets.none { it in dropped }) current else Snapshot(current.secrets - dropped) }
     }
 
     /**

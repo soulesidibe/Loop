@@ -9,8 +9,10 @@ import kotlinx.serialization.json.put
  * Builds the `mcpServers` array passed to ACP `session/new` and `session/load` for Loop's MCP
  * server (`<LOOP_LAUNCHER> tool mcp`).
  *
- * Secret free by construction: forwards only the Loop variables in [PASSED] (matching
- * `ClaudeMcpConfig.PASSED`), never the host environment or `agent.env`.
+ * No credential of the operator: forwards only the Loop variables in [PASSED] (matching `ClaudeMcpConfig.PASSED`),
+ * never the host environment or `agent.env`. One of them is a secret of the attempt: `LOOP_BROKER_TOKEN` (m5-15), which
+ * the agent can read anyway, which only acts on its own attempt and dies with it, and which Loop redacts from the
+ * attempt's records (Loop-160).
  */
 internal object AcpMcpConfig {
     /** The server name in ACP `mcpServers`. */

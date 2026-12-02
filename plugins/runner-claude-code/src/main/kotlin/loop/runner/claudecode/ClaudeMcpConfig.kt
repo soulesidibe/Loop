@@ -9,9 +9,11 @@ import kotlinx.serialization.json.JsonPrimitive
  * which is `<LOOP_LAUNCHER> tool mcp`, Loop's MCP server, so the agent gets `mcp__loop__submit_result`, and since m2-17
  * `mcp__loop__move` and `mcp__loop__comment`, since m4-31 `mcp__loop__ask` and since m4-33 `mcp__loop__file_followup`.
  *
- * It is secret free by construction. The server reads its settings from the tool config snapshot `LOOP_TOOL_CONFIG`
- * points to, which holds no credential (m1-23), and the config passes only the Loop ids and paths the server reads
- * ([PASSED]), never the host env or `agent.env`.
+ * It holds no credential of the operator. The server reads its settings from the tool config snapshot
+ * `LOOP_TOOL_CONFIG` points to, which holds none (m1-23), and the config passes only the Loop ids and paths the server
+ * reads ([PASSED]), never the host env or `agent.env`. One of them is a secret of the attempt: `LOOP_BROKER_TOKEN`
+ * (m5-15), which the agent can read anyway, which only acts on its own attempt and dies with it, and which Loop redacts
+ * from the attempt's records (Loop-160).
  */
 internal object ClaudeMcpConfig {
     /** The server name, `LoopMcpServer.NAME` in the mcp module. */

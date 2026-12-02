@@ -308,8 +308,7 @@ class BrokerSocket private constructor(
         private const val BUSY =
             "loop run is busy with $MAX_CONNECTIONS requests at once: wait a few seconds, then call again. Nothing queued."
         private const val STILL_HANDLING =
-            "loop run is still handling the request, so it may be queued yet. Call again with the same arguments in this " +
-                "turn to get its reply."
+            "loop run is still handling the request, so it may have been queued. Calling again may apply it twice."
         private const val TOUCH_EVERY_MS = 6 * 60 * 60 * 1000L
         private const val BACKOFF_FIRST_MS = 10L
         private const val BACKOFF_MAX_MS = 1_000L
