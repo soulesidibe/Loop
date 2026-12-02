@@ -52,7 +52,6 @@ class ApproveCommand(
         // m5-30: an agent's mid run approval request, not a delivery.
         request?.let { id ->
             val answered = answerApprovalRequest(project, issue, id, approved = true, by = approver(), reason = null)
-            answered.warning?.let { echo(redact(it), err = true) }
             echo(redact(answered.line), err = answered.err)
             if (answered.code != 0) throw ProgramResult(answered.code)
             return

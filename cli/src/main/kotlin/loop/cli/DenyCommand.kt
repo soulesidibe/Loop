@@ -33,8 +33,9 @@ class DenyCommand(
             throw ProgramResult(EXIT_IN_ATTEMPT)
         }
         val project = host.openProject(workflowPath, Access.WRITE, scope)
-        val answered = answerApprovalRequest(project, issue, request, approved = false, by = operatorOf(host.rawEnv), reason = reason)
-        answered.warning?.let { echo(redact(it), err = true) }
+        // The reason is redacted before it is recorded, and so before the agent reads it.
+        val said = reason?.let(::redact)
+        val answered = answerApprovalRequest(project, issue, request, approved = false, by = operatorOf(host.rawEnv), reason = said)
         echo(redact(answered.line), err = answered.err)
         if (answered.code != 0) throw ProgramResult(answered.code)
     }

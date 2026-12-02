@@ -11,6 +11,7 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.EventDefinition
 import loop.core.events.HookFailed
 import loop.core.events.HumanNotified
+import loop.core.events.PrintableText
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Wait
 import loop.core.workspace.HookListener
@@ -129,11 +130,12 @@ class HumanNotices(
 
     /**
      * Tells the human that an agent asks for [request], a mid run approval (m5-30), answered with
-     * `loop approve <issue> --request <id>` or `loop deny`. Called once per request, where it is recorded: a poll of the
-     * same request tells nobody.
+     * `loop approve <issue> --request <id>` or `loop deny`. Called once per request, once it is recorded: a poll of the
+     * same request tells nobody. The action and the reason the agent supplied are one printable line, so the channel
+     * and the hook show what is asked and nothing else.
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
-        val reason = "asks for ${request.kind.wire} ${request.action}: ${request.reason}"
+        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.action)}: ${PrintableText.oneLine(request.reason)}"
         tell(
             request.issueId,
             request.identifier,
@@ -260,7 +262,11 @@ class HumanNotices(
             since: Instant,
         ): String = "$issueId|$reason|$since"
 
-        /** The `LOOP_NOTICE_*` variables of [notice]; the URL, the command and the request only when the notice has them. */
+        /**
+         * The `LOOP_NOTICE_*` variables of [notice]; the URL, the command and the request only when the notice has them.
+         * Since m5-30 each value is one printable line ([PrintableText]): a reason an agent supplied cannot end a value
+         * early or put a control character in the hook's environment.
+         */
         fun variables(notice: HumanNotice): Map<String, String> =
             listOfNotNull(
                 "LOOP_NOTICE_ISSUE_ID" to notice.issueId,
@@ -271,7 +277,7 @@ class HumanNotices(
                 "LOOP_NOTICE_AT" to notice.at.toString(),
                 notice.nextCommand?.let { "LOOP_NOTICE_COMMAND" to it },
                 notice.request?.let { "LOOP_NOTICE_REQUEST" to it },
-            ).toMap()
+            ).toMap().mapValues { PrintableText.oneLine(it.value) }
 
         /**
          * [notice] as the JSON object the hook reads on stdin, a missing URL or command as null. Since m5-30 the id of a

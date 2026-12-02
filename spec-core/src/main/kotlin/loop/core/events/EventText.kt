@@ -109,3 +109,20 @@ object HumanText {
             else -> reason.take(TEXT_MAX)
         }
 }
+
+/**
+ * Text an agent supplied, made printable before a human reads it (m5-30): every run of whitespace, line breaks, control
+ * characters (C0 and C1, ESC and U+009B included), format characters (bidi marks, zero width ones) and other
+ * separators becomes one space, and the ends are trimmed. A newline cannot forge a second line, a backspace or a
+ * carriage return cannot overwrite what is shown, and an escape sequence cannot reach the terminal.
+ */
+object PrintableText {
+    fun oneLine(text: String): String = text.replace(NOT_PRINTABLE, " ").trim()
+
+    /** True when [text] holds no line break, control, format or separator character but the plain space. */
+    fun isPrintable(text: String): Boolean = !UNPRINTABLE.containsMatchIn(text)
+
+    private val NOT_PRINTABLE = Regex("[\\s\\p{C}\\p{Z}]+")
+
+    private val UNPRINTABLE = Regex("[\\p{C}\\p{Z}&&[^ ]]")
+}

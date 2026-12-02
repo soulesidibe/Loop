@@ -1,10 +1,12 @@
 package loop.core.approvals
 
+import loop.core.events.PrintableText
 import loop.core.workflow.WorkflowError
 
 /**
  * The `approvals:` key (m5-30): [commands], the commands an agent may ask a human to approve with `request_approval`,
- * each as written with its blanks collapsed. None when the key is absent: an agent may then ask for hosts only.
+ * each as written, only its ends trimmed, so blanks inside quotes stay. None when the key is absent: an agent may then
+ * ask for hosts only.
  */
 data class ApprovalsConfig(
     val commands: List<String> = emptyList(),
@@ -16,8 +18,9 @@ data class ApprovalsConfig(
 
         /**
          * The config of the `approvals:` value [approvals] as written (strings, lists, maps or null). A value that is
-         * not a map, a key other than `commands` and a `commands` that is not a list of non blank strings fail with
-         * [WorkflowError.InvalidConfig] naming the key.
+         * not a map, a key other than `commands`, a `commands` that is not a list of non blank strings and a command of
+         * more than one line, or with a control or format character, fail with [WorkflowError.InvalidConfig] naming
+         * the key: a human reads the command in `loop status` and approves it as shown.
          */
         fun parse(approvals: Any?): ApprovalsConfig {
             val map =
@@ -34,22 +37,19 @@ data class ApprovalsConfig(
                     null -> emptyList()
                     is List<*> ->
                         value.map { item ->
-                            (item as? String)?.let(::collapse)?.takeIf { it.isNotEmpty() }
-                                ?: throw WorkflowError.InvalidConfig("$KEY.$COMMANDS must be a list of non blank strings")
+                            val command =
+                                (item as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: throw WorkflowError.InvalidConfig("$KEY.$COMMANDS must be a list of non blank strings")
+                            if (!PrintableText.isPrintable(command)) {
+                                throw WorkflowError.InvalidConfig(
+                                    "$KEY.$COMMANDS must list commands of one line, with no control character",
+                                )
+                            }
+                            command
                         }
                     else -> throw WorkflowError.InvalidConfig("$KEY.$COMMANDS must be a list of commands")
                 }
             return ApprovalsConfig(commands.distinct())
         }
-
-        /** [text] trimmed, each run of blanks as one space: how a command is compared. */
-        fun collapse(text: String): String =
-            text
-                .trim()
-                .split(BLANKS)
-                .filter { it.isNotEmpty() }
-                .joinToString(" ")
-
-        private val BLANKS = Regex("\\s+")
     }
 }

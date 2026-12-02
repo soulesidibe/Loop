@@ -21,6 +21,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.DeniedAction
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
@@ -408,15 +409,19 @@ class RunCommand(
                 commands = resourceCommands,
             )
         // m5-30: request_approval, its requests in this run's store and each new one told to the human by the orchestrator,
-        // set once it exists. A deny list entry is matched as the runners match it.
+        // set once it exists. A deny list entry is matched as the runners match it. A notice that failed is logged.
         val noticesOf = AtomicReference<Orchestrator?>()
+        val denyMatch = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) }
+        val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.commands, workflow.config.deny.entries, denyMatch)
+        approvalWarnings.forEach { warn(redactor.redact(it)) }
         val approvals =
             ApprovalRequests(
                 history = { project -> store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
                 sink = sink,
                 clock = clock,
-                denied = { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) },
+                denied = denyMatch,
                 notify = { request -> noticesOf.get()?.approvalRequested(request) },
+                warn = { warning -> log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, context, reason = warning) },
             )
         val toolBroker =
             ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources, approvals = approvals)

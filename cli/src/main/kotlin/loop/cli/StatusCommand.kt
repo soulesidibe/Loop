@@ -13,6 +13,7 @@ import loop.api.ResourceLockRows
 import loop.api.RunId
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequest
+import loop.core.events.PrintableText
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
@@ -245,7 +246,9 @@ class StatusCommand(
 
     /**
      * The approval lines (m5-30): each pending mid run approval request, oldest first, with its id, its issue, its
-     * attempt, what it asks for and why, and the two commands that answer it.
+     * attempt, what it asks for and why, and the two commands that answer it. What the agent supplied, the action and
+     * the reason, is shown as one printable line ([PrintableText]), whatever the store holds, so it cannot forge a line
+     * or rewrite what the human approves.
      */
     private fun approvalLines(
         pending: List<ApprovalRequest>,
@@ -257,9 +260,9 @@ class StatusCommand(
                 details(
                     "issue" to issue,
                     "attempt" to id(request.attemptId.value),
-                    request.kind.wire to request.action,
+                    request.kind.wire to PrintableText.oneLine(request.action),
                     "since" to seconds(request.at),
-                    "reason" to request.reason,
+                    "reason" to PrintableText.oneLine(request.reason),
                 )
             "Approval request ${request.id}  $details  answer with loop approve $issue --request ${request.id} " +
                 "or loop deny $issue --request ${request.id}"
