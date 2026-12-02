@@ -2,7 +2,10 @@ package loop.cli
 
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.core.approvals.ApprovalsConfig
 import loop.core.approvals.DeniedAction
+import loop.core.sandbox.DenyList
+import loop.core.workflow.WorkflowConfig
 import loop.runner.process.DenyMatcher
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -148,6 +151,31 @@ class DenyCommandTest {
                     "asking for it is refused at once and no human is asked, remove it from approvals.commands",
             ),
             warnings,
+        )
+    }
+
+    @Test
+    fun `loop run warns on a reload about a listed command the reload puts on the deny list, once`() {
+        val push = DenyEntry("push_base", DenyClass.Violation, listOf("git push"))
+        val denied = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action) }
+        val started = WorkflowConfig(approvals = ApprovalsConfig(listOf("make deploy-staging")), deny = DenyList(listOf(push)))
+        val listed = started.copy(approvals = ApprovalsConfig(listOf("make deploy-staging", "git push origin main")))
+        val publish = DenyEntry("publish", DenyClass.Violation, listOf("make deploy-staging"))
+
+        assertEquals(
+            listOf(
+                "approvals.commands lists \"git push origin main\", which matches the deny list entry push_base, so an agent " +
+                    "asking for it is refused at once and no human is asked, remove it from approvals.commands",
+            ),
+            approvalReloadWarnings(started, listed, denied),
+        )
+        assertEquals(emptyList(), approvalReloadWarnings(listed, listed, denied))
+        assertEquals(
+            listOf(
+                "approvals.commands lists \"make deploy-staging\", which matches the deny list entry publish, so an agent " +
+                    "asking for it is refused at once and no human is asked, remove it from approvals.commands",
+            ),
+            approvalReloadWarnings(listed, listed.copy(deny = DenyList(listOf(push, publish))), denied),
         )
     }
 

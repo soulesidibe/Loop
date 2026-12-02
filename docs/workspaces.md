@@ -28,7 +28,7 @@ The repository is the folder of `$LOOP_WORKFLOW`. Keep `workspace.root` out of v
 
 ### The hooks' environment and git pins
 
-Since m5-12 a hook gets of the host environment only the basic names (`HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM` and every `LC_*` name) and the names `hooks.env_allow` lists, plus the `LOOP_` variables Loop sets. The tracker token, `SSH_AUTH_SOCK` and every other host variable stay out. The scripts need nothing more than `PATH`, `HOME` and the `LOOP_` variables. To give them a host value, such as `LOOP_HOOK_LOCK_TIMEOUT` (see [how parallel hooks share the repository](#how-parallel-hooks-share-the-repository)), list it:
+Since m5-12 a hook gets of the host environment only the basic names (`HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM` and every `LC_*` name) and the names `hooks.env_allow` lists, plus the `LOOP_` variables Loop sets. The tracker token, `SSH_AUTH_SOCK` and every other host variable stay out. So do the broker's `LOOP_BROKER_SOCKET` and `LOOP_BROKER_TOKEN`, since Loop-160: a hook that calls `loop tool` fails with `not inside an attempt` and exit 4, so a hook cannot move, comment on or hand off the issue. The scripts need nothing more than `PATH`, `HOME` and the `LOOP_` variables. To give them a host value, such as `LOOP_HOOK_LOCK_TIMEOUT` (see [how parallel hooks share the repository](#how-parallel-hooks-share-the-repository)), list it:
 
 ```yaml
 hooks:
