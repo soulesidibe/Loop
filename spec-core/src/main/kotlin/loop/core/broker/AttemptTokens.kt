@@ -2,6 +2,7 @@ package loop.core.broker
 
 import loop.api.AttemptId
 import loop.api.ProjectId
+import loop.api.ResourceDeclaration
 import loop.api.RunId
 import java.nio.file.Path
 import java.security.SecureRandom
@@ -11,7 +12,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * What `loop run` knows of one live attempt (m5-15), the only source of the attempt and the issue a broker request
  * acts on: [issueId] is the core id, [issueIdentifier] the one a reply names, [attemptDir] the attempt directory its
- * requests are queued in, and [definedStates] the states of the issue's own tracker, which a `move` must name.
+ * requests are queued in, and [definedStates] the states of the issue's own tracker, which a `move` must name. Since
+ * m5-16 [resources] are the `resources:` of the workflow the attempt started with, the ones its tool config snapshot
+ * lists, which `request_resource` and `release_resource` may name.
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -21,6 +24,7 @@ data class AttemptGrant(
     val issueIdentifier: String,
     val attemptDir: Path,
     val definedStates: List<String>,
+    val resources: List<ResourceDeclaration> = emptyList(),
 )
 
 /**
@@ -66,13 +70,20 @@ class AttemptTokens(
     }
 }
 
-/** The broker of `loop run` as the orchestrator sees it: [tokens] reached through the socket at [socket]. */
+/**
+ * The broker of `loop run` as the orchestrator sees it: [tokens] reached through the socket at [socket]. A revoke
+ * also tells [revoked], the [ToolBroker]'s `forget`, so what the broker kept of the attempt goes with its token (m5-16).
+ */
 class SocketBroker(
     private val socket: Path,
     private val tokens: AttemptTokens,
+    private val revoked: (AttemptId) -> Unit = {},
 ) : AttemptBroker {
     override fun grant(grant: AttemptGrant): Map<String, String> =
         mapOf(BrokerEnv.SOCKET to socket.toString(), BrokerEnv.TOKEN to tokens.grant(grant))
 
-    override fun revoke(attemptId: AttemptId) = tokens.revoke(attemptId)
+    override fun revoke(attemptId: AttemptId) {
+        tokens.revoke(attemptId)
+        revoked(attemptId)
+    }
 }

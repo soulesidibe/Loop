@@ -12,10 +12,18 @@ import loop.core.orchestrator.SavedToolOutput
 import loop.core.orchestrator.ToolOutputQueue
 import loop.core.orchestrator.ToolRequest
 import loop.core.workflow.TokenCounters
+import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
+import kotlin.io.path.readBytes
 import kotlin.io.path.readText
+import kotlin.io.path.setPosixFilePermissions
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -232,6 +240,64 @@ class ToolMcpCommandTest {
             recorded,
         )
         assertFalse(noStore.exists(), "the tool process created a Loop home at $noStore")
+    }
+
+    @Test
+    fun `m5-16 with LOOP_HOME and the store read only for the tool process, every tool still works`() {
+        fixture.writeWorkflow(
+            extra =
+                """
+                |context:
+                |  tool_output_tokens: 48
+                |resources:
+                |  - kind: fake-device
+                |    id: dev-1
+                """.trimMargin(),
+        )
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
+        val env = fixture.toolEnv(ATTEMPT, "t-1")
+        // The Loop home of the tool process: a copy of the machine's, the store included, that no one can write.
+        val readOnly = root.resolve("read-only-home").createDirectories()
+        val store = fixture.loopHome.resolve(SqliteEventStore.FILE_NAME).copyTo(readOnly.resolve(SqliteEventStore.FILE_NAME))
+        store.setPosixFilePermissions(PosixFilePermissions.fromString("r--r--r--"))
+        readOnly.setPosixFilePermissions(PosixFilePermissions.fromString("r-xr-xr-x"))
+        val before = store.readBytes()
+        val toolEnv = env + ("LOOP_HOME" to readOnly.toString())
+        try {
+            val calls =
+                listOf(
+                    "submit_result" to doneResult,
+                    "move" to """{"state":"review"}""",
+                    "comment" to """{"text":"Read only home."}""",
+                    "ask" to """{"kind":"product","question":"Which export format?","options":["CSV","JSON"]}""",
+                    "file_followup" to """{"title":"Flaky export test","body":"Seen in t-1."}""",
+                    "request_resource" to """{"name":"dev-1"}""",
+                    "release_resource" to """{"name":"dev-1"}""",
+                ).map { (tool, arguments) -> tool to submit(toolEnv, arguments, tool).first }
+
+            calls.forEach { (tool, reply) -> assertFalse(reply.isError(), "$tool: $reply") }
+            assertEquals(
+                listOf("result", "move", "comment", "ask", "followup"),
+                fixture.queuedRequests(ATTEMPT).map { assertIs<QueuedRequest.Valid>(it).request.kind },
+            )
+            val accepted =
+                events("broker_call")
+                    .filter { it["attempt_id"] == ATTEMPT }
+                    .map { Json.parseToJsonElement(it.getValue("data")!!).jsonObject }
+                    .filter { it.getValue("outcome").jsonPrimitive.content == "accepted" }
+                    .map { it.getValue("tool").jsonPrimitive.content }
+            assertEquals(calls.map { it.first }, accepted.filter { it != "tool_output" }, "every call went over the broker")
+            val kept = ToolOutputQueue(fixture.attemptDir(ATTEMPT)).pending().map { it.second?.tool }
+            assertTrue(kept.isNotEmpty() && kept.all { it in calls.map { call -> call.first } }, "the full replies are kept: $kept")
+            assertEquals(kept.size, accepted.count { it == "tool_output" }, "each through the broker")
+            assertEquals(1, events("resource_requested").size)
+            assertEquals(listOf(SqliteEventStore.FILE_NAME), readOnly.listDirectoryEntries().map { it.name }, "nothing written beside it")
+            assertTrue(before.contentEquals(store.readBytes()), "the tool process changed the read only store")
+        } finally {
+            readOnly.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+            store.setPosixFilePermissions(PosixFilePermissions.fromString("rw-------"))
+        }
     }
 
     @Test
@@ -485,8 +551,10 @@ class ToolMcpCommandTest {
 
     @Test
     fun `in Loop mode a move over MCP to the handoff or a terminal state is intercepted like loop tool move (m2-17)`() {
+        // Since m5-16 a move to a terminal state is refused by the broker, over MCP and over loop tool move alike.
         listOf("t-1", "t-2", "t-3", "t-4").forEach { fixture.issue(it) }
         val replies = root.resolve("replies")
+        val doneReplies = root.resolve("replies-4")
         // t-1 and t-3 run loop tool move, t-2 and t-4 call move on `loop tool mcp`: to review, then to done.
         fixture.agentScript.toFile().writeText(
             """
@@ -495,12 +563,12 @@ class ToolMcpCommandTest {
             |echo "hello from ${'$'}LOOP_ISSUE_IDENTIFIER" > hello.txt
             |case "${'$'}LOOP_ISSUE_IDENTIFIER" in
             |  t-1) loop tool move review ;;
-            |  t-3) loop tool move done ;;
+            |  t-3) loop tool move done || true ;;
             |  t-2)
             |${mcpCalls(replies, "move" to """{"state":"review"}""")}
             |  ;;
             |  t-4)
-            |${mcpCalls(root.resolve("replies-4"), "move" to """{"state":"done"}""")}
+            |${mcpCalls(doneReplies, "move" to """{"state":"done"}""")}
             |  ;;
             |esac
             |
@@ -514,20 +582,25 @@ class ToolMcpCommandTest {
         val verification = listOf("issue_move_requested", "result_submitted", "check_started", "check_finished", "verdict", "issue_moved")
         assertEquals(verification, kindsOf("t-2", verification))
         assertEquals(kindsOf("t-1", verification), kindsOf("t-2", verification))
-        assertEquals(kindsOf("t-3", verification), kindsOf("t-4", verification))
         assertEquals(fixture.stateOf("t-1"), fixture.stateOf("t-2"))
-        assertEquals(fixture.stateOf("t-3"), fixture.stateOf("t-4"))
         assertEquals("review", fixture.stateOf("t-2"), result.toString())
         assertContains(dataOf("result_submitted", "t-2"), "\"to\":\"review\"")
-        assertContains(dataOf("result_submitted", "t-4"), "\"to\":\"done\"")
-        listOf("t-2", "t-4").forEach { id ->
-            assertEquals(
-                dataOf("result_submitted", if (id == "t-2") "t-1" else "t-3"),
-                dataOf("result_submitted", id),
-                "an intercepted MCP move is the same submitted result",
-            )
-            assertContains(dataOf("verdict", id), "\"verdict\":\"verified\"")
-        }
+        assertEquals(
+            dataOf("result_submitted", "t-1"),
+            dataOf("result_submitted", "t-2"),
+            "an intercepted MCP move is the same submitted result",
+        )
+        assertContains(dataOf("verdict", "t-2"), "\"verdict\":\"verified\"")
+        // m5-16: an agent moves its issue to review or needs_info only, so the broker refuses a move to done either way.
+        assertEquals(emptyList(), kindsOf("t-3", verification))
+        assertEquals(emptyList(), kindsOf("t-4", verification))
+        assertEquals(fixture.stateOf("t-3"), fixture.stateOf("t-4"))
+        assertTrue(fixture.stateOf("t-4") != "done", result.toString())
+        val refused = messages(doneReplies.readText()).single { it["id"]?.jsonPrimitive?.content == "2" }.getValue("result").jsonObject
+        assertTrue(refused.isError(), "$refused")
+        assertContains(refused.text(), "never to \"done\"")
+        val illegal = events("broker_call").filter { "illegal_move" in it["data"].orEmpty() }.map { it["issue_identifier"] }
+        assertEquals(setOf("t-3", "t-4"), illegal.toSet(), "$illegal")
     }
 
     @Test

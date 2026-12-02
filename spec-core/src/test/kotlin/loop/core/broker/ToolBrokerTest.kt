@@ -30,12 +30,15 @@ class ToolBrokerTest {
     @TempDir
     lateinit var dir: Path
 
-    private val recorded = mutableListOf<RecordedEvent>()
+    private val all = mutableListOf<RecordedEvent>()
+
+    /** The events of the tools, without the `broker_call` of each call (m5-16). */
+    private val recorded: List<RecordedEvent> get() = all.filter { it.kind != "broker_call" }
 
     private val sink =
         object : EventSink {
             override suspend fun record(event: RecordedEvent): Result<Unit> {
-                recorded += event
+                all += event
                 return Result.success(Unit)
             }
         }
@@ -64,6 +67,11 @@ class ToolBrokerTest {
 
     private fun broker(redactor: Redactor = Redactor.NONE) = ToolBroker({ tokens.of(it) }, sink, redactor, clock)
 
+    private var ids = 0
+
+    /** Handles [request] with a request id of its own, as `loop tool` sends it since m5-16. */
+    private suspend fun ToolBroker.send(request: BrokerRequest): BrokerReply = handle(request.copy(requestId = "r-${++ids}"))
+
     private fun queued(): List<ToolRequest> =
         ToolRequestQueue(dir.resolve("attempt")).pending().map { assertIs<QueuedRequest.Valid>(it).request }
 
@@ -72,7 +80,7 @@ class ToolBrokerTest {
         runTest {
             val token = grant()
 
-            val reply = broker().handle(BrokerRequest(token, BrokerTools.MOVE, state = "review", sessionId = "s-1", turnId = "t_1"))
+            val reply = broker().send(BrokerRequest(token, BrokerTools.MOVE, state = "review", sessionId = "s-1", turnId = "t_1"))
 
             assertEquals(BrokerReply(ok = true, issue = "t-1"), reply)
             assertEquals(listOf<ToolRequest>(ToolRequest.Move("review")), queued())
@@ -87,7 +95,7 @@ class ToolBrokerTest {
     @Test
     fun `a state the tracker does not define is refused with exit 2 and nothing is queued`() =
         runTest {
-            val reply = broker().handle(BrokerRequest(grant(), BrokerTools.MOVE, state = "done"))
+            val reply = broker().send(BrokerRequest(grant(), BrokerTools.MOVE, state = "done"))
 
             assertEquals(false, reply.ok)
             assertEquals(2, reply.exit)
@@ -105,8 +113,8 @@ class ToolBrokerTest {
             val token = grant()
             val redactor = Redactor { it.replace("s3cret", "[REDACTED]") }
 
-            val reply = broker(redactor).handle(BrokerRequest(token, BrokerTools.COMMENT, text = "  key s3cret  "))
-            val empty = broker(redactor).handle(BrokerRequest(token, BrokerTools.COMMENT, text = " \n "))
+            val reply = broker(redactor).send(BrokerRequest(token, BrokerTools.COMMENT, text = "  key s3cret  "))
+            val empty = broker(redactor).send(BrokerRequest(token, BrokerTools.COMMENT, text = " \n "))
 
             assertEquals(BrokerReply(ok = true, issue = "t-1", chars = "key [REDACTED]".length), reply)
             assertEquals(listOf<ToolRequest>(ToolRequest.Comment("key [REDACTED]")), queued())
@@ -119,9 +127,9 @@ class ToolBrokerTest {
         runTest {
             val token = grant()
 
-            val invalid = broker().handle(BrokerRequest(token, BrokerTools.SUBMIT_RESULT, result = """{"status":"blocked"}"""))
+            val invalid = broker().send(BrokerRequest(token, BrokerTools.SUBMIT_RESULT, result = """{"status":"blocked"}"""))
             val valid =
-                broker().handle(
+                broker().send(
                     BrokerRequest(
                         token,
                         BrokerTools.SUBMIT_RESULT,
@@ -140,14 +148,18 @@ class ToolBrokerTest {
         runTest {
             val token = grant()
 
-            val unknown = broker().handle(BrokerRequest("f".repeat(64), BrokerTools.MOVE, state = "review"))
-            val tool = broker().handle(BrokerRequest(token, "approve"))
-            val missing = broker().handle(BrokerRequest(token, BrokerTools.MOVE))
+            val unknown = broker().send(BrokerRequest("f".repeat(64), BrokerTools.MOVE, state = "review"))
+            val tool = broker().send(BrokerRequest(token, "deploy"))
+            val missing = broker().send(BrokerRequest(token, BrokerTools.MOVE))
             val line = decodeReply(broker().answer("not json"))
 
             assertEquals(5, unknown.exit)
             assertEquals(2, tool.exit)
-            assertEquals("the broker serves no tool \"approve\", only move, comment, submit_result. Nothing queued.", tool.message)
+            assertEquals(
+                "the broker serves no tool \"deploy\", only move, comment, submit_result, ask, file_followup, " +
+                    "request_resource, release_resource, tool_output. Nothing queued.",
+                tool.message,
+            )
             assertEquals("state is required, a string. Nothing queued.", missing.message)
             assertEquals(BrokerReply.refused("the request is not a broker request. Nothing queued.", 2), line)
             assertEquals(emptyList(), queued())
@@ -160,7 +172,7 @@ class ToolBrokerTest {
             val token = grant()
 
             val other =
-                broker().handle(
+                broker().send(
                     BrokerRequest(
                         token,
                         BrokerTools.MOVE,
@@ -170,7 +182,7 @@ class ToolBrokerTest {
                     ),
                 )
             val own =
-                broker().handle(
+                broker().send(
                     BrokerRequest(token, BrokerTools.MOVE, state = "review", expectIssueIds = listOf("default:t-1"), expectIssue = "t-1"),
                 )
 
@@ -190,7 +202,7 @@ class ToolBrokerTest {
             assertEquals("t-1", tokens.of(second)?.issueIdentifier)
             tokens.revoke(AttemptId("attempt-1"))
 
-            assertEquals(5, broker().handle(BrokerRequest(second, BrokerTools.COMMENT, text = "late")).exit)
+            assertEquals(5, broker().send(BrokerRequest(second, BrokerTools.COMMENT, text = "late")).exit)
             assertEquals(emptyList(), queued())
         }
 }

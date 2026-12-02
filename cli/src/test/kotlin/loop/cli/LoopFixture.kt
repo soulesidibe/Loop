@@ -10,10 +10,12 @@ import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
+import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.core.broker.AttemptGrant
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerEnv
+import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
 import loop.core.broker.ToolBroker
 import loop.core.orchestrator.QueuedRequest
@@ -21,6 +23,7 @@ import loop.core.orchestrator.REQUESTS_DIR
 import loop.core.orchestrator.TOOL_CONFIG_FILE
 import loop.core.orchestrator.ToolRequestQueue
 import loop.core.orchestrator.attemptDirectory
+import loop.core.resources.ResourceLocks
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowLoader
 import loop.store.SqliteEventStore
@@ -320,7 +323,7 @@ class LoopFixture(
         val config = dir.resolve(TOOL_CONFIG_FILE)
         ToolConfigSnapshotWriter.write(config, ProjectId(projectId()), loaded, states)
         val token = HexFormat.of().formatHex(ByteArray(AttemptTokens.TOKEN_BYTES).also(SecureRandom()::nextBytes))
-        brokerTokens[token] = attemptId to states
+        brokerTokens[token] = BrokerAttempt(attemptId, states, loaded.config.resources)
         return attemptEnv(attemptId, issueId, runId) +
             mapOf(
                 "LOOP_WORKFLOW" to null,
@@ -330,14 +333,27 @@ class LoopFixture(
             )
     }
 
-    /** The tokens [toolEnv] gave, each to its attempt id and the defined states of its snapshot. */
-    private val brokerTokens = ConcurrentHashMap<String, Pair<String, List<String>>>()
+    /** What [toolEnv] gave a token: its attempt id, and the defined states and the resources of its snapshot. */
+    private class BrokerAttempt(
+        val attemptId: String,
+        val states: List<String>,
+        val resources: List<ResourceDeclaration>,
+    )
+
+    /** The tokens [toolEnv] gave, each to its attempt. */
+    private val brokerTokens = ConcurrentHashMap<String, BrokerAttempt>()
+
+    /** The store the broker's resource calls (m5-16) take, queue and mark locks in, open while the JVM runs. */
+    private val brokerStore: SqliteEventStore by lazy {
+        SqliteEventStore.open(loopHome, projectDir, Redactor.NONE).getOrThrow().also { store -> openStores += store }
+    }
 
     /**
      * m5-15: the broker a `loop run` would serve the attempts of [toolEnv] with, in the test JVM, over a real socket.
      * Its grants follow the store: a token's attempt is live while the store holds its `attempt_started` and no
      * `attempt_finished`, as `loop run` grants a token when an attempt starts and revokes it when the attempt ends. Its
-     * events go to the store, like those of `loop run`.
+     * events go to the store, like those of `loop run`. Since m5-16 it serves the resource tools too, with the locks of
+     * the store and the release check run in the folder of `WORKFLOW.md`.
      */
     private val broker: BrokerSocket by lazy {
         val sink =
@@ -347,12 +363,19 @@ class LoopFixture(
                         store.use { it.record(event).getOrThrow() }
                     }
             }
-        val tools = ToolBroker(::grantOf, sink, Redactor.NONE, Clock.System)
+        val resources =
+            BrokerResources(
+                locks = { runId -> ResourceLocks(brokerStore, brokerStore, Clock.System, runId) },
+                live = { project -> projectRunLive(loopHome, project) },
+                commands = ShellResourceCommands(cwd = { workflow.parent }, base = { mapOf("PATH" to System.getenv("PATH").orEmpty()) }),
+            )
+        val tools = ToolBroker(::grantOf, sink, Redactor.NONE, Clock.System, resources = resources)
         BrokerSocket.open(root, tools::answer).getOrThrow().also { socket -> openBrokers += socket }
     }
 
     private suspend fun grantOf(token: String): AttemptGrant? {
-        val (attemptId, states) = brokerTokens[token] ?: return null
+        val attempt = brokerTokens[token] ?: return null
+        val attemptId = attempt.attemptId
         val events =
             SqliteEventStore.open(loopHome, projectDir, Redactor.NONE).getOrNull()?.use { store ->
                 store.eventsForAttempt(AttemptId(attemptId)).getOrNull()?.map { it.event }
@@ -367,7 +390,8 @@ class LoopFixture(
             issueId = issueId,
             issueIdentifier = started.issueIdentifier ?: issueId,
             attemptDir = attemptDir(attemptId),
-            definedStates = states,
+            definedStates = attempt.states,
+            resources = attempt.resources,
         )
     }
 
@@ -559,8 +583,16 @@ class LoopFixture(
         /** The brokers of every fixture of the JVM, closed when it exits, so no socket file outlives the tests. */
         private val openBrokers = ConcurrentLinkedQueue<BrokerSocket>()
 
+        /** The stores of the brokers' resource calls, closed when the JVM exits. */
+        private val openStores = ConcurrentLinkedQueue<SqliteEventStore>()
+
         init {
-            Runtime.getRuntime().addShutdownHook(Thread { openBrokers.forEach { it.close() } })
+            Runtime.getRuntime().addShutdownHook(
+                Thread {
+                    openBrokers.forEach { it.close() }
+                    openStores.forEach { it.close() }
+                },
+            )
         }
 
         const val RUN_ID: String = "5b2f0c3d-0000-4000-8000-000000000001"
