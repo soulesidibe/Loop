@@ -53,16 +53,12 @@ import loop.core.resources.ResourceGrants
 import loop.core.resources.ResourceLocks
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckRunner
-import loop.core.verify.CloneRoots
-import loop.core.verify.CloneScope
 import loop.core.verify.EvidenceFiles
 import loop.core.verify.Holdouts
-import loop.core.verify.WorkspaceGit
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.WorkflowFile
-import loop.core.workflow.WorkspaceGitMode
 import loop.core.workspace.ShellHookRunner
 import loop.core.workspace.WorkspaceClones
 import loop.core.workspace.WorkspaceManager
@@ -251,12 +247,7 @@ class RunCommand(
         val workspacesOf = { wf: WorkflowFile ->
             // bl-28: with workspace.git: clone, Loop makes each workspace a clone of the project, its git pinned. bl-253: the
             // git it runs in a workspace passes the layout check and gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE.
-            val clones =
-                if (wf.workspaceGit == WorkspaceGitMode.Clone) {
-                    WorkspaceClones(wf.path.parent, WorkspaceGit(host.rawEnv, clones = CloneRoots.of(CloneScope.of(wf))))
-                } else {
-                    null
-                }
+            val clones = WorkspaceClones.of(wf, host.rawEnv)
             // m5-12: hooks keep of the host env only the basic names and hooks.env_allow, less the referenced names.
             val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv)
             WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, hookRunner, clones)

@@ -12,6 +12,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 /**
  * bl-28, end to end with the command runner: an agent that tries to move the operator's refs, write the shared config
@@ -72,10 +73,20 @@ class CloneWorkspaceCommandTest {
 
     @Test
     fun `in a clone the agent moves no project ref, writes neither its config nor its exclude, and cannot push to origin`() {
+        assertCloneIsolates(git = "clone")
+    }
+
+    @Test
+    fun `m5-17 with no workspace git on a git repository the workspace is a clone, which isolates the project the same way`() {
+        assertCloneIsolates(git = null)
+        assertFalse("git:" in fixture.workflow.readText(), "the workflow has no workspace.git line")
+    }
+
+    /** Runs [writeAgent] with `workspace.git: [git]`, none for null, and checks the clone kept the project untouched. */
+    private fun assertCloneIsolates(git: String?) {
         fixture.issue("t-1")
         writeAgent()
-        fixture.writeWorkflow(extra = verify)
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.writeWorkflow(extra = verify, git = git)
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         repo.git("tag", "v1")
         repo.git("branch", "feature")
@@ -130,7 +141,7 @@ class CloneWorkspaceCommandTest {
         )
         Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
         fixture.writeWorkflow(extra = verify)
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         repo.git("checkout", "-q", "-b", "loop/t-1")
         val operator = repo.git("rev-parse", "HEAD")
@@ -151,10 +162,11 @@ class CloneWorkspaceCommandTest {
     }
 
     @Test
-    fun `the same agent in a worktree workspace moves the project's main, so the clone is what protects it`() {
+    fun `with git hooks the same agent in a worktree workspace moves the project's main, so the clone is what protects it`() {
         fixture.issue("t-1")
         writeAgent()
-        fixture.writeWorkflow(extra = verify)
+        fixture.writeWorkflow(extra = verify, git = "hooks")
+        assertContains(fixture.workflow.readText(), "  git: hooks\n")
         val repo = fixture.useGitWorktrees()
         val main = repo.git("rev-parse", "refs/heads/main")
 
@@ -168,6 +180,7 @@ class CloneWorkspaceCommandTest {
         assertEquals(head, repo.git("rev-parse", "refs/tags/v1"))
         assertEquals("/tmp/x", repo.git("config", "--local", "core.hooksPath"), "the agent wrote the shared config")
         assertContains(fixture.projectDir.resolve(".git/info/exclude").readText(), "agent-was-here")
+        assertTrue(fixture.workspace("t-1").resolve(".git").toFile().isFile, "a worktree, its .git a file")
     }
 
     @Test
@@ -206,7 +219,7 @@ class CloneWorkspaceCommandTest {
                 |        protect: [guarded/]
                 """.trimMargin(),
         )
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         val main = repo.git("rev-parse", "refs/heads/main")
 
@@ -254,7 +267,7 @@ class CloneWorkspaceCommandTest {
                 |        protect: [README.md]
                 """.trimMargin(),
         )
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         fixture.projectDir.resolve("README.md").writeText("A project.\n")
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
 

@@ -242,7 +242,7 @@ class PullRequestDeliveryCommandTest {
         val repo =
             if (clone) {
                 fixture.workflow.writeText(
-                    fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"),
+                    fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"),
                 )
                 TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
             } else {
@@ -286,6 +286,39 @@ class PullRequestDeliveryCommandTest {
     private fun patches(): List<JsonObject> = writes.filter { it.first.startsWith("PATCH ") }.map { it.second }
 
     private fun JsonObject.text(key: String): String = getValue(key).jsonPrimitive.content
+
+    @Test
+    fun `m5-17 a verified worktree waiting for approval when the default turns to clone is refused naming the mode and the fix`() {
+        val repo = setUp("human")
+        runOnce()
+        assertEquals("todo", fixture.stateOf("t-1"), "it waits for approval")
+        val verified = repo.git("rev-parse", "loop/t-1")
+        assertTrue(fixture.workspace("t-1").resolve(".git").toFile().isFile, "a worktree, made in hooks mode")
+
+        // The upgrade: the workflow had no workspace.git, so the new default, clone on a git repository, takes over.
+        val hooksLine = "  git: hooks\n"
+        val withHooks = fixture.workflow.readText()
+        fixture.workflow.writeText(withHooks.replace(hooksLine, ""))
+        approve()
+        runOnce()
+
+        assertEquals(null, remoteBranch(repo), "nothing is pushed from a worktree in clone mode")
+        assertEquals(emptyList(), posts())
+        val reason = events("delivery_failed").single()
+        assertContains(reason, "the workspace t-1: the workspace is not a clone of the project, ${fixture.workspace("t-1").toRealPath()}/.git is a file, a git worktree as workspace.git: hooks makes")
+        assertContains(reason, "keep workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone")
+        // The human log line carries the whole reason, where a cut once left "is not a ." (m5-17).
+        assertContains(fixture.humanLog.readText(), "keep workspace.git: hooks until its issue is delivered")
+
+        // The fix the message names: hooks again, then the waiting workspace is delivered in the mode it was made in.
+        fixture.workflow.writeText(withHooks)
+        approve()
+        runOnce()
+
+        assertEquals(verified, remoteBranch(repo))
+        assertEquals(1, posts().size)
+        assertEquals("review", fixture.stateOf("t-1"))
+    }
 
     @Test
     fun `under human, once approved, the verified commit is pushed, one pull request opened, its URL commented, the issue moved`() {
