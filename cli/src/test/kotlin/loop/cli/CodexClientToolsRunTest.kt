@@ -11,7 +11,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import loop.runner.claudecode.PreflightResult
 import loop.runner.codex.LoopClientTools
-import loop.tracker.github.GitHubTracker
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -175,7 +174,8 @@ class CodexClientToolsRunTest {
                         .jsonArray
                         .map { it.jsonPrimitive.content }
                 }
-            assertEquals(setOf(FILES_STATES, GitHubTracker.DEFINED_STATES), moveStates.toSet())
+            // Loop-160: both trackers define review and needs_info, the only states an agent may move to.
+            assertEquals(listOf(LoopClientTools.AGENT_STATES, LoopClientTools.AGENT_STATES), moveStates)
             sessions.forEach { session -> assertEquals(listOf(true, true), answers(session).map { it.first }, "${answers(session)}") }
         }
     }
@@ -218,7 +218,7 @@ class CodexClientToolsRunTest {
                 .jsonObject
                 .getValue("state")
                 .jsonObject
-        assertEquals(states, state.getValue("enum").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("review", "needs_info"), state.getValue("enum").jsonArray.map { it.jsonPrimitive.content })
         val ask = specs.single { it.getValue("name").jsonPrimitive.content == "ask" }
         val description = ask.getValue("description").jsonPrimitive.content
         assertContains(description, "Use it only for a question a human must answer")

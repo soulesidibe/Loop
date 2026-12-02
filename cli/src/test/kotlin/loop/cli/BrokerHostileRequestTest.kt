@@ -110,12 +110,12 @@ class BrokerHostileRequestTest {
         live()
         val text = "x".repeat(BrokerRules.SMALL_REQUEST_BYTES)
 
-        val reply = send("""{"token":"$token","request_id":"r-1","tool":"comment","text":"$text"}""")
+        // As loop tool sends it, the tool right after the token, so the socket refuses it before the full read (Loop-160).
+        val reply = send("""{"token":"$token","tool":"comment","request_id":"r-1","text":"$text"}""")
 
         assertRefused(reply, 2, "the comment request is larger than 256 KiB")
         assertNothingQueued()
-        assertEquals(listOf("comment" to "refused"), calls())
-        assertEquals("too_large", reasons().single())
+        assertEquals(emptyList(), calls(), "refused by the socket before its token is read, so nothing is recorded")
     }
 
     @Test
@@ -153,7 +153,8 @@ class BrokerHostileRequestTest {
             fixture.queuedRequests(ATTEMPT).map { assertIs<QueuedRequest.Valid>(it).request },
         )
         assertEquals(1, fixture.query("SELECT 1 FROM events WHERE kind = 'issue_move_requested'").size)
-        assertEquals(listOf("move" to "accepted", "move" to "replayed", "move" to "replayed"), calls())
+        // Loop-160: a replay is recorded once per window.
+        assertEquals(listOf("move" to "accepted", "move" to "replayed"), calls())
     }
 
     @Test

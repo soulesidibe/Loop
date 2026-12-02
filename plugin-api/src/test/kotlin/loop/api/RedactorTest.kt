@@ -50,6 +50,27 @@ class RedactorTest {
     }
 
     @Test
+    fun `a value forgotten under its name is shown again, and the other values of that name stay redacted`() {
+        val redactor = SecretRedactor()
+        redactor.learn(mapOf("LOOP_BROKER_TOKEN" to "first-token"))
+        redactor.learn(mapOf("LOOP_BROKER_TOKEN" to "second-token"))
+
+        redactor.forget(mapOf("LOOP_BROKER_TOKEN" to "first-token"))
+
+        assertEquals("first-token [redacted:LOOP_BROKER_TOKEN]", redactor.redact("first-token second-token"))
+    }
+
+    @Test
+    fun `forgetting a value under another name keeps it`() {
+        val redactor = SecretRedactor()
+        redactor.learn(mapOf("LOOP_TRACKER_TOKEN" to "shared-value"))
+
+        redactor.forget(mapOf("LOOP_BROKER_TOKEN" to "shared-value"))
+
+        assertEquals("[redacted:LOOP_TRACKER_TOKEN]", redactor.redact("shared-value"))
+    }
+
+    @Test
     fun `learning nothing new keeps the compiled snapshot`() {
         val redactor = SecretRedactor()
         redactor.learn(mapOf("LOOP_TRACKER_TOKEN" to "s3cr3t-value"))

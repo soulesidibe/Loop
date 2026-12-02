@@ -6,6 +6,7 @@ import loop.api.ProjectId
 import loop.core.broker.BrokerClient
 import loop.core.broker.BrokerEnv
 import loop.core.broker.BrokerReply
+import loop.core.broker.BrokerReplyLost
 import loop.core.broker.BrokerRequest
 import loop.core.trackers.NamespacedId
 import loop.mcp.ToolReply
@@ -13,6 +14,8 @@ import java.nio.file.Path
 import java.util.UUID
 import kotlin.io.path.Path
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * What the `loop tool` commands share (plan D11, U2, m1-23): the attempt environment, the tool
@@ -120,9 +123,14 @@ internal class AttemptTool(
     /**
      * Sends [request] to the broker of `loop run` (m5-15) with the attempt's token, `LOOP_BROKER_TOKEN`, over the socket
      * at `LOOP_BROKER_SOCKET`, and returns its reply once the request is handled. Each call carries a fresh request id
-     * (m5-16), so a replay of the line changes nothing. The broker picks the attempt and the issue from the token alone; the issue of [env] is a precondition, refused when the token is of another issue. A
-     * refusal of the broker is refused here with the broker's message and exit code; a
-     * broker that cannot be reached, its `loop run` gone, exits 5. A store that did not record the request warns.
+     * (m5-16), so a replay of the line changes nothing. The broker picks the attempt and the issue from the token alone;
+     * the issue of [env] is a precondition, refused when the token is of another issue. A refusal of the broker is
+     * refused here with the broker's message and exit code; a broker that cannot be reached, its `loop run` gone, exits
+     * 5. A store that did not record the request warns.
+     *
+     * Since Loop-160 a reply lost once the request was sent is asked again once, with the same request id and within
+     * the same [timeout], so the broker gives the first reply instead of queueing twice. When that fails too, the
+     * refusal says the request may have been queued, never that nothing was.
      */
     suspend fun send(
         env: Env,
@@ -140,8 +148,19 @@ internal class AttemptTool(
                 expectIssue = env.issueName,
                 requestId = UUID.randomUUID().toString(),
             )
+        val deadline = TimeSource.Monotonic.markNow() + timeout
+        var result = BrokerClient(Path(socket), timeout).send(sent)
+        val left = -deadline.elapsedNow()
+        if (result.exceptionOrNull() is BrokerReplyLost && left >= MIN_RETRY) result = BrokerClient(Path(socket), left).send(sent)
         val reply =
-            BrokerClient(Path(socket), timeout).send(sent).getOrElse { error ->
+            result.getOrElse { error ->
+                if (error is BrokerReplyLost) {
+                    refuse(
+                        "loop run got the request over its socket at $socket but its reply was lost: ${error.sentence()}. " +
+                            "The request may have been queued, so calling again may apply it twice.",
+                        EXIT_FAILURE,
+                    )
+                }
                 refuse(
                     "cannot reach loop run over its socket at $socket: ${error.sentence()}. " +
                         "The attempt may have ended. $NOTHING_QUEUED",
@@ -188,6 +207,9 @@ internal class AttemptTool(
         private const val ENV_TOOL_CONFIG = "LOOP_TOOL_CONFIG"
         private const val ENV_BROKER_SOCKET = BrokerEnv.SOCKET
         private const val ENV_BROKER_TOKEN = BrokerEnv.TOKEN
+
+        /** The least time left for the one retry of a lost reply. */
+        private val MIN_RETRY = 1.seconds
         private const val NO_BROKER =
             "not inside an attempt. Run it from the agent process Loop started, " +
                 "where LOOP_BROKER_SOCKET and LOOP_BROKER_TOKEN are set. $NOTHING_QUEUED"
