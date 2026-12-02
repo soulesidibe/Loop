@@ -65,12 +65,13 @@ import kotlin.time.Duration.Companion.seconds
  * counted against its 64 threads, as kotlinx.coroutines documents for the views of `Dispatchers.IO`: the connections
  * never use more than [MAX_CONNECTIONS] threads, and `loop run`'s own work on `Dispatchers.IO` keeps its 64. At most
  * [MAX_CONNECTIONS] connections are open. When one more comes, the oldest connection still sending its request, or
- * whose input is dropped after its reply, is closed for it; when none is, the new one is told the broker is busy, from
- * threads of their own. Once its request line is read, a connection counts against its token: one attempt has at most
+ * whose input is dropped after its reply, is closed for it; a connection whose request line is complete never is
+ * (Loop-178). When none can be closed, the new one is told the broker is busy, from threads of their own, and past
+ * [MAX_REFUSALS] waiting refusals at once, without blocking. Once its request line is read, a connection counts
+ * against its token as the broker reads it, the parsed one (Loop-178): one attempt has at most
  * [MAX_CONNECTIONS_PER_ATTEMPT] requests in flight, so slow calls of one attempt, `release_resource` calls whose check
- * takes long, leave room for the others. A line that does not start with its token, as `loop tool` sends it, counts
- * against one shared share. A failing accept, out of file descriptors for example, backs off and is logged once
- * through [warn] until an accept works again.
+ * takes long, leave room for the others. A line without a token counts against one shared share. A failing accept,
+ * out of file descriptors for example, backs off and is logged once through [warn] until an accept works again.
  *
  * Every reply is written, then the output shut down and the client's input read and dropped, at most
  * [MAX_REQUEST_BYTES] within [DRAIN_TIMEOUT], before the close. A refusal comes before the request is read, for a peer
