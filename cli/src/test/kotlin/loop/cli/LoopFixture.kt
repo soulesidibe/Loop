@@ -6,12 +6,15 @@ import com.github.ajalt.mordant.terminal.Terminal
 import com.github.ajalt.mordant.terminal.TerminalRecorder
 import kotlinx.coroutines.runBlocking
 import loop.api.AttemptId
+import loop.api.DenyEntry
 import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
+import loop.core.approvals.ApprovalLog
+import loop.core.approvals.ApprovalRequests
 import loop.core.broker.AttemptGrant
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerEnv
@@ -26,6 +29,7 @@ import loop.core.orchestrator.attemptDirectory
 import loop.core.resources.ResourceLocks
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowLoader
+import loop.runner.process.DenyMatcher
 import loop.store.SqliteEventStore
 import java.io.File
 import java.io.IOException
@@ -288,6 +292,22 @@ class LoopFixture(
         runId: String = RUN_ID,
     ): RecordedEvent = attemptStarted(attemptId, issueId, runId).copy(kind = "attempt_finished")
 
+    /**
+     * m5-30: the `approval_requested_mid_run` a broker records when the attempt [attemptId] of [issueId] asks with
+     * `request_approval` for the host [action], as request [request].
+     */
+    fun approvalRequested(
+        request: String,
+        attemptId: String,
+        issueId: String,
+        action: String = "registry.npmjs.org",
+        reason: String = "npm install needs the registry",
+    ): RecordedEvent =
+        attemptStarted(attemptId, issueId).copy(
+            kind = "approval_requested_mid_run",
+            data = mapOf("request" to request, "action_kind" to "host", "action" to action, "reason" to reason),
+        )
+
     /** The env Loop gives an agent process (plan D10), for the attempt [attemptId] of [issueId]. */
     fun attemptEnv(
         attemptId: String,
@@ -323,7 +343,15 @@ class LoopFixture(
         val config = dir.resolve(TOOL_CONFIG_FILE)
         ToolConfigSnapshotWriter.write(config, ProjectId(projectId()), loaded, states)
         val token = HexFormat.of().formatHex(ByteArray(AttemptTokens.TOKEN_BYTES).also(SecureRandom()::nextBytes))
-        brokerTokens[token] = BrokerAttempt(attemptId, states, loaded.config.resources)
+        brokerTokens[token] =
+            BrokerAttempt(
+                attemptId,
+                states,
+                loaded.config.resources,
+                loaded.runner.kind,
+                loaded.config.approvals.commands,
+                loaded.config.deny.entries,
+            )
         return attemptEnv(attemptId, issueId, runId) +
             mapOf(
                 "LOOP_WORKFLOW" to null,
@@ -333,11 +361,17 @@ class LoopFixture(
             )
     }
 
-    /** What [toolEnv] gave a token: its attempt id, and the defined states and the resources of its snapshot. */
+    /**
+     * What [toolEnv] gave a token: its attempt id, and the defined states and the resources of its snapshot, and since
+     * m5-30 the runner kind, `approvals.commands` and the deny list of its workflow.
+     */
     private class BrokerAttempt(
         val attemptId: String,
         val states: List<String>,
         val resources: List<ResourceDeclaration>,
+        val runner: String,
+        val approvalCommands: List<String>,
+        val deny: List<DenyEntry>,
     )
 
     /** The tokens [toolEnv] gave, each to its attempt. */
@@ -369,7 +403,15 @@ class LoopFixture(
                 live = { project -> projectRunLive(loopHome, project) },
                 commands = ShellResourceCommands(cwd = { workflow.parent }, base = { mapOf("PATH" to System.getenv("PATH").orEmpty()) }),
             )
-        val tools = ToolBroker(::grantOf, sink, Redactor.NONE, Clock.System, resources = resources)
+        // m5-30: request_approval, its requests in the store, a deny list entry matched as the runners match it.
+        val approvals =
+            ApprovalRequests(
+                history = { project -> brokerStore.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
+                sink = sink,
+                clock = Clock.System,
+                denied = { entries, action -> DenyMatcher(entries).idOf(action) },
+            )
+        val tools = ToolBroker(::grantOf, sink, Redactor.NONE, Clock.System, resources = resources, approvals = approvals)
         BrokerSocket.open(root, tools::answer).getOrThrow().also { socket -> openBrokers += socket }
     }
 
@@ -392,6 +434,9 @@ class LoopFixture(
             attemptDir = attemptDir(attemptId),
             definedStates = attempt.states,
             resources = attempt.resources,
+            runner = attempt.runner,
+            approvalCommands = attempt.approvalCommands,
+            deny = attempt.deny,
         )
     }
 

@@ -1,5 +1,7 @@
 package loop.runner.process
 
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,6 +36,22 @@ class GuardsTest {
         assertTrue(DeniedCommands.isDenied("/tmp/custom-bin resume c-01", launcher = "/tmp/custom-bin"))
         assertFalse(DeniedCommands.isDenied("/tmp/custom-bin tool move review", launcher = "/tmp/custom-bin"))
         assertFalse(DeniedCommands.isDenied("/tmp/other-bin approve c-01", launcher = "/tmp/custom-bin"))
+    }
+
+    @Test
+    fun `m5-30 loop deny is an operator command, denied by name, by path and through the launcher`() {
+        assertTrue("deny" in DeniedCommands.OPERATOR_SUBCOMMANDS)
+        listOf(
+            "loop deny c-01 --request 3f9a1c2e",
+            "cd x && loop deny c-01 --request 3f9a1c2e 'not now'",
+            "/opt/loop/bin/loop deny c-01 --request 3f9a1c2e",
+        ).forEach { assertTrue(DeniedCommands.isDenied(it), it) }
+        assertTrue(DeniedCommands.isDenied("/tmp/custom-bin deny c-01 --request 3f9a1c2e", launcher = "/tmp/custom-bin"))
+        assertFalse(DeniedCommands.isDenied("echo denying is a human's call"))
+        val operator = DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny"))
+        val matcher = DenyMatcher(listOf(operator))
+        assertEquals("operator", matcher.idOf("loop deny c-01 --request 3f9a1c2e"))
+        assertEquals("operator", matcher.idOf("/tmp/custom-bin deny c-01 --request 3f9a1c2e", launcher = "/tmp/custom-bin"))
     }
 
     @Test

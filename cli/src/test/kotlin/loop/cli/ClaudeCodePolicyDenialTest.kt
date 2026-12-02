@@ -170,6 +170,12 @@ class ClaudeCodePolicyDenialTest {
     }
 
     @Test
+    fun `m5-30 a denied loop deny gives policy_denied operator`() {
+        val command = "loop deny t-1 --request 3f9a1c2e 'not from an agent'"
+        assertEquals(denied("operator", command), policyDenied(bash(command)))
+    }
+
+    @Test
     fun `m5-08 an entry the workflow adds under deny reaches the runner and names its denial`() {
         val deny = "deny:\n  - { id: deploy, commands: [\"make deploy\"] }\n"
 

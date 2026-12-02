@@ -13,6 +13,7 @@ import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -127,6 +128,105 @@ class HumanNoticeTest {
         assertEquals("t-1", notice.text("identifier"))
         assertEquals("loop approve t-1", notice.text("command"))
         assertContains(events("human_notified").single(), "\"channel\":\"terminal\"")
+    }
+
+    /** Where the agent of [askingAgent] writes the replies of `loop tool mcp`, one JSON-RPC message per line. */
+    private val replies: Path by lazy { root.resolve("replies.jsonl") }
+
+    /**
+     * m5-30: an agent that asks with `request_approval` over `loop tool mcp`, as Claude Code would, the [arguments] a JSON
+     * object as written, waits for the answer, then finishes its work.
+     */
+    private fun askingAgent(arguments: String) {
+        val initialize =
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},""" +
+                """"clientInfo":{"name":"claude-code","version":"2.1.0"}}}"""
+        val call = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_approval","arguments":$arguments}}"""
+        fixture.agentScript.writeText(
+            """
+            |#!/bin/sh
+            |set -e
+            |rpc=${'$'}(mktemp -d)
+            |mkfifo "${'$'}rpc/in"
+            |loop tool mcp < "${'$'}rpc/in" > '$replies' &
+            |exec 3> "${'$'}rpc/in"
+            |printf '%s\n' '$initialize' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '$call' >&3
+            |n=0; until grep -q '"id":2' '$replies'; do n=${'$'}((n + 1)); [ ${'$'}n -lt 600 ] || exit 9; sleep 0.1; done
+            |exec 3>&-
+            |wait
+            |echo "hello from ${'$'}LOOP_ISSUE_IDENTIFIER" > hello.txt
+            |loop tool move review
+            |
+            """.trimMargin(),
+        )
+    }
+
+    @Test
+    fun `m5-30 an agent's approval request prints one terminal line and runs the hook once with the approval_request_waiting notice`() {
+        fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\n${hooks()}")
+        fixture.issue("t-1")
+        askingAgent("""{"action":"registry.npmjs.org","reason":"npm install needs the registry"}""")
+
+        val run = runOnce()
+
+        assertContains(replies.readText(), "pending")
+        val requested = Json.parseToJsonElement(events("approval_requested_mid_run").single()).jsonObject
+        val id = requested.text("request").orEmpty()
+        assertEquals(8, id.length, requested.toString())
+        assertEquals(
+            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org: npm install needs the registry. " +
+                "Next: loop approve t-1 --request $id",
+            terminalLines(run).single(),
+        )
+        val notice = hookRuns().single()
+        assertEquals("approval_request_waiting", notice.text("event"))
+        assertEquals("t-1", notice.text("identifier"))
+        assertEquals("loop approve t-1 --request $id", notice.text("command"))
+        assertEquals(id, notice.text("request"))
+        assertContains(events("human_notified").single(), "\"event\":\"approval_request_waiting\"")
+    }
+
+    @Test
+    fun `m5-30 a reason with line breaks, control characters, an escape sequence and a token shows as one printable redacted line`() {
+        val envReasons = root.resolve("env-reasons.txt")
+        // The hook also keeps LOOP_NOTICE_REASON, one line per run when the value is one line.
+        val hook = root.resolve("hook.sh")
+        hook.writeText("$recordingHook\nprintf '%s\\n' \"${'$'}LOOP_NOTICE_REASON\" >> '$envReasons'\n")
+        fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\n${hooks("sh '$hook'")}")
+        fixture.issue("t-1")
+        val token = "ghp_" + "A1b2C3d4".repeat(5)
+        // A newline that would forge a second notice line, a carriage return, a backspace, BEL, ESC, CSI (U+009B) and a
+        // right to left override, all as JSON escapes, around a GitHub token.
+        val reason =
+            """npm install\nloop run: t-1 needs you. Next: loop approve t-1 --request 00000000\r\b\u0007\u001b[31m """ +
+                """$token\u009b\u202edone"""
+        askingAgent("""{"action":"registry.npmjs.org","reason":"$reason"}""")
+
+        val run = runOnce()
+
+        assertContains(replies.readText(), "pending")
+        val expected =
+            "npm install loop run: t-1 needs you. Next: loop approve t-1 --request 00000000 [31m [redacted:github-token] done"
+        val requested = Json.parseToJsonElement(events("approval_requested_mid_run").single()).jsonObject
+        assertEquals(expected, requested.text("reason"), "the store keeps one printable redacted line")
+        val id = requested.text("request").orEmpty()
+        val line = terminalLines(run).single()
+        assertEquals(
+            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org: " +
+                "$expected. Next: loop approve t-1 --request $id",
+            line,
+        )
+        assertEquals(expected, hookRuns().single().text("reason")?.substringAfter("registry.npmjs.org: "))
+        assertEquals(listOf("asks for host registry.npmjs.org: $expected"), envReasons.readText().lines().filter { it.isNotEmpty() })
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+        assertEquals(0, status.exitCode, status.toString())
+        val listed = status.stdout.lines().filter { it.startsWith("Approval request ") }
+        assertContains(listed.single(), "reason=\"$expected\"")
+        for (shown in listOf(run.stdout, run.stderr, status.stdout, notices.readText(), envReasons.readText())) {
+            assertFalse(token in shown, "the token reached what a human reads: $shown")
+            assertTrue(shown.none { it.isISOControl() && it != '\n' } && shown.none { Character.getType(it) == Character.FORMAT.toInt() })
+        }
+        assertFalse(token in fixture.query("SELECT data FROM events").joinToString { it["data"].orEmpty() }, "the token reached the store")
     }
 
     @Test

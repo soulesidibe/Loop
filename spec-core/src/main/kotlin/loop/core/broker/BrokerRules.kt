@@ -72,6 +72,7 @@ object BrokerRules {
             BrokerTools.REQUEST_RESOURCE to setOf("name"),
             BrokerTools.RELEASE_RESOURCE to setOf("name"),
             BrokerTools.TOOL_OUTPUT to setOf("name", "text"),
+            BrokerTools.REQUEST_APPROVAL to setOf("action", "reason"),
         )
 
     /** Every key of the protocol. */

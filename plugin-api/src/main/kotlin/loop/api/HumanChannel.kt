@@ -23,7 +23,8 @@ public interface HumanChannel {
 /**
  * One notice for a human (m4-30): the issue, by its core [issueId] and its [identifier] as Loop shows it, which is the
  * form Loop's commands take, the [event], why ([reason]), the [url] of the pull request when there is one, and when it
- * happened ([at]).
+ * happened ([at]). Since m5-30 [request] is the id of the mid run approval request an [HumanEvent.ApprovalRequestWaiting]
+ * is about, which its next command names.
  */
 public data class HumanNotice(
     public val issueId: String,
@@ -32,6 +33,7 @@ public data class HumanNotice(
     public val reason: String,
     public val url: String? = null,
     public val at: Instant,
+    public val request: String? = null,
 ) {
     init {
         require(issueId.isNotBlank()) { "A human notice needs an issue id" }
@@ -39,10 +41,15 @@ public data class HumanNotice(
     }
 
     /**
-     * The command the human types next, such as `loop approve m4-30` or `loop answer m4-30 "<text>"`, null for an event
-     * this Loop does not know.
+     * The command the human types next, such as `loop approve m4-30`, `loop answer m4-30 "<text>"` or
+     * `loop approve m5-30 --request 3f9a1c2e`, null for an event this Loop does not know.
      */
-    public val nextCommand: String? get() = event.command?.let { listOfNotNull(it, identifier, event.argument).joinToString(" ") }
+    public val nextCommand: String?
+        get() =
+            event.command?.let {
+                val request = request?.takeIf { event == HumanEvent.ApprovalRequestWaiting }?.let { id -> "--request $id" }
+                listOfNotNull(it, identifier, request, event.argument).joinToString(" ")
+            }
 }
 
 /** What a [HumanNotice] is about, as the wire string recorded and shown. */
@@ -53,13 +60,14 @@ public value class HumanEvent(
     /**
      * The command, without its issue, that answers this event, null for an event this Loop does not know and for
      * [ChangesRequested], which the human answers on the pull request. [ApprovedGreen] is answered by `loop approve`,
-     * which merges the pull request after a new merge check, or by a merge on the provider.
+     * which merges the pull request after a new merge check, or by a merge on the provider. [ApprovalRequestWaiting] is
+     * answered by `loop approve --request`, or `loop deny --request`, with the notice's request id.
      */
     public val command: String?
         get() =
             when (this) {
                 Parked -> "loop resume"
-                ApprovalWaiting, DeliveryFailed, ApprovedGreen -> "loop approve"
+                ApprovalWaiting, DeliveryFailed, ApprovedGreen, ApprovalRequestWaiting -> "loop approve"
                 Question -> "loop answer"
                 else -> null
             }
@@ -93,7 +101,15 @@ public value class HumanEvent(
          */
         public val ApprovedGreen: HumanEvent = HumanEvent("approved_green")
 
+        /**
+         * An agent asked for an approval in the middle of its run with `request_approval` (m5-30), answered with
+         * `loop approve <issue> --request <id>` or `loop deny <issue> --request <id>`. Named apart from the delivery's
+         * [ApprovalWaiting].
+         */
+        public val ApprovalRequestWaiting: HumanEvent = HumanEvent("approval_request_waiting")
+
         /** Every event this Loop knows, in this order. */
-        public val KNOWN: List<HumanEvent> = listOf(Parked, ApprovalWaiting, DeliveryFailed, Question, ChangesRequested, ApprovedGreen)
+        public val KNOWN: List<HumanEvent> =
+            listOf(Parked, ApprovalWaiting, DeliveryFailed, Question, ChangesRequested, ApprovedGreen, ApprovalRequestWaiting)
     }
 }

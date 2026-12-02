@@ -618,6 +618,77 @@ class ApproveCommandTest {
     }
 
     @Test
+    fun `m5-30 loop approve --request approves the agent's pending request with a human touch, once`() {
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), fixture.approvalRequested("3f9a1c2e", "attempt-1", "t-1"))
+
+        val approved =
+            fixture.inProcess(
+                "approve",
+                "t-1",
+                "--request",
+                "3f9a1c2e",
+                "--workflow",
+                fixture.workflow.toString(),
+                env = approver,
+            )
+
+        assertEquals(0, approved.exitCode, approved.toString())
+        assertEquals(
+            "Approved host registry.npmjs.org for t-1, request 3f9a1c2e. The agent gets the answer the next time it asks. " +
+                "Loop does not open the host to the attempt yet.",
+            approved.stdout.trim(),
+        )
+        assertEquals("""{"request":"3f9a1c2e","answer":"approved","by":"soule"}""", events("approval_request_answered").single()["data"])
+        assertEquals(listOf("attempt-1"), events("human_touch").map { it["attempt_id"] })
+        assertContains(events("human_touch").single()["data"].orEmpty(), "\"touch\":\"approve\"")
+        assertEquals(emptyList(), events("approval_given"), "a request is not a delivery")
+
+        val again = fixture.inProcess("approve", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver)
+        assertEquals(4, again.exitCode, again.toString())
+        assertEquals("loop approve: approval request 3f9a1c2e of t-1 was already approved by soule. Nothing changed.", again.stderr.trim())
+        val unknown =
+            fixture.inProcess(
+                "approve",
+                "t-2",
+                "--request",
+                "3f9a1c2e",
+                "--workflow",
+                fixture.workflow.toString(),
+                env = approver,
+            )
+        assertEquals(2, unknown.exitCode, unknown.toString())
+        assertContains(unknown.stderr, "t-2 has no approval request 3f9a1c2e")
+        assertEquals(1, events("approval_request_answered").size)
+    }
+
+    @Test
+    fun `m5-30 loop approve --request refuses to run inside an attempt and answers nothing`() {
+        fixture.issue("t-1")
+        fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), fixture.approvalRequested("3f9a1c2e", "attempt-1", "t-1"))
+
+        val refused =
+            fixture.inProcess(
+                "approve",
+                "t-1",
+                "--request",
+                "3f9a1c2e",
+                "--workflow",
+                fixture.workflow.toString(),
+                env =
+                    approver + inAttempt,
+            )
+
+        assertEquals(5, refused.exitCode, refused.toString())
+        assertEquals(
+            "loop approve: refused inside a Loop attempt, only an operator approves an approval request. Nothing changed.",
+            refused.stderr.trim(),
+        )
+        assertEquals(emptyList(), events("approval_request_answered"))
+        assertEquals(emptyList(), events("human_touch"))
+    }
+
+    @Test
     fun `an issue a human moves out of the active states while it waits stops waiting, the human change wins`() {
         val file = fixture.issue("t-1")
         loopMode()
