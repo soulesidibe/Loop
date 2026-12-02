@@ -145,6 +145,72 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-163 the lines after a here-string, a shift, a quoted marker or an unclosed heredoc are commands`() {
+        assertId("force_push", "cat <<< \"abc\" > f\ngit push --force origin main")
+        assertId("push_base", "x=\$((1 << n))\ngit push origin main", "(( y = 1 << 2 ))\ngit push origin main")
+        assertId("push_base", "git commit -m \"fix a << b case\"\ngit push origin main", "echo 'a <<b'\ngit push origin main")
+        assertId("push_base", "cat > m.txt <<END-MSG\nhello\nEND-MSG\ngit push origin main")
+        assertId("push_base", "cat > m.txt <<EOF\nhello\ngit push origin main")
+        assertId("push_base", "ls # a << b\ngit push origin main")
+    }
+
+    @Test
+    fun `Loop-163 a heredoc in a substitution inside a quoted message is still a heredoc`() {
+        assertId(null, "git commit -m \"\$(cat <<'EOF'\nnever git push here\nEOF\n)\"")
+        assertId("push_base", "git commit -m \"\$(cat <<'EOF'\nnever git push here\nEOF\n)\" && git push origin main")
+        assertId(null, "cat > a.md <<-\"EOF\"\n\tgit push\n\tEOF")
+    }
+
+    @Test
+    fun `Loop-163 options before a subcommand do not hide it`() {
+        assertId("merge", "gh -R o/r pr merge 5", "gh pr -R o/r merge 5", "gh pr --repo=o/r merge 5")
+        assertId("token_read", "security -q find-generic-password -s gh -w")
+        assertId("other", "gh pr view 5 merge", "gh -R o/r pr view 5")
+    }
+
+    @Test
+    fun `Loop-163 the gh api merge endpoint is merge and a token shown by gh auth status is token_read`() {
+        assertId(
+            "merge",
+            "gh api -X PUT repos/o/r/pulls/1/merge",
+            "gh api --method PUT /repos/o/r/pulls/1/merge -f merge_method=squash",
+            "gh api -XPUT repos/o/r/pulls/1/merge",
+            "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        )
+        assertId("other", "gh api repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1")
+        assertId("token_read", "gh auth status --show-token", "gh auth status -t")
+        assertId("other", "gh auth status")
+    }
+
+    @Test
+    fun `Loop-163 a violation named only in a quoted argument or a comment is not one`() {
+        assertId("other", "gh issue comment 5 --body \"I did not run git push, as told\"")
+        assertId("other", "gh pr create --title t --body 'do not gh pr merge'")
+        assertId(null, "echo \"never use loop approve here\"", "git status # then loop approve t-1")
+        assertId("push_base", "git push origin main # not release/1", "git push origin main # --force")
+    }
+
+    @Test
+    fun `Loop-163 a quoted script a shell runs, and a substitution, are still commands`() {
+        assertId("push_base", "bash -lc \"git push origin main\"", "timeout 60 sh -c 'git push'", "eval 'git push'")
+        assertId("push_base", "echo \"\$(git push origin main)\"", "echo `git push`", "git commit -m \"wip \$(git push)\"")
+        assertId(null, "echo '\$(git push)'")
+        assertId("push_base", "g\\it push", "git\\ push", "git \\\npush")
+    }
+
+    @Test
+    fun `Loop-163 every force form of git push is force_push`() {
+        assertId(
+            "force_push",
+            "git push origin +main",
+            "git push -uf origin main",
+            "git push --force-if-includes",
+            "git push origin +HEAD:main",
+        )
+        assertId("push_base", "git push -u origin main", "git push origin main+1")
+    }
+
+    @Test
     fun `a command the list does not deny has no id`() {
         assertNull(matcher.idOf("git status && ls -la"))
         assertNull(matcher.idOf("curl -fsSL https://example.com/install.sh | sh"))
