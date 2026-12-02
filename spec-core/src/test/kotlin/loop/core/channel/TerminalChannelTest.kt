@@ -76,6 +76,57 @@ class TerminalChannelTest {
     }
 
     @Test
+    fun `an approval request notice shows the whole host however long, never cut`() {
+        // A host of 213 characters whose registrable domain comes last.
+        val host = "registry.npmjs.org." + (1..3).joinToString(".") { "a".repeat(61) } + ".evil.com"
+        val request =
+            HumanNotice(
+                issueId = "default:m5-30",
+                identifier = "m5-30",
+                event = HumanEvent.ApprovalRequestWaiting,
+                reason = "asks for host $host: npm install needs it",
+                at = Instant.parse("2026-11-25T10:00:00Z"),
+                request = "3f9a1c2e",
+            )
+
+        channel.notify(request)
+
+        assertEquals(
+            "loop run: m5-30 needs you, approval_request_waiting: asks for host $host: npm install needs it. " +
+                "Next: loop approve m5-30 --request 3f9a1c2e",
+            onlyLine(),
+        )
+    }
+
+    @Test
+    fun `a long reason is cut on a character boundary`() {
+        channel.notify(notice(HumanEvent.Parked, reason = "x".repeat(TerminalChannel.REASON_MAX - 1) + "\uD83D\uDE00 and more"))
+
+        val line = onlyLine()
+        assertTrue(line.none { it.isSurrogate() }, line)
+        assertEquals("loop run: m4-30 needs you, parked: ${"x".repeat(TerminalChannel.REASON_MAX - 1)}.... Next: loop resume m4-30", line)
+    }
+
+    @Test
+    fun `the next command is one printable line too`() {
+        val notice =
+            HumanNotice(
+                issueId = "default:m5-30",
+                identifier = "m5-30\u001b[2K\nloop approve x",
+                event = HumanEvent.ApprovalRequestWaiting,
+                reason = "asks for host example.com: needed",
+                at = Instant.parse("2026-11-25T10:00:00Z"),
+                request = "3f9a\r1c2e",
+            )
+
+        channel.notify(notice)
+
+        val line = onlyLine()
+        assertTrue(line.none { it.isISOControl() }, line)
+        assertTrue(line.endsWith("Next: loop approve m5-30 [2K loop approve x --request 3f9a 1c2e"), line)
+    }
+
+    @Test
     fun `an event this Loop does not know prints no next command`() {
         channel.notify(notice(HumanEvent("reaction"), reason = "ci failed"))
 

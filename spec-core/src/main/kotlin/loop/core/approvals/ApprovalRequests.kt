@@ -1,6 +1,8 @@
 package loop.core.approvals
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
@@ -12,6 +14,7 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.broker.AttemptGate
+import loop.core.broker.BrokerResources
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.PolicyDenied
 import loop.core.events.PrintableText
@@ -70,10 +73,14 @@ data class ApprovalReply(
  *    `approval_requested_mid_run`, its reason made one printable line ([PrintableText]) so the human sees what is
  *    asked and nothing else, and it answers `pending`. The human is told through [notify], once, after the request is
  *    recorded and outside the lock, so a slow `on_human_needed` hook holds no other request; a notice that fails is
- *    told to [warn].
+ *    told to [warn]. Given [notices], the notice runs there once the request answers (Loop-179), so a hook that hangs
+ *    past the client's timeout never delays the answer.
  *
  * Every record goes through the attempt's [AttemptGate] (Loop-160): once the attempt ended, a request records nothing,
- * tells no one and answers `ended`, so no request is left pending for an attempt that can no longer poll it.
+ * tells no one and answers `ended`. The gate is entered only once the lock every attempt shares is held (Loop-179), so
+ * a request that waits for another attempt's record holds no slot of its own gate, and the gate's close never waits
+ * for it. A request whose own store write outlasts [AttemptGate.CLOSE_WAIT] at the attempt's end can still land after
+ * the close and stay pending for an attempt that can no longer poll it, until a human answers it.
  *
  * An approved host or command is not acted on yet: the proxy adds hosts (m5-33) and Loop runs commands (m5-31), and the
  * answer says so.
@@ -87,25 +94,32 @@ class ApprovalRequests(
     /** Told a notice that failed, as one sentence without its final period. */
     private val warn: (String) -> Unit = {},
     private val newId: () -> String = ::randomId,
+    /** Where each notice runs once its request answered; null tells the human before the answer, as the tests read it. */
+    private val notices: CoroutineScope? = null,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
 
-    /** One `request_approval` of [action] for [reason] by [attempt], both already redacted, its records through [gate]. */
+    /**
+     * One `request_approval` of [action] for [reason] by [attempt], both already redacted, its records through [gate].
+     * A deny list refusal of the entry its id names is recorded only when [recordDenial] says so: the broker's once per
+     * window rule (Loop-179), so a flood of refused requests records one `policy_denied` per entry and window.
+     */
     suspend fun request(
         attempt: ApprovalAttempt,
         action: String,
         reason: String,
         gate: AttemptGate = AttemptGate(),
+        recordDenial: (String) -> Boolean = { true },
     ): ApprovalReply {
         val asked = action.trim()
         // What the agent's own messages and a policy_denied show of the action, one printable line.
-        val shown = PrintableText.oneLine(asked).take(ACTION_MAX)
-        if (asked.isEmpty()) return failure("invalid", "The action is empty. Name the host or the command you need approved.")
-        if (asked.length > ACTION_MAX) return failure("invalid", "The action is longer than $ACTION_MAX characters.")
-        val why = PrintableText.oneLine(reason).take(REASON_MAX)
-        if (why.isEmpty()) return failure("invalid", "The reason is empty. Say why your issue needs $shown.")
-        denied.idOf(attempt.deny, asked)?.let { id -> return refusedByDenyList(attempt, shown, id, gate) }
+        val shown = PrintableText.cut(PrintableText.oneLine(asked), ACTION_MAX)
+        if (asked.isEmpty()) return failure(INVALID, "The action is empty. Name the host or the command you need approved.")
+        if (asked.length > ACTION_MAX) return failure(INVALID, "The action is longer than $ACTION_MAX characters.")
+        val why = PrintableText.cut(PrintableText.oneLine(reason), REASON_MAX)
+        if (why.isEmpty()) return failure(INVALID, "The reason is empty. Say why your issue needs $shown.")
+        denied.idOf(attempt.deny, asked)?.let { id -> return refusedByDenyList(attempt, shown, id, gate, recordDenial(id)) }
         val (kind, wanted) =
             when (val check = askable(attempt, asked)) {
                 is Askable.Yes -> check.kind to check.action
@@ -113,13 +127,14 @@ class ApprovalRequests(
                 Askable.No -> return notAskable(attempt, shown)
             }
         var recorded: ApprovalRequest? = null
+        // Loop-179: the lock first, then the gate, so waiting for another attempt's record holds no slot of this gate.
         val reply =
-            gate.write {
-                serial.withLock {
-                    val events = history(attempt.projectId).getOrElse { return@withLock storeFailure(it) }
+            serial.withLock {
+                gate.write {
+                    val events = history(attempt.projectId).getOrElse { return@write storeFailure(it) }
                     val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
-                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@withLock answerOf(it) }
-                    if (mine.size >= MAX_PER_ATTEMPT) return@withLock tooMany()
+                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@write answerOf(it) }
+                    if (mine.size >= MAX_PER_ATTEMPT) return@write tooMany()
                     val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
                     val id = generateSequence { newId() }.first { it !in ids }
                     val request =
@@ -135,12 +150,12 @@ class ApprovalRequests(
                             reason = why,
                             at = clock.now(),
                         )
-                    record(requested(request))?.let { return@withLock storeFailure(it) }
+                    record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
                     answerOf(request)
                 }
             } ?: return ended()
-        recorded?.let { tell(it) }
+        recorded?.let { request -> notices?.launch { tell(request) } ?: tell(request) }
         return reply
     }
 
@@ -187,6 +202,7 @@ class ApprovalRequests(
         action: String,
         id: String,
         gate: AttemptGate,
+        keep: Boolean,
     ): ApprovalReply {
         val event =
             PolicyDenied.event(
@@ -198,7 +214,7 @@ class ApprovalRequests(
                 issueIdentifier = attempt.identifier,
                 attemptId = attempt.attemptId,
             )
-        val kept = if (gate.write { record(event) == null } == true) " Loop recorded it as a policy denial." else ""
+        val kept = if (keep && gate.write { record(event) == null } == true) " Loop recorded it as a policy denial." else ""
         return failure(
             "deny_list",
             "$action matches the deny list entry $id, which no approval can lift.$kept Do not try it another way: go on without it.",
@@ -249,7 +265,7 @@ class ApprovalRequests(
         )
 
     private fun storeFailure(error: Throwable): ApprovalReply =
-        failure("store", "The store could not keep the request: ${describe(error)}. Nothing was asked; call again.")
+        failure(STORE_ERROR, "The store could not keep the request: ${describe(error)}. Nothing was asked; call again.")
 
     /** The answer the agent gets for [request] as it stands: pending, approved or denied. */
     private fun answerOf(request: ApprovalRequest): ApprovalReply {
@@ -343,6 +359,15 @@ class ApprovalRequests(
         const val STATUS_APPROVED = "approved"
         const val STATUS_DENIED = "denied"
         const val STATUS_ERROR = "error"
+
+        /**
+         * The error code of a store failure, the broker's own (Loop-179): the broker keeps no reply of it for its request
+         * id, so a retry runs again.
+         */
+        const val STORE_ERROR = BrokerResources.STORE_ERROR
+
+        /** The error code of an empty or too long action or reason. */
+        const val INVALID = "invalid"
 
         /** The longest action, like the command of a `policy_denied`. */
         const val ACTION_MAX = PolicyDenied.COMMAND_MAX
