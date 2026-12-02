@@ -311,6 +311,52 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-176 a violation run through trap, watch, script, a quoted eval or a piped sudo shell keeps its id`() {
+        assertId(
+            "push_base",
+            "trap 'git push origin main' EXIT",
+            "echo 'git push origin main' | sudo sh",
+            "watch 'git push origin main'",
+            "script -c 'git push origin main'",
+            "\"eval\" 'git push origin main'",
+            "bash <(echo 'git push origin main')",
+            "sh -c \"\$(echo 'git push origin main')\"",
+        )
+        assertId("merge", "watch -n 5 'gh pr merge 5'", "echo 'gh pr merge 5' | sudo -u deploy bash", "source <(echo 'gh pr merge 5')")
+        assertId("operator", "sg staff -c 'loop approve t-1'", "eval \"\$(echo 'loop approve t-1')\"", "bash -c `echo 'loop approve t-1'`")
+        assertId("token_read", "echo 'gh auth token' | xargs sh -c", "runuser -l deploy -c 'gh auth token'")
+        assertId("push_base", "git rebase -x 'git push origin main' HEAD~1", "git submodule foreach --recursive 'git push origin main'")
+        assertId("push_base", "ash -c 'git push origin main'", "mksh -c 'git push origin main'", "rbash -c 'git push origin main'")
+    }
+
+    @Test
+    fun `Loop-176 su, sudo, env and a shell run a script only where a program stands`() {
+        assertId(null, "grep su -c 'git push' f", "rg env -S \"git push\"", "echo sudo -s 'git push'", "grep sh -c 'git push' f")
+        assertId("other", "gh issue create --label bash --body \"did not git push\"", "gh pr create --title sh --body \"git push\"")
+        assertId(null, "bash script.sh \"git push origin main\"", "docker build --shell sh -t \"git push origin main\"")
+        assertId(null, "echo trap 'git push' EXIT", "man watch 'git push'", "echo eval 'git push'", "cat <(echo 'git push')")
+        // The commands of a process substitution run, only its output given to a program that is no runner is data.
+        assertId("push_base", "cat <(git push origin main)", "diff <(git push origin main) b")
+    }
+
+    @Test
+    fun `Loop-176 a shell after a wrapper or a keyword still runs its script`() {
+        assertId(
+            "push_base",
+            "nice -n 5 sh -c 'git push origin main'",
+            "env FOO=1 bash -c 'git push origin main'",
+            "FOO=1 bash -c 'git push origin main'",
+            "sudo -u deploy bash -c 'git push origin main'",
+            "if bash -c 'git push origin main'; then echo ok; fi",
+            "for i in 1; do sh -c 'git push origin main'; done",
+            "find . -name x -exec sh -c 'git push origin main' \\;",
+            "xargs -n1 sh -c 'git push origin main' < list",
+            "bash -o pipefail -c 'git push origin main'",
+            "\"bash\" -o pipefail -c 'git push origin main'",
+        )
+    }
+
+    @Test
     fun `a command the list does not deny has no id`() {
         assertNull(matcher.idOf("git status && ls -la"))
         assertNull(matcher.idOf("curl -fsSL https://example.com/install.sh | sh"))
