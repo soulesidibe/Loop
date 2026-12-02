@@ -181,7 +181,7 @@ class CodexClientToolsRunTest {
     }
 
     @Test
-    fun `m3-22 the client tools take the arguments loop tool mcp declares, move narrowed to review and needs_info`() {
+    fun `m3-22 the client tools take the arguments loop tool mcp declares, move narrowed to the tracker's states`() {
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val listed = listTools(fixture.toolEnv(ATTEMPT, "t-1"))

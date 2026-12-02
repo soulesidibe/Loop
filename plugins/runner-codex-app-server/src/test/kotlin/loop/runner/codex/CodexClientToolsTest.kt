@@ -128,7 +128,7 @@ class CodexClientToolsTest {
     }
 
     @Test
-    fun `17_5 item 16 tools 1 with the files tracker, move accepts only the states an agent may move to`() {
+    fun `17_5 item 16 tools 1 with the files tracker, move accepts the files tracker's states`() {
         val tools = advertised(snapshot("files", FILES_STATES))
 
         val move = tools.single { it.string("name") == "move" }
@@ -140,7 +140,7 @@ class CodexClientToolsTest {
     }
 
     @Test
-    fun `17_5 item 16 tools 1 with the github tracker, move accepts only the states an agent may move to`() {
+    fun `17_5 item 16 tools 1 with the github tracker, move accepts the github tracker's states`() {
         val tools = advertised(snapshot("github", GITHUB_STATES))
 
         val move = tools.single { it.string("name") == "move" }
