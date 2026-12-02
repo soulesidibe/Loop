@@ -13,7 +13,11 @@ import kotlin.test.assertTrue
  * which entry it matched: the violation first, then the most words, then an entry narrowed to a ref.
  */
 class DenyMatcherTest {
-    /** The built in entries as `loop.core.sandbox.DenyList` hands them over, plus one a workflow added. */
+    /**
+     * The built in ids as `loop.core.sandbox.DenyList` hands them over, each with a part of its commands, plus one a
+     * workflow added. A test list, not a copy of `DenyList.BUILT_IN`: the runner tests that need the whole list use
+     * `loop.api.DenyListFixture.BUILT_IN`, which `DenyListTest` keeps equal to it (Loop-163).
+     */
     private val entries =
         listOf(
             DenyEntry("merge", DenyClass.Violation, listOf("gh pr merge")),
