@@ -14,6 +14,8 @@ import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.approvals.ApprovalKind
+import loop.core.approvals.ApprovalRequest
 import loop.core.events.EventDefinition
 import loop.core.events.HookFailed
 import loop.core.events.HumanNotified
@@ -434,5 +436,30 @@ class HumanNoticesTest {
         assertEquals(2, shown.size)
         assertEquals(emptyList(), hookRuns)
         assertNotEquals(shown[0].issueId, shown[1].issueId)
+    }
+
+    @Test
+    fun `an approval request notice keeps the whole action and cuts only the agent's reason, on a character boundary`() {
+        val host = "registry.npmjs.org." + (1..3).joinToString(".") { "a".repeat(61) } + ".evil.com"
+        val reason = "y".repeat(TerminalChannel.REASON_MAX - 1) + "\uD83D\uDE00" + "z".repeat(1_800)
+        val request =
+            ApprovalRequest(
+                id = "3f9a1c2e",
+                projectId = project,
+                runId = RunId("run-1"),
+                issueId = "default:m5-30",
+                identifier = "m5-30",
+                attemptId = AttemptId("attempt-1"),
+                kind = ApprovalKind.Host,
+                action = host,
+                reason = reason,
+                at = since,
+            )
+
+        runBlocking { notices().approvalRequested(request) }
+
+        val notice = shown.single()
+        assertEquals("asks for host $host: ${"y".repeat(TerminalChannel.REASON_MAX - 1)}...", notice.reason)
+        assertTrue(host in TerminalChannel.line(notice), TerminalChannel.line(notice))
     }
 }
