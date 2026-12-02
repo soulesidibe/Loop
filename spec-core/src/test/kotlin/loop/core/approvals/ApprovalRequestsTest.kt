@@ -1,6 +1,11 @@
 package loop.core.approvals
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -23,6 +28,7 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.broker.AttemptGate
+import loop.core.broker.BrokerResources
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -34,6 +40,8 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
+import kotlin.time.measureTime
 
 /**
  * m5-30: `request_approval` and its answer by an operator, without a socket or a store: the requests are the events
@@ -296,6 +304,152 @@ class ApprovalRequestsTest {
             )
         hosts.forEach { (action, host) -> assertEquals(HostCheck.Askable(host), ApprovalHosts.parse(action), action) }
     }
+
+    @Test
+    fun `a host name over 253 characters is not a host, one of 253 is`() {
+        val name = (1..4).joinToString(".") { "a".repeat(61) } + ".abcde"
+
+        assertEquals(253, name.length)
+        assertEquals(HostCheck.Askable("$name:443"), ApprovalHosts.parse("$name:443"))
+        assertEquals(HostCheck.NotHost, ApprovalHosts.parse("a$name"))
+        assertEquals(HostCheck.NotHost, ApprovalHosts.parse("a$name:443"))
+    }
+
+    @Test
+    fun `a port with a sign or non ASCII digits is not a host, and one with leading zeros is recorded in canonical form`() =
+        runTest {
+            val refused =
+                listOf("example.com:+80", "example.com:-1", "example.com:\u0668\u0660", "example.com:\uFF18\uFF10") +
+                    listOf("example.com:", "example.com:000080", "[2606:4700:4700::1111]:+443", "\u212Aubernetes.io")
+            refused.forEach { action -> assertEquals(HostCheck.NotHost, ApprovalHosts.parse(action), action) }
+            assertEquals(HostCheck.Askable("example.com:80"), ApprovalHosts.parse("example.com:0080"))
+            assertEquals(HostCheck.Askable("[2606:4700:4700::1111]:443"), ApprovalHosts.parse("[2606:4700:4700::1111]:00443"))
+
+            val first = approvals.request(attempt, "example.com:80", "needed")
+            val again = approvals.request(attempt, "example.com:00080", "needed")
+
+            assertEquals("req1", again.field("request"), again.json)
+            assertEquals(first.field("request"), again.field("request"))
+            assertEquals(listOf("example.com:80"), recorded.map { it.data["action"] })
+        }
+
+    @Test
+    fun `IPv6 forms that hold an IPv4 address, reserved IPv4 blocks and private use names are refused as askable hosts`() =
+        runTest {
+            val local =
+                listOf("[64:ff9b::7f00:1]", "[64:ff9b::808:808]:443", "[64:ff9b:1::a00:1]", "[2002:7f00:1::1]", "[2002:808:808::1]") +
+                    listOf("[::ffff:0:7f00:1]", "[::ffff:0:808:808]", "[2001:0:4136:e378:8000:63bf:3fff:fdd2]") +
+                    listOf("255.255.255.255", "240.0.0.1", "250.1.2.3", "198.18.0.1", "198.19.255.254", "192.0.0.8", "192.0.0.170") +
+                    listOf("printer.lan", "nas.home", "git.corp", "api.default.svc", "Git.CORP:443")
+            local.forEach { host ->
+                assertIs<HostCheck.Local>(ApprovalHosts.parse(host), host)
+                assertEquals("not_askable", approvals.request(attempt, host, "needed").error, host)
+            }
+            assertEquals(emptyList(), recorded)
+            val public = listOf("198.17.0.1", "198.20.0.1", "192.0.1.1", "8.8.4.4", "[2003::1]", "lan.example.com")
+            public.forEach { host -> assertIs<HostCheck.Askable>(ApprovalHosts.parse(host), host) }
+        }
+
+    @Test
+    fun `a long reason is cut on a character boundary`() =
+        runTest {
+            val reason = "x".repeat(ApprovalRequests.REASON_MAX - 1) + "\uD83D\uDE00"
+
+            approvals.request(attempt, "registry.npmjs.org", reason)
+
+            assertEquals("x".repeat(ApprovalRequests.REASON_MAX - 1), recorded.single().data["reason"])
+        }
+
+    @Test
+    fun `a request waiting for another attempt's record holds no slot of its gate, so its close does not wait`() =
+        runTest {
+            val stall = CompletableDeferred<Unit>()
+            val inHistory = CompletableDeferred<Unit>()
+            val slowStore =
+                ApprovalRequests(
+                    history = { project ->
+                        // The first read stalls, as a store would, while it holds the lock every attempt shares.
+                        if (inHistory.complete(Unit)) stall.await()
+                        Result.success(recorded.filter { it.projectId == project })
+                    },
+                    sink = sink,
+                    clock = clock,
+                    denied = prefixes,
+                    newId = { "req${++ids}" },
+                )
+            val other = attempt.copy(attemptId = AttemptId("attempt-2"))
+            val gate = AttemptGate()
+
+            withContext(Dispatchers.Default) {
+                withTimeout(10.seconds) {
+                    val first = async { slowStore.request(other, "a.example.com", "needed") }
+                    inHistory.await()
+                    val second = async { slowStore.request(attempt, "b.example.com", "needed", gate) }
+                    // The second request now waits for the lock the first one holds.
+                    delay(200)
+                    val closing = TimeSource.Monotonic.measureTime { gate.close(5.seconds) }
+                    assertTrue(closing < 2.seconds, "the close waited $closing")
+                    stall.complete(Unit)
+                    assertEquals("pending", first.await().field("status"))
+                    assertEquals("ended", second.await().error)
+                }
+            }
+            assertEquals(listOf("a.example.com"), recorded.map { it.data["action"] })
+        }
+
+    @Test
+    fun `with a scope for the notices, a request answers before its notice runs, so a hanging hook delays no answer`() =
+        runTest {
+            val started = CompletableDeferred<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val detached =
+                    ApprovalRequests(
+                        history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                        sink = sink,
+                        clock = clock,
+                        denied = prefixes,
+                        notify = { request ->
+                            started.complete(request.id)
+                            awaitCancellation()
+                        },
+                        newId = { "req${++ids}" },
+                        notices = scope,
+                    )
+
+                val reply = withContext(Dispatchers.Default) { withTimeout(5.seconds) { detached.request(attempt, "registry.npmjs.org", "needed") } }
+
+                assertEquals("pending", reply.field("status"), reply.json)
+                assertEquals("req1", withContext(Dispatchers.Default) { withTimeout(5.seconds) { started.await() } })
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun `a deny list refusal the caller does not record says nothing about a record`() =
+        runTest {
+            val first = approvals.request(attempt, "git push", "needed", recordDenial = { true })
+            val second = approvals.request(attempt, "git push origin main", "needed", recordDenial = { false })
+
+            assertContains(first.field("message").orEmpty(), "Loop recorded it")
+            assertFalse("recorded" in second.field("message").orEmpty(), second.json)
+            assertEquals(listOf("policy_denied"), kinds())
+        }
+
+    @Test
+    fun `a store failure answers the broker's store error code, which a retry may not meet`() =
+        runTest {
+            val failing =
+                ApprovalRequests(
+                    history = { Result.failure(IllegalStateException("database is locked")) },
+                    sink = sink,
+                    clock = clock,
+                    denied = prefixes,
+                )
+
+            assertEquals(BrokerResources.STORE_ERROR, failing.request(attempt, "registry.npmjs.org", "needed").error)
+        }
 
     @Test
     fun `a command is matched exactly as written, blanks inside quotes included`() =
