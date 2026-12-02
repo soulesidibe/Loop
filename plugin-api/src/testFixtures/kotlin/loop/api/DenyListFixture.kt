@@ -20,7 +20,7 @@ public object DenyListFixture {
                 listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
             ),
             DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
-            DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume")),
+            DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny")),
             DenyEntry(
                 DenyEntry.OTHER,
                 DenyClass.Evidence,

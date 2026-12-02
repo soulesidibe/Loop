@@ -89,26 +89,44 @@ class SqliteEventStore private constructor(
     override suspend fun record(event: RecordedEvent): Result<Unit> =
         withContext(Dispatchers.IO) {
             sql {
-                synchronized(connection) {
-                    connection.prepareStatement(INSERT).use { st ->
-                        st.setString(1, event.ts.toString())
-                        st.setNullable(2, event.runId?.value)
-                        st.setString(3, event.projectId.value)
-                        st.setNullable(4, event.issueId)
-                        st.setNullable(5, event.issueIdentifier?.let(redactor::redact))
-                        st.setNullable(6, event.attemptId?.value)
-                        st.setNullable(7, event.sessionId?.value)
-                        st.setNullable(8, event.turnId?.value)
-                        st.setString(9, event.kind)
-                        st.setNullable(10, event.phase?.let(redactor::redact))
-                        // Redacted before the json encoding, so an escaped quote cannot split a value.
-                        st.setNullable(11, encodeData(event.data.mapValues { redactor.redact(it.value) }))
-                        st.executeUpdate()
-                    }
-                }
+                synchronized(connection) { insert(event) }
                 Unit
             }
         }
+
+    /**
+     * Reads the events of [projectId] whose kind is in [kinds] and records the events [decide] returns from them, in
+     * one write transaction (m5-30), so of two processes deciding at once, two answers to one approval request, the
+     * second reads what the first recorded. Nothing is recorded when [decide] returns no event or throws.
+     */
+    suspend fun recordDecided(
+        projectId: ProjectId,
+        kinds: Set<String>,
+        decide: (List<RecordedEvent>) -> List<RecordedEvent>,
+    ): Result<Unit> =
+        transaction {
+            val read = if (kinds.isEmpty()) emptyList() else selectKinds(projectId, kinds.toList()).map { it.event }
+            decide(read).forEach { insert(it) }
+        }
+
+    /** Inserts [event], redacted, on the caller's connection lock. */
+    private fun insert(event: RecordedEvent) {
+        connection.prepareStatement(INSERT).use { st ->
+            st.setString(1, event.ts.toString())
+            st.setNullable(2, event.runId?.value)
+            st.setString(3, event.projectId.value)
+            st.setNullable(4, event.issueId)
+            st.setNullable(5, event.issueIdentifier?.let(redactor::redact))
+            st.setNullable(6, event.attemptId?.value)
+            st.setNullable(7, event.sessionId?.value)
+            st.setNullable(8, event.turnId?.value)
+            st.setString(9, event.kind)
+            st.setNullable(10, event.phase?.let(redactor::redact))
+            // Redacted before the json encoding, so an escaped quote cannot split a value.
+            st.setNullable(11, encodeData(event.data.mapValues { redactor.redact(it.value) }))
+            st.executeUpdate()
+        }
+    }
 
     /** Every event of [issueId] in [projectId], in recording order. */
     suspend fun eventsForIssue(
@@ -162,17 +180,21 @@ class SqliteEventStore private constructor(
         if (kinds.isEmpty()) return Result.success(emptyList())
         val ordered = kinds.toList()
         return withContext(Dispatchers.IO) {
-            sql {
-                synchronized(connection) {
-                    val marks = ordered.joinToString(", ") { "?" }
-                    connection.prepareStatement("$SELECT_BY_PROJECT AND kind IN ($marks) ORDER BY seq").use { st ->
-                        st.setString(1, projectId.value)
-                        ordered.forEachIndexed { index, kind -> st.setString(index + 2, kind) }
-                        st.executeQuery().use { rs ->
-                            buildList { while (rs.next()) add(rs.toStoredEvent(ids)) }
-                        }
-                    }
-                }
+            sql { synchronized(connection) { selectKinds(projectId, ordered) } }
+        }
+    }
+
+    /** Every event of [projectId] whose kind is in [kinds], not empty, in recording order, on the caller's connection lock. */
+    private fun selectKinds(
+        projectId: ProjectId,
+        kinds: List<String>,
+    ): List<StoredEvent> {
+        val marks = kinds.joinToString(", ") { "?" }
+        return connection.prepareStatement("$SELECT_BY_PROJECT AND kind IN ($marks) ORDER BY seq").use { st ->
+            st.setString(1, projectId.value)
+            kinds.forEachIndexed { index, kind -> st.setString(index + 2, kind) }
+            st.executeQuery().use { rs ->
+                buildList { while (rs.next()) add(rs.toStoredEvent(ids)) }
             }
         }
     }

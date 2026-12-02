@@ -59,6 +59,7 @@ import loop.api.TurnId
 import loop.api.TurnLedger
 import loop.api.WaitReason
 import loop.api.WaitingIssues
+import loop.core.approvals.ApprovalRequest
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
@@ -713,6 +714,9 @@ class Orchestrator(
             redact = redactor::redact,
         )
     }
+
+    /** m5-30: tells the human about a mid run approval [request] the broker of `loop run` recorded. */
+    suspend fun approvalRequested(request: ApprovalRequest) = notices.approvalRequested(request)
 
     /** bl-39: the run level hold of a runner that cannot reach its model; it gates every dispatch. */
     private val hold = RunnerHold(clock)
@@ -2272,7 +2276,20 @@ class Orchestrator(
                     toolConfigWriter.write(toolConfig, projectId, workflow, workflow.trackers.entryOf(issue.id), states)
                 }
                 val grant =
-                    AttemptGrant(projectId, runId, attemptId, issue.id, issue.identifier, directory, states, workflow.config.resources)
+                    AttemptGrant(
+                        projectId,
+                        runId,
+                        attemptId,
+                        issue.id,
+                        issue.identifier,
+                        directory,
+                        states,
+                        workflow.config.resources,
+                        // m5-30: what request_approval reads, from the workflow the attempt started with.
+                        runner = workflow.runner.kind,
+                        approvalCommands = workflow.config.approvals.commands,
+                        deny = workflow.config.deny.entries,
+                    )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
                 brokerToken()?.let { redactor.learn(it) }

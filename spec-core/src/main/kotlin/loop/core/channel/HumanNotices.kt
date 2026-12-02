@@ -7,9 +7,11 @@ import loop.api.HumanChannel
 import loop.api.HumanEvent
 import loop.api.HumanNotice
 import loop.api.ParkedIssue
+import loop.core.approvals.ApprovalRequest
 import loop.core.events.EventDefinition
 import loop.core.events.HookFailed
 import loop.core.events.HumanNotified
+import loop.core.events.PrintableText
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Wait
 import loop.core.workspace.HookListener
@@ -29,8 +31,8 @@ import kotlin.time.Instant
 /**
  * The notices of m4-30: Loop tells a human that a run needs them, through the [channel] and through
  * `hooks.on_human_needed`, when an issue is parked and when a verified result waits for `loop approve`, fresh or after a
- * delivery failed for good or an auto merge fell back, and since m4-36 when changes are still requested on a pull request
- * past `escalate_after`. Never twice for one wait or park: an approval wait keeps the key
+ * delivery failed for good or an auto merge fell back, since m4-36 when changes are still requested on a pull request
+ * past `escalate_after`, and since m5-30 when an agent asks for an approval in the middle of its run. Never twice for one wait or park: an approval wait keeps the key
  * of its notice in its data ([Wait.Approval.noticed]), so the same wait saved again on a later tick or read back after a
  * restart notifies nobody, and the wait a refused delivery or merge leaves, which drops the key, notifies again. A park
  * is notified once, by the one call that records it.
@@ -126,6 +128,25 @@ class HumanNotices(
         tell(wait.issueId, wait.identifier, HumanEvent.ApprovedGreen, reason, url, at)
     }
 
+    /**
+     * Tells the human that an agent asks for [request], a mid run approval (m5-30), answered with
+     * `loop approve <issue> --request <id>` or `loop deny`. Called once per request, once it is recorded: a poll of the
+     * same request tells nobody. The action and the reason the agent supplied are one printable line, so the channel
+     * and the hook show what is asked and nothing else.
+     */
+    suspend fun approvalRequested(request: ApprovalRequest) {
+        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.action)}: ${PrintableText.oneLine(request.reason)}"
+        tell(
+            request.issueId,
+            request.identifier,
+            HumanEvent.ApprovalRequestWaiting,
+            reason,
+            url = null,
+            at = request.at,
+            request = request.id,
+        )
+    }
+
     /** Tells the human that [park] parked its issue, for [reason]. Called once per park, where the park is recorded. */
     suspend fun parked(
         park: ParkedIssue,
@@ -141,9 +162,10 @@ class HumanNotices(
         reason: String,
         url: String?,
         at: Instant,
+        request: String? = null,
     ) {
         val settings = settings()
-        val notice = HumanNotice(issueId, settings.display.name(issueId, identifier), event, redact(reason), url?.let(redact), at)
+        val notice = HumanNotice(issueId, settings.display.name(issueId, identifier), event, redact(reason), url?.let(redact), at, request)
         val channelError =
             try {
                 channel.notify(notice).exceptionOrNull()
@@ -240,7 +262,11 @@ class HumanNotices(
             since: Instant,
         ): String = "$issueId|$reason|$since"
 
-        /** The `LOOP_NOTICE_*` variables of [notice]; the URL and the command only when the notice has them. */
+        /**
+         * The `LOOP_NOTICE_*` variables of [notice]; the URL, the command and the request only when the notice has them.
+         * Since m5-30 each value is one printable line ([PrintableText]): a reason an agent supplied cannot end a value
+         * early or put a control character in the hook's environment.
+         */
         fun variables(notice: HumanNotice): Map<String, String> =
             listOfNotNull(
                 "LOOP_NOTICE_ISSUE_ID" to notice.issueId,
@@ -250,9 +276,13 @@ class HumanNotices(
                 notice.url?.let { "LOOP_NOTICE_URL" to it },
                 "LOOP_NOTICE_AT" to notice.at.toString(),
                 notice.nextCommand?.let { "LOOP_NOTICE_COMMAND" to it },
-            ).toMap()
+                notice.request?.let { "LOOP_NOTICE_REQUEST" to it },
+            ).toMap().mapValues { PrintableText.oneLine(it.value) }
 
-        /** [notice] as the JSON object the hook reads on stdin, a missing URL or command as null. */
+        /**
+         * [notice] as the JSON object the hook reads on stdin, a missing URL or command as null. Since m5-30 the id of a
+         * mid run approval request as `request`, only on a notice that has one.
+         */
         fun json(notice: HumanNotice): String =
             buildJsonObject {
                 put("issue_id", JsonPrimitive(notice.issueId))
@@ -262,6 +292,7 @@ class HumanNotices(
                 put("url", notice.url?.let(::JsonPrimitive) ?: JsonNull)
                 put("at", JsonPrimitive(notice.at.toString()))
                 put("command", notice.nextCommand?.let(::JsonPrimitive) ?: JsonNull)
+                notice.request?.let { put("request", JsonPrimitive(it)) }
             }.toString()
 
         private fun Throwable.describe(): String = message ?: this::class.simpleName ?: "unknown error"

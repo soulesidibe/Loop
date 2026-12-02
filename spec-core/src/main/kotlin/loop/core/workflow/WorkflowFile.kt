@@ -12,6 +12,7 @@ import loop.api.MergeMethod
 import loop.api.PluginProfile
 import loop.api.ProfileProblem
 import loop.api.ResourceDeclaration
+import loop.core.approvals.ApprovalsConfig
 import loop.core.delivery.AttachDelivery
 import loop.core.kinds.KindWorkspaces
 import loop.core.reactions.CiFailedReaction
@@ -301,6 +302,7 @@ class WorkflowLoader(
         val channel = parseChannel(config.child("channel"))
         val reactions = ReactionsParser.parse(config.node("reactions")?.toPlain())
         val deny = DenyList.parse(config.node("deny")?.toPlain())
+        val approvals = ApprovalsConfig.parse(config.node("approvals")?.toPlain())
         val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred, keychainRefs)
 
         val workspaceRoot =
@@ -358,6 +360,7 @@ class WorkflowLoader(
                     channel = channel,
                     reactions = reactions,
                     deny = deny,
+                    approvals = approvals,
                 ),
             sourceHash = workflowHash(text),
             sourceText = text,

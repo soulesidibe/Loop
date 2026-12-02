@@ -2,6 +2,7 @@ package loop.core.workflow
 
 import loop.api.MergeMethod
 import loop.api.ResourceDeclaration
+import loop.core.approvals.ApprovalsConfig
 import loop.core.reactions.ReactionsConfig
 import loop.core.sandbox.DenyList
 import java.math.BigDecimal
@@ -45,6 +46,8 @@ data class WorkflowConfig(
     val reactions: ReactionsConfig = ReactionsConfig(),
     /** m5-08: the deny list, its built in entries then those `deny:` adds, which Loop hands to the runner it creates. */
     val deny: DenyList = DenyList(),
+    /** m5-30: the `approvals:` key, the commands an agent may ask a human to approve with `request_approval`. */
+    val approvals: ApprovalsConfig = ApprovalsConfig(),
 ) {
     /**
      * The host names a hook keeps beside the basic ones (m5-12): `hooks.env_allow` less every name `WORKFLOW.md`
