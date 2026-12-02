@@ -23,6 +23,7 @@ import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.fail
 
@@ -33,6 +34,9 @@ import kotlin.test.fail
  * calls ([ClaudeCodeTrackerToolsTest], [ClaudeCodeSubmitResultTest]), and the session gets the server's reply. The
  * last tests check that the client tools take the arguments `loop tool mcp` declares, with the resource tools of
  * m4-51 when the workflow declares `resources:`.
+ *
+ * Loop-169: a command approval the session's deny list declines is recorded as `policy_denied` with its token redacted,
+ * as the Claude Code runner's is ([ClaudeCodePolicyDenialTest]).
  */
 class CodexClientToolsRunTest {
     @TempDir
@@ -262,6 +266,46 @@ class CodexClientToolsRunTest {
         }
     }
 
+    @Test
+    fun `Loop-169 a declined command approval gives policy_denied push_base, its token redacted`() {
+        val token = "ghp_" + "a1B2c3D4e5".repeat(4)
+        val command = "git push https://x-access-token:$token@github.com/o/r.git HEAD:main"
+        val approval =
+            buildJsonObject {
+                put("id", APPROVAL_ID)
+                put("method", "item/commandExecution/requestApproval")
+                putJsonObject("params") {
+                    put("itemId", "item-1")
+                    put("threadId", THREAD_ID)
+                    put("turnId", TURN_ID)
+                    put("startedAtMs", 1L)
+                    put("command", command)
+                    put("cwd", "/workspace")
+                }
+            }
+        val codex = fakeCodex(requests = listOf(approval))
+        useCodex(codex)
+        fixture.issue("t-1")
+
+        val result = LoopCommand(host()).test(listOf("run", fixture.workflow.toString(), "--once"))
+
+        val answer = received(codex).single { it["id"]?.jsonPrimitive?.content == "$APPROVAL_ID" && it["method"] == null }
+        assertEquals(
+            "decline",
+            answer
+                .getValue("result")
+                .jsonObject
+                .getValue("decision")
+                .jsonPrimitive.content,
+            "$answer",
+        )
+        val denied = Json.parseToJsonElement(dataOf("policy_denied")).jsonObject.mapValues { it.value.jsonPrimitive.content }
+        val redacted = command.replace(token, "[redacted:github-token]")
+        assertEquals(mapOf("runner" to "codex-app-server", "id" to "push_base", "command" to redacted), denied, result.output)
+        val stored = fixture.query("SELECT data FROM events").joinToString { it["data"].orEmpty() }
+        assertFalse(token in stored, "the token is stored")
+    }
+
     // Helpers.
 
     private fun useCodex(
@@ -304,13 +348,14 @@ class CodexClientToolsRunTest {
 
     /**
      * Writes a scripted app server: it answers the startup with the real codex 0.167.0 answers (m3-02), runs [before]
-     * in the workspace, then sends one `item/tool/call` per entry of [calls], each once the answer to the one before
-     * arrived, and completes the turn. Every client line goes to `received-<pid>.jsonl` beside the script, one file per
+     * in the workspace, sends each of [requests] as written and waits for a client line, then sends one `item/tool/call`
+     * per entry of [calls], each once the answer to the one before arrived, and completes the turn. Every client line goes to `received-<pid>.jsonl` beside the script, one file per
      * session, so the sessions of two issues run at once do not mix.
      */
     private fun fakeCodex(
         vararg calls: Pair<String, JsonObject>,
         before: String = "",
+        requests: List<JsonObject> = emptyList(),
     ): Path {
         val dir = root.resolve("codex-bin").createDirectories()
         var files = 0
@@ -322,6 +367,7 @@ class CodexClientToolsRunTest {
         script.append(read).append(read).append("cat '${line(THREAD_START)}'\n")
         script.append(read).append("cat '${line(TURN_START)}'\n")
         if (before.isNotEmpty()) script.append(before).append('\n')
+        requests.forEach { script.append("cat '${line(it.toString())}'\n").append(read) }
         calls.forEachIndexed { index, (tool, arguments) ->
             val request =
                 buildJsonObject {
@@ -453,6 +499,7 @@ class CodexClientToolsRunTest {
         const val GITHUB_TOKEN = "github_pat_m414CodexToken0123456789abcdefghij"
         val FILES_STATES = listOf("todo", "in_progress", "review", "needs_info", "done", "canceled")
         const val FIRST_CALL_ID = 100
+        const val APPROVAL_ID = 90
         const val THREAD_ID = "01a1e51d-2053-7123-b68c-519b77a7d22a"
         const val TURN_ID = "01a1e51d-0000-7000-8000-000000000003"
 

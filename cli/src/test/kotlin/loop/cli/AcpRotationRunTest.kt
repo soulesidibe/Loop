@@ -3,9 +3,14 @@ package loop.cli
 import com.github.ajalt.clikt.testing.test
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -26,7 +31,8 @@ import kotlin.test.assertTrue
 /**
  * End-to-end context rotation and preflight tests for `runner.kind: acp` (`preset: agy`) with no
  * real model call: verifies soft-limit rotation, hard-limit `session/cancel` interrupt with preserved
- * usage, and `Host.runnerPreflight` for `agy`.
+ * usage, and `Host.runnerPreflight` for `agy`. Loop-169: a `session/request_permission` the deny list declines is
+ * recorded as `policy_denied` with its token redacted, as the Claude Code runner's is ([ClaudeCodePolicyDenialTest]).
  */
 class AcpRotationRunTest {
     @TempDir
@@ -142,6 +148,89 @@ class AcpRotationRunTest {
         val modelWarn = runnerPreflight(loaded, host().rawEnv)
         assertNull(modelWarn.error)
         assertTrue(modelWarn.warnings.single().contains("was not listed by"), "${modelWarn.warnings}")
+    }
+
+    @Test
+    fun `Loop-169 a declined run_command permission gives policy_denied push_base, its token redacted`() {
+        val calls = root.resolve("acp-calls-denied")
+        val token = "ghp_" + "a1B2c3D4e5".repeat(4)
+        val command = "git push https://x-access-token:$token@github.com/o/r.git HEAD:main"
+        fixture.workflow.writeText(workflow(denyingAgy(calls, command)).replace("retries:\n", "agent:\n  max_turns: 1\nretries:\n"))
+        fixture.issue("t-1")
+
+        val result = LoopCommand(host()).test(listOf("run", fixture.workflow.toString(), "--once"))
+
+        val answer = received(calls, 1).single { it["id"]?.jsonPrimitive?.content == "50" && it.method() == null }
+        val outcome =
+            answer
+                .getValue("result")
+                .jsonObject
+                .getValue("outcome")
+                .jsonObject
+        assertEquals("opt-reject-once", outcome.getValue("optionId").jsonPrimitive.content, "$answer")
+        val denied = Json.parseToJsonElement(dataOf("policy_denied")).jsonObject.mapValues { it.value.jsonPrimitive.content }
+        val redacted = command.replace(token, "[redacted:github-token]")
+        assertEquals(mapOf("runner" to "acp", "id" to "push_base", "command" to redacted), denied, result.output + result.stderr)
+        val stored = fixture.query("SELECT data FROM events").joinToString { it["data"].orEmpty() }
+        assertFalse(token in stored, "the token is stored")
+    }
+
+    /**
+     * Writes a scripted agy whose one turn asks `session/request_permission` (id 50) to run [command] with
+     * `run_command`, waits for the answer, then ends the turn. Every client line goes to `received-1.jsonl` in [calls].
+     */
+    private fun denyingAgy(
+        calls: Path,
+        command: String,
+    ): Path {
+        val dir = root.resolve("agy-bin-denied").createDirectories()
+        calls.createDirectories()
+        val read = "IFS= read -r line || exit 0\nprintf '%s\\n' \"\$line\" >> '$calls/received-1.jsonl'"
+        val permission =
+            buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("id", 50)
+                put("method", "session/request_permission")
+                putJsonObject("params") {
+                    put("sessionId", "agy-sess-1")
+                    putJsonObject("toolCall") {
+                        put("toolCallId", "call-1")
+                        put("name", "run_command")
+                        put("kind", "execute")
+                        putJsonObject("rawInput") { put("CommandLine", command) }
+                    }
+                    putJsonArray("options") {
+                        listOf("allow_once", "reject_once").forEach { kind ->
+                            addJsonObject {
+                                put("optionId", "opt-${kind.replace('_', '-')}")
+                                put("kind", kind)
+                            }
+                        }
+                    }
+                }
+            }
+        val request = dir.resolve("permission.json").also { it.writeText("$permission\n") }
+        val script =
+            listOf(
+                "#!/bin/bash",
+                read,
+                """printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.18"}}}'""",
+                read,
+                """printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess-1"}}'""",
+                read,
+                """printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"modelId":"gemini-4-neon-high"}}'""",
+                read,
+                "cat '$request'",
+                read,
+                """printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":49,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":1,"totalTokens":50}}}'""",
+                "while IFS= read -r line; do printf '%s\\n' \"\$line\" >> '$calls/received-1.jsonl'; done",
+                "exit 0",
+                "",
+            )
+        val file = dir.resolve("agy")
+        file.writeText(script.joinToString("\n"))
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        return file
     }
 
     private fun workflow(agy: Path): String =
