@@ -427,6 +427,22 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-169 the flat matcher still declines words it does not read as quotes, comments or subshells`() {
+        mapOf(
+            "echo \"use git commit, never with --no-verify\"" to null,
+            "(git commit -m x) --no-verify" to null,
+            "git commit -m x # --no-verify" to null,
+            "echo GH" to DenyEntry.OTHER,
+            "ls Git push" to "push_base",
+        ).forEach { (command, id) ->
+            assertTrue(withOption.isDenied(command), command)
+            assertEquals(id, withOption.idOf(command), command)
+        }
+        // GIT runs git on a case insensitive volume, so its message is a message, which does not run.
+        assertFalse(withOption.isDenied("GIT commit -m \"gh pr merge 5\""))
+    }
+
+    @Test
     fun `Loop-169 a program name in another case runs the same program on a case insensitive volume`() {
         listOf("GIT push origin main", "Git push", "/usr/bin/GIT push", "GH pr view 1").forEach { assertTrue(matcher.isDenied(it), it) }
         assertId("push_base", "GIT push origin main", "/usr/bin/Git push")
