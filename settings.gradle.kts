@@ -34,6 +34,7 @@ include(
     ":plugins:resource-ios",
     ":plugins:resource-android",
     ":plugins:export-otel",
+    ":plugins:sandbox-seatbelt",
     ":conformance",
     ":cli",
 )
