@@ -43,7 +43,12 @@ data class ApprovalsConfig(
         }
 
         /** [text] trimmed, each run of blanks as one space: how a command is compared. */
-        fun collapse(text: String): String = text.trim().split(BLANKS).filter { it.isNotEmpty() }.joinToString(" ")
+        fun collapse(text: String): String =
+            text
+                .trim()
+                .split(BLANKS)
+                .filter { it.isNotEmpty() }
+                .joinToString(" ")
 
         private val BLANKS = Regex("\\s+")
     }

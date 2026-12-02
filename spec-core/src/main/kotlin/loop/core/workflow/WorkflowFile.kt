@@ -12,13 +12,13 @@ import loop.api.MergeMethod
 import loop.api.PluginProfile
 import loop.api.ProfileProblem
 import loop.api.ResourceDeclaration
+import loop.core.approvals.ApprovalsConfig
 import loop.core.delivery.AttachDelivery
 import loop.core.kinds.KindWorkspaces
 import loop.core.reactions.CiFailedReaction
 import loop.core.reactions.ReactionsParser
 import loop.core.resources.ResourceCheck
 import loop.core.resources.ResourcesParser
-import loop.core.approvals.ApprovalsConfig
 import loop.core.sandbox.DenyList
 import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference

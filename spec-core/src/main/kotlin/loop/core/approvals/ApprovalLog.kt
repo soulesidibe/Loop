@@ -103,6 +103,11 @@ object ApprovalLog {
                 ApprovalRequestAnswered.DENIED -> false
                 else -> return null
             }
-        return ApprovalAnswer(approved, event.data[ApprovalRequestAnswered.BY].orEmpty(), event.data[ApprovalRequestAnswered.REASON], event.ts)
+        return ApprovalAnswer(
+            approved,
+            event.data[ApprovalRequestAnswered.BY].orEmpty(),
+            event.data[ApprovalRequestAnswered.REASON],
+            event.ts,
+        )
     }
 }

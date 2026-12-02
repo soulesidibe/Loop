@@ -396,7 +396,10 @@ class CodexClientToolsRunTest {
 
     private fun dataOf(kind: String) = fixture.query("SELECT data FROM events WHERE kind = '$kind'").single()["data"].orEmpty()
 
-    /** The tools `loop tool mcp` lists in the attempt [env]: the handshake, then `tools/list`. */
+    /**
+     * The tools `loop tool mcp` lists in the attempt [env]: the handshake, then `tools/list`. Less `request_approval`
+     * (m5-30), which Codex gets as a client tool only with m5-32.
+     */
     private fun listTools(env: Map<String, String?>): List<JsonObject> {
         val run = fixture.start("tool", "mcp", cwd = root, env = env)
         val stdin = run.process.outputStream.bufferedWriter()
@@ -428,6 +431,7 @@ class CodexClientToolsRunTest {
             .getValue("tools")
             .jsonArray
             .map { it.jsonObject }
+            .filter { it["name"]?.jsonPrimitive?.content != "request_approval" }
     }
 
     private fun host(githubToken: String? = null): Host =

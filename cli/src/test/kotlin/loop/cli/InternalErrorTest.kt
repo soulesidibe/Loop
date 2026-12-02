@@ -107,6 +107,7 @@ class InternalErrorTest {
                 "log",
                 "resume",
                 "approve",
+                "deny",
                 "answer",
                 "send-back",
                 "report",

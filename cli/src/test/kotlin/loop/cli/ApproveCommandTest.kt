@@ -622,7 +622,16 @@ class ApproveCommandTest {
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), fixture.approvalRequested("3f9a1c2e", "attempt-1", "t-1"))
 
-        val approved = fixture.inProcess("approve", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver)
+        val approved =
+            fixture.inProcess(
+                "approve",
+                "t-1",
+                "--request",
+                "3f9a1c2e",
+                "--workflow",
+                fixture.workflow.toString(),
+                env = approver,
+            )
 
         assertEquals(0, approved.exitCode, approved.toString())
         assertEquals(
@@ -638,7 +647,16 @@ class ApproveCommandTest {
         val again = fixture.inProcess("approve", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver)
         assertEquals(4, again.exitCode, again.toString())
         assertEquals("loop approve: approval request 3f9a1c2e of t-1 was already approved by soule. Nothing changed.", again.stderr.trim())
-        val unknown = fixture.inProcess("approve", "t-2", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver)
+        val unknown =
+            fixture.inProcess(
+                "approve",
+                "t-2",
+                "--request",
+                "3f9a1c2e",
+                "--workflow",
+                fixture.workflow.toString(),
+                env = approver,
+            )
         assertEquals(2, unknown.exitCode, unknown.toString())
         assertContains(unknown.stderr, "t-2 has no approval request 3f9a1c2e")
         assertEquals(1, events("approval_request_answered").size)
@@ -650,7 +668,16 @@ class ApproveCommandTest {
         fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), fixture.approvalRequested("3f9a1c2e", "attempt-1", "t-1"))
 
         val refused =
-            fixture.inProcess("approve", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver + inAttempt)
+            fixture.inProcess(
+                "approve",
+                "t-1",
+                "--request",
+                "3f9a1c2e",
+                "--workflow",
+                fixture.workflow.toString(),
+                env =
+                    approver + inAttempt,
+            )
 
         assertEquals(5, refused.exitCode, refused.toString())
         assertEquals(

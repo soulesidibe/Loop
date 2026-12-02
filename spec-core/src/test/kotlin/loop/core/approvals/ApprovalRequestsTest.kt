@@ -101,7 +101,12 @@ class ApprovalRequestsTest {
             assertEquals(AttemptId("attempt-1"), requested.attemptId)
             assertEquals("default:t-1", requested.issueId)
             assertEquals(
-                mapOf("request" to "req1", "action_kind" to "host", "action" to "registry.npmjs.org", "reason" to "npm install needs the registry"),
+                mapOf(
+                    "request" to "req1",
+                    "action_kind" to "host",
+                    "action" to "registry.npmjs.org",
+                    "reason" to "npm install needs the registry",
+                ),
                 requested.data,
             )
             assertEquals(listOf("req1"), noticed.map { it.id }, "the human is told once")
