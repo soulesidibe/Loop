@@ -128,22 +128,23 @@ class CodexClientToolsTest {
     }
 
     @Test
-    fun `17_5 item 16 tools 1 with the files tracker, move accepts the files tracker's states`() {
+    fun `17_5 item 16 tools 1 with the files tracker, move accepts only the states an agent may move to`() {
         val tools = advertised(snapshot("files", FILES_STATES))
 
         val move = tools.single { it.string("name") == "move" }
-        assertEquals(FILES_STATES, stateEnum(move))
+        // Loop-160: the broker allows an agent only review and needs_info (m5-16), so the enum names no other state.
+        assertEquals(listOf("review", "needs_info"), stateEnum(move))
         assertTrue("files tracker" in move.string("description").orEmpty(), "$move")
         assertTrue("files tracker" in stateProperty(move).string("description").orEmpty(), "$move")
         assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), tools.map { it.string("name") })
     }
 
     @Test
-    fun `17_5 item 16 tools 1 with the github tracker, move accepts the github tracker's states`() {
+    fun `17_5 item 16 tools 1 with the github tracker, move accepts only the states an agent may move to`() {
         val tools = advertised(snapshot("github", GITHUB_STATES))
 
         val move = tools.single { it.string("name") == "move" }
-        assertEquals(GITHUB_STATES, stateEnum(move))
+        assertEquals(listOf("review", "needs_info"), stateEnum(move))
         assertTrue("github tracker" in move.string("description").orEmpty(), "$move")
         assertTrue("files" !in move.toString() && "todo" !in move.toString(), "nothing of another tracker: $move")
         assertEquals(listOf("submit_result", "move", "comment", "ask", "file_followup"), tools.map { it.string("name") })

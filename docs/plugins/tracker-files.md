@@ -108,12 +108,12 @@ The first line must be `---`, and the front matter ends at the next line that is
 
 ## States
 
-The adapter defines exactly six states, in this spelling. `loop tool move` refuses any other value.
+The adapter defines exactly six states, in this spelling. `loop tool move` refuses any other value, and since m5-16 an agent may move its Issue only to `review` or `needs_info`: the broker of `loop run` refuses every other state, the others are a human's or Loop's own moves.
 
 | State | Role | Effect |
 |---|---|---|
 | `todo` | active | Eligible for dispatch when the other rules pass. |
-| `in_progress` | active | Eligible for dispatch; an agent moves its Issue here if it wants the tracker to show the work. |
+| `in_progress` | active | Eligible for dispatch. A human may move an Issue here; an agent cannot. |
 | `review` | handoff state | Neither active nor terminal: the worker stops and the workspace is kept (8.5). |
 | `needs_info` | handoff state | Same as `review`, for an Issue that needs an answer from a human. Moving back to `todo` resumes in the same workspace. |
 | `done` | terminal | Never dispatched; the workspace is cleaned up. |
