@@ -88,9 +88,8 @@ object CloneLayout {
         if (attributes.isSymbolicLink) return "$dotGit is a symbolic link, not the clone's own folder"
         // m5-17: a worktree a `hooks` workspace left when the mode turned to clone; the reason names the mode and the fix.
         if (!attributes.isDirectory) {
-            return "$dotGit is not a folder, the workspace is a git worktree as workspace.git: hooks makes, or a submodule, " +
-                "not a clone; keep workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes " +
-                "it again as a clone"
+            return "$dotGit is a file, a git worktree as workspace.git: hooks makes or a submodule, not a clone; keep " +
+                "workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone"
         }
         val commondir = dotGit.resolve("commondir")
         if (Files.exists(commondir, LinkOption.NOFOLLOW_LINKS)) {

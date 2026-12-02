@@ -157,7 +157,7 @@ class WorkspaceClonesTest {
 
         val worktree = root.resolve("wt")
         git("worktree", "add", "-q", "-b", "wt", worktree.toString())
-        assertContains(assertIs<CloneState.Foreign>(clones.state(worktree)).reason, "is not a folder")
+        assertContains(assertIs<CloneState.Foreign>(clones.state(worktree)).reason, "/.git is a file, a git worktree as workspace.git: hooks makes")
 
         val other = Files.createDirectories(root.resolve("other"))
         git("init", "-q", dir = other)

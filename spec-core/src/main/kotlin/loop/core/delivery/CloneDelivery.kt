@@ -52,7 +52,8 @@ class CloneDelivery(
             }
             null
         } catch (e: IOException) {
-            DeliveryError.Rejected("Cannot import $sha from the workspace $workspace: ${e.message}. Nothing was pushed", e)
+            // m5-17: the workspace by its key, since a refusal of its layout names its path already.
+            DeliveryError.Rejected("Cannot import $sha from the workspace ${key.value}: ${e.message}. Nothing was pushed", e)
         }
     }
 

@@ -438,7 +438,8 @@ class WorkspaceClones(
         when (val state = state(workspace)) {
             CloneState.Clone -> Unit
             CloneState.Absent -> throw IOException("${workspace.resolve(".git")} is missing, the workspace is no longer a clone")
-            is CloneState.Foreign -> throw IOException("the workspace $workspace is not a clone of the project, ${state.reason}")
+            // m5-17: the reason names the path already, so the workspace is not named twice in a reason cut short.
+            is CloneState.Foreign -> throw IOException("the workspace is not a clone of the project, ${state.reason}")
         }
     }
 
