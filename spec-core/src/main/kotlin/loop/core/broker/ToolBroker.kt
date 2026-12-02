@@ -394,7 +394,12 @@ class ToolBroker(
             )
         val answer = approvals.request(attempt, redactor.redact(action), redactor.redact(reason))
         return Outcome(
-            BrokerReply(ok = true, issue = grant.issueIdentifier, answer = redactor.redact(answer.json), answerError = answer.error != null),
+            BrokerReply(
+                ok = true,
+                issue = grant.issueIdentifier,
+                answer = redactor.redact(answer.json),
+                answerError = answer.error != null,
+            ),
             answer.error,
         )
     }

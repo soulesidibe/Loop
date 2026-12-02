@@ -134,7 +134,15 @@ class HumanNotices(
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
         val reason = "asks for ${request.kind.wire} ${request.action}: ${request.reason}"
-        tell(request.issueId, request.identifier, HumanEvent.ApprovalRequestWaiting, reason, url = null, at = request.at, request = request.id)
+        tell(
+            request.issueId,
+            request.identifier,
+            HumanEvent.ApprovalRequestWaiting,
+            reason,
+            url = null,
+            at = request.at,
+            request = request.id,
+        )
     }
 
     /** Tells the human that [park] parked its issue, for [reason]. Called once per park, where the park is recorded. */

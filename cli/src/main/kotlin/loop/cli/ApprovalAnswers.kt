@@ -33,7 +33,10 @@ internal fun answerApprovalRequest(
 ): RequestAnswerLine {
     val verb = if (approved) "approve" else "deny"
     val ids = project.ids
-    val typed = ids.typed(issue).getOrElse { return RequestAnswerLine("loop $verb: ${it.message}. Nothing changed.", EXIT_REQUEST_UNKNOWN, err = true) }
+    val typed =
+        ids.typed(issue).getOrElse {
+            return RequestAnswerLine("loop $verb: ${it.message}. Nothing changed.", EXIT_REQUEST_UNKNOWN, err = true)
+        }
     val store =
         project.store().getOrElse { return RequestAnswerLine("loop $verb: ${it.sentence()}.", EXIT_REQUEST_STORE, err = true) }
     return store.use {
@@ -83,7 +86,9 @@ internal fun answerApprovalRequest(
                         "Denied $what for $name, request ${request.id}. The agent gets the answer the next time it asks."
                     }
                 val warning =
-                    outcome.touchFailure?.let { "loop $verb: the human touch was not recorded in the store at ${project.storeFile}: ${it.sentence()}." }
+                    outcome.touchFailure?.let {
+                        "loop $verb: the human touch was not recorded in the store at ${project.storeFile}: ${it.sentence()}."
+                    }
                 RequestAnswerLine(line, 0, err = false, warning = warning)
             }
         }

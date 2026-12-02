@@ -1,5 +1,7 @@
 package loop.runner.process
 
+import loop.api.DenyClass
+import loop.api.DenyEntry
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -46,7 +48,8 @@ class GuardsTest {
         ).forEach { assertTrue(DeniedCommands.isDenied(it), it) }
         assertTrue(DeniedCommands.isDenied("/tmp/custom-bin deny c-01 --request 3f9a1c2e", launcher = "/tmp/custom-bin"))
         assertFalse(DeniedCommands.isDenied("echo denying is a human's call"))
-        val matcher = DenyMatcher(listOf(loop.api.DenyEntry("operator", loop.api.DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny"))))
+        val operator = DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny"))
+        val matcher = DenyMatcher(listOf(operator))
         assertEquals("operator", matcher.idOf("loop deny c-01 --request 3f9a1c2e"))
         assertEquals("operator", matcher.idOf("/tmp/custom-bin deny c-01 --request 3f9a1c2e", launcher = "/tmp/custom-bin"))
     }

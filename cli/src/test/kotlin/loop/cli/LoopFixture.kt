@@ -344,7 +344,14 @@ class LoopFixture(
         ToolConfigSnapshotWriter.write(config, ProjectId(projectId()), loaded, states)
         val token = HexFormat.of().formatHex(ByteArray(AttemptTokens.TOKEN_BYTES).also(SecureRandom()::nextBytes))
         brokerTokens[token] =
-            BrokerAttempt(attemptId, states, loaded.config.resources, loaded.runner.kind, loaded.config.approvals.commands, loaded.config.deny.entries)
+            BrokerAttempt(
+                attemptId,
+                states,
+                loaded.config.resources,
+                loaded.runner.kind,
+                loaded.config.approvals.commands,
+                loaded.config.deny.entries,
+            )
         return attemptEnv(attemptId, issueId, runId) +
             mapOf(
                 "LOOP_WORKFLOW" to null,

@@ -544,6 +544,6 @@ class ResourceToolsTest {
         const val TEST_RUN = "7e570000-0000-4000-8000-000000000002"
 
         /** The tools of every attempt, `ask` since m4-31 and `file_followup` since m4-33. */
-        val TOOLS = listOf("submit_result", "move", "comment", "ask", "file_followup")
+        val TOOLS = listOf("submit_result", "move", "comment", "ask", "file_followup", "request_approval")
     }
 }

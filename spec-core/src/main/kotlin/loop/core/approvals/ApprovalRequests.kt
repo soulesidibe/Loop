@@ -172,7 +172,9 @@ class ApprovalRequests(
                 put(ApprovalRequestAnswered.BY, by)
                 said?.let { put(ApprovalRequestAnswered.REASON, it) }
             }
-        record(event(request, ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data)))?.let { return Result.failure(it) }
+        record(
+            event(request, ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data)),
+        )?.let { return Result.failure(it) }
         // An answer is a human touch, counted by the next ledger row of the issue (m2-19); the request was not.
         val touch = HumanTouched.event(ts = now, projectId = projectId, data = mapOf(HumanTouched.TOUCH to touchOf(approved)))
         val touchFailure = record(event(request, touch))
@@ -354,7 +356,8 @@ class ApprovalRequests(
         private const val HOST_MAX = 260
 
         /** A host name or an IPv4 address, its labels of letters, digits and inner `-`, with an optional port. */
-        private val HOST = Regex("""[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?""")
+        private val HOST =
+            Regex("""[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?""")
 
         private const val ID_BYTES = 4
 
