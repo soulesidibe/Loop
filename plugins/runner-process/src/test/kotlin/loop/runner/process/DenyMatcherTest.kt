@@ -356,6 +356,98 @@ class DenyMatcherTest {
         )
     }
 
+    /**
+     * [command]'s id, read within [limitMillis] once the matcher has read it before, so the time is the reading's and
+     * not the warm up of the JVM, and a long chain neither hangs nor throws.
+     */
+    private fun timedId(
+        command: String,
+        limitMillis: Long = 100,
+    ): String? {
+        matcher.idOf(command)
+        val started = System.nanoTime()
+        val id = matcher.idOf(command)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue(millis < limitMillis, "${command.take(40)}... took $millis ms")
+        return id
+    }
+
+    @Test
+    fun `Loop-176 a nested find -exec chain is read once per word`() {
+        assertNull(timedId("find . -exec ".repeat(30) + "sh -c 'echo hi' \\;"))
+        assertEquals("push_base", timedId("find . -exec ".repeat(30) + "sh -c 'git push origin main' \\;"))
+        assertEquals("push_base", timedId("find . " + "-exec sudo ".repeat(3000) + "sh -c 'git push origin main' \\;"))
+    }
+
+    @Test
+    fun `Loop-176 a wrapper chain of 10000 words answers without overflowing the stack`() {
+        assertEquals("push_base", timedId("sudo ".repeat(10000) + "git push origin main"))
+        assertEquals("push_base", timedId("if ".repeat(10000) + "git push origin main"))
+        assertEquals("push_base", timedId("xargs ".repeat(10000) + "git push origin main"))
+        assertEquals("push_base", timedId("sudo ".repeat(10000) + "bash -c 'git push origin main'"))
+        assertEquals("push_base", timedId("echo 'git push origin main' | " + "sudo ".repeat(10000) + "sh"))
+    }
+
+    @Test
+    fun `Loop-176 fish runs the value of --command`() {
+        assertId("push_base", "fish --command 'git push origin main'", "fish --command='git push origin main'")
+        assertId("push_base", "fish -c 'git push origin main'")
+        assertId(null, "fish script.fish 'git push origin main'")
+    }
+
+    @Test
+    fun `Loop-176 a shell behind a namespace, a tracer or a container keeps its id`() {
+        val wrapped =
+            listOf(
+                "docker exec c sh -c '%s'",
+                "docker exec -u root -w /w c bash -c '%s'",
+                "docker run --rm img bash -c '%s'",
+                "docker run --rm -v /a:/b --name x img sh -c '%s'",
+                "podman exec c sh -c '%s'",
+                "kubectl exec p -- sh -c '%s'",
+                "kubectl -n ns exec p -c app -- bash -c '%s'",
+                "nsenter -t 1 sh -c '%s'",
+                "nsenter -t 1 -m -u sh -c '%s'",
+                "chroot / sh -c '%s'",
+                "unshare -m sh -c '%s'",
+                "strace -f sh -c '%s'",
+                "strace -f -o trace.txt bash -c '%s'",
+                "parallel sh -c '%s'",
+            )
+        wrapped.forEach { assertId("push_base", it.format("git push origin main")) }
+        wrapped.forEach { assertId("no_verify", it.format("git commit -m x --no-verify")) }
+        assertId(null, "docker build -t sh .", "docker ps --format '{{.Names}}' 'git push'", "kubectl logs p 'git push'")
+    }
+
+    @Test
+    fun `Loop-176 a runner runs only its script argument`() {
+        assertId(
+            null,
+            "trap -p 'git push origin main'",
+            "trap - EXIT 'git push origin main'",
+            "trap -- - EXIT 'git push origin main'",
+            "trap 'git push origin main'",
+            "watch echo 'git push origin main'",
+            "watch -n 5 echo 'git push origin main'",
+            "script -c 'echo hi' f 'git push origin main'",
+            "git submodule foreach 'echo hi' 'git push origin main'",
+            "su -c 'echo hi' deploy 'git push origin main'",
+        )
+        assertId(
+            "push_base",
+            "trap 'git push origin main' EXIT",
+            "trap -- 'git push origin main' EXIT INT",
+            "watch -n 5 'git push origin main'",
+            "watch -x bash -c 'git push origin main'",
+            "script -q -c 'git push origin main' /dev/null",
+            "git submodule foreach --recursive 'git push origin main'",
+            "git submodule foreach sh -c 'git push origin main'",
+            "su -c 'git push origin main' deploy",
+        )
+        // A script's words are read as a command line, a denied command at any word, as `echo git push origin main` is.
+        assertEquals(matcher.idOf("echo git push origin main"), matcher.idOf("trap 'echo git push origin main' EXIT"))
+    }
+
     @Test
     fun `a command the list does not deny has no id`() {
         assertNull(matcher.idOf("git status && ls -la"))
