@@ -99,8 +99,8 @@ private fun notActedOn(kind: ApprovalKind): String =
 
 /**
  * The startup warnings of `loop run` about `approvals.commands` (m5-30): one per listed command that is itself on the
- * [deny] list as [denied] matches it, which an agent's request is refused at once with a `policy_denied`, so no human is
- * ever asked. Each a sentence without its final period.
+ * [deny] list as [denied] matches it: an agent's request for it is refused at once with a `policy_denied`, so no human
+ * is ever asked. Each a sentence without its final period.
  */
 internal fun approvalCommandWarnings(
     commands: List<String>,
