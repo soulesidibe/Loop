@@ -2,7 +2,9 @@ package loop.core.broker
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import loop.api.AttemptId
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
@@ -112,13 +114,17 @@ object BrokerRules {
     }
 
     /**
-     * The token of a request [line] that starts with it, as `loop tool` sends it, null for any other line (Loop-160).
-     * The socket counts a request in flight against it before the line is parsed; the broker still checks it.
+     * The token of a request [line] as the broker reads it, null for a line that is not a JSON object with a string
+     * `token` (Loop-160). The socket counts a request in flight against it before the broker checks it. Since Loop-178
+     * it is the parsed one, the last of two `token` keys as for the broker, so decoy keys at the head of a line never
+     * get an attempt more than its share.
      */
-    fun headToken(line: String): String? = TOKEN_HEAD.find(line.take(HEAD_BYTES))?.groupValues?.get(1)
-
-    /** The start of a request line as `loop tool` sends it: its token. */
-    private val TOKEN_HEAD = Regex("""^\s*\{\s*"token"\s*:\s*"([^"\\]{0,256})"""")
+    fun tokenOf(line: String): String? =
+        try {
+            ((brokerJson.parseToJsonElement(line) as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        } catch (e: SerializationException) {
+            null
+        }
 
     /** The start of a request line as `loop tool` sends it: its token, then its tool. */
     private val HEAD = Regex("""^\s*\{\s*"token"\s*:\s*"[^"\\]{0,256}"\s*,\s*"tool"\s*:\s*"([^"\\]{1,64})"""")
