@@ -39,9 +39,17 @@ jobs:
 
   # m5-03: the real Seatbelt tests, which skip on the Linux jobs. Every test class whose name ends in SeatbeltTest runs
   # here, in any module, with no edit of this file (the seatbeltTests property of the loop.kotlin-jvm convention).
+  #
+  # The runner is x64 on purpose. On macos-26 (arm64, the same pool as macos-latest and macos-15) the job got no runner
+  # in 5 of 24 pushes on 2026-12-02: GitHub gave up after 15 minutes with "The job was not acquired by Runner of type
+  # hosted even after multiple attempts" and a capacity notice for macOS arm64 runners. Loop's CI wait reads that
+  # cancelled job as a red run, so each one stalled a merge until a rerun and loop approve.
+  # This job therefore does not cover arm64, the architecture of the machines Loop runs on: a Seatbelt test still needs
+  # a run on an arm64 Mac. GitHub ends x64 macOS runners in fall 2027. Move back to macos-26 before then, once arm64
+  # capacity allows it.
   seatbelt:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
     env:
       # A real Seatbelt test fails instead of skipping when this is set, so this job never passes on skipped tests.
