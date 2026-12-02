@@ -157,7 +157,7 @@ class ToolBrokerTest {
             assertEquals(2, tool.exit)
             assertEquals(
                 "the broker serves no tool \"deploy\", only move, comment, submit_result, ask, file_followup, " +
-                    "request_resource, release_resource, tool_output. Nothing queued.",
+                    "request_resource, release_resource, tool_output, request_approval. Nothing queued.",
                 tool.message,
             )
             assertEquals("state is required, a string. Nothing queued.", missing.message)
