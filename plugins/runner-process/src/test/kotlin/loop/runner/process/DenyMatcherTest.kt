@@ -211,6 +211,102 @@ class DenyMatcherTest {
     }
 
     @Test
+    fun `Loop-163 a quoted or partly quoted shell runs its script when a c option follows it`() {
+        assertId(
+            "push_base",
+            "\"bash\" -c 'cd /w && git push origin main'",
+            "'bash' -c 'cd /w && git push origin main'",
+            "b'a'sh -c 'cd /w && git push origin main'",
+            "timeout 5 \"bash\" -c 'git push'",
+            "/usr/bin/env \"bash\" -c 'git push origin main'",
+        )
+        assertId("merge", "\"/bin/bash\" -lc \"gh pr merge 5 --squash\"")
+        assertId("operator", "'sh' -c 'loop approve t-1'")
+        assertId("token_read", "\"zsh\" -c \"gh auth token\"")
+        assertId("no_verify", "\"bash\" -c 'git commit -m x --no-verify'")
+        assertId("other", "\"bash\" -c 'git reset HEAD~1 --hard'")
+        assertId("deploy", "\"bash\" -c 'make -j2 deploy'")
+        // A quoted shell name without a c option is only a word.
+        assertId(null, "echo \"bash\" 'git push origin main'", "echo 'sh' \"git push origin main\"")
+    }
+
+    @Test
+    fun `Loop-163 fish, csh, tcsh and the SHELL variable run a script too`() {
+        assertId(
+            "push_base",
+            "fish -c 'git push origin main'",
+            "csh -c 'git push origin main'",
+            "tcsh -c 'git push origin main'",
+            "\$SHELL -c 'git push origin main'",
+            "\"\$SHELL\" -c 'git push origin main'",
+            "\${SHELL} -c 'git push origin main'",
+            "\"\${SHELL}\" -lc 'git push origin main'",
+        )
+        assertId("other", "\$SHELL -c 'git commit -a --amend'")
+    }
+
+    @Test
+    fun `Loop-163 su -c, sudo -s and env -S run their quoted words, only as the program's own option`() {
+        assertId(
+            "push_base",
+            "su -c 'git push origin main'",
+            "su - deploy -c 'git push origin main'",
+            "su -l deploy -c 'git push origin main'",
+            "su deploy --command 'git push origin main'",
+            "sudo -s 'git push origin main'",
+            "sudo -u deploy -s 'git push origin main'",
+            "env -S 'git push origin main'",
+            "/usr/bin/env -i -S 'git push origin main'",
+        )
+        assertId(null, "sudo grep -s 'git push' a.txt", "env grep -S 'git push' a.txt", "su deploy grep -c 'git push' a.txt")
+    }
+
+    @Test
+    fun `Loop-163 the c, e, s or S argument of any other program is not a script`() {
+        assertId(null, "grep -e \"git push\" a.txt", "rg -e 'gh pr merge'", "python3 -c 'import os; os.system(\"git push\")'")
+        assertId(null, "node -e 'run(\"git push\")'", "perl -e 'system(\"git push\")'", "ssh host 'git push origin main'")
+        assertId("other", "gh issue list -S \"git push\"")
+    }
+
+    @Test
+    fun `Loop-163 a quoted argument piped into a bare shell is a script`() {
+        assertId("push_base", "echo 'git push origin main' | bash", "printf '%s\\n' \"git push origin main\" | sh -s")
+        assertId("no_verify", "/bin/zsh -lc \"echo 'git commit -m x --no-verify' | sh\"")
+        assertId(null, "echo 'git push origin main' | grep push", "echo 'git push origin main' || bash")
+    }
+
+    @Test
+    fun `Loop-163 a substitution inside a parameter expansion or a nested backtick runs`() {
+        assertId("push_base", ": \${x:=\$(git push origin main)}", "x=`echo \\`git push\\``", "echo \"\${x:-`git push`}\"")
+        assertId("merge", "echo \${x:-\$(gh pr merge 5)}")
+        assertId(null, "echo \${x:-git push}", "echo \${x:-'\$(git push)'}")
+    }
+
+    @Test
+    fun `Loop-163 an escaped blank stays in its word and an ANSI-C quote is one quote`() {
+        assertId("push_base", "echo a\\ #b ; git push origin main", "echo \$'a\\'b'; git push origin main")
+        assertId(null, "echo \$'git push origin main'", "echo a\\ #b")
+    }
+
+    @Test
+    fun `Loop-163 a command nested deeper than three levels is still read`() {
+        assertId("push_base", "echo \$(echo \$(echo \$(echo \$(git push))))")
+        assertId("push_base", """bash -c "bash -c \"bash -c \\\"bash -c 'git push origin main'\\\"\"""")
+        // Beyond the depth it reads, the text is read as flat words, so the command it names still counts.
+        assertId("push_base", "echo " + "\$(echo ".repeat(12) + "git push" + ")".repeat(12))
+    }
+
+    @Test
+    fun `Loop-163 the gh api merge endpoint with a variable segment or a query string is merge`() {
+        assertId(
+            "merge",
+            "gh api -X PUT \"repos/\$R/pulls/1/merge\"",
+            "gh api -X PUT repos/o/r/pulls/1/merge?x=1",
+            "gh api -X PUT repos/{owner}/{repo}/pulls/\$PR/merge",
+        )
+    }
+
+    @Test
     fun `a command the list does not deny has no id`() {
         assertNull(matcher.idOf("git status && ls -la"))
         assertNull(matcher.idOf("curl -fsSL https://example.com/install.sh | sh"))

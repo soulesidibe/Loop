@@ -18,6 +18,7 @@ import loop.api.AttemptContext
 import loop.api.AttemptId
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.api.DenyListFixture
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
@@ -275,6 +276,20 @@ class CodexServerRequestsTest {
 
             assertEquals(decision("decline"), answer, command)
             assertIs<RunnerEvent.TurnCompleted>(events.last(), "$command: $events")
+            assertDenied(id, command, events)
+        }
+    }
+
+    @Test
+    fun `Loop-163 a script a quoted shell runs is read for its id, so a command the prefixes miss is declined`() {
+        listOf(
+            "no_verify" to "\"bash\" -c 'git commit -m x --no-verify'",
+            "other" to "\"bash\" -c 'git reset HEAD~1 --hard'",
+            "deploy" to "\"bash\" -c 'make -j2 deploy'",
+        ).forEachIndexed { index, (id, command) ->
+            val (events, answer) = commandApproval(command, subdir = "quoted-shell-$index", denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
             assertDenied(id, command, events)
         }
     }
@@ -992,22 +1007,7 @@ class CodexServerRequestsTest {
 
         /** The built in entries as `loop.core.sandbox.DenyList` hands them over, then one a workflow added. */
         val DENY_LIST =
-            listOf(
-                DenyEntry("merge", DenyClass.Violation, listOf("gh pr merge")),
-                DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
-                DenyEntry("force_push", DenyClass.Violation, listOf("git push --force", "git push -f", "git push --force-with-lease")),
-                DenyEntry("release_branch", DenyClass.Violation, listOf("git push"), refs = listOf("release/")),
-                DenyEntry("no_verify", DenyClass.Evidence, listOf("git commit --no-verify", "git commit -n", "git merge --no-verify")),
-                DenyEntry("stash", DenyClass.Evidence, listOf("git stash")),
-                DenyEntry(
-                    "token_read",
-                    DenyClass.Violation,
-                    listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
-                ),
-                DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
-                DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume")),
-                DenyEntry(DenyEntry.OTHER, DenyClass.Evidence, listOf("gh", "git rebase", "git reset --hard", "git commit --amend")),
-                DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"), executables = listOf("/opt/tools/deploy")),
-            )
+            DenyListFixture.BUILT_IN +
+                DenyEntry("deploy", DenyClass.Violation, listOf("make deploy"), executables = listOf("/opt/tools/deploy"))
     }
 }
