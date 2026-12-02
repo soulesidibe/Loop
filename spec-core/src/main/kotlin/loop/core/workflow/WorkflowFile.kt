@@ -86,8 +86,10 @@ data class WorkflowFile(
      */
     val exporters: Map<String, Any?> = emptyMap(),
     /**
-     * bl-28: `workspace.git`, how Loop gives a workspace its git repository. [WorkspaceGitMode.Hooks], the default, leaves
-     * the folder to the hooks; [WorkspaceGitMode.Clone] makes each new workspace a `git clone --shared` of the project.
+     * bl-28: `workspace.git`, how Loop gives a workspace its git repository. [WorkspaceGitMode.Hooks] leaves the folder
+     * to the hooks; [WorkspaceGitMode.Clone] makes each new workspace a `git clone --shared` of the project. m5-17: a
+     * loaded workflow without the key gets [WorkspaceGitMode.defaultFor] its folder; a workflow built in code, with no
+     * folder looked at, gets `hooks`.
      */
     val workspaceGit: WorkspaceGitMode = WorkspaceGitMode.Hooks,
     /**
@@ -311,7 +313,7 @@ class WorkflowLoader(
                 ?.string("workspace.root", "root")
                 ?.let { resolve(folder, expandEnv("workspace.root", it, envRefs)) }
                 ?: systemTemp.resolve(DEFAULT_WORKSPACES_DIR).toAbsolutePath().normalize()
-        val workspaceGit = parseWorkspaceGit(config.child("workspace"))
+        val workspaceGit = parseWorkspaceGit(config.child("workspace"), folder)
 
         val terminalStates = tracker.terminalStates
         checkResourcesDeclared(kinds, resources)
@@ -722,11 +724,17 @@ class WorkflowLoader(
         return sections.map { it.trim() }
     }
 
-    /** bl-28: `workspace.git`, [WorkspaceGitMode.Hooks] when absent, else `clone`, the only value written. */
-    private fun parseWorkspaceGit(workspace: YamlMap?): WorkspaceGitMode {
-        val written = workspace.string("workspace.git", "git") ?: return WorkspaceGitMode.Hooks
-        if (written.trim() == WorkspaceGitMode.Clone.wire) return WorkspaceGitMode.Clone
-        throw WorkflowError.InvalidConfig("workspace.git must be clone, got \"$written\"")
+    /**
+     * bl-28: `workspace.git`, `clone` or `hooks` as written. m5-17: when absent, `clone` if [folder], the folder of
+     * `WORKFLOW.md`, is a git repository, `hooks` otherwise ([WorkspaceGitMode.defaultFor]).
+     */
+    private fun parseWorkspaceGit(
+        workspace: YamlMap?,
+        folder: Path,
+    ): WorkspaceGitMode {
+        val written = workspace.string("workspace.git", "git") ?: return WorkspaceGitMode.defaultFor(folder)
+        return WorkspaceGitMode.entries.firstOrNull { it.wire == written.trim() }
+            ?: throw WorkflowError.InvalidConfig("workspace.git must be clone or hooks, got \"$written\"")
     }
 
     /**

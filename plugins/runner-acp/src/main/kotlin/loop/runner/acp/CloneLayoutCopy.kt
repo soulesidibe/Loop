@@ -27,7 +27,12 @@ internal object CloneLayoutCopy {
         val dotGit = workspace.resolve(".git")
         val attributes = attributes(dotGit) ?: return "$dotGit is missing, the clone has no repository of its own"
         if (attributes.isSymbolicLink) return "$dotGit is a symbolic link, not the clone's own folder"
-        if (!attributes.isDirectory) return "$dotGit is not a folder, the workspace is a worktree or a submodule, not a clone"
+        // m5-17: a worktree a `hooks` workspace left when the mode turned to clone; the reason names the mode and the fix.
+        if (!attributes.isDirectory) {
+            return "$dotGit is not a folder, the workspace is a git worktree as workspace.git: hooks makes, or a submodule, " +
+                "not a clone; keep workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes " +
+                "it again as a clone"
+        }
         val commondir = dotGit.resolve("commondir")
         if (Files.exists(commondir, LinkOption.NOFOLLOW_LINKS)) {
             return "$commondir is there, which points git at another repository's refs and config"
