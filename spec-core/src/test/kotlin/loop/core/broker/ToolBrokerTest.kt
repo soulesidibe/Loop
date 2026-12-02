@@ -9,11 +9,15 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.core.orchestrator.QueuedRequest
 import loop.core.orchestrator.REQUESTS_DIR
+import loop.core.orchestrator.TOOL_OUTPUTS_DIR
 import loop.core.orchestrator.ToolRequest
 import loop.core.orchestrator.ToolRequestQueue
 import org.junit.jupiter.api.io.TempDir
+import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -260,5 +264,40 @@ class ToolBrokerTest {
 
             val calls = all.filter { it.kind == "broker_call" }.map { "${it.data["outcome"]} ${it.data["reason"].orEmpty()}".trim() }
             assertEquals(listOf("refused illegal_move", "refused invalid_request_id", "accepted", "replayed", "accepted"), calls)
+        }
+
+    @Test
+    fun `a queue that holds too much refuses the next request until it is drained, and the refusal is not kept for its id`() =
+        runTest {
+            val token = grant()
+            val requests = dir.resolve("attempt").resolve(REQUESTS_DIR)
+            val outputs = dir.resolve("attempt").resolve(TOOL_OUTPUTS_DIR).createDirectories()
+            val broker = broker()
+            val request = BrokerRequest(token, BrokerTools.COMMENT, text = "later", requestId = "same-id")
+
+            // Over the bytes: one large full reply, sparse so the test writes nothing.
+            val large = outputs.resolve("large.json")
+            RandomAccessFile(large.toFile(), "rw").use { it.setLength(BrokerRules.MAX_QUEUED_BYTES + 1L) }
+            val overBytes = broker.handle(request)
+            Files.delete(large)
+            // Over the files: as many small requests as an attempt may queue.
+            val files = (1..BrokerRules.MAX_QUEUED_FILES).map { requests.resolve("%04d.json".format(it)).also { f -> f.writeText("{}") } }
+            val overFiles = broker.send(BrokerRequest(token, BrokerTools.TOOL_OUTPUT, name = "read", text = "full"))
+            files.forEach(Files::delete)
+            val retried = broker.handle(request)
+
+            listOf(overBytes, overFiles).forEach { reply ->
+                assertEquals(false, reply.ok, "$reply")
+                assertEquals(1, reply.exit)
+                assertEquals(
+                    "attempt attempt- already queued what Loop takes in one turn, ${BrokerRules.MAX_QUEUED_FILES} requests or " +
+                        "${BrokerRules.MAX_QUEUED_BYTES shr 20} MiB: Loop applies them when this turn ends, call again then. " +
+                        "Nothing queued.",
+                    reply.message,
+                )
+            }
+            assertEquals(BrokerReply(ok = true, issue = "t-1", chars = 5), retried)
+            assertEquals(listOf<ToolRequest>(ToolRequest.Comment("later")), queued())
+            assertEquals(listOf("queue_full"), all.filter { it.kind == "broker_call" }.mapNotNull { it.data["reason"] }.distinct())
         }
 }
