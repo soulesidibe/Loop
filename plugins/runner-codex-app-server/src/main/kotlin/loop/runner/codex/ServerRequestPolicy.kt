@@ -156,7 +156,8 @@ internal class ServerRequestPolicy(
                 }
             }
             EXEC_APPROVAL -> {
-                val command = (params?.get("command") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+                // A word nested in an array is read in its place (Loop-169), so `["git", ["push"]]` is `git push`.
+                val command = (params?.get("command") as? JsonArray)?.let(::wordsOf)
                 val text = command?.joinToString(" ")
                 val refusal =
                     when {
@@ -345,6 +346,14 @@ internal class ServerRequestPolicy(
 
     private fun actions(params: JsonObject): List<JsonObject> =
         (params["commandActions"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+
+    /** The words of an older exec approval's [command], each primitive's content, an array's words in its place. */
+    private fun wordsOf(command: JsonElement): List<String> =
+        when (command) {
+            is JsonArray -> command.flatMap(::wordsOf)
+            is JsonPrimitive -> listOf(command.content)
+            else -> emptyList()
+        }
 
     /** The `cwd` of a request, the workspace when it has none or it is not a path. */
     private fun cwdOf(params: JsonObject?): Path {
