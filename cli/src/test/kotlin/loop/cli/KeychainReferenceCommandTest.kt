@@ -42,7 +42,8 @@ class KeychainReferenceCommandTest {
     @TempDir
     lateinit var root: Path
 
-    private val fixture by lazy { LoopFixture(root) }
+    /** #196: with Loop's own keychain file at its default path, which the installed launcher reads. */
+    private val fixture by lazy { LoopFixture(root).also { it.keychainFile } }
 
     /** Matches no token pattern of the redactor, so only a redactor that learned it from the Keychain hides it. */
     private val value = "m513-keychain-value-Q93xZ0vK2mN5"
