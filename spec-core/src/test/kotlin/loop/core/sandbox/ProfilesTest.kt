@@ -169,7 +169,14 @@ class ProfilesTest {
         val profile = profile()
 
         assertContains(profile.denied, SandboxPath("$userTemp/loop", Match.Prefix))
-        listOf("loop/a1b2c3d4.sock", "loop-push-x1", "loop-notice-1.json", "loop-replay-2", "loop-risk-reviewer-3", "loop-attempt-8").forEach {
+        listOf(
+            "loop/a1b2c3d4.sock",
+            "loop-push-x1",
+            "loop-notice-1.json",
+            "loop-replay-2",
+            "loop-risk-reviewer-3",
+            "loop-attempt-8",
+        ).forEach {
             assertTrue(covers(profile.denied, userTemp.resolve(it)), "$it denied")
             assertFalse(covers(profile.exceptions, userTemp.resolve(it)), "$it not excepted")
         }
@@ -238,7 +245,15 @@ class ProfilesTest {
     fun `the objects a shared clone borrows stay readable`() {
         val objects = home.resolve("PROJECTS/app/.git/objects").createDirectories()
 
-        val profile = Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, attempt.copy(sharedObjects = listOf(objects)), host).getOrThrow()
+        val profile =
+            Profiles
+                .agent(
+                    sandbox,
+                    DenyList(),
+                    SandboxNeeds.NONE,
+                    attempt.copy(sharedObjects = listOf(objects)),
+                    host,
+                ).getOrThrow()
 
         assertContains(profile.readable, subpath(objects))
         assertFalse(covers(profile.writable, objects))

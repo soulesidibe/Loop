@@ -69,6 +69,7 @@ data class SandboxConfig(
                     )
                 }
             }
+
             fun paths(key: String): List<Path> =
                 when (val value = map[key]) {
                     null -> emptyList()
