@@ -394,4 +394,94 @@ class ProfilesTest {
         assertEquals(none, Profiles.environment(SandboxConfig(SandboxConfig.NONE), none, workspace, attemptTemp))
         assertEquals(none, Profiles.environment(null, none, workspace, attemptTemp))
     }
+
+    /** m5-24: a project under the home folder, its workspaces inside it as in Loop's own workflow, and a hook's paths. */
+    private val project: Path = home.resolve("PROJECTS/app").createDirectories()
+    private val projectGit: Path = project.resolve(".git").createDirectories()
+    private val hookRoot: Path = project.resolve("workspaces").createDirectories()
+    private val hookWorkspace: Path = hookRoot.resolve("Loop-137").createDirectories()
+    private val hookTemp: Path = userTemp.resolve("loop-hook-1").createDirectories()
+    private val hookAttempt = AttemptPaths(workspace = hookWorkspace, workspaceRoot = hookRoot, temp = hookTemp, loopHome = loopHome)
+
+    private fun hookProfile(
+        config: SandboxConfig = sandbox,
+        paths: AttemptPaths = hookAttempt,
+        folder: Path = project,
+    ): SandboxProfile = Profiles.hook(config, DenyList(), paths, host, folder).getOrThrow()
+
+    @Test
+    fun `m5-24 the hook profile holds the workspace and the project's git folder as writable and no other path of the project`() {
+        val writable = hookProfile().writable
+
+        assertContains(writable, subpath(hookWorkspace))
+        assertContains(writable, subpath(projectGit))
+        assertTrue(covers(writable, projectGit.resolve("refs/heads/loop/Loop-137")), "a ref Loop's hook scripts write")
+        val inProject = writable.filter { Path.of(it.path).startsWith(project) }.map { Path.of(it.path) }.toSet()
+        assertEquals(setOf(hookWorkspace, hookWorkspace.resolve(".scratch"), projectGit), inProject, "no other path of the project")
+        listOf("README.md", "WORKFLOW.md", "src/Main.kt", "workspaces/Loop-138/file", "scripts/hooks/after.sh").forEach {
+            assertFalse(covers(writable, project.resolve(it)), "$it is not writable")
+        }
+        assertFalse(covers(writable, home.resolve("Documents")), "nothing else of the home folder is writable")
+    }
+
+    @Test
+    fun `m5-24 the hook profile reads the project and git's own config, never the other workspaces, the secrets or the login profile`() {
+        val profile = hookProfile()
+
+        assertContains(profile.readable, subpath(project), "the hook scripts Loop's workflow runs from the project")
+        assertContains(profile.readable, literal(home.resolve(".gitconfig")), "git dies on a global config it cannot read")
+        assertContains(profile.readable, subpath(home.resolve(".config/git")))
+        assertFalse(covers(profile.readable, home.resolve(".profile")), "it may export what the hook environment strips")
+        assertTrue(covers(profile.denied, hookRoot.resolve("Loop-138")), "another workspace inside the project stays denied")
+        assertContains(profile.exceptions, subpath(hookWorkspace))
+        listOf(".ssh", ".config/gh", ".aws").forEach { assertContains(profile.secrets, subpath(home.resolve(it)), it) }
+        assertContains(profile.secrets, literal(home.resolve("Library/Keychains/loop.keychain-db")))
+        assertContains(profile.secrets, subpath(loopHome.resolve("holdout")))
+        assertTrue(project.toString() in profile.metadata && home.toString() in profile.metadata, "the ancestors give their metadata")
+    }
+
+    @Test
+    fun `m5-24 the hook profile denies what every profile built from the agent's denies`() {
+        val profile = hookProfile()
+
+        assertEquals(listOf("appleevent-send", "lsopen", "job-creation"), profile.deniedOperations)
+        assertContains(profile.denied, subpath(home.resolve("Library/Keychains")))
+        assertFalse(covers(profile.exceptions + profile.readable, home.resolve("Library/Keychains/login.keychain-db")))
+        assertContains(profile.denied, SandboxPath("$userTemp/loop", Match.Prefix))
+        assertTrue(covers(profile.denied, userTemp.resolve("loop/a1b2c3d4.sock")), "the broker's folder")
+        assertContains(profile.exceptions, subpath(hookTemp), "the hook's own temporary folder")
+        assertFalse(covers(profile.exceptions, userTemp.resolve("loop-hook-2")), "another hook's temporary folder")
+        assertEquals(profile().deniedExecutables, profile.deniedExecutables)
+        assertEquals(emptyList(), profile.machServices)
+    }
+
+    @Test
+    fun `m5-24 the git folder of a project that is a linked worktree is its common folder, and none without git`() {
+        val main = root.resolve("main").createDirectories()
+        val common = main.resolve(".git").createDirectories()
+        val own = common.resolve("worktrees/linked").createDirectories()
+        own.resolve("commondir").writeText("../..\n")
+        val linked = home.resolve("PROJECTS/linked").createDirectories()
+        linked.resolve(".git").writeText("gitdir: $own\n")
+
+        assertEquals(projectGit, Profiles.gitFolder(project))
+        assertEquals(common, Profiles.gitFolder(linked))
+        assertEquals(common, Profiles.gitFolder(main))
+        val plain = home.resolve("PROJECTS/plain").createDirectories()
+        assertNull(Profiles.gitFolder(plain))
+
+        val workspace = plain.resolve("w").createDirectories()
+        val writable = hookProfile(paths = hookAttempt.copy(workspace = workspace, workspaceRoot = plain), folder = plain).writable
+        assertEquals(setOf(workspace, workspace.resolve(".scratch")), writable.map { Path.of(it.path) }.filter { it.startsWith(plain) }.toSet())
+        assertContains(hookProfile(folder = linked).writable, subpath(common))
+    }
+
+    @Test
+    fun `m5-24 Loop's keychain file inside the project is refused, since the hook profile reads the project`() {
+        val refused = Profiles.hook(sandbox, DenyList(), hookAttempt, host.copy(keychainFile = project.resolve("loop.keychain-db")), project)
+
+        val error = refused.exceptionOrNull()
+        assertIs<WorkflowError.InvalidConfig>(error)
+        assertContains(error.message.orEmpty(), "the project folder")
+    }
 }

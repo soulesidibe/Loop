@@ -1,12 +1,30 @@
 package loop.core.workspace
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import loop.api.IncompleteDenialsException
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxedCommand
 import loop.api.isBasicEnvName
 import loop.core.process.SessionProcess
 import loop.core.process.ShellResult
 import loop.core.process.ShellRun
+import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -15,15 +33,25 @@ import kotlin.time.Duration.Companion.seconds
  * inherits the host environment: it gets [hookEnvironment], of [host] only the basic names and [envAllow]
  * (`hooks.env_allow` less the names the workflow references, [loop.core.workflow.WorkflowConfig.hookEnvAllowed]), then
  * the caller's variables, the `LOOP_*` ones of [hookEnv], then the [HOOK_GIT_PINS].
+ *
+ * m5-24: with a [sandbox], the workspace hooks ([HookSandbox.HOOKS]) run wrapped by it in the hook profile, each with a
+ * temporary folder of its own as `TMPDIR`, removed once it ended. Once the shell exited and its group was stopped, the
+ * sandbox's denials come back on [HookResult.denials], at most [maxDenials] of them, waited for at most
+ * [denialsTimeout]; past the cap, or when the sandbox fails or does not answer in time, [HookResult.denialsIncomplete]
+ * says so. A stopped hook asks for none. A profile that cannot be built or applied fails the start, naming why. The notice
+ * hooks run unwrapped, the sandbox on or not.
  */
 class ShellHookRunner(
-    grace: Duration = 2.seconds,
-    drainTimeout: Duration = 500.milliseconds,
-    start: (List<String>, Path, Map<String, String>) -> SessionProcess = { command, cwd, env ->
+    private val grace: Duration = 2.seconds,
+    private val drainTimeout: Duration = 500.milliseconds,
+    private val start: (List<String>, Path, Map<String, String>) -> SessionProcess = { command, cwd, env ->
         SessionProcess.start(command, cwd, env, inheritEnv = false)
     },
     private val envAllow: Set<String> = emptySet(),
     private val host: Map<String, String> = System.getenv(),
+    private val sandbox: HookSandbox? = null,
+    private val denialsTimeout: Duration = DENIALS_TIMEOUT,
+    private val maxDenials: Int = MAX_DENIALS,
 ) : HookRunner {
     private val shell = ShellRun(grace, drainTimeout, start)
 
@@ -35,12 +63,110 @@ class ShellHookRunner(
         timeoutMs: Long,
         stopped: (HookResult) -> Unit,
     ): HookResult {
+        val environment = hookEnvironment(env, envAllow, host)
+        sandbox?.takeIf { hook in HookSandbox.HOOKS }?.let { return sandboxed(it, hook, script, cwd, environment, timeoutMs, stopped) }
         val result =
-            shell.run(script, cwd, hookEnvironment(env, envAllow, host), timeoutMs) {
+            shell.run(script, cwd, environment, timeoutMs) {
                 stopped(hookResult(hook, timeoutMs, it).copy(stopped = true))
             }
         return hookResult(hook, timeoutMs, result)
     }
+
+    /** Runs [script] wrapped by [sandbox] in the hook profile, then reads what the sandbox denied it. */
+    private suspend fun sandboxed(
+        sandbox: HookSandbox,
+        hook: HookName,
+        script: String,
+        cwd: Path,
+        environment: Map<String, String>,
+        timeoutMs: Long,
+        stopped: (HookResult) -> Unit,
+    ): HookResult {
+        val kind = sandbox.sandbox.kind
+        val temp =
+            try {
+                withContext(Dispatchers.IO) { Files.createTempDirectory(sandbox.tempRoot, HookSandbox.TEMP_PREFIX, OWNER_ONLY) }
+            } catch (e: IOException) {
+                return notStarted(hook, timeoutMs, "loop: cannot make the temporary folder of the hook: ${e.message}")
+            }
+        var wrapped: SandboxedCommand? = null
+        var wrapError: String? = null
+        try {
+            val profile =
+                withContext(Dispatchers.IO) { sandbox.profile(cwd, temp) }.getOrElse {
+                    return notStarted(hook, timeoutMs, "loop: cannot build the hook profile of the $kind sandbox: ${it.message}")
+                }
+            val wrapping =
+                ShellRun(grace, drainTimeout) { argv, dir, env ->
+                    val command =
+                        try {
+                            sandbox.sandbox.wrap(SandboxCommand(argv, dir, env), profile)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            wrapError = "loop: the $kind sandbox cannot wrap the hook: ${e.message}"
+                            throw IOException(wrapError, e)
+                        }
+                    wrapped = command
+                    start(command.argv, dir, command.environment)
+                }
+            val result =
+                wrapping.run(script, cwd, sandbox.environment(environment, cwd, temp), timeoutMs) {
+                    stopped(hookResult(hook, timeoutMs, it).copy(stopped = true))
+                }
+            wrapError?.let { return notStarted(hook, timeoutMs, it).copy(durationMs = result.durationMs) }
+            val ran = hookResult(hook, timeoutMs, result)
+            val command = wrapped ?: return ran
+            if (result.startError != null) return ran
+            val (denials, incomplete) = denialsOf(kind, command)
+            return ran.copy(denials = denials, denialsIncomplete = incomplete)
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                wrapped?.let { runCatching { it.release() } }
+                runCatching { temp.toFile().deleteRecursively() }
+            }
+        }
+    }
+
+    /**
+     * What the [kind] sandbox denied the ended hook [command], at most [maxDenials], asked for on a scope that outlives
+     * the wait, so a sandbox that ignores the interrupt cannot hold the hook past [denialsTimeout].
+     */
+    private suspend fun denialsOf(
+        kind: String,
+        command: SandboxedCommand,
+    ): Pair<List<SandboxDenial>, IncompleteHookDenials?> {
+        val scope = CoroutineScope(Dispatchers.IO + Job())
+        try {
+            val asked = scope.async { runCatching { runInterruptible { command.denials() } } }
+            val result =
+                withTimeoutOrNull(denialsTimeout) { asked.await() }
+                    ?: return emptyList<SandboxDenial>() to
+                        IncompleteHookDenials(null, "the $kind sandbox did not hand back the hook's denials within $denialsTimeout")
+            val denials =
+                result.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    if (e is IncompleteDenialsException) {
+                        return e.denials.take(maxDenials) to
+                            IncompleteHookDenials(null, "the $kind sandbox read only some of the hook's denials: ${e.message}")
+                    }
+                    return emptyList<SandboxDenial>() to
+                        IncompleteHookDenials(null, "the $kind sandbox could not hand back the hook's denials: ${e.message ?: e}")
+                }
+            if (denials.size <= maxDenials) return denials to null
+            val reason = "the sandbox handed back ${denials.size} denials of the hook, more than the $maxDenials kept"
+            return denials.take(maxDenials) to IncompleteHookDenials(denials.size - maxDenials, reason)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** A hook that never started, with [output] as the reason. */
+    private fun notStarted(
+        hook: HookName,
+        timeoutMs: Long,
+        output: String,
+    ): HookResult = HookResult(hook = hook, exitCode = null, timedOut = false, timeoutMs = timeoutMs, durationMs = 0, output = output)
 
     private fun hookResult(
         hook: HookName,
@@ -61,6 +187,17 @@ class ShellHookRunner(
     companion object {
         /** Bytes of output kept, the tail (plan R3). */
         const val OUTPUT_MAX = ShellRun.OUTPUT_MAX
+
+        /** m5-24: the most denials one hook hands back; the rest are counted, not kept. */
+        const val MAX_DENIALS: Int = 1000
+
+        /**
+         * m5-24: the longest wait for a sandbox's denials once a hook ended. The Seatbelt provider settles in about 1 to 2
+         * seconds, up to about 10 more for a burst (m5-38), so this only bounds a sandbox that hangs.
+         */
+        val DENIALS_TIMEOUT: Duration = 1.minutes
+
+        private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
     }
 }
 

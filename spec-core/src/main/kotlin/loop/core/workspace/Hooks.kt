@@ -1,5 +1,6 @@
 package loop.core.workspace
 
+import loop.api.SandboxDenial
 import java.nio.file.Path
 
 /**
@@ -35,6 +36,13 @@ data class HookResult(
     val outputTruncated: Boolean = false,
     /** True when a cancel of the caller stopped the hook before it ended (bl-04); [output] is the tail kept so far. */
     val stopped: Boolean = false,
+    /**
+     * m5-24: what the sandbox denied a workspace hook run in the hook profile, read once it ended, a best effort lower
+     * bound (m5-38). Empty for a hook run unsandboxed and for a stopped one, whose denials are not asked for.
+     */
+    val denials: List<SandboxDenial> = emptyList(),
+    /** m5-24: why [denials] are not all known, null when the sandbox handed them back whole or the hook ran unsandboxed. */
+    val denialsIncomplete: IncompleteHookDenials? = null,
 ) {
     val ok: Boolean get() = !timedOut && exitCode == 0
 
@@ -74,3 +82,12 @@ fun interface HookRunner {
         timeoutMs: Long,
     ): HookResult = run(hook, script, cwd, env, timeoutMs) {}
 }
+
+/**
+ * m5-24: a gap in the sandbox denials of a hook: [dropped] past the cap, or null when the sandbox could not hand them
+ * back whole, and the [reason], never a secret value.
+ */
+data class IncompleteHookDenials(
+    val dropped: Int?,
+    val reason: String,
+)

@@ -10,6 +10,7 @@ import loop.core.verify.Holdouts
 import loop.core.workflow.WorkflowError
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
 
@@ -29,7 +30,62 @@ data class HostPaths(
     val agentPath: String,
     val gitExecPath: List<Path> = emptyList(),
     val gradleUserHomes: List<Path> = listOf(home.resolve(".gradle")),
-)
+) {
+    companion object {
+        private const val READ_SECONDS = 10L
+
+        /**
+         * The host paths of `loop run` from its environment [env] (m5-24): `HOME`, else the JVM's user home, the two
+         * folders `getconf` names on macOS, Loop's keychain file ([KeychainSecrets.fileOf]), `PATH` as the `PATH` a
+         * process gets, git's exec path when `git` answers, and `GRADLE_USER_HOME` beside `~/.gradle` when set. Fails
+         * when `getconf` cannot name a folder, off macOS for example.
+         */
+        fun read(env: Map<String, String>): Result<HostPaths> =
+            runCatching {
+                val home = Path.of(env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
+                val path = env["PATH"].orEmpty()
+                val gitExecPath =
+                    output(listOf("git", "--exec-path"), env)?.takeIf { it.isNotEmpty() }?.let { listOf(Path.of(it)) }.orEmpty()
+                val gradle = env["GRADLE_USER_HOME"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+                HostPaths(
+                    home = home,
+                    userTemp = Path.of(getconf("DARWIN_USER_TEMP_DIR", env)),
+                    userCache = Path.of(getconf("DARWIN_USER_CACHE_DIR", env)),
+                    keychainFile = KeychainSecrets.fileOf(env),
+                    agentPath = path,
+                    gitExecPath = gitExecPath,
+                    gradleUserHomes = (listOf(home.resolve(".gradle")) + listOfNotNull(gradle)).distinct(),
+                )
+            }
+
+        private fun getconf(
+            name: String,
+            env: Map<String, String>,
+        ): String =
+            output(listOf("getconf", name), env)?.takeIf { it.startsWith("/") }
+                ?: throw IllegalStateException("getconf names no $name, which the sandbox needs on macOS")
+
+        /** The trimmed output of [command] run with [env], null when it cannot start, fails or takes past [READ_SECONDS]. */
+        private fun output(
+            command: List<String>,
+            env: Map<String, String>,
+        ): String? =
+            runCatching {
+                val builder = ProcessBuilder(command).redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD)
+                builder.environment().apply {
+                    clear()
+                    putAll(env.filterKeys { it == "PATH" || it == "HOME" })
+                }
+                val process = builder.start()
+                val text = process.inputStream.bufferedReader().readText()
+                if (!process.waitFor(READ_SECONDS, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    return null
+                }
+                text.trim().takeIf { process.exitValue() == 0 }
+            }.getOrNull()
+    }
+}
 
 /**
  * The paths of one attempt (m5-18): its [workspace] in [workspaceRoot], its temporary folder [temp], given as `TMPDIR`,
@@ -53,7 +109,7 @@ data class AttemptPaths(
  * The sandbox profiles, built in the core (m5-18, PLAN 11.2 layer 2, story 151): a provider only renders and applies
  * them, so a container plugin reuses the same profile. Every rule names a real path, since Seatbelt matches resolved
  * paths (`/private/var`, not `/var`; a Homebrew link resolved into `Cellar`). The reviewer, check, holdout and hook
- * profiles are built from the agent's in m5-19, m5-23 and m5-24.
+ * profiles are built from the agent's in m5-19, m5-23 and m5-24; the hook profile is [hook].
  */
 object Profiles {
     /** Denied in every profile: an Apple Event to Terminal, `open` and `launchctl submit` run a command outside it. */
@@ -84,6 +140,11 @@ object Profiles {
     private const val GRADLE_OPTS = "GRADLE_OPTS"
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
+    private const val DOT_GIT = ".git"
+    private const val GITDIR = "gitdir:"
+    private const val COMMONDIR = "commondir"
+    private const val GIT_GLOBAL_CONFIG = ".gitconfig"
+    private const val GIT_CONFIG_FOLDER = ".config/git"
 
     /** The characters `xargs` leaves alone in a word, besides letters and digits. */
     private const val GRADLE_SAFE = "-_./:=@+,%"
@@ -99,6 +160,80 @@ object Profiles {
         needs: SandboxNeeds,
         attempt: AttemptPaths,
         host: HostPaths,
+    ): Result<SandboxProfile> = build(sandbox, deny, needs, attempt, host, Extra())
+
+    /**
+     * The hook profile (m5-24, story 153), built from the agent's with no runner needs, for the workspace hooks
+     * (`after_create`, `before_run`, `after_run`, `before_remove`) run in the [attempt]'s workspace of the [project], the
+     * folder of `WORKFLOW.md`. On top of the agent's rules: the project's git folder ([gitFolder]) writable, for the refs,
+     * worktree records and lock Loop's hook scripts write there, and readable with the rest of the project, which holds
+     * the scripts Loop's own workflow runs; git's global config (`~/.gitconfig`, `~/.config/git`) readable and never
+     * writable, since git stops on a global config it cannot read. Every other path of the project stays unwritable, the
+     * other workspaces in it denied, and `~/.profile`, which `sh -l` reads and may export what the hook environment strips,
+     * unreadable. Fails like [agent], and when Loop's keychain file sits inside the project.
+     */
+    fun hook(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        project: Path,
+    ): Result<SandboxProfile> {
+        val git = gitFolder(project)
+        val extra =
+            Extra(
+                opened = listOf("the project folder" to listOf(project)),
+                writable = listOfNotNull(git).map(::subpath),
+                readable =
+                    listOf(subpath(project)) + listOfNotNull(git).map(::subpath) +
+                        literal(host.home.resolve(GIT_GLOBAL_CONFIG)) + subpath(host.home.resolve(GIT_CONFIG_FOLDER)),
+                process = "a hook",
+            )
+        return build(sandbox, deny, SandboxNeeds.NONE, attempt, host, extra)
+    }
+
+    /**
+     * The git folder of the [project], the one its refs live in: `.git` when it is a folder, else, for a `.git` file
+     * (a linked worktree), the common folder its `gitdir:` names, through that folder's `commondir` when it has one. Null
+     * when the project has no `.git` or a file that names no folder.
+     */
+    fun gitFolder(project: Path): Path? {
+        val dotGit = project.resolve(DOT_GIT)
+        if (dotGit.isDirectory()) return dotGit
+        if (!Files.isRegularFile(dotGit)) return null
+        val named =
+            runCatching { Files.readAllLines(dotGit) }
+                .getOrNull()
+                ?.firstOrNull { it.startsWith(GITDIR) }
+                ?.removePrefix(GITDIR)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+        val own = project.resolve(named).normalize()
+        if (!own.isDirectory()) return null
+        val common =
+            runCatching { Files.readAllLines(own.resolve(COMMONDIR)) }
+                .getOrNull()
+                ?.firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        return common?.let { own.resolve(it).normalize() }?.takeIf { it.isDirectory() } ?: own
+    }
+
+    /** What a profile built from the agent's adds: paths it [opened] by name, [writable] and [readable] rules, the [process] named in a refusal. */
+    private data class Extra(
+        val opened: List<Pair<String, List<Path>>> = emptyList(),
+        val writable: List<SandboxPath> = emptyList(),
+        val readable: List<SandboxPath> = emptyList(),
+        val process: String = "the agent",
+    )
+
+    private fun build(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        needs: SandboxNeeds,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        extra: Extra,
     ): Result<SandboxProfile> {
         val opened =
             listOf(
@@ -106,20 +241,20 @@ object Profiles {
                 "sandbox.read_only" to sandbox.readOnly,
                 "sandbox.read_home" to sandbox.readHome,
             ) +
-                listOf("the workspace" to listOf(attempt.workspace), "the runner's state folders" to needs.stateFolders)
-        keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
+                listOf("the workspace" to listOf(attempt.workspace), "the runner's state folders" to needs.stateFolders) + extra.opened
+        keychainRefusal(host.keychainFile, opened, extra.process)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
         widening(attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
 
         val home = host.home
         val loginKeychain = home.resolve(KEYCHAINS).resolve(LOGIN_KEYCHAIN).takeIf { needs.loginKeychain }
         val writable =
             (listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH), attempt.temp) + needs.stateFolders + sandbox.writable)
-                .map(::subpath) +
+                .map(::subpath) + extra.writable +
                 listOf(subpath(host.userTemp), subpath(host.userCache)) +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
         val readable =
             (listOf(attempt.workspace) + needs.stateFolders + sandbox.writable + sandbox.readHome + attempt.sharedObjects).map(::subpath) +
-                needs.login.map(::fileOrFolder) + listOfNotNull(loginKeychain).map(::literal)
+                needs.login.map(::fileOrFolder) + listOfNotNull(loginKeychain).map(::literal) + extra.readable
         // The settings file carries the attempt's deny list: readable again as an exception, never writable, though the
         // user temporary folder it sits in is.
         val readOnly = sandbox.readOnly.map(::subpath) + listOfNotNull(loginKeychain, attempt.settingsFile).map(::literal)
@@ -202,20 +337,21 @@ object Profiles {
     }
 
     /**
-     * Why a profile cannot make the [folders] of each key readable or writable: Loop's [keychain] file, by its path or
-     * its real path, sits inside one of them. Null when it sits in none. Preflight refuses such a workflow, since the
+     * Why a profile cannot make the [folders] of each key readable or writable to the [process] it confines: Loop's
+     * [keychain] file, by its path or its real path, sits inside one of them. Null when it sits in none. Preflight refuses such a workflow, since the
      * deny on the file is all that keeps an agent from Loop's tokens.
      */
     fun keychainRefusal(
         keychain: Path,
         folders: List<Pair<String, List<Path>>>,
+        process: String = "the agent",
     ): String? {
         val files = withRealPath(keychain)
         for ((key, paths) in folders) {
             for (folder in paths) {
                 val bounds = listOf(folder.toAbsolutePath().normalize(), real(folder)).distinct()
                 if (files.any { file -> bounds.any { file.startsWith(it) } }) {
-                    return "Loop's keychain file $keychain is inside $folder, which $key makes readable to the agent; " +
+                    return "Loop's keychain file $keychain is inside $folder, which $key makes readable to $process; " +
                         "move the file with ${KeychainSecrets.FILE_ENV} or narrow $key"
                 }
             }
