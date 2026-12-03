@@ -5,7 +5,38 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import loop.api.AttemptId
+import loop.api.FakeSandbox
+import loop.api.FakeSandboxProvider
+import loop.api.IncompleteDenialsException
+import loop.api.ProjectId
+import loop.api.Redactor
+import loop.api.RunId
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxException
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
+import loop.api.SecretRedactor
+import loop.core.events.SandboxDenied
+import loop.core.log.KeyValueLog
+import loop.core.orchestrator.FakeParkedIssues
+import loop.core.orchestrator.FakeRunner
+import loop.core.orchestrator.FakeSink
+import loop.core.orchestrator.FakeTracker
+import loop.core.orchestrator.FixedClock
+import loop.core.orchestrator.Orchestrator
+import loop.core.orchestrator.issue
 import loop.core.process.SessionProcess
+import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPaths
+import loop.core.sandbox.SandboxConfig
+import loop.core.workflow.AgentConfig
+import loop.core.workflow.HooksConfig
+import loop.core.workflow.WorkflowConfig
+import loop.core.workflow.WorkflowFile
+import loop.core.workflow.commandRunner
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
@@ -15,6 +46,7 @@ import kotlin.io.path.readLines
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -342,6 +374,213 @@ class HookRunnerTest {
         assertNull(result.exitCode)
         assertFalse(result.timedOut)
         assertEquals("fetching\n", result.output)
+    }
+
+    /** m5-24: the hook sandbox of a workflow with a sandbox, over [sandbox], its host paths under the test's root. */
+    private fun hookSandbox(sandbox: Sandbox): HookSandbox {
+        // Outside the project, which the hook profile reads, as Loop's keychain file must be.
+        val hostHome = createTempDirectory("loop-hooks-home").toRealPath()
+        val hostPaths =
+            HostPaths(
+                home = hostHome,
+                userTemp = root.resolve("T").createDirectories(),
+                userCache = root.resolve("C").createDirectories(),
+                keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
+                agentPath = "/usr/bin:/bin",
+            )
+        return HookSandbox(
+            sandbox = sandbox,
+            config = SandboxConfig(FakeSandboxProvider.KIND),
+            deny = DenyList(),
+            project = root.resolve("project").createDirectories(),
+            workspaceRoot = workspace.parent,
+            loopHome = hostHome.resolve(".loop"),
+            host = { Result.success(hostPaths) },
+            tempRoot = root.resolve("tmp").createDirectories(),
+        )
+    }
+
+    @Test
+    fun `m5-24 the four workspace hooks run through the sandbox seam under the hook profile`() {
+        val sandbox = FakeSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val results =
+            listOf(HookName.AFTER_CREATE, HookName.BEFORE_RUN, HookName.AFTER_RUN, HookName.BEFORE_REMOVE).map { hook ->
+                runBlocking { runner.run(hook, "echo ${hook.id} >> ran.txt; echo TMPDIR=${'$'}TMPDIR > tmp.txt", workspace, env, 10_000) }
+            }
+
+        assertTrue(results.all { it.ok }, results.toString())
+        assertEquals(listOf("after_create", "before_run", "after_run", "before_remove"), workspace.resolve("ran.txt").readLines())
+        assertEquals(4, sandbox.wrapped.size)
+        val first = sandbox.wrapped.first()
+        assertEquals(listOf("sh", "-lc"), first.command.argv.take(2))
+        assertEquals(workspace, first.command.cwd)
+        assertTrue(first.profile.writable.any { it.path == workspace.toString() }, "the workspace is writable")
+        // Each hook gets a temporary folder of its own as TMPDIR, removed once it ended.
+        val temp = first.command.environment.getValue("TMPDIR")
+        assertTrue(Path.of(temp).fileName.toString().startsWith("loop-hook-"), temp)
+        assertFalse(Path.of(temp).exists(), "the hook's temporary folder is removed")
+        assertEquals("1", first.command.environment["GIT_NO_LAZY_FETCH"], "the git pins still reach the hook")
+    }
+
+    @Test
+    fun `m5-24 on_human_needed runs unsandboxed with the sandbox on, as the other notice hooks`() {
+        val sandbox = FakeSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val results =
+            listOf(HookName.ON_HUMAN_NEEDED, HookName.ON_TOKEN_THRESHOLD, HookName.ON_BUDGET_WARNING).map { hook ->
+                runBlocking { runner.run(hook, "echo ${hook.id} >> notices.txt", workspace, env, 10_000) }
+            }
+
+        assertTrue(results.all { it.ok }, results.toString())
+        assertEquals(listOf("on_human_needed", "on_token_threshold", "on_budget_warning"), workspace.resolve("notices.txt").readLines())
+        assertEquals(emptyList(), sandbox.wrapped, "a notice hook never goes through the sandbox")
+        assertTrue(results.all { it.denials.isEmpty() && it.denialsIncomplete == null })
+    }
+
+    @Test
+    fun `m5-24 a scripted denial on an after_create hook ends as a sandbox_denied event of kind hook, its target redacted`() =
+        // Real time: the wait for the denials is bounded by a timeout, which virtual time would end at once.
+        runBlocking {
+            val secret = "s3cr3tvalue0123456789"
+            val sandbox = FakeSandbox(denials = listOf(SandboxDenial("file-write-create", "/Users/me/app/$secret.txt")))
+            val projectRoot = createTempDirectory("loop-hook-denied").toRealPath()
+            val workflow =
+                WorkflowFile(
+                    path = projectRoot.resolve("WORKFLOW.md"),
+                    trackerKind = "files",
+                    trackerDir = projectRoot.resolve(".loop/issues"),
+                    activeStates = listOf("todo", "in_progress"),
+                    terminalStates = listOf("done", "canceled"),
+                    requiredLabels = listOf("ready-for-agent"),
+                    workspaceRoot = projectRoot.resolve("workspaces"),
+                    runner = commandRunner("./agent.sh"),
+                    pollingIntervalMs = 1000,
+                    promptTemplate = "Do {{ issue.identifier }}",
+                    config = WorkflowConfig(agent = AgentConfig(maxTurns = 1), hooks = HooksConfig(afterCreate = "echo created > made.txt")),
+                )
+            val hostHome = createTempDirectory("loop-hook-denied-home").toRealPath()
+            val hooks =
+                ShellHookRunner(
+                    sandbox =
+                        HookSandbox(
+                            sandbox = sandbox,
+                            config = SandboxConfig(FakeSandboxProvider.KIND),
+                            deny = DenyList(),
+                            project = projectRoot,
+                            workspaceRoot = workflow.workspaceRoot,
+                            loopHome = hostHome.resolve(".loop"),
+                            host = {
+                                Result.success(
+                                    HostPaths(
+                                        home = hostHome,
+                                        userTemp = projectRoot.resolve("T").createDirectories(),
+                                        userCache = projectRoot.resolve("C").createDirectories(),
+                                        keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
+                                        agentPath = "/usr/bin:/bin",
+                                    ),
+                                )
+                            },
+                            tempRoot = projectRoot.resolve("tmp").createDirectories(),
+                        ),
+                )
+            val sink = FakeSink()
+            val clock = FixedClock()
+            var next = 0
+            val orchestrator =
+                Orchestrator(
+                    workflow = workflow,
+                    tracker = FakeTracker(listOf(issue("m5-24"))),
+                    runner = FakeRunner(),
+                    sink = sink,
+                    log = KeyValueLog(out = { }, clock = clock, redactor = Redactor.NONE),
+                    clock = clock,
+                    workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), workflow.config.hooks, hooks),
+                    newId = { "a${++next}" },
+                    runId = RunId("r1"),
+                    projectId = ProjectId("p1"),
+                    launcher = projectRoot.resolve("install/bin/loop"),
+                    loopHome = hostHome.resolve(".loop"),
+                    hostPath = "/usr/bin",
+                    parked = FakeParkedIssues(),
+                    redactor = SecretRedactor(),
+                    secretsOf = { mapOf("LOOP_TRACKER_TOKEN" to secret) },
+                )
+
+            orchestrator.tick()
+
+            assertEquals(1, sandbox.wrapped.size, "after_create went through the sandbox")
+            val kinds = sink.events.map { it.kind }
+            val finished = assertNotNull(sink.events.singleOrNull { it.kind == "hook_finished" }, kinds.toString())
+            assertEquals("after_create", finished.data["hook"])
+            val denied = assertNotNull(sink.events.singleOrNull { it.kind == "sandbox_denied" }, kinds.toString())
+            assertEquals(
+                mapOf(
+                    SandboxDenied.OPERATION to "file-write-create",
+                    SandboxDenied.TARGET to "/Users/me/app/[redacted:LOOP_TRACKER_TOKEN].txt",
+                    SandboxDenied.PROCESS to "hook",
+                ),
+                denied.data,
+            )
+            assertEquals(AttemptId("a1"), denied.attemptId)
+            assertTrue(sink.events.indexOf(finished) < sink.events.indexOf(denied), "after its hook_finished")
+            assertFalse(secret in sink.events.joinToString { it.data.values.joinToString() })
+        }
+
+    @Test
+    fun `m5-24 denials the sandbox could not all hand back, or past the cap, come back as incomplete`() {
+        val read = listOf(SandboxDenial("file-read-data", "/a"), SandboxDenial("file-read-data", "/b"))
+        val failing =
+            object : Sandbox {
+                override val kind = "fake"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand =
+                    object : SandboxedCommand {
+                        override val argv = command.argv
+                        override val environment = command.environment
+
+                        override fun denials(): List<SandboxDenial> = throw IncompleteDenialsException("the end marker is missing", read.take(1))
+                    }
+            }
+
+        val incomplete = runBlocking { ShellHookRunner(sandbox = hookSandbox(failing)).run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) }
+        assertTrue(incomplete.ok)
+        assertEquals(read.take(1), incomplete.denials)
+        assertNull(incomplete.denialsIncomplete?.dropped)
+        assertContains(incomplete.denialsIncomplete?.reason.orEmpty(), "the end marker is missing")
+
+        val capped =
+            runBlocking {
+                ShellHookRunner(sandbox = hookSandbox(FakeSandbox(denials = read)), maxDenials = 1)
+                    .run(HookName.AFTER_RUN, "true", workspace, env, 10_000)
+            }
+        assertEquals(read.take(1), capped.denials)
+        assertEquals(1, capped.denialsIncomplete?.dropped)
+    }
+
+    @Test
+    fun `m5-24 a hook the sandbox cannot wrap fails to start, naming the sandbox`() {
+        val refusing =
+            object : Sandbox {
+                override val kind = "fake"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = throw SandboxException("the fake sandbox cannot apply the profile")
+            }
+
+        val result = runBlocking { ShellHookRunner(sandbox = hookSandbox(refusing)).run(HookName.AFTER_CREATE, "touch ran", workspace, env, 10_000) }
+
+        assertFalse(result.ok)
+        assertNull(result.exitCode)
+        assertFalse(workspace.resolve("ran").exists(), "the hook never ran")
+        assertContains(result.reason.orEmpty(), "the fake sandbox cannot wrap the hook")
     }
 
     /** True once process group [pgid] has no member, polled up to 2 s. */

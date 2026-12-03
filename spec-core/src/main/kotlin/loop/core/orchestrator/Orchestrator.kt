@@ -5497,7 +5497,24 @@ class Orchestrator(
                     HookFinished.OUTPUT_TRUNCATED to if (redacted.outputTruncated) "true" else null,
                 )
             record(HookFinished, data)
+            recordDenials(result)
             return redacted
+        }
+
+        /**
+         * m5-24: one `sandbox_denied` of the process kind `hook` per denial the sandbox handed back for a workspace hook,
+         * its operation and target redacted, then `sandbox_denials_incomplete` when they are not all known, after the
+         * hook's `hook_finished`.
+         */
+        private suspend fun recordDenials(result: HookResult) {
+            result.denials.forEach { denial ->
+                record(SandboxDenied, SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.HOOK))
+            }
+            result.denialsIncomplete?.let { incomplete ->
+                val reason = redactor.redact(incomplete.reason)
+                record(SandboxDenialsIncomplete, SandboxDenialsIncomplete.data(incomplete.dropped, reason, SandboxDenied.HOOK))
+                log.log(LogLevel.WARN, "hook", LogOutcome.FAILED, context(), mapOf("hook" to result.hook.id), reason)
+            }
         }
 
         /**
