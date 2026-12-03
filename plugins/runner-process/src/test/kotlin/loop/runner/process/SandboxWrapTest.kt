@@ -19,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -61,8 +62,30 @@ class SandboxWrapTest {
         }
     }
 
-    private fun launchAll(spec: LaunchSpec): List<ProcessEvent> =
-        runBlocking { withTimeout(10.seconds) { ProcessGroupLauncher().launch(spec).toList() } }
+    private fun launchAll(
+        spec: LaunchSpec,
+        launcher: ProcessGroupLauncher = ProcessGroupLauncher(),
+    ): List<ProcessEvent> = runBlocking { withTimeout(10.seconds) { launcher.launch(spec).toList() } }
+
+    /** A sandbox that wraps nothing and whose denials are [denials]. */
+    private fun handing(denials: () -> List<SandboxDenial>): Sandbox =
+        object : Sandbox {
+            override val kind = "handing"
+
+            override fun wrap(
+                command: SandboxCommand,
+                profile: SandboxProfile,
+            ): SandboxedCommand =
+                object : SandboxedCommand {
+                    override val argv = command.argv
+                    override val environment = command.environment
+
+                    override fun denials(): List<SandboxDenial> = denials()
+                }
+        }
+
+    private fun sandboxed(sandbox: Sandbox) =
+        LaunchSpec(listOf("true"), workspace, environment, sandbox = SandboxLaunch(sandbox, SandboxProfile()))
 
     private fun List<ProcessEvent>.stdout(): List<String> =
         filterIsInstance<ProcessEvent.Line>().filter { it.stream == Stream.Stdout }.map { it.text }
@@ -87,6 +110,7 @@ class SandboxWrapTest {
         val exited = assertIs<ProcessEvent.Exited>(events.last())
         assertEquals(0, exited.exitCode)
         assertEquals(denials, exited.denials)
+        assertNull(exited.incomplete, "every denial is known")
     }
 
     @Test
@@ -117,5 +141,54 @@ class SandboxWrapTest {
 
         val failed = assertIs<ProcessEvent.SpawnFailed>(events.single())
         assertTrue("broken" in failed.message && "no profile today" in failed.message, failed.message)
+    }
+
+    @Test
+    fun `denials past the cap are dropped and counted, so the end says how many the audit lost`() {
+        val many = (1..7).map { SandboxDenial("file-read-data", "/Users/me/file-$it") }
+
+        val events = launchAll(sandboxed(handing { many }), ProcessGroupLauncher(maxDenials = 5))
+
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(many.take(5), exited.denials)
+        assertEquals(IncompleteDenials(dropped = 2, reason = "the sandbox handed back 7 denials, more than the 5 kept"), exited.incomplete)
+        assertTrue(events.any { it is ProcessEvent.Line && it.stream == Stream.Stderr && "7 denials" in it.text }, events.toString())
+    }
+
+    @Test
+    fun `a sandbox that does not hand back its denials in time leaves them unknown, and the end still comes`() {
+        val events =
+            launchAll(
+                sandboxed(handing { Thread.sleep(60_000).let { emptyList() } }),
+                ProcessGroupLauncher(denialsTimeout = 300.milliseconds),
+            )
+
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(emptyList(), exited.denials)
+        assertEquals(
+            IncompleteDenials(dropped = null, reason = "the handing sandbox did not hand back its denials within 300ms"),
+            exited.incomplete,
+        )
+    }
+
+    @Test
+    fun `a sandbox that throws an Error, in its wrap or its denials, fails the start or leaves the denials unknown`() {
+        val broken = handing { throw NotImplementedError("no log reader") }
+
+        val exited = assertIs<ProcessEvent.Exited>(launchAll(sandboxed(broken)).last())
+        assertEquals(null, exited.incomplete?.dropped)
+        assertTrue("no log reader" in exited.incomplete?.reason.orEmpty(), exited.toString())
+
+        val failing =
+            object : Sandbox {
+                override val kind = "erring"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = throw NotImplementedError("no render")
+            }
+        val failed = assertIs<ProcessEvent.SpawnFailed>(launchAll(sandboxed(failing)).single())
+        assertTrue("erring" in failed.message && "no render" in failed.message, failed.message)
     }
 }

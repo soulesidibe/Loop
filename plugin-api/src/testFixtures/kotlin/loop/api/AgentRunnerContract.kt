@@ -166,6 +166,7 @@ public abstract class AgentRunnerContract {
                         is RunnerEvent.WakeTurn -> event.sessionId to event.turnId
                         is RunnerEvent.PolicyDenied -> event.sessionId to event.turnId
                         is RunnerEvent.SandboxDenied -> event.sessionId to event.turnId
+                        is RunnerEvent.SandboxDenialsIncomplete -> event.sessionId to event.turnId
                         is RunnerEvent.StopGraceExpired -> fail("StopGraceExpired outside a stop: $event")
                         is RunnerEvent.TurnCompleted -> event.sessionId to event.turnId
                         is RunnerEvent.TurnFailed -> event.sessionId to event.turnId

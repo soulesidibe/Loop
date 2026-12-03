@@ -33,6 +33,8 @@ object EventDefinitions {
             PolicyDenied,
             // m5-18: an operation the sandbox denied a process, with the process kind.
             SandboxDenied,
+            // m5-18: the sandbox's denials of a process are not all known.
+            SandboxDenialsIncomplete,
             // Spend.
             Usage,
             TokenCapReached,

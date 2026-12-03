@@ -14,6 +14,7 @@ import loop.api.SandboxProfile
 import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.FakeHookRunner
@@ -121,5 +122,43 @@ class SandboxDeniedEventTest {
             assertEquals(sessionId, recorded.sessionId)
             assertEquals(turnId, recorded.turnId)
             assertEquals(listOf("succeeded"), sink.events.filter { it.kind == "attempt_finished" }.map { it.data["outcome"] })
+        }
+
+    @Test
+    fun `denials the sandbox could not hand back, or dropped past the cap, are recorded so the audit reads them as unknown`() =
+        runTest {
+            val sessionId = SessionId("th1-tu1")
+            val turnId = TurnId("tu1")
+            val runner =
+                FakeRunner { _, _ ->
+                    flow {
+                        emit(RunnerEvent.SessionStarted(sessionId, threadId = "th1", turnId = turnId))
+                        emit(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, dropped = null, reason = "no log for $secret"))
+                        emit(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, dropped = 12, reason = "more than the 1000 kept"))
+                        emit(RunnerEvent.SandboxDenied(sessionId, turnId, "x".repeat(500), "/tmp/a"))
+                        emit(RunnerEvent.TurnCompleted(sessionId, turnId, exitCode = 0))
+                    }
+                }
+
+            orchestrator(FakeTracker(listOf(issue("m5-18"))), runner).tick()
+
+            val incomplete = sink.events.filter { it.kind == "sandbox_denials_incomplete" }.map { it.data }
+            assertEquals(
+                listOf(
+                    mapOf(
+                        SandboxDenialsIncomplete.DROPPED to SandboxDenialsIncomplete.UNKNOWN,
+                        SandboxDenialsIncomplete.REASON to "no log for [redacted:LOOP_TRACKER_TOKEN]",
+                        SandboxDenialsIncomplete.PROCESS to "agent",
+                    ),
+                    mapOf(
+                        SandboxDenialsIncomplete.DROPPED to "12",
+                        SandboxDenialsIncomplete.REASON to "more than the 1000 kept",
+                        SandboxDenialsIncomplete.PROCESS to "agent",
+                    ),
+                ),
+                incomplete,
+            )
+            val denied = sink.events.single { it.kind == "sandbox_denied" }
+            assertEquals(SandboxDenied.OPERATION_MAX, denied.data.getValue(SandboxDenied.OPERATION).length, "the operation is cut")
         }
 }
