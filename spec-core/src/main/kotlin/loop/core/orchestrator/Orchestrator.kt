@@ -5508,7 +5508,10 @@ class Orchestrator(
          */
         private suspend fun recordDenials(result: HookResult) {
             result.denials.forEach { denial ->
-                record(SandboxDenied, SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.HOOK))
+                record(
+                    SandboxDenied,
+                    SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.HOOK),
+                )
             }
             result.denialsIncomplete?.let { incomplete ->
                 val reason = redactor.redact(incomplete.reason)
