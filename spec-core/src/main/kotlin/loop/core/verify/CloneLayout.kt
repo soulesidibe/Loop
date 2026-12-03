@@ -86,10 +86,12 @@ object CloneLayout {
         val dotGit = workspace.resolve(".git")
         val attributes = attributes(dotGit) ?: return "$dotGit is missing, the clone has no repository of its own"
         if (attributes.isSymbolicLink) return "$dotGit is a symbolic link, not the clone's own folder"
-        // m5-17: a worktree a `hooks` workspace left when the mode turned to clone; the reason names the mode and the fix.
+        // m5-17: a worktree a `hooks` workspace left when the mode turned to clone. The mode and the fix come first and the
+        // path once, so a log line cut at 200 characters still says what to do; `git worktree remove` unregisters the
+        // worktree, where deleting the folder alone leaves loop/<key> checked out in the project.
         if (!attributes.isDirectory) {
-            return "$dotGit is a file, a git worktree as workspace.git: hooks makes or a submodule, not a clone; keep " +
-                "workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone"
+            return "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or run git worktree " +
+                "remove --force $workspace in the project, then Loop makes a clone; its .git is a file"
         }
         val commondir = dotGit.resolve("commondir")
         if (Files.exists(commondir, LinkOption.NOFOLLOW_LINKS)) {

@@ -144,6 +144,9 @@ class WorkspaceManagerCloneTest {
 
         val clone = assertIs<WorkspaceError.Clone>(error)
         assertContains(clone.message!!, "is not a clone of the project")
+        // m5-17: the reason names the path, the message does not name it again.
+        assertTrue(clone.message!!.startsWith("cannot prepare workspace t-1: the workspace is not a clone of the project, "), clone.message)
+        assertEquals(1, clone.message!!.windowed(folder.toString().length).count { it == folder.toString() }, clone.message)
         assertTrue(folder.resolve(".git").exists(), "a folder Loop did not create now is never deleted")
         assertEquals(emptyList(), sawGit)
     }
@@ -310,6 +313,47 @@ class WorkspaceManagerCloneTest {
         assertTrue(Files.isDirectory(workspace.path.resolve(".git")), "a clone has its own .git folder")
         assertIs<CloneState.Clone>(clones.state(workspace.path))
         assertEquals(first, git("rev-parse", "refs/loop/workspace/t-1"), "the keep ref of a clone")
+    }
+
+    @Test
+    fun `m5-17 a worktree in clone mode fails the reuse with the mode and the fix within the first 200 characters`() {
+        Files.createDirectories(root)
+        val worktree = root.resolve("t-1")
+        git("worktree", "add", "-q", "-b", "loop/t-1", worktree.toString())
+
+        val error = runBlocking { manager.prepare(key, emptyMap(), clone = CloneStart(first)) }.exceptionOrNull()
+
+        val message = assertIs<WorkspaceError.Clone>(error).message!!
+        assertEquals(
+            "cannot prepare workspace t-1: the workspace is not a clone of the project, a worktree of workspace.git: hooks; write " +
+                "workspace.git: hooks until it is delivered, or run git worktree remove --force $worktree in the project, then " +
+                "Loop makes a clone; its .git is a file",
+            message,
+        )
+        assertContains(message.take(200), "or run git worktree remove --force ")
+        assertTrue(worktree.resolve(".git").exists(), "the worktree is kept")
+    }
+
+    @Test
+    fun `m5-17 an after_create that fails in clone mode names workspace git hooks for hooks that make a worktree`() {
+        val hooks = "hooks:\n  after_create: git -C \"$(dirname \"\$LOOP_WORKFLOW\")\" worktree add -q -b loop/t-1 \"\$PWD\"\n"
+        val workflow = workflow(git = null, hooks = hooks)
+        val clones = assertNotNull(WorkspaceClones.of(workflow, hostEnv))
+        val shell = ShellHookRunner(host = hostEnv)
+        val manager = WorkspaceManager(Workspaces(workflow.workspaceRoot), workflow.config.hooks, shell, clones)
+
+        val error =
+            runBlocking { manager.prepare(key, hookEnv(workflow.path, "t-1", "t-1", key), clone = CloneStart(first)) }.exceptionOrNull()
+
+        val message = assertIs<WorkspaceError.Hook>(error).message!!
+        assertTrue(
+            message.startsWith(
+                "cannot prepare workspace t-1 in clone mode, where after_create runs in the clone Loop made; hooks that make a " +
+                    "git worktree need workspace.git: hooks: ",
+            ),
+            message,
+        )
+        assertFalse(root.resolve("t-1").exists(), "the clone is removed")
     }
 
     @Test

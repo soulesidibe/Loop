@@ -75,11 +75,11 @@ public abstract class CloneLayoutContract {
 
     @Test
     public fun `a git file naming another repository`() {
-        // m5-17: the reason names the hooks mode and the fix.
+        // m5-17: the mode and the fix first, the path once, so a reason cut at 200 characters still says what to do.
         Files.writeString(dotGit, "gitdir: ${outside.resolve(".git")}\n")
         assertEquals(
-            "$dotGit is a file, a git worktree as workspace.git: hooks makes or a submodule, not a clone; keep " +
-                "workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone",
+            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or run git worktree remove " +
+                "--force $workspace in the project, then Loop makes a clone; its .git is a file",
             check(),
         )
     }

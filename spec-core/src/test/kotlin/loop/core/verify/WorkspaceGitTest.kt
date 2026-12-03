@@ -792,8 +792,9 @@ class WorkspaceGitTest {
         val run = assertFailsWith<IOException> { git.run(clone, "status") }
         val stream = assertFailsWith<IOException> { git.stream(clone, listOf("status")) { it.readBytes() } }
 
-        assertTrue(clone.resolve(".git").toString() in run.message!!, run.message)
-        assertTrue(clone.resolve(".git").toString() in stream.message!!, stream.message)
+        // m5-17: a `.git` file is named by the workspace path, in the fix the reason gives.
+        assertTrue("git worktree remove --force $clone " in run.message!!, run.message)
+        assertTrue("git worktree remove --force $clone " in stream.message!!, stream.message)
         assertEquals(emptyList(), started)
     }
 

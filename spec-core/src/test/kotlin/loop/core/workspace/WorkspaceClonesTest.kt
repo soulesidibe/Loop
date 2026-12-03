@@ -157,9 +157,10 @@ class WorkspaceClonesTest {
 
         val worktree = root.resolve("wt")
         git("worktree", "add", "-q", "-b", "wt", worktree.toString())
-        assertContains(
+        assertEquals(
+            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or run git worktree remove " +
+                "--force $worktree in the project, then Loop makes a clone; its .git is a file",
             assertIs<CloneState.Foreign>(clones.state(worktree)).reason,
-            "/.git is a file, a git worktree as workspace.git: hooks makes",
         )
 
         val other = Files.createDirectories(root.resolve("other"))
@@ -227,6 +228,14 @@ class WorkspaceClonesTest {
         val error = assertFailsWith<IOException> { clones.create(workspace, key, first) }
 
         assertContains(error.message.orEmpty(), "not empty")
+        // m5-17: the mode and the fix first, for a folder the hooks of a plain kind filled before the default turned to clone.
+        assertTrue(
+            error.message.orEmpty().startsWith(
+                "workspace.git is clone, and Loop clones into an empty folder only; write workspace.git: hooks for a folder " +
+                    "the hooks fill, or populate: empty on a plain kind, or remove the folder; $workspace is not empty",
+            ),
+            error.message,
+        )
         assertEquals("operator notes\n", workspace.resolve("notes.txt").readText())
         assertEquals("", git("for-each-ref", "refs/loop/"))
     }
@@ -509,6 +518,81 @@ class WorkspaceClonesTest {
         git("checkout", "-q", "main")
         clones.import(workspace, work, "loop/t-1")
         assertEquals(work, git("rev-parse", "refs/heads/loop/t-1"))
+    }
+
+    @Test
+    fun `m5-17 a worktree whose folder was deleted by hand is pruned when the clone is made, so the import moves loop of the key`() {
+        // hooks mode: a worktree on loop/t-1 at the workspace path, with a refuted commit on the branch.
+        git("worktree", "add", "-q", "-b", "loop/t-1", workspace.toString())
+        val refuted = commit("refuted.txt", "refuted\n", dir = workspace)
+        // The mode turns to clone, and the operator deletes the folder by hand: the project still registers the worktree.
+        workspace.toFile().deleteRecursively()
+        assertContains(git("worktree", "list", "--porcelain"), "worktree $workspace")
+
+        create(base = first)
+
+        assertFalse("worktree $workspace" in git("worktree", "list", "--porcelain"), "the stale registration is pruned")
+        assertIs<CloneState.Clone>(clones.state(workspace))
+        assertEquals(refuted, git("rev-parse", "HEAD", dir = workspace), "the clone starts at the project's loop/t-1")
+        assertEquals(null, clones.checkedOutWarning(key), "no worktree has loop/t-1 checked out")
+        val verified = commit("verified.txt", "verified\n", dir = workspace)
+        clones.import(workspace, verified, "loop/t-1")
+        assertEquals(verified, git("rev-parse", "refs/heads/loop/t-1"))
+    }
+
+    @Test
+    fun `m5-17 a worktree run through git worktree remove leaves its branch, and the clone made next imports onto it`() {
+        git("worktree", "add", "-q", "-b", "loop/t-1", workspace.toString())
+        val refuted = commit("refuted.txt", "refuted\n", dir = workspace)
+        // The fix the refusal names.
+        git("worktree", "remove", "--force", workspace.toString())
+
+        create(base = first)
+
+        assertEquals(refuted, git("rev-parse", "HEAD", dir = workspace))
+        val verified = commit("verified.txt", "verified\n", dir = workspace)
+        clones.import(workspace, verified, "loop/t-1")
+        assertEquals(verified, git("rev-parse", "refs/heads/loop/t-1"))
+    }
+
+    @Test
+    fun `m5-17 a locked worktree left at the workspace path fails the creation naming the commands that clear it`() {
+        git("worktree", "add", "-q", "-b", "loop/t-1", workspace.toString())
+        git("worktree", "lock", workspace.toString())
+        workspace.toFile().deleteRecursively()
+
+        val error = assertFailsWith<IOException> { create(base = first) }
+
+        assertEquals(
+            "a worktree of workspace.git: hooks is still registered at $workspace, locked; run git worktree unlock " +
+                "$workspace, then git worktree prune, in the project, and Loop makes the clone",
+            error.message,
+        )
+        assertFalse(workspace.resolve(".git").exists())
+        assertEquals("", git("for-each-ref", "refs/loop/"), "no keep ref is written")
+    }
+
+    @Test
+    fun `m5-17 the preflight problem names a git folder that is no usable repository, and the fix`() {
+        assertEquals(null, WorkspaceClones.projectProblem(project, WorkspaceGit(hostEnv)))
+
+        val empty = Files.createDirectories(folder.resolve("empty"))
+        Files.createDirectories(empty.resolve(".git"))
+        val emptyProblem = WorkspaceClones.projectProblem(empty, WorkspaceGit(hostEnv)).orEmpty()
+        assertTrue(
+            emptyProblem.startsWith(
+                "workspace.git is clone, the default when the folder of WORKFLOW.md has a .git, and $empty is not a usable " +
+                    "git repository: ",
+            ),
+            emptyProblem,
+        )
+        assertContains(emptyProblem, "; repair it, or write workspace.git: hooks")
+
+        val stale = Files.createDirectories(folder.resolve("stale"))
+        stale.resolve(".git").writeText("gitdir: ${folder.resolve("gone")}\n")
+        val staleProblem = WorkspaceClones.projectProblem(stale, WorkspaceGit(hostEnv)).orEmpty()
+        assertContains(staleProblem, "$stale is not a usable git repository: ")
+        assertContains(staleProblem, "repair it, or write workspace.git: hooks")
     }
 
     private companion object {

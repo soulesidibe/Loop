@@ -182,8 +182,10 @@ class WorkspaceGit(
         if (!scope.covers(root)) return null
         cancellation?.check()
         val workspace = root.toAbsolutePath().normalize()
-        (scope.refusal(workspace) ?: CloneLayout.refusal(workspace, ::refStorage))?.let {
-            throw IOException("Loop runs no git in the clone $workspace: $it")
+        scope.refusal(workspace)?.let { throw IOException("Loop runs no git in the clone $workspace: $it") }
+        // m5-17: the layout's reason names the path, so a reason cut at 200 characters, a merge check's, keeps the fix.
+        CloneLayout.refusal(workspace, ::refStorage)?.let {
+            throw IOException("Loop runs no git in a workspace that is not a clone of the project, $it")
         }
         return CloneLayout.pins(workspace.toRealPath())
     }
