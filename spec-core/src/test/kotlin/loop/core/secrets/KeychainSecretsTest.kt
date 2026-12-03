@@ -89,9 +89,15 @@ class KeychainSecretsTest {
             root.resolve("Library/Keychains/loop.keychain-db"),
             KeychainSecrets.fileOf(mapOf("HOME" to root.toString())),
         )
+        val named = root.resolve("x/../other.keychain-db").toString()
         assertEquals(
             root.resolve("other.keychain-db"),
-            KeychainSecrets.fileOf(mapOf("HOME" to "/elsewhere", KeychainSecrets.FILE_ENV to root.resolve("x/../other.keychain-db").toString())),
+            KeychainSecrets.fileOf(
+                mapOf(
+                    "HOME" to "/elsewhere",
+                    KeychainSecrets.FILE_ENV to named,
+                ),
+            ),
         )
         assertEquals(
             root.resolve("Library/Keychains/loop.keychain-db"),
