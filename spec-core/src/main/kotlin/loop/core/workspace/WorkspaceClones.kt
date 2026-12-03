@@ -45,6 +45,10 @@ class WorkspaceClones(
      * kill half way never leaves a half made clone at [workspace]; the next build clears what such a kill left. A
      * failure deletes the sibling folder and throws an [IOException] naming the step and git's first line; the caller
      * deletes the keep ref. [cancellation] stops the running git.
+     *
+     * m5-17: a folder that is not empty is refused naming the mode and the fix. A worktree the project still registers
+     * at [workspace], one `workspace.git: hooks` made and the operator deleted by hand, is pruned first
+     * ([clearStaleWorktree]), since it keeps `loop/<key>` checked out and the import would never move that branch.
      */
     fun create(
         workspace: Path,
@@ -54,8 +58,12 @@ class WorkspaceClones(
     ) {
         requireGitVersion(cancellation)
         if (Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS) && entries(workspace) { true }.isNotEmpty()) {
-            throw IOException("the workspace $workspace is not empty and has no .git, Loop clones into an empty folder only")
+            throw IOException(
+                "workspace.git is clone, and Loop clones into an empty folder only; write workspace.git: hooks for a folder the " +
+                    "hooks fill, or populate: empty on a plain kind, or remove the folder; $workspace is not empty and has no .git",
+            )
         }
+        clearStaleWorktree(workspace, cancellation)
         val branch = branch(key)
         val start =
             projectCommit("refs/heads/$branch", cancellation)
@@ -265,6 +273,50 @@ class WorkspaceClones(
     }
 
     /**
+     * m5-17: prunes the worktree the project still registers at [workspace], which has no `.git` now, so that
+     * registration is stale: `git worktree prune` drops it, as `git gc` would in time, and with it the checkout of
+     * `loop/<key>` that would block the import. Prune only drops worktrees whose folder lost its `.git`, never a locked
+     * one, so a registration still there after it fails with an [IOException] naming the commands that clear it.
+     */
+    private fun clearStaleWorktree(
+        workspace: Path,
+        cancellation: WorkspaceGit.Cancellation?,
+    ) {
+        registeredWorktree(workspace, cancellation) ?: return
+        check(git.run(projectDir, "worktree", "prune", cancellation = cancellation), "prune the worktree registered at $workspace")
+        val locked = registeredWorktree(workspace, cancellation) ?: return
+        throw IOException(
+            "a worktree of workspace.git: hooks is still registered at $workspace${if (locked) ", locked" else ""}; run git " +
+                "worktree unlock $workspace, then git worktree prune, in the project, and Loop makes the clone",
+        )
+    }
+
+    /** Whether the project registers a worktree at [workspace], locked or not; null when it registers none there. */
+    private fun registeredWorktree(
+        workspace: Path,
+        cancellation: WorkspaceGit.Cancellation?,
+    ): Boolean? {
+        val listed = git.run(projectDir, "worktree", "list", "--porcelain", "-z", cancellation = cancellation)
+        check(listed, "list the worktrees of the project")
+        val target = canonical(workspace)
+        var found: Boolean? = null
+        var inTarget = false
+        for (field in listed.stdout.split('\u0000')) {
+            when {
+                field.startsWith(WORKTREE_FIELD) -> {
+                    inTarget = canonical(Path.of(field.removePrefix(WORKTREE_FIELD))) == target
+                    if (inTarget) found = false
+                }
+                inTarget && (field == LOCKED_FIELD || field.startsWith("$LOCKED_FIELD ")) -> found = true
+            }
+        }
+        return found
+    }
+
+    /** [path] with its links resolved when it exists, else absolute and normalized. */
+    private fun canonical(path: Path): Path = runCatching { path.toRealPath() }.getOrElse { path.toAbsolutePath().normalize() }
+
+    /**
      * The warning for a new clone of [key] while a worktree of the project, the main checkout or a linked one, has
      * `loop/<key>` checked out: [import] refuses to move that branch until the operator switches away. Null when no
      * worktree has it checked out, or when git cannot tell.
@@ -464,6 +516,33 @@ class WorkspaceClones(
             )
         }
 
+        /**
+         * m5-17: why [workflow] cannot run in clone mode, as a preflight sentence, or null when it can or runs in `hooks`
+         * mode: the folder of `WORKFLOW.md` must be the top of a usable git repository, since a `.git` there, even an
+         * empty folder or a stale file, makes `clone` the default.
+         */
+        fun projectProblem(
+            workflow: WorkflowFile,
+            hostEnv: Map<String, String>,
+        ): String? {
+            if (workflow.workspaceGit != WorkspaceGitMode.Clone) return null
+            return projectProblem(workflow.path.toAbsolutePath().parent, WorkspaceGit(hostEnv))
+        }
+
+        /** [projectProblem] for the project [folder], read with [git]. */
+        fun projectProblem(
+            folder: Path,
+            git: WorkspaceGit,
+        ): String? {
+            val top = git.run(folder, "rev-parse", "--show-toplevel")
+            val found = top.stdout.trim().takeIf { top.code == 0 && it.isNotEmpty() }
+            val real = runCatching { folder.toRealPath() }.getOrNull()
+            if (found != null && real != null && runCatching { Path.of(found).toRealPath() }.getOrNull() == real) return null
+            val why = if (found == null) top.firstLine() else "git finds the repository at $found"
+            return "workspace.git is clone, the default when the folder of WORKFLOW.md has a .git, and $folder is not a usable " +
+                "git repository: $why; repair it, or write workspace.git: hooks"
+        }
+
         /** The branch of the workspace [key], the one a verified commit is pushed to: `loop/<key>`. */
         fun branch(key: WorkspaceKey): String = "loop/${key.value}"
 
@@ -477,6 +556,10 @@ class WorkspaceClones(
         fun building(workspace: Path): Path = workspace.resolveSibling(".loop-clone-${workspace.fileName}")
 
         private const val BRANCH_PREFIX = "loop/"
+
+        /** The fields of `git worktree list --porcelain -z` [registeredWorktree] reads. */
+        private const val WORKTREE_FIELD = "worktree "
+        private const val LOCKED_FIELD = "locked"
 
         private const val HAVE_REF = "refs/have/"
 
