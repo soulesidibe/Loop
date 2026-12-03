@@ -198,25 +198,74 @@ Export it from a shell file outside every repository, such as `~/.zshenv`, next 
 
 #### A token in the Keychain
 
-Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `$NAME`, for the tracker token (`tracker.provider.token`) and the pull request token (`kinds.code.delivery.pull_request.token`). Loop then reads the item itself, host side, with `/usr/bin/security find-generic-password -s <service> -w`, and keeps the value in memory, never in an argument, a file or its own environment: no shell variable holds the token, and no agent, check or hook gets it. The one exception is the git push of a pull request delivery: since m2-25 Loop gives the token to git and its credential helper in their environment, for the push alone, as it does for a `$NAME` token, so `ps eww` shows it for that git process while it runs and for no other.
+Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `$NAME`, for the tracker token (`tracker.provider.token`) and the pull request token (`kinds.code.delivery.pull_request.token`). Loop then reads the item itself, host side, from a keychain file of its own (below), with `/usr/bin/security find-generic-password -s <service> -w <file>`, and keeps the value in memory, never in an argument, a file or its own environment: no shell variable holds the token, and no agent, check or hook gets it. The one exception is the git push of a pull request delivery: since m2-25 Loop gives the token to git and its credential helper in their environment, for the push alone, as it does for a `$NAME` token, so `ps eww` shows it for that git process while it runs and for no other.
 
-Store the token once, typing it at the prompt so it is in no argument and no shell history:
+Since [#196](https://github.com/soulesidibe/Loop/issues/196) the items live in a keychain file of Loop's own, never in the login keychain. Every sandbox profile of M5 makes that file unreadable by its path, while `/usr/bin/security` and the login keychain stay usable, so that Claude Code reads its own login inside its profile (decided on 2026-12-02 in the m5-05 spike).
+
+- **The file.** `~/Library/Keychains/loop.keychain-db` by default. `LOOP_KEYCHAIN`, in the environment of `loop`, names another path; Loop makes it absolute. The file is never added to the keychain search list, so no runtime's own search walks it: Loop reads it by its path only.
+- **A missing file** stops startup, naming the key, the service and the path, never a value: `tracker.provider.token: the Keychain item loop-token could not be read, Loop's keychain file /Users/me/Library/Keychains/loop.keychain-db does not exist`. Loop runs no `security` then.
+- **A locked file** behaves like a locked Keychain: `security` waits at the unlock prompt, and Loop stops it after 30 seconds and fails the read. Unlock the file before you start `loop run`.
+
+Create the file once. `security` asks for the file's own password, which unlocks it after a restart; keep it in your password manager:
 
 ```sh
-security add-generic-password -a "$USER" -s loop-pr-token -w
+security create-keychain "$HOME/Library/Keychains/loop.keychain-db"
+security list-keychains
 ```
 
-Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
+`security list-keychains` must not show the file. Then keep it unlocked while Loop runs, with no lock on sleep and none after a timeout (a new file locks on both, after 300 seconds):
 
-This stores the item in the login keychain, which is where Loop reads it today. Before the M5 sandbox runs agents, the items move to a keychain file of Loop's own, which every sandbox profile makes unreadable while the runtimes keep their own logins in the login keychain: [#196](https://github.com/soulesidibe/Loop/issues/196) changes how Loop reads them and how to store them, decided in the m5-05 spike.
+```sh
+security set-keychain-settings "$HOME/Library/Keychains/loop.keychain-db"
+```
+
+Store each token in it once, at the prompt of `security -i`, so the value is in no process argument and no shell history. `security -i` expands no `~` or `$HOME`, so write the full path:
+
+```sh
+security -i
+security> add-generic-password -a <you> -s loop-pr-token -w <the token> /Users/<you>/Library/Keychains/loop.keychain-db
+security> quit
+```
+
+Check it reads back, then clear the terminal, which shows the value:
+
+```sh
+security find-generic-password -s loop-pr-token -w "$HOME/Library/Keychains/loop.keychain-db"
+```
+
+Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it. An item stored in the login keychain before #196 moves the same way: store it in the file, then delete it from the login keychain with `security delete-generic-password -s <service> "$HOME/Library/Keychains/login.keychain-db"`, and update any wrapper that still reads it from there.
+
+After a restart, or a logout, macOS locks the file again. Unlock it before you start `loop run`, typing the file's password at the prompt:
+
+```sh
+security unlock-keychain "$HOME/Library/Keychains/loop.keychain-db"
+```
+
+What keeps an agent from the tokens is then only the deny of that path in its profile, since the file stays unlocked. That holds only while every profile denies `appleevent-send`, `lsopen`, `job-creation`, the CoreSimulator lookups and the outside Gradle daemons, routes that run a command outside the profile, and not against an agent that guesses the login password and leaves the profile through `sudo` or `ssh localhost`. See the agent profile and open question 12 of the M5 spec.
 
 - Only a key the tracker declares a secret, `tracker.provider.token` for `github`, and the pull request token are read from the Keychain. A `keychain:` value under another key, such as `repo`, is taken as written.
-- `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the Keychain while `loop run` runs is not read again: restart `loop run` to use it.
+- `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the keychain file while `loop run` runs is not read again: restart `loop run` to use it.
 - `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
 - `loop trace`, `loop log` and `loop show` never read it. Since m5-28 `loop status` reads the pull request token for its [ruleset line](#branch-protection-in-loop-status), and only when the workflow has a `delivery.pull_request`; a missing item or a refused read gives the line's warning, not a failure. To read it, `loop status` loads the workflow with every secret, like `loop run`, so it reads every `keychain:` item of the workflow, the tracker's included, not only the pull request token.
-- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked Keychain: Loop stops it and its children.
+- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a missing keychain file, naming its path, and a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked keychain file: Loop stops it and its children.
 - Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
 - The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`, the error of a load that read the item and then failed included. A value under 4 characters is not redacted, and `loop run` warns about it.
+
+gh's own token must leave the login keychain too, before any agent runs under `kind: seatbelt` (m5-20 refuses it until then). `security` stays runnable inside the sandbox, so an agent whose profile reads the login keychain could read gh's token there with no dialog:
+
+```sh
+gh auth logout
+gh auth login --insecure-storage
+```
+
+Logging in again alone may leave the old keyring entry, so log out first. gh then keeps its token in plain text in `~/.config/gh`, which every profile denies. Erase as well the github.com internet password git's `osxkeychain` helper stored, since a renamed copy of that Apple signed helper reads it with no dialog, and any other GitHub credential a signed helper stores, such as Git Credential Manager's `git:https://github.com` item or a GitHub Enterprise host:
+
+```sh
+security delete-internet-password -s github.com
+security delete-generic-password -s git:https://github.com
+```
+
+For a GitHub Enterprise host, run the first with `-s <host>`. Each command deletes one item: run it again until it says the item could not be found.
 
 See [Keychain references](spec-decisions.md#keychain-references-extension-m5-13) for the decisions.
 
