@@ -208,15 +208,29 @@ security add-generic-password -a "$USER" -s loop-pr-token -w
 
 Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
 
+This stores the item in the login keychain, which is where Loop reads it today. Before the M5 sandbox runs agents, the items move to a keychain file of Loop's own, which every sandbox profile makes unreadable while the runtimes keep their own logins in the login keychain: [#196](https://github.com/soulesidibe/Loop/issues/196) changes how Loop reads them and how to store them, decided in the m5-05 spike.
+
 - Only a key the tracker declares a secret, `tracker.provider.token` for `github`, and the pull request token are read from the Keychain. A `keychain:` value under another key, such as `repo`, is taken as written.
 - `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the Keychain while `loop run` runs is not read again: restart `loop run` to use it.
 - `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
-- `loop status`, `loop trace`, `loop log` and `loop show` never read it.
+- `loop trace`, `loop log` and `loop show` never read it. Since m5-28 `loop status` reads the pull request token for its [ruleset line](#branch-protection-in-loop-status), and only when the workflow has a `delivery.pull_request`; a missing item or a refused read gives the line's warning, not a failure.
 - A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked Keychain: Loop stops it and its children.
 - Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
 - The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`, the error of a load that read the item and then failed included. A value under 4 characters is not redacted, and `loop run` warns about it.
 
 See [Keychain references](spec-decisions.md#keychain-references-extension-m5-13) for the decisions.
+
+#### Branch protection in loop status
+
+Since m5-28 `loop status` prints one line for the pull request repository, after the approval lines, saying whether a ruleset protects its base on GitHub. It reads the rules that apply to the base, `GET /repos/{owner}/{repo}/rules/branches/{base}`, with the worker token, the delivery's, from `$NAME` or `keychain:` like `loop run`:
+
+```
+Ruleset soulesidibe/Loop main  pull_request=required direct_push=refused force_push=refused deletion=refused
+```
+
+- A base that is not fully protected, a pull request not required or a direct push, a force push or a deletion not refused, ends the line with `warning: the base is not protected on GitHub`.
+- Rules that cannot be read show `protection=unknown  warning: the rules could not be read, <why>`: a token that may not read them (a 404), a private repository on a plan with no rulesets (a 403, the private project that runs without protection, with the warning), GitHub out of reach, or no token in the shell, such as `kinds.code.delivery.pull_request.token uses $LOOP_PR_TOKEN, which is not set`.
+- `loop status` succeeds either way, and `loop run` neither reads the rules nor waits on them. The details are in [the ruleset line](plugins/tracker-github.md#the-ruleset-line).
 
 #### The CI wait
 

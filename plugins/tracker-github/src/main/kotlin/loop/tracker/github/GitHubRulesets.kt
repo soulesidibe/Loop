@@ -1,0 +1,97 @@
+package loop.tracker.github
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import loop.api.TrackerError
+import java.net.URI
+import java.net.URLEncoder
+import kotlin.coroutines.cancellation.CancellationException
+
+/** What GitHub says about the rules of one branch (m5-28): the rules [GitHubRulesets.read] read, or why it could not. */
+sealed interface BranchRules {
+    /**
+     * The rules read, by their GitHub `type`, such as `pull_request`, `non_fast_forward` and `deletion`. GitHub has no
+     * rule for a direct push: a required pull request is what refuses one, and so does `update`, which lets no one
+     * update the branch.
+     */
+    data class Read(
+        val types: Set<String>,
+    ) : BranchRules {
+        val pullRequestRequired: Boolean get() = PULL_REQUEST in types
+
+        val directPushRefused: Boolean get() = pullRequestRequired || UPDATE in types
+
+        val forcePushRefused: Boolean get() = NON_FAST_FORWARD in types
+
+        val deletionRefused: Boolean get() = DELETION in types
+
+        /** True when a pull request is required and a direct push, a force push and a deletion are refused. */
+        val protected: Boolean get() = pullRequestRequired && directPushRefused && forcePushRefused && deletionRefused
+    }
+
+    /** The rules could not be read: [reason] says why, as a clause with no final period, never naming the token. */
+    data class Unreadable(
+        val reason: String,
+    ) : BranchRules
+
+    companion object {
+        const val PULL_REQUEST: String = "pull_request"
+        const val UPDATE: String = "update"
+        const val NON_FAST_FORWARD: String = "non_fast_forward"
+        const val DELETION: String = "deletion"
+    }
+}
+
+/**
+ * The rules that apply to a branch of [owner]/[repo] through [client] (m5-28, story 158), whatever ruleset they come
+ * from, read with `GET /repos/{owner}/{repo}/rules/branches/{branch}`. `loop status` shows them for the base of each pull
+ * request repository. One request, sent once, with the rate limit hold of the shared [GitHubClient].
+ */
+class GitHubRulesets(
+    private val client: GitHubClient,
+    private val owner: String,
+    private val repo: String,
+) {
+    /**
+     * The rules of [branch], never thrown but for cancellation: any failure is [BranchRules.Unreadable]. A 403, such
+     * as a private repository on a plan with no rulesets, and a 404, a token with no access to the repository, say what
+     * GitHub answered; so do an unreachable GitHub, a rate limit and an answer that is not a list of rules. A [branch]
+     * that is not a branch name Loop reads ([GitPush.isBaseName]) sends no request.
+     */
+    suspend fun read(branch: String): BranchRules {
+        if (!GitPush.isBaseName(branch)) {
+            val shown = GitHubClient.short(branch.map { if (it.isISOControl()) '?' else it }.joinToString(""))
+            return BranchRules.Unreadable("\"$shown\" is not a branch name Loop reads")
+        }
+        val path = branch.split('/').joinToString("/") { URLEncoder.encode(it, Charsets.UTF_8).replace("+", "%20") }
+        val url = URI("${client.apiUrl}/repos/$owner/$repo/rules/branches/$path")
+        val response =
+            try {
+                client.send("GET", url, absent = emptySet()) ?: error("no status is absent for a rules read")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TrackerError.Status) {
+                return BranchRules.Unreadable("GitHub answered ${e.status}: ${e.message.orEmpty().substringAfter("${e.status}: ")}")
+            } catch (e: TrackerError.RateLimited) {
+                return BranchRules.Unreadable("GitHub's rate limit is exhausted" + (e.retryAt?.let { ", requests resume at $it" } ?: ""))
+            } catch (e: TrackerError.Unavailable) {
+                return BranchRules.Unreadable("GitHub cannot be reached: ${e.message}")
+            }
+        val rules =
+            runCatching { GitHubClient.parse(response.body, url) }.getOrNull() as? JsonArray
+                ?: return BranchRules.Unreadable(NOT_RULES)
+        val types =
+            rules.map { rule ->
+                ((rule as? JsonObject)?.get("type") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: return BranchRules.Unreadable(NOT_RULES)
+            }
+        return BranchRules.Read(types.toSet())
+    }
+
+    override fun toString(): String = "GitHubRulesets($owner/$repo, ${client.apiUrl})"
+
+    private companion object {
+        const val NOT_RULES = "GitHub answered with something that is not a list of rules"
+    }
+}
