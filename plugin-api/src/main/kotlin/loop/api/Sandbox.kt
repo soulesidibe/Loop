@@ -133,7 +133,7 @@ public data class SandboxNetwork(
  *   again, and writable again when also under [writable] and not under [readOnly] (the attempt's settings file).
  * - [secrets] is unreadable and unwritable whatever any other rule says, the [exceptions] included.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
- *   [machServices] can be looked up. Signals reach only processes of the same sandbox.
+ *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
  * - [pseudoTerminal] makes `/dev/ptmx` and `/dev/ttys*` writable, for a runner that declares it needs one; the process
  *   starts in a new session with no controlling terminal either way.

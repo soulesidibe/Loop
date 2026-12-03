@@ -121,7 +121,7 @@ class SeatbeltRenderTest {
     }
 
     @Test
-    fun `the denied operations, the mach services and the signals`() {
+    fun `the denied operations, the mach services, the signals and the information of other processes`() {
         val lines =
             render(
                 SandboxProfile(
@@ -138,6 +138,7 @@ class SeatbeltRenderTest {
             )
         assertTrue(denyMach < allowMach)
         assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target same-sandbox))"))
+        assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info* (target same-sandbox))"))
     }
 
     @Test
@@ -219,7 +220,7 @@ class SeatbeltRenderTest {
             )
 
         val denies = text.lines().filter { it.startsWith("(deny ") }
-        assertEquals(10, denies.size, text)
+        assertEquals(11, denies.size, text)
         assertTrue(denies.all { it.endsWith(" $with)") }, text)
     }
 }

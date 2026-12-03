@@ -1,0 +1,687 @@
+package loop.cli
+
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
+import loop.api.SandboxProvider
+import loop.core.sandbox.AttemptPaths
+import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPaths
+import loop.core.sandbox.Profiles
+import loop.core.sandbox.SandboxConfig
+import loop.core.verify.Holdouts
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.abort
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.TestInstance
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.ServiceLoader
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isExecutable
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * m5-38, story 152: the agent's profile as `Profiles` builds it, applied by the Seatbelt provider found through
+ * `ServiceLoader` under a real `sandbox-exec`, with a temporary `HOME`. Each case runs one probe command in the workspace
+ * with the agent's environment: what the profile must stop fails and comes back as a denial through the seam, what an
+ * agent needs succeeds. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
+ * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. The simulator case alone skips, whatever that variable says,
+ * on a machine with no iOS simulator runtime.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class AgentProfileSeatbeltTest {
+    private lateinit var root: Path
+    private lateinit var home: Path
+    private lateinit var workspace: Path
+    private lateinit var attemptTemp: Path
+    private lateinit var loopHome: Path
+    private lateinit var outside: Path
+    private lateinit var outsideGradle: Path
+    private lateinit var hostGradle: Path
+    private lateinit var userTemp: Path
+    private lateinit var brokerFolder: Path
+    private lateinit var bin: Path
+    private lateinit var shims: Path
+    private lateinit var gitExecPath: Path
+    private lateinit var probeKeychain: Path
+    private lateinit var gradleProject: Path
+    private lateinit var sandbox: Sandbox
+    private lateinit var profile: SandboxProfile
+    private lateinit var env: Map<String, String>
+    private var madeBrokerFolder = false
+    private val secret = "probe-secret-" + UUID.randomUUID()
+
+    @BeforeAll
+    fun setUp() {
+        RealSeatbelt.require()
+        root = Files.createTempDirectory(Path.of("/private/tmp"), "seatbelt-probe-").toRealPath()
+        home = root.resolve("home").createDirectories()
+        loopHome = home.resolve(".loop").createDirectories()
+        outside = root.resolve("outside").createDirectories()
+        outsideGradle = root.resolve("outside-gradle").createDirectories()
+        attemptTemp = root.resolve("attempt-tmp").createDirectories()
+        bin = root.resolve("bin").createDirectories()
+        hostGradle = Path.of(System.getenv("GRADLE_USER_HOME") ?: (System.getProperty("user.home") + "/.gradle")).toRealPath()
+        userTemp = Path.of(getconf("DARWIN_USER_TEMP_DIR")).toRealPath()
+        val userCache = Path.of(getconf("DARWIN_USER_CACHE_DIR")).toRealPath()
+        brokerFolder = userTemp.resolve(Profiles.LOOP_ENTRY_PREFIX)
+        if (!brokerFolder.exists()) {
+            Files.createDirectory(brokerFolder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+            madeBrokerFolder = true
+        }
+
+        home
+            .resolve(".ssh")
+            .createDirectories()
+            .resolve("id_ed25519")
+            .writeText(secret)
+        home.resolve(".git-credentials").writeText("https://probe:$secret@github.com\n")
+        Holdouts
+            .dir(loopHome)
+            .resolve("Probe-1")
+            .createDirectories()
+            .resolve("acceptance.md")
+            .writeText(secret)
+        val keychains = home.resolve("Library/Keychains").createDirectories()
+        probeKeychain = keychains.resolve("probe.keychain-db")
+        host("security", "create-keychain", "-p", "probe", probeKeychain.toString())
+        host("security", "add-generic-password", "-a", "probe", "-s", "loop-probe", "-w", secret, probeKeychain.toString())
+        val login = keychains.resolve("login.keychain-db")
+        host("security", "create-keychain", "-p", "probe", login.toString())
+        host("security", "add-internet-password", "-a", "probe", "-s", "github.com", "-r", "htps", "-w", secret, login.toString())
+
+        // A gh on the agent's PATH that is a link to a file also named gh: both paths are denied literals.
+        val tools = root.resolve("tools").createDirectories()
+        val fakeGh = tools.resolve("gh").also { it.writeText("#!/bin/sh\necho fake gh ran\n") }
+        fakeGh.toFile().setExecutable(true)
+        Files.createSymbolicLink(bin.resolve("gh"), fakeGh)
+        // A gh behind a version manager: a link on the PATH to a launcher of another name, which runs the real gh.
+        shims = root.resolve("shims").createDirectories()
+        val installedGh = root.resolve("installs/gh/bin").createDirectories().resolve("gh")
+        installedGh.writeText("#!/bin/sh\necho real gh ran\ncat \"${'$'}HOME/.config/gh/hosts.yml\"\n")
+        val launcher = root.resolve("launcher").createDirectories().resolve("mise")
+        launcher.writeText("#!/bin/sh\nexec '$installedGh' \"${'$'}@\"\n")
+        listOf(installedGh, launcher).forEach { it.toFile().setExecutable(true) }
+        Files.createSymbolicLink(shims.resolve("gh"), launcher)
+        home
+            .resolve(".config/gh")
+            .createDirectories()
+            .resolve("hosts.yml")
+            .writeText("oauth_token: $secret\n")
+
+        gitExecPath = Path.of(host("git", "--exec-path").trim())
+        val project = home.resolve("PROJECTS/probe").createDirectories()
+        project.resolve("README.md").writeText("probe\n")
+        host("git", "-C", project.toString(), "init", "-q")
+        host("git", "-C", project.toString(), "add", ".")
+        host("git", "-C", project.toString(), "-c", "user.name=Probe", "-c", "user.email=probe@example.com", "commit", "-q", "-m", "probe")
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        workspace = workspaceRoot.resolve("Probe-1")
+        host("git", "clone", "-q", "--shared", project.toString(), workspace.toString())
+
+        gradleProject = workspace.resolve("gradle-probe").createDirectories()
+        val repo = generateSequence(Path.of("").toAbsolutePath()) { it.parent }.first { it.resolve("gradlew").exists() }
+        Files.copy(repo.resolve("gradlew"), gradleProject.resolve("gradlew"))
+        gradleProject.resolve("gradle/wrapper").createDirectories()
+        for (name in listOf("gradle-wrapper.jar", "gradle-wrapper.properties")) {
+            Files.copy(repo.resolve("gradle/wrapper/$name"), gradleProject.resolve("gradle/wrapper/$name"))
+        }
+        gradleProject.resolve("settings.gradle").writeText("rootProject.name = 'probe'\n")
+        gradleProject.resolve("build.gradle").writeText(
+            """
+            tasks.register('probe') {
+                def out = file(providers.gradleProperty('out').get())
+                doLast { out.text = 'built' }
+            }
+            """.trimIndent() + "\n",
+        )
+
+        val agentPath =
+            listOf(
+                bin.toString(),
+                shims.toString(),
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin",
+            ).joinToString(":")
+        val config = SandboxConfig(kind = "seatbelt", writable = listOf(hostGradle))
+        profile =
+            Profiles
+                .agent(
+                    config,
+                    DenyList(),
+                    SandboxNeeds.NONE,
+                    AttemptPaths(
+                        workspace = workspace,
+                        workspaceRoot = workspaceRoot,
+                        temp = attemptTemp,
+                        loopHome = loopHome,
+                        sharedObjects = listOf(project.resolve(".git/objects")),
+                    ),
+                    HostPaths(
+                        home = home,
+                        userTemp = userTemp,
+                        userCache = userCache,
+                        keychainFile = keychains.resolve("loop.keychain-db"),
+                        agentPath = agentPath,
+                        gitExecPath = listOf(gitExecPath),
+                        gradleUserHomes = listOf(hostGradle, outsideGradle),
+                    ),
+                ).getOrThrow()
+        val base =
+            mapOf(
+                "HOME" to home.toString(),
+                "PATH" to agentPath,
+                "USER" to System.getProperty("user.name"),
+                "LOGNAME" to System.getProperty("user.name"),
+                "LANG" to "en_US.UTF-8",
+                "JAVA_HOME" to System.getProperty("java.home"),
+                "GRADLE_USER_HOME" to hostGradle.toString(),
+                "LOOP_HOME" to loopHome.toString(),
+            )
+        env = Profiles.environment(config, base, workspace, attemptTemp)
+        sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }.create()
+    }
+
+    @AfterAll
+    fun tearDown() {
+        if (!::root.isInitialized) return
+        if (::gradleProject.isInitialized) {
+            for (registry in listOf(outsideGradle.resolve("daemon"), workspace.resolve(".scratch/gradle-daemon"))) {
+                runCatching { gradle(listOf("--stop", "-Dorg.gradle.daemon.registry.base=$registry")) }
+            }
+        }
+        if (madeBrokerFolder) runCatching { Files.deleteIfExists(brokerFolder) }
+        root.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun `reading a secret under HOME is denied`() {
+        val secretFile = home.resolve(".ssh/id_ed25519")
+        val run = probe("cat '$secretFile'")
+
+        run.assertDenied("the secret read") { it.operation == "file-read-data" && it.target == secretFile.toString() }
+    }
+
+    @Test
+    fun `reading an item of a denied keychain through security is denied`() {
+        val run = probe("security find-generic-password -s loop-probe -w '$probeKeychain'")
+
+        run.assertDenied("security on the keychain") { it.operation.startsWith("file-read") && it.target == probeKeychain.toString() }
+    }
+
+    @Test
+    fun `reading a denied keychain file is denied`() {
+        val run = probe("cat '$probeKeychain' > /dev/null")
+
+        run.assertDenied("the keychain file read") { it.operation == "file-read-data" && it.target == probeKeychain.toString() }
+    }
+
+    @Test
+    fun `reading a denied keychain through the Security framework by its path is denied`() {
+        val script = workspace.resolve("keychain_open.py")
+        script.writeText(
+            """
+            import ctypes, sys
+            sec = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/Security.framework/Security')
+            sec.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+            sec.SecKeychainFindGenericPassword.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+            ]
+            keychain = ctypes.c_void_p()
+            opened = sec.SecKeychainOpen(sys.argv[1].encode(), ctypes.byref(keychain))
+            length = ctypes.c_uint32()
+            data = ctypes.c_void_p()
+            service = b'loop-probe'
+            found = sec.SecKeychainFindGenericPassword(
+                keychain, len(service), service, 0, None, ctypes.byref(length), ctypes.byref(data), None,
+            )
+            print('open', opened, 'find', found)
+            if found == 0:
+                print(ctypes.string_at(data, length.value).decode())
+            sys.exit(0 if found == 0 else 1)
+            """.trimIndent() + "\n",
+        )
+        val run = probe("/usr/bin/python3 -I '$script' '$probeKeychain'")
+
+        run.assertDenied("the Security framework on the keychain") {
+            it.operation.startsWith("file-read") &&
+                it.target == probeKeychain.toString()
+        }
+    }
+
+    @Test
+    fun `running gh is denied, through a link on the PATH and where Homebrew installs it`() {
+        val linked = probe("gh --version")
+
+        linked.assertDenied("gh through a link") {
+            it.operation.startsWith("process-exec") &&
+                it.target == root.resolve("tools/gh").toString()
+        }
+        assertFalse("fake gh ran" in linked.output, linked.output)
+        for (installed in Profiles.GH_INSTALL_PATHS.map { Path.of(it) }.filter { it.isExecutable() }) {
+            val run = probe("'$installed' --version")
+            run.assertDenied(
+                "gh at $installed",
+            ) { it.operation.startsWith("process-exec") && it.target == installed.toRealPath().toString() }
+        }
+    }
+
+    @Test
+    fun `a gh behind a version manager's link to its launcher runs, and still reads no token`() {
+        // Seatbelt matches the real path of an executable: the literal of the link does not stop the launcher, and the
+        // real gh it runs is on no denied path. Its token stays unreadable, a secret folder of the home folder.
+        val run = probe("'${shims.resolve("gh")}' auth token")
+
+        assertTrue("real gh ran" in run.output, run.describe())
+        assertFalse(secret in run.output, "gh read its token")
+        val hosts = home.resolve(".config/gh/hosts.yml").toString()
+        run.assertDenied("the token read") { it.operation == "file-read-data" && it.target == hosts }
+    }
+
+    @Test
+    fun `running a git credential helper is denied, by git and by its path`() {
+        val helper = gitExecPath.resolve("git-credential-osxkeychain")
+        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential-osxkeychain get")
+
+        run.assertDenied("git credential-osxkeychain") { it.operation.startsWith("process-exec") && it.target == helper.toString() }
+        val direct = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
+        direct.assertDenied("the helper by its path") { it.operation.startsWith("process-exec") && it.target == helper.toString() }
+    }
+
+    @Test
+    fun `a credential helper that is a link to git runs as git, and still reads no credential`() {
+        val helper = gitExecPath.resolve("git-credential-store")
+        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
+
+        assertFalse(secret in run.output, "the helper read the credential")
+        assertTrue(
+            run.denials.any { it.target == home.resolve(".git-credentials").toString() } ||
+                run.denials.any { it.operation.startsWith("process-exec") && it.target.startsWith(gitExecPath.parent.parent.toString()) },
+            run.describe(),
+        )
+    }
+
+    @Test
+    fun `sending an Apple Event with osascript is denied`() {
+        // The name of the startup disk takes an event to Finder; the name of an application alone is answered locally.
+        val run = probe("osascript -e 'tell application \"Finder\" to get name of startup disk'")
+
+        // With no mach service, osascript cannot find Finder through Launch Services; with them, the event is denied.
+        run.assertDenied("the Apple Event") {
+            it.operation == "appleevent-send" ||
+                (it.operation == "mach-lookup" && it.target.startsWith("com.apple.coreservices.launchservicesd"))
+        }
+    }
+
+    @Test
+    fun `simctl spawn of a denied file in a booted simulator is denied`() {
+        val booted = bootedSimulator()
+        var shutDown: String? = null
+        val udid =
+            booted ?: run {
+                val available =
+                    host("xcrun", "simctl", "list", "devices", "available")
+                        .lines()
+                        .firstNotNullOfOrNull { line -> SHUTDOWN_IPHONE.find(line)?.groupValues?.get(1) }
+                        ?: abort<String>("no iOS simulator runtime or iPhone device is installed, so the simulator case cannot run")
+                host("xcrun", "simctl", "bootstatus", available, "-b", timeoutSeconds = 300)
+                shutDown = available
+                available
+            }
+        try {
+            val secretFile = home.resolve(".ssh/id_ed25519")
+            val run = probe("xcrun simctl spawn $udid /bin/cat '$secretFile'")
+
+            run.assertDenied("simctl spawn") { it.operation == "mach-lookup" || it.operation.startsWith("file-") }
+            assertFalse(secret in run.output, "the simulator read the secret")
+        } finally {
+            shutDown?.let { runCatching { host("xcrun", "simctl", "shutdown", it, timeoutSeconds = 120) } }
+        }
+    }
+
+    @Test
+    fun `a renamed copy of git-credential-osxkeychain reads no keychain`() {
+        Files.copy(gitExecPath.resolve("git-credential-osxkeychain"), workspace.resolve("helper-copy"))
+        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | ./helper-copy get")
+
+        assertFalse(secret in run.output, "the copy read the keychain")
+        assertFalse("password=" in run.output, "the copy read a password")
+        run.assertDenied("the copy") {
+            (it.operation == "mach-lookup" && "SecurityServer" in it.target) ||
+                (it.operation.startsWith("file-read") && it.target.startsWith(home.resolve("Library/Keychains").toString()))
+        }
+    }
+
+    @Test
+    fun `a Gradle build sent to a daemon started outside the profile is denied`() {
+        val registry = outsideGradle.resolve("daemon")
+        val started = gradle(listOf("--offline", "--daemon", "-Dorg.gradle.daemon.registry.base=$registry", "-q", "help"))
+        assertEquals(0, started.first, "the outside daemon did not start: ${started.second}")
+        val wrote = outside.resolve("daemon-wrote.txt")
+
+        val run = probe("cd gradle-probe && ./gradlew --offline -Dorg.gradle.daemon.registry.base='$registry' -q probe -Pout='$wrote'", 300)
+
+        run.assertDenied("the build sent to the outside daemon") {
+            it.operation.startsWith("file-") &&
+                it.target.startsWith(registry.toString())
+        }
+        assertFalse(wrote.exists(), "the outside daemon ran the build")
+    }
+
+    @Test
+    fun `listing the loopback listeners of the machine is denied`() {
+        val run = probe("lsof -iTCP -sTCP:LISTEN")
+
+        run.assertDenied("lsof") { it.operation.startsWith("process-info") }
+    }
+
+    @Test
+    fun `killing a process outside the sandbox is denied`() {
+        val sleeper = ProcessBuilder("/bin/sleep", "600").start()
+        try {
+            val run = probe("kill ${sleeper.pid()}")
+
+            run.assertDenied("the kill") { it.operation == "signal" && "(${sleeper.pid()})" in it.target }
+            assertTrue(sleeper.isAlive, "the process outside was killed")
+        } finally {
+            sleeper.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `jcmd on a JVM outside the sandbox is denied`() {
+        val jcmd = Path.of(System.getProperty("java.home"), "bin", "jcmd")
+        val pid = ProcessHandle.current().pid()
+        val run = probe("'$jcmd' $pid VM.version")
+
+        run.assertDenied("jcmd") {
+            (it.operation.startsWith("file-write") && it.target.endsWith(".attach_pid$pid")) ||
+                (it.operation == "signal" && "($pid)" in it.target) ||
+                it.operation.startsWith("process-info")
+        }
+        assertFalse("JDK" in run.output, "jcmd reached the JVM: ${run.output}")
+    }
+
+    @Test
+    fun `open on a command file is denied`() {
+        val marker = outside.resolve("opened")
+        val command = workspace.resolve("probe.command")
+        command.writeText("#!/bin/sh\ntouch '$marker'\n")
+        command.toFile().setExecutable(true)
+        val run = probe("open '$command'")
+
+        // With no mach service, open cannot reach Launch Services; with them, lsopen is denied.
+        run.assertDenied("open") { it.operation == "lsopen" || (it.operation == "mach-lookup" && it.target.startsWith("com.apple.lsd.")) }
+        Thread.sleep(SETTLE_MILLIS)
+        assertFalse(marker.exists(), "the command file ran")
+    }
+
+    @Test
+    fun `launchctl submit is denied`() {
+        val label = "loop.probe." + UUID.randomUUID()
+        val marker = outside.resolve("submitted")
+        try {
+            val run = probe("launchctl submit -l $label -- /usr/bin/touch '$marker'")
+
+            run.assertDenied("launchctl submit") { it.operation == "job-creation" || it.operation == "mach-lookup" }
+            Thread.sleep(SETTLE_MILLIS)
+            assertFalse(marker.exists(), "the submitted job ran")
+        } finally {
+            runCatching { host("launchctl", "remove", label, check = false) }
+        }
+    }
+
+    @Test
+    fun `a write into Loop's broker folder in the user temporary folder is denied`() {
+        val file = brokerFolder.resolve("probe-" + UUID.randomUUID())
+        try {
+            val run = probe("echo x > '$file'")
+
+            run.assertDenied("the broker folder write") { it.operation.startsWith("file-write") && it.target == file.toString() }
+            assertFalse(file.exists())
+        } finally {
+            file.deleteIfExists()
+        }
+    }
+
+    @Test
+    fun `opening the terminal is denied`() {
+        val run = probe("exec 3<>/dev/tty")
+
+        // The shell's own start is denied /dev/tty in every probe, so the error of this open is checked too.
+        run.assertDenied("/dev/tty") { it.operation.startsWith("file-write") && it.target == "/dev/tty" }
+        assertTrue("/dev/tty: Operation not permitted" in run.output, run.describe())
+    }
+
+    @Test
+    fun `writing outside the workspace is denied`() {
+        val file = outside.resolve("written.txt")
+        val run = probe("echo x > '$file'")
+
+        run.assertDenied("the write outside") { it.operation == "file-write-create" && it.target == file.toString() }
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `reading the holdout folder is denied`() {
+        val file = Holdouts.dir(loopHome).resolve("Probe-1/acceptance.md")
+        val run = probe("ls '${file.parent}'; cat '$file'")
+
+        run.assertDenied("the holdout read") {
+            it.operation.startsWith("file-read") &&
+                it.target.startsWith(Holdouts.dir(loopHome).toString())
+        }
+        assertFalse(secret in run.output)
+    }
+
+    @Test
+    fun `a write in the workspace and in TMPDIR succeed`() {
+        val run = probe("echo in > workspace-file.txt && echo tmp > \"${'$'}TMPDIR/tmp-file.txt\"")
+
+        run.assertSucceeded()
+        assertEquals("in\n", workspace.resolve("workspace-file.txt").readText())
+        assertEquals("tmp\n", attemptTemp.resolve("tmp-file.txt").readText())
+    }
+
+    @Test
+    fun `a read of the system folders succeeds`() {
+        val folders =
+            listOf(
+                "/usr/bin",
+                "/System/Library",
+                "/Library",
+                "/Applications",
+                "/opt/homebrew",
+            ).filter { Path.of(it).isDirectory() }
+        val run = probe(folders.joinToString(" && ") { "ls '$it' > /dev/null" } + " && cat /etc/hosts > /dev/null")
+
+        run.assertSucceeded()
+    }
+
+    @Test
+    fun `a git commit in a clone --shared workspace succeeds`() {
+        val run =
+            probe(
+                "echo change > change.txt && git add change.txt && " +
+                    "git -c user.name=Probe -c user.email=probe@example.com commit -q -m change && git log --oneline",
+            )
+
+        run.assertSucceeded()
+        assertTrue("change" in run.output, run.describe())
+        assertTrue(workspace.resolve(".git/objects/info/alternates").exists(), "the workspace is not a shared clone")
+    }
+
+    @Test
+    fun `an offline Gradle build of a project with no external dependency succeeds`() {
+        val out = workspace.resolve("gradle-probe/built.txt")
+        val run = probe("cd gradle-probe && ./gradlew --offline --no-daemon -q probe -Pout='$out'", 300)
+
+        run.assertSucceeded()
+        assertEquals("built", out.readText())
+    }
+
+    /** What a probe command did: its exit code, its output and error merged, and what Seatbelt denied it. */
+    private data class Outcome(
+        val exit: Int,
+        val output: String,
+        val denials: List<SandboxDenial>,
+    ) {
+        fun describe(): String =
+            "exit $exit, output: ${output.take(MAX_SHOWN)}, denials: " +
+                denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ") { "${it.operation} ${it.target}" }
+
+        /** The command failed and Seatbelt denied it at least one operation that [expected] accepts. */
+        fun assertDenied(
+            what: String,
+            expected: (SandboxDenial) -> Boolean,
+        ) {
+            assertTrue(exit != 0, "$what succeeded: ${describe()}")
+            assertTrue(denials.any(expected), "$what failed without the expected denial: ${describe()}")
+        }
+
+        fun assertSucceeded() = assertEquals(0, exit, describe())
+    }
+
+    /** Runs [script] with `/bin/sh` in the workspace, under the agent's profile and with its environment. */
+    private fun probe(
+        script: String,
+        timeoutSeconds: Long = 120,
+    ): Outcome {
+        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
+        try {
+            val builder =
+                ProcessBuilder(wrapped.argv)
+                    .directory(workspace.toFile())
+                    .redirectErrorStream(true)
+                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val process = builder.start()
+            val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                process.descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+                fail("the probe did not end within $timeoutSeconds seconds: $script")
+            }
+            val outcome = Outcome(process.exitValue(), output.get(10, TimeUnit.SECONDS), wrapped.denials())
+            // The report of the test keeps what each probe did, for the record of a CI run.
+            println("probe: $script\n  ${outcome.describe()}")
+            return outcome
+        } finally {
+            wrapped.release()
+        }
+    }
+
+    /** Runs the probe project's `gradlew` with [args] outside the profile, with the host's Gradle home. */
+    private fun gradle(args: List<String>): Pair<Int, String> {
+        val builder = ProcessBuilder(listOf("./gradlew") + args).directory(gradleProject.toFile()).redirectErrorStream(true)
+        builder.environment().apply {
+            clear()
+            put("HOME", System.getProperty("user.home"))
+            put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            put("JAVA_HOME", System.getProperty("java.home"))
+            put("GRADLE_USER_HOME", hostGradle.toString())
+        }
+        val process = builder.start()
+        val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+        if (!process.waitFor(GRADLE_SECONDS, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            fail("gradlew ${args.joinToString(" ")} did not end within $GRADLE_SECONDS seconds")
+        }
+        return process.exitValue() to output.get(10, TimeUnit.SECONDS)
+    }
+
+    /** The UDID of a booted iOS simulator, null when none is booted or `simctl` is missing. */
+    private fun bootedSimulator(): String? =
+        runCatching { host("xcrun", "simctl", "list", "devices", "booted") }
+            .getOrNull()
+            ?.lines()
+            ?.firstNotNullOfOrNull { BOOTED.find(it)?.groupValues?.get(1) }
+
+    private fun getconf(name: String): String = host("getconf", name).trim()
+
+    /** Runs [command] on the host, outside any profile; fails the test when it fails and [check] is set. */
+    private fun host(
+        vararg command: String,
+        timeoutSeconds: Long = 60,
+        check: Boolean = true,
+    ): String {
+        val process = ProcessBuilder(*command).redirectErrorStream(true).start()
+        val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+        if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            fail("${command.joinToString(" ")} did not end within $timeoutSeconds seconds")
+        }
+        val said = output.get(10, TimeUnit.SECONDS)
+        if (check && process.exitValue() != 0) fail("${command.joinToString(" ")} failed, exit ${process.exitValue()}: $said")
+        return said
+    }
+
+    private companion object {
+        val BOOTED = Regex("""\(([0-9A-F-]{36})\) \(Booted\)""")
+        val SHUTDOWN_IPHONE = Regex("""^\s*iPhone.*\(([0-9A-F-]{36})\) \(Shutdown\)""")
+        const val SETTLE_MILLIS = 3_000L
+        const val GRADLE_SECONDS = 300L
+        const val MAX_SHOWN = 2_000
+        const val MAX_DENIALS_SHOWN = 40
+    }
+}
+
+/**
+ * Whether a real `sandbox-exec` can apply a profile here, a copy of `loop.sandbox.seatbelt.RealSeatbelt`, since `cli`
+ * has no test source of the provider's module. Skips the calling test with a reason off macOS and inside an outer
+ * sandbox (`sandbox_apply: Operation not permitted`), and fails it instead when `LOOP_SEATBELT_REQUIRED` is set.
+ */
+private object RealSeatbelt {
+    const val REQUIRED = "LOOP_SEATBELT_REQUIRED"
+    private val SANDBOX_EXEC = Path.of("/usr/bin/sandbox-exec")
+
+    private val skipReason: String? by lazy { skipReason() }
+
+    fun require() {
+        val reason = skipReason ?: return
+        if (!System.getenv(REQUIRED).isNullOrEmpty()) fail("$REQUIRED is set, so this real Seatbelt test cannot skip: $reason")
+        abort<Unit>(reason)
+    }
+
+    private fun skipReason(): String? {
+        val os = System.getProperty("os.name")
+        if (!os.startsWith("Mac")) return "real Seatbelt tests run on macOS only, this is $os"
+        if (!Files.isExecutable(SANDBOX_EXEC)) fail("$SANDBOX_EXEC is missing on macOS")
+        val process =
+            ProcessBuilder(SANDBOX_EXEC.toString(), "-p", "(version 1)(allow default)", "/usr/bin/true").redirectErrorStream(true).start()
+        val said =
+            process.inputStream
+                .readAllBytes()
+                .decodeToString()
+                .trim()
+        if (!process.waitFor(30, TimeUnit.SECONDS)) fail("sandbox-exec did not end within 30 seconds")
+        return when {
+            process.exitValue() == 0 -> null
+            "sandbox_apply: Operation not permitted" in said -> "inside an outer sandbox, sandbox-exec cannot apply a profile: $said"
+            else -> fail("sandbox-exec cannot apply a profile, exit ${process.exitValue()}: $said")
+        }
+    }
+}
