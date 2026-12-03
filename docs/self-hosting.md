@@ -11,6 +11,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Java](#java)
 3. [Known limits](#known-limits)
 4. [Running Loop on its own issues](#running-loop-on-its-own-issues)
+   - [The sandbox block](#the-sandbox-block)
    - [Issue ids in commands](#issue-ids-in-commands)
    - [Drain before a stop](#drain-before-a-stop)
    - [Sleep while work runs](#sleep-while-work-runs)
@@ -103,6 +104,28 @@ Loop's own `WORKFLOW.md` uses the plain hooks of [`workspaces.md`](workspaces.md
 Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix (`write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force <path>`), see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone). Loop's own workflow writes `git: clone`, as a hardened workflow should: the default rests on a `.git` the agent's user can create or delete until the sandbox lands.
 
 Workspaces live in `workspaces/` at the repository root, which is gitignored. The agent keeps its progress file and evidence in `.scratch/<identifier>/` inside its workspace, also gitignored, so they are never committed.
+
+### The sandbox block
+
+Since m5-20 `loop run` refuses a workflow with no `sandbox:` block, so an agent never runs unsandboxed in silence. The refusal is `invalid_config` and names both ways out:
+
+```yaml
+sandbox:
+  kind: seatbelt   # the agents run in the macOS sandbox
+```
+
+```yaml
+sandbox:
+  kind: none       # the agents run unsandboxed, with all of your access
+```
+
+Loop's own `WORKFLOW.md` says `kind: none` until the check, holdout and hook profiles land (m5-25). `loop status` prints a `Sandbox` line with the kind, and a warning for `none`. Under `kind: seatbelt`, preflight also refuses:
+
+- any system but macOS, naming it. On Linux write `kind: none`.
+- `workspace.git: hooks` when a kind works in a git work tree, since a worktree keeps its git folder in the project. Write `workspace.git: clone`.
+- a runner that cannot run in the sandbox yet, naming it: the `command` runner always, Claude Code, Codex and `agy` until their own slices (m5-19, m5-21, m5-22). Until then write `kind: none`.
+
+Before you switch to `seatbelt`, take gh's own token out of the login keychain, as [a token in the Keychain](#a-token-in-the-keychain) advises. See [the sandbox refusals](spec-decisions.md#the-sandbox-refusals-of-preflight-and-the-loop-status-sandbox-line-extension-m5-20) for the decisions.
 
 ### Issue ids in commands
 
@@ -252,7 +275,7 @@ What keeps an agent from the tokens is then only the deny of that path in its pr
 - Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
 - The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`, the error of a load that read the item and then failed included. A value under 4 characters is not redacted, and `loop run` warns about it.
 
-gh's own token must leave the login keychain too, before any agent runs under `kind: seatbelt` (m5-20 refuses it until then). `security` stays runnable inside the sandbox, so an agent whose profile reads the login keychain could read gh's token there with no dialog:
+gh's own token should leave the login keychain too, before any agent runs under `kind: seatbelt`. This is advice, not a refusal: no profile reads the login keychain, and m5-38 found that the Security framework does not reach a keychain file the profile denies. But `security` stays runnable inside the sandbox, so an agent whose profile read the login keychain could read gh's token there with no dialog:
 
 ```sh
 gh auth logout
@@ -355,6 +378,8 @@ tracker:
   required_labels: [ready-for-agent]
 workspace:
   root: ~/loop-playground/workspaces
+sandbox:
+  kind: none
 agent:
   max_concurrent_agents: 1
   max_turns: 1

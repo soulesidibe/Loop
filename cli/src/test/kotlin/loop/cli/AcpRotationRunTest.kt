@@ -247,6 +247,8 @@ class AcpRotationRunTest {
         |    google/gemini-4-neon-high: 1000
         |workspace:
         |  root: ./workspaces
+        |sandbox:
+        |  kind: none
         |runner:
         |  kind: acp
         |runners:

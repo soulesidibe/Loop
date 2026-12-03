@@ -449,6 +449,8 @@ class AttachDeliveryOrchestratorTest {
                 |---
                 |tracker:
                 |  kind: files
+                |sandbox:
+                |  kind: none
                 |runner:
                 |  kind: command
                 |runners:
