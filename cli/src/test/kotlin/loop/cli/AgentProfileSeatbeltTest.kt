@@ -911,6 +911,11 @@ class AgentProfileSeatbeltTest {
         const val EXCLUDE_SIMULATOR = "LOOP_SEATBELT_EXCLUDE_SIMULATOR"
         const val PROBE_KEYCHAIN_LOCK = "agent-profile-probe-keychain"
         const val GRADLE_PROBE_LOCK = "agent-profile-gradle-probe"
+
+        /**
+         * Extra margin before checking that a denied `open` or `launchctl submit` created no marker file: `probe()` has
+         * already waited for process exit and the unified log settle read (over 2 seconds) after Seatbelt denied the call.
+         */
         const val SETTLE_MILLIS = 1_000L
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000

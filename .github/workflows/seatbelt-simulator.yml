@@ -40,4 +40,5 @@ jobs:
       - name: sandbox-exec applies a profile
         run: sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
 
-      - run: ./gradlew :cli:test --tests 'loop.cli.AgentProfileSeatbeltTest.simctl*' -PseatbeltTests -x :cli:installDist -x :cli:generateTestCdsArchive
+      # Omit -PseatbeltTests so isFailOnNoMatchingTests stays true and a renamed method fails instead of passing with 0 tests.
+      - run: ./gradlew :cli:test --tests 'loop.cli.AgentProfileSeatbeltTest.simctl*' -x :cli:installDist -x :cli:generateTestCdsArchive
