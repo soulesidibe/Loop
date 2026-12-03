@@ -616,7 +616,8 @@ class ProtectedRootsCheckTest {
         )
         proof("acp gitdir file live", "the check's git in the clone found the project's repository")
         val fileRefused = file.refusal()
-        assertTrue(fileRefused != null && file.dotGit.toString() in fileRefused, "$fileRefused")
+        // m5-17: a `.git` file is named by the workspace path, in the fix the reason gives.
+        assertTrue(fileRefused != null && "git worktree remove --force ${file.dotGit.parent}, " in fileRefused, "$fileRefused")
         assertEquals(before, file.snapshot())
         proof("acp gitdir file guarded", fileRefused)
 
