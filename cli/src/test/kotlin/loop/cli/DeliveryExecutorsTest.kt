@@ -15,6 +15,7 @@ import loop.tracker.github.GitHubTransport
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import kotlin.io.path.createFile
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -178,8 +179,9 @@ class DeliveryExecutorsTest {
                 |Prompt
                 """.trimMargin(),
             )
+            val keychain = KeychainSecrets(security = security, env = emptyMap(), file = root.resolve("loop.keychain-db").createFile())
             val loaded =
-                WorkflowLoader(env = emptyMap(), home = root, keychain = KeychainSecrets(security = security, env = emptyMap()))
+                WorkflowLoader(env = emptyMap(), home = root, keychain = keychain)
                     .load(file)
                     .getOrThrow()
             val authorizations = mutableListOf<String?>()

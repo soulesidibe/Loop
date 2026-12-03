@@ -71,7 +71,7 @@ class KeychainReferenceCommandTest {
         }
     }
 
-    private val keychain: KeychainSecrets by lazy { KeychainSecrets(security = security, env = emptyMap()) }
+    private val keychain: KeychainSecrets by lazy { KeychainSecrets(security = security, env = emptyMap(), file = fixture.keychainFile) }
 
     @Test
     fun `loop run hands a keychain token to no agent, check or hook, and redacts it in the event log`() {
@@ -127,7 +127,7 @@ class KeychainReferenceCommandTest {
         // The verified result waits for approval, so the check ran.
         assertContains(result.stderr, "n-1 needs you, approval_waiting")
         assertEquals(
-            listOf("find-generic-password -s $service -w"),
+            listOf("find-generic-password -s $service -w ${fixture.keychainFile}"),
             securityCalls
                 .readText()
                 .lines()
@@ -159,6 +159,28 @@ class KeychainReferenceCommandTest {
 
         assertEquals(1, result.exitCode, result.toString())
         assertContains(result.stderr, "tracker.provider.token: the Keychain item loop-m513-absent is not in the Keychain")
+    }
+
+    @Test
+    fun `loop run refuses a missing keychain file at preflight, naming the path LOOP_KEYCHAIN gives, and runs no security`() {
+        githubProject()
+        val missing = root.resolve("elsewhere/loop.keychain-db")
+
+        val result =
+            fixture.loop(
+                "run",
+                fixture.workflow.toString(),
+                "--once",
+                env = mapOf("LOOP_KEYCHAIN" to missing.toString()),
+                properties = mapOf(Host.SECURITY_PROPERTY to security.toString()),
+            )
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "tracker.provider.token: the Keychain item $service could not be read, Loop's keychain file $missing does not exist",
+        )
+        assertFalse(securityCalls.exists(), "security ran")
     }
 
     // Story 148: the one off commands, on a github tracker whose token is a Keychain reference.
@@ -245,7 +267,7 @@ class KeychainReferenceCommandTest {
         )
         assertFalse("Keychain" in result.stderr, result.toString())
         assertFalse(value in result.stdout || value in result.stderr, "the value leaked\n$result")
-        assertEquals(listOf("find-generic-password -s $service -w"), securityCalls.readText().lines().filter { it.isNotBlank() })
+        assertEquals(listOf("find-generic-password -s $service -w ${fixture.keychainFile}"), securityCalls.readText().lines().filter { it.isNotBlank() })
     }
 
     @Test
@@ -285,7 +307,7 @@ class KeychainReferenceCommandTest {
         assertEquals(1, result.exitCode, result.toString())
         assertContains(result.stderr, "tracker.provider.repo must be owner/name, got \"keychain:loop-m513-repo\"")
         // The token, a declared secret, is read; repo is not.
-        assertEquals(listOf("find-generic-password -s $service -w"), securityCalls.readText().lines().filter { it.isNotBlank() })
+        assertEquals(listOf("find-generic-password -s $service -w ${fixture.keychainFile}"), securityCalls.readText().lines().filter { it.isNotBlank() })
     }
 
     @Test

@@ -501,7 +501,7 @@ class PullRequestDeliveryCommandTest {
                 "--workflow",
                 fixture.workflow.toString(),
                 env = noToken,
-                keychain = KeychainSecrets(security = security, env = emptyMap()),
+                keychain = KeychainSecrets(security = security, env = emptyMap(), file = fixture.keychainFile),
             )
         assertEquals(0, approved.exitCode, approved.toString())
         results += approved
@@ -512,7 +512,7 @@ class PullRequestDeliveryCommandTest {
         assertTrue(requests.isNotEmpty() && requests.all { it.second == "Bearer $token" }, requests.toString())
         assertEquals("review", fixture.stateOf("t-1"))
         assertEquals(
-            setOf("find-generic-password -s loop-m513-pr -w"),
+            setOf("find-generic-password -s loop-m513-pr -w ${fixture.keychainFile}"),
             calls
                 .readText()
                 .lines()
