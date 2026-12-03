@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -429,8 +430,12 @@ class ProcessGroupLauncher(
         /** The most denials kept for one process by default; the audit names a process with more as incomplete. */
         const val MAX_DENIALS: Int = 1000
 
-        /** The longest wait for a sandbox's denials by default; a provider that reads a log may take a few seconds. */
-        val DENIALS_TIMEOUT: Duration = 10.seconds
+        /**
+         * The longest wait for a sandbox's denials by default, a guard against a provider that ignores the interrupt: above
+         * the Seatbelt provider's own bound, 3 minutes for the unified log of a loaded machine (m5-38), so the provider
+         * decides when its denials are unknown.
+         */
+        val DENIALS_TIMEOUT: Duration = 4.minutes
 
         private const val POLL_MS = 100L
         private const val SNAPSHOT_MS = 200L

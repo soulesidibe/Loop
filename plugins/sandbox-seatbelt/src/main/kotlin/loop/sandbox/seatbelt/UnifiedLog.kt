@@ -13,6 +13,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** Where a [SeatbeltSandbox] reads the denials of one process: [open] before it starts, the reader after its end. */
@@ -47,14 +48,17 @@ internal interface DenialReader {
  * the start, a denial of the [marker] file tagged `<tag>:start`, repeated until the stream shows it, proves the stream
  * live; after the end, one tagged `<tag>:end` proves the stream caught up, since the log keeps the order of the kernel's
  * lines. A stream that shows neither in time fails, so a lost denial is never read as none. Each wait ends as soon as
- * its marker shows, half a second on an idle Mac, and allows 30 seconds for a busy one: a slow log is the likely cause of
- * the wrap that failed with a wait of 5 seconds on the x64 CI runner, just after the probe booted a simulator.
+ * its marker shows, half a second on an idle Mac. The start allows 30 seconds: a slow log is the likely cause of the wrap
+ * that failed with a wait of 5 seconds on the x64 CI runner, just after the probe booted a simulator. The end allows
+ * [END_TIMEOUT], 3 minutes: on that runner under load, `log stream` showed no end marker within 30 seconds, and each
+ * mark took about 10 seconds. A wait marks again until its bound, a lost mark being made up by the next, each time a
+ * little later, from half a second up to 4 seconds, so a loaded machine is not loaded more.
  */
 internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
     private val sandboxExec: Path = SeatbeltSandbox.SANDBOX_EXEC,
     private val startTimeout: Duration = 30.seconds,
-    private val endTimeout: Duration = 30.seconds,
+    private val endTimeout: Duration = END_TIMEOUT,
 ) : DenialLog {
     override fun open(
         tag: String,
@@ -143,12 +147,16 @@ internal class UnifiedLog(
             }
         }
 
-        /** Marks [name] in the log, again every half second, until the stream shows it, the stream ends or [timeout]. */
+        /**
+         * Marks [name] in the log, again and again, each pause twice the last from [RETRY] up to [MAX_RETRY], until the
+         * stream shows it, the stream ends or [timeout].
+         */
         fun await(
             name: String,
             timeout: Duration,
         ): Boolean {
             val deadline = System.nanoTime() + timeout.inWholeNanoseconds
+            var pause = RETRY
             while (System.nanoTime() < deadline) {
                 lock.withLock {
                     if (name in markers) return true
@@ -157,9 +165,10 @@ internal class UnifiedLog(
                 mark(name)
                 marks++
                 lock.withLock {
-                    val wait = minOf(RETRY.inWholeNanoseconds, deadline - System.nanoTime())
+                    val wait = minOf(pause.inWholeNanoseconds, deadline - System.nanoTime())
                     if (name !in markers && !ended && wait > 0) changed.awaitNanos(wait)
                 }
+                pause = minOf(pause * 2, MAX_RETRY)
             }
             return lock.withLock { name in markers }
         }
@@ -212,31 +221,35 @@ internal class UnifiedLog(
         }
     }
 
-    private companion object {
+    companion object {
+        /** How long [DenialReader.finish] waits for the end marker by default. */
+        val END_TIMEOUT: Duration = 3.minutes
+
         /**
          * Every `log stream` still running. A child process outlives the JVM, so one whose command was never released, a
          * wrap whose process never started for example, is stopped when the JVM exits.
          */
-        val live: MutableSet<Process> =
+        private val live: MutableSet<Process> =
             ConcurrentHashMap.newKeySet<Process>().also { streams ->
                 Runtime.getRuntime().addShutdownHook(Thread({ streams.forEach { it.destroyForcibly() } }, "loop-seatbelt-log-stop"))
             }
-        const val START = "start"
-        const val END = "end"
-        const val MAX_KEPT = 100_000
-        const val MAX_SAID = 300
-        const val MARK_SECONDS = 5L
-        val RETRY = 500.milliseconds
-        val json = Json { ignoreUnknownKeys = true }
+        private const val START = "start"
+        private const val END = "end"
+        private const val MAX_KEPT = 100_000
+        private const val MAX_SAID = 300
+        private const val MARK_SECONDS = 5L
+        private val RETRY = 500.milliseconds
+        private val MAX_RETRY = 4.seconds
+        private val json = Json { ignoreUnknownKeys = true }
 
         /** The `eventMessage` of one `ndjson` line of `log stream`, null for its header or a line that is not an event. */
-        fun message(line: String): String? {
+        private fun message(line: String): String? {
             if (!line.startsWith("{")) return null
             val event = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return null
             return (event["eventMessage"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         }
 
-        fun daemon(
+        private fun daemon(
             name: String,
             body: () -> Unit,
         ) {
