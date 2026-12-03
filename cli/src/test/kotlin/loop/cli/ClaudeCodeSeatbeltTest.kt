@@ -93,8 +93,15 @@ class ClaudeCodeSeatbeltTest {
                 .onFailure { failures.add(it) }
         }
         runCatching { if (::base.isInitialized) base.toFile().deleteRecursively() }.onFailure { failures.add(it) }
-        runCatching { if (::ownerKeychains.isInitialized) assertEquals(ownerKeychains, ownerKeychainDomain(), "the owner's keychains changed") }
-            .onFailure { failures.add(it) }
+        runCatching {
+            if (::ownerKeychains.isInitialized) {
+                assertEquals(
+                    ownerKeychains,
+                    ownerKeychainDomain(),
+                    "the owner's keychains changed",
+                )
+            }
+        }.onFailure { failures.add(it) }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach(first::addSuppressed)
             throw first
@@ -102,7 +109,7 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    fun `a replayed turn runs in the agent profile, its loop tool mcp call reaches the broker, another socket's connect is an agent denial`() {
+    fun `a replayed turn runs in the agent profile, its loop tool mcp call reaches the broker, another socket is an agent denial`() {
         val root = base.resolve("turn").createDirectories()
         val fixture = LoopFixture(root)
         val tmp = root.resolve("tmp").createDirectories()
@@ -129,7 +136,11 @@ class ClaudeCodeSeatbeltTest {
             assertFalse("nc exit 0" in outputs, outputs)
             val denials = rows.filter { it["kind"] == "sandbox_denied" }.map { it["data"].orEmpty() }
             assertTrue(
-                denials.any { "network-outbound" in it && other.toString() in it && "\"${SandboxDenied.PROCESS}\":\"${SandboxDenied.AGENT}\"" in it },
+                denials.any {
+                    "network-outbound" in it &&
+                        other.toString() in it &&
+                        "\"${SandboxDenied.PROCESS}\":\"${SandboxDenied.AGENT}\"" in it
+                },
                 "no agent denial of the connect to $other in $denials\n${result.stderr}",
             )
             // The MCP server the runner gave the turn is the launcher's `tool mcp`, which ran as the turn's child.
@@ -271,15 +282,29 @@ class ClaudeCodeSeatbeltTest {
         // The owner's preferences, the test home's here, are never written by the setup.
         assertFalse(home.resolve("Library/Preferences/com.apple.security.plist").exists())
         // A restart locks the keychain: the unlock before a run opens it with its empty password.
-        security(agentHome.root, "add-generic-password", "-A", "-a", user, "-s", agentHome.service, "-w", STAND_IN_LOGIN, agentHome.keychain.toString())
+        security(
+            agentHome.root,
+            "add-generic-password",
+            "-A",
+            "-a",
+            user,
+            "-s",
+            agentHome.service,
+            "-w",
+            STAND_IN_LOGIN,
+            agentHome.keychain.toString(),
+        )
         security(agentHome.root, "lock-keychain", agentHome.keychain.toString())
         agentHome.unlock(AgentHomeSecurity(agentHome, mapOf("USER" to user))).getOrThrow()
-        assertEquals(STAND_IN_LOGIN, security(agentHome.root, "find-generic-password", "-s", agentHome.service, "-w", agentHome.keychain.toString()).trim())
+        assertEquals(
+            STAND_IN_LOGIN,
+            security(agentHome.root, "find-generic-password", "-s", agentHome.service, "-w", agentHome.keychain.toString()).trim(),
+        )
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the setup changed the owner's search list or default keychain")
     }
 
     @Test
-    fun `loop run refuses to start Claude Code in the sandbox while the agent keychain holds no login, naming the sign in command, reading no value`() {
+    fun `loop run refuses Claude Code in the sandbox while the agent keychain holds no login, naming the sign in, reading no value`() {
         val root = base.resolve("refusal").createDirectories()
         val fixture = LoopFixture(root)
         val agentHome = signedIn(fixture.loopHome, withLogin = false)
@@ -295,8 +320,22 @@ class ClaudeCodeSeatbeltTest {
             }
 
         val refusal = claudeCodeLoginRefusal(workflow, fixture.loopHome, mapOf("USER" to user), recording)
-        val result = LoopCommand(host(fixture, root.resolve("tmp").createDirectories())).test(listOf("run", fixture.workflow.toString(), "--once"))
-        security(agentHome.root, "add-generic-password", "-A", "-a", user, "-s", agentHome.service, "-w", STAND_IN_LOGIN, agentHome.keychain.toString())
+        val result =
+            LoopCommand(
+                host(fixture, root.resolve("tmp").createDirectories()),
+            ).test(listOf("run", fixture.workflow.toString(), "--once"))
+        security(
+            agentHome.root,
+            "add-generic-password",
+            "-A",
+            "-a",
+            user,
+            "-s",
+            agentHome.service,
+            "-w",
+            STAND_IN_LOGIN,
+            agentHome.keychain.toString(),
+        )
         val signedIn = claudeCodeLoginRefusal(workflow, fixture.loopHome, mapOf("USER" to user), recording)
 
         assertContains(refusal.orEmpty(), ClaudeAgentHome.SIGN_IN_COMMAND)
@@ -345,7 +384,12 @@ class ClaudeCodeSeatbeltTest {
                 |
                 """.trimMargin(),
             )
-        val host = Host(env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()), launcherProperty = null, userHome = home.toString())
+        val host =
+            Host(
+                env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()),
+                launcherProperty = null,
+                userHome = home.toString(),
+            )
         keychains.add(agentHome.keychain to agentHome.root)
 
         val result = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
@@ -383,7 +427,18 @@ class ClaudeCodeSeatbeltTest {
         setUpAgentHome(home, sandbox, paths(owner), loopHome, mapOf("USER" to user, "LOGNAME" to user)).getOrThrow()
         keychains.add(home.keychain to home.root)
         if (withLogin) {
-            security(home.root, "add-generic-password", "-A", "-a", user, "-s", home.service, "-w", STAND_IN_LOGIN, home.keychain.toString())
+            security(
+                home.root,
+                "add-generic-password",
+                "-A",
+                "-a",
+                user,
+                "-s",
+                home.service,
+                "-w",
+                STAND_IN_LOGIN,
+                home.keychain.toString(),
+            )
         }
         return home
     }
@@ -507,11 +562,13 @@ class ClaudeCodeSeatbeltTest {
             name: String,
             input: String,
         ): String =
-            """{"type":"assistant","message":{"id":"msg_$id","role":"assistant","content":[{"type":"tool_use","id":"$id","name":"$name",""" +
-                """"input":$input}],"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"$session"}"""
+            """{"type":"assistant","message":{"id":"msg_$id","role":"assistant",""" +
+                """"content":[{"type":"tool_use","id":"$id","name":"$name","input":$input}],""" +
+                """"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"$session"}"""
 
         fun result(id: String): String =
-            """{"type":"user","message":{"role":"user","content":[{"tool_use_id":"$id","type":"tool_result","content":"","is_error":false}]},""" +
+            """{"type":"user","message":{"role":"user",""" +
+                """"content":[{"tool_use_id":"$id","type":"tool_result","content":"","is_error":false}]},""" +
                 """"parent_tool_use_id":null,"session_id":"$session"}"""
         val connect = "/usr/bin/nc -U '$other' < /dev/null; echo \\\"nc exit \$?\\\""
         val done =
@@ -553,7 +610,12 @@ class ClaudeCodeSeatbeltTest {
     /** The owner's user domain search list and default keychain, read with the test JVM's own `HOME`, never changed. */
     private fun ownerKeychainDomain(): KeychainDomain =
         KeychainDomain(
-            host("/usr/bin/security", "list-keychains", "-d", "user").lines().map { it.trim().removeSurrounding("\"") }.filter { it.isNotEmpty() },
+            host(
+                "/usr/bin/security",
+                "list-keychains",
+                "-d",
+                "user",
+            ).lines().map { it.trim().removeSurrounding("\"") }.filter { it.isNotEmpty() },
             host("/usr/bin/security", "default-keychain", "-d", "user").trim().removeSurrounding("\""),
         )
 

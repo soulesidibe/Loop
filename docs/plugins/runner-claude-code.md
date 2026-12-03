@@ -14,6 +14,7 @@ Written 2026-11-16 in issue m3-05. Terms follow [`CONTEXT.md`](../../CONTEXT.md)
 6. [MCP servers](#mcp-servers)
 7. [Permission denials](#permission-denials)
 8. [Deny list](#deny-list)
+9. [Sandbox](#sandbox)
 
 ## Configuration
 
@@ -91,7 +92,7 @@ What `ClaudeCodeRunner.capabilities` declares (m3-06, see [runner capabilities](
 | `usage` | true | From the `result` lines, absolute for the session. Since bl-71 each line's `model_usage_since_last_result`, every model and subagent included, else its `usage`, see [subagent spend](../spec-decisions.md#claude-code-subagent-spend-extension-bl-71). |
 | `cost` | true | `total_cost_usd` of the `result` lines, the session's so far, subagents included. |
 | `occupancy` | true | Since m3-08: each main session `assistant` message's usage, `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, once per message id, with the model of the `init` line. Subagent messages are not counted, see [context occupancy](../spec-decisions.md#claude-code-context-occupancy-extension-m3-08). |
-| `sandbox` | false | The generated deny rules are a guardrail, not a sandbox (plan 11.1). |
+| `sandbox` | true | Since m5-19: under `sandbox.kind: seatbelt` every process of the session and of the merge risk reviewer starts wrapped by the host's sandbox, see [sandbox](#sandbox). The generated deny rules stay a guardrail beside it (plan 11.1). |
 
 Since bl-209 the runner also reports Claude Code's rate limits, as the Codex runner does (m3-21). Each `rate_limit_event` line of the stream gives a `rate_limit` event, right after its line, with the limit id `claude` and no name. Its unified windows, `five_hour` and `seven_day` for example, are ordered by length, shortest first: the first is the primary window, the second the secondary, each with its used percent (the window's `utilization` times 100), its length in minutes read from its name and its reset time (`resetsAt`, Unix seconds). A window a line leaves out keeps what an earlier line of the session said of it. `reached` is the line's `status` when it is not `allowed`, such as `allowed_warning` or `rejected`. A line that changes nothing records nothing. `loop trace` prints it as the Codex one, for example `rate_limit  limit=claude primary=74%/10080m primary_resets_at=2026-11-17T09:00:00Z`. The decisions are in [Claude Code rate limits](../spec-decisions.md#claude-code-rate-limits-extension-bl-209).
 
@@ -119,3 +120,43 @@ Since m5-08 the settings file the runner writes for each turn, passed with `--se
 - `Read` and `Edit` under the holdout folder, by its path and its real path (m2-14), which `holdout_read` names when one is denied.
 
 So the settings deny everything they denied before m5-08 and also `git stash`, `--no-verify`, the token readers and the added entries. A runner built without the list, by a host that calls the three argument `create`, states the shared `DeniedCommands` list instead. The rules are prefix rules, a guardrail and not a sandbox (plan 11.1): a script written first and run next dodges them, and the sandbox (m5-18) and the audit (m5-27) enforce the list. An option word of a rule only counts where the prefix puts it: `git commit --no-verify -m x` is denied, `git commit -m x --no-verify` is not, and neither is `git reset HEAD~1 --hard`. Claude Code does not normalise `git -C . push`, `git -c x=y push`, `sh -c`, `bash -c` or `/usr/bin/git` either. The list, the classes, the mapping of today's rules to ids and the `deny:` key are decided in [one deny list](../spec-decisions.md#one-deny-list-and-the-policy_denied-event-extension-m5-08).
+
+## Sandbox
+
+Since m5-19, with a `sandbox:` block whose kind is not `none`, `seatbelt` on macOS, every Claude Code process of an attempt and of the merge risk reviewer starts wrapped by the host's sandbox, in a profile the core builds (`loop.core.sandbox.Profiles`). A runner whose capabilities declare no sandbox refuses to start under such a block instead of running outside it. Checked with Claude Code 2.1.330 on macOS 27.0 (26A428) by `ClaudeCodeSeatbeltTest`.
+
+**The agent home.** Claude Code runs with a home of Loop's, `<LOOP_HOME>/claude-code-home`, outside every workspace, mode 0700 and excluded from Time Machine (`tmutil addexclusion`). It is the process's `HOME`, and its `.claude` folder is `CLAUDE_CONFIG_DIR`: Claude Code then reads `settings.json` and keeps `.claude.json` in that folder, not in `HOME`. Its login lives in `Library/Keychains/agent.keychain-db` (mode 0600), the default and only user keychain of that `HOME`, with an empty password, since it holds only Claude Code's login, which the agent may read anyway. The login item is `Claude Code-credentials-` and the first 8 hex digits of the SHA-256 of the config folder's path, of the account `$USER`, so the agent home's path must never change after the sign in. Loop never reads or passes Claude Code's login.
+
+**The sign in.** `loop sign-in claude-code` (`--command` names another `claude`) makes the agent home and its keychain when missing, rewrites the home's config files, then runs `claude auth login` with the agent home's `HOME` and `CLAUDE_CONFIG_DIR`. The keychain is made with `security create-keychain`, `list-keychains -d user -s`, `default-keychain -d user -s` and `set-keychain-settings`, each with `HOME` set to the agent home, inside a profile that writes only the agent home, so a mistake can never change the owner's search list or default keychain. The login itself runs under the agent's read rules: the home folder unreadable but the agent home and the `claude` it runs, all of `~/Library/Keychains` denied, `lsopen`, `appleevent-send` and `job-creation` refused, so the owner opens the printed address in a browser by hand. An agent can delete the login item to make the owner run the command, so it never runs with more reach than an agent. It refuses to run where no Seatbelt provider is found.
+
+**The start refusal.** `loop run` with `runner.kind: claude-code` under the sandbox refuses to start while the agent keychain is missing or holds no login item, and names `loop sign-in claude-code`. It unlocks the keychain with its empty password first, since a restart locks it, then looks the item up by its attributes with `security find-generic-password` without `-w` or `-g`, never its value, and never through `claude auth status`, which loads the home's config.
+
+**Before each start.** Loop rewrites what Claude Code loads as config: `settings.json` is `{}` (the attempt's own settings come with `--settings`), `CLAUDE.md` is removed, `agents/`, `skills/`, `commands/` and `plugins/` are emptied, and the config keys of `.claude.json`, `mcpServers` and the `projects` entries, are removed, the rest kept. Then it unlocks the keychain; a keychain that cannot be unlocked fails the turn as `runner_unavailable` naming the sign in command. Every spawn passes `--strict-mcp-config`, whatever `strict_mcp` says.
+
+**The environment.** Beside the agent environment: `HOME` and `CLAUDE_CONFIG_DIR` of the agent home; `TMPDIR` and `CLAUDE_CODE_TMPDIR` set to a temporary folder of the process in the attempt's settings folder (without `CLAUDE_CODE_TMPDIR` the Bash tool fails before it starts); `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, since `projects/<project>/memory` would be loaded as instructions by the next session. The Bash tool inherits Claude Code's `HOME`, so a tool call's `~` is the agent home; Gradle and git still find the owner's homes, since `GRADLE_USER_HOME` is set to the owner's `~/.gradle` and `GIT_CONFIG_GLOBAL` to the owner's `~/.gitconfig` unless the agent environment sets them. Whether the profile reads them follows the workflow's `sandbox:` block, like any path of the home folder.
+
+**The agent's profile.** The agent's rules of the core (the workspace writable, the home folder unreadable but for `sandbox.read_home`, `LOOP_HOME` and the workspace root denied), plus the agent home readable whole. Writable in it, and nowhere else:
+
+| Path in the agent home | Why |
+|---|---|
+| `Library/Keychains/` | `security` makes a lock file beside the keychain, and a token refresh stores the new token there |
+| `.claude/.claude.json` | By prefix: Claude Code writes it through `.claude.json.tmp.<pid>.<id>` and a rename |
+| `.claude/history.jsonl` | By prefix, the prompt history |
+| `.claude/projects/`, `sessions/`, `backups/` | The transcripts (auto memory off), the session list, the backups of `.claude.json` |
+| `.claude/shell-snapshots/`, `session-env/`, `file-history/`, `paste-cache/` | The Bash tool's snapshots and environment, the edit history, pasted text |
+| `.claude/todos/`, `tasks/`, `plans/` | The session's lists and plans |
+| `.claude/debug/`, `statsig/`, `telemetry/`, `usage-data/` | Logs and counters |
+
+No later session loads any of these as config or code. Written by Loop and unwritable in every profile, whatever else allows them: `Library/Preferences`, `.claude/settings.json`, `CLAUDE.md`, `agents/`, `skills/`, `commands/`, `plugins/`, `rules/`, `memory/`, `agent-memory/`, `output-styles/`, `themes/`, `workflows/`, `keybindings.json` and `remote-settings.json`. The home is shared by every attempt and the reviewer, and a planted `apiKeyHelper`, `SessionStart` hook or `otelHeadersHelper` would run in the next session under its flags. Of the mach services, only those Claude Code and its tools look up: `com.apple.SecurityServer` (the keychain), the user and group lookups, the per user folders, notifications, the log, the certificate trust and file events.
+
+**The reviewer's profile.** `ClaudeCodeRiskReviewer` runs in the read only profile: no writable path but its temporary folder and, in the agent home, the keychain folder and `.claude.json`, which the login needs. The workspace is readable only. The reviewers of Codex and Gemini cannot run in a sandbox yet: under one, no reviewer runs and every result waits for `loop approve`, which `loop run` warns at startup when auto merge is on.
+
+**Keychains.** Every profile denies all of `~/Library/Keychains`, the login keychain and Loop's own keychain file included, while `/usr/bin/security` stays runnable, since Claude Code reads its login with it. The Security framework does not reach an item of a denied keychain file either.
+
+**Sockets and `loop tool mcp`.** Of the Unix sockets, the profile allows only a connect to the broker's socket, by its real path (`(remote unix-socket (path-literal "..."))`), never a folder where the agent could plant a socket of its own; the broker's folder is unwritable. `sandbox-exec` honors the rule on macOS 27.0: a connect to another socket in the broker's folder fails and is recorded as a denial. `loop tool mcp` runs as Claude Code's child, so inside the profile, and reaches `loop run` over the broker only; the stdio pipes it speaks over need no rule.
+
+**Denials.** The sandbox's denials of the agent's process come back as `RunnerEvent.SandboxDenied`, recorded as `sandbox_denied` events of the process kind `agent`, before the turn's end; those of a stop too. A reviewer has no event stream, so the cli records its denials where the reviewer starts, as `sandbox_denied` events of the kind `reviewer` of the reviewed attempt. Each sandboxed process waits for its denials after it exits, about 1 to 2 seconds. A denial list is a lower bound, never proof that nothing was denied.
+
+**Network.** The agent's and the reviewer's needs declare the hosts Claude Code reaches, `api.anthropic.com` (the model API) and `platform.claude.com` (the token refresh of its login), for the proxy's allow list (m5-33). Until the proxy lands, outbound connections stay open.
+
+**Shared state.** Parallel attempts and the reviewer write `.claude.json` through a temporary file and a rename, as Loop's reset does, so a reader never sees half a file; one session's update can be lost to another's, never the login, which the keychain holds. A token refresh inside the profile can store its new token, since the keychain folder is writable; what it does on a real run is recorded on the issue by the owner.

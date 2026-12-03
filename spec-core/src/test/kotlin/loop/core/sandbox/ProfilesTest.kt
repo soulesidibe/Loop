@@ -99,7 +99,14 @@ class ProfilesTest {
     private val agentHome: Path = loopHome.resolve("claude-code-home").createDirectories()
 
     /** Claude Code's session state folders, writable in its agent profile. */
-    private val sessionState = listOf("projects", "sessions", "backups", "shell-snapshots", "todos").map { agentHome.resolve(".claude/$it") }
+    private val sessionState =
+        listOf(
+            "projects",
+            "sessions",
+            "backups",
+            "shell-snapshots",
+            "todos",
+        ).map { agentHome.resolve(".claude/$it") }
 
     /** What Claude Code loads as config, instructions or code in its agent home, and Loop writes. */
     private val unwritableInHome =
@@ -403,8 +410,13 @@ class ProfilesTest {
         assertTrue(writable(profile, agentHome.resolve(".claude/.claude.json.tmp.1.2")), "the claude json")
         assertTrue(readable(profile, workspace.resolve("src/Main.kt")), "the workspace is readable")
         assertTrue(readable(profile, agentHome.resolve(".claude/settings.json")), "the agent home is readable")
-        listOf(workspace.resolve("src/Main.kt"), workspace.resolve(".scratch/x"), home.resolve(".gradle/x"), userTemp.resolve("x"), userCache.resolve("x"))
-            .forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
+        listOf(
+            workspace.resolve("src/Main.kt"),
+            workspace.resolve(".scratch/x"),
+            home.resolve(".gradle/x"),
+            userTemp.resolve("x"),
+            userCache.resolve("x"),
+        ).forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
         (unwritableInHome + sessionState.map { it.resolve("x") }).forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
         assertTrue(profile.unixSockets.isEmpty(), "the reviewer reaches no broker")
         assertFalse(readable(profile, loopHome.resolve("attempts/x/tool-config.json")), "nothing of LOOP_HOME")
@@ -431,8 +443,10 @@ class ProfilesTest {
             .forEach { assertFalse(readable(profile, it), "the sign in reads $it") }
         listOf(agentHome.resolve("Library/Keychains/agent.keychain-db"), agentHome.resolve(".claude/.claude.json"), signInTemp.resolve("x"))
             .forEach { assertTrue(writable(profile, it), "$it writable") }
-        (unwritableInHome + listOf(home.resolve("Library/Preferences/com.apple.security.plist"), workspace.resolve("x"), userTemp.resolve("x")))
-            .forEach { assertFalse(writable(profile, it), "the sign in writes $it") }
+        (
+            unwritableInHome +
+                listOf(home.resolve("Library/Preferences/com.apple.security.plist"), workspace.resolve("x"), userTemp.resolve("x"))
+        ).forEach { assertFalse(writable(profile, it), "the sign in writes $it") }
         assertEquals(Profiles.DENIED_OPERATIONS, profile.deniedOperations)
         assertTrue(profile.unixSockets.isEmpty(), "the sign in reaches no broker")
     }
@@ -443,8 +457,12 @@ class ProfilesTest {
 
         listOf(agentHome.resolve("Library/Keychains/agent.keychain-db"), agentHome.resolve("Library/Preferences/com.apple.security.plist"))
             .forEach { assertTrue(writable(profile, it), "$it writable") }
-        listOf(home.resolve("Library/Preferences/com.apple.security.plist"), home.resolve("x"), loopHome.resolve("x"), userTemp.resolve("x"))
-            .forEach { assertFalse(writable(profile, it), "the setup writes $it") }
+        listOf(
+            home.resolve("Library/Preferences/com.apple.security.plist"),
+            home.resolve("x"),
+            loopHome.resolve("x"),
+            userTemp.resolve("x"),
+        ).forEach { assertFalse(writable(profile, it), "the setup writes $it") }
         assertFalse(readable(profile, home.resolve("Library/Keychains/login.keychain-db")), "the login keychain")
     }
 

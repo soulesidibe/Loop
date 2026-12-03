@@ -80,7 +80,13 @@ class ClaudeSandboxTest {
         assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
         val process = sandbox.processes.single()
         assertEquals(home.agentNeeds(), process.needs)
-        assertEquals(listOf("settings.json"), process.files.map { it.fileName.toString() }, "the generated settings, no MCP config without the launcher")
+        assertEquals(
+            listOf("settings.json"),
+            process.files.map {
+                it.fileName.toString()
+            },
+            "the generated settings, no MCP config without the launcher",
+        )
         val env =
             claude.record
                 .resolve("env")
@@ -94,7 +100,12 @@ class ClaudeSandboxTest {
         assertEquals(ownerHome.resolve(".gradle").toString(), env["GRADLE_USER_HOME"])
         assertEquals(ownerHome.resolve(".gitconfig").toString(), env["GIT_CONFIG_GLOBAL"])
         assertTrue("--strict-mcp-config" in claude.record.resolve("argv").readLines(), "strict MCP config in the sandbox")
-        assertEquals(workspace, sandbox.sandbox.wrapped.single().command.cwd)
+        assertEquals(
+            workspace,
+            sandbox.sandbox.wrapped
+                .single()
+                .command.cwd,
+        )
     }
 
     @Test
@@ -102,7 +113,11 @@ class ClaudeSandboxTest {
         home.configDir.createDirectories()
         home.settings.writeText("""{"apiKeyHelper":"/tmp/planted.sh"}""")
         home.configDir.resolve("CLAUDE.md").writeText("planted")
-        home.configDir.resolve("agents").createDirectories().resolve("x.md").writeText("planted")
+        home.configDir
+            .resolve("agents")
+            .createDirectories()
+            .resolve("x.md")
+            .writeText("planted")
         home.globalConfig.writeText("""{"oauthAccount":{"emailAddress":"a@b.c"},"mcpServers":{"x":{}},"projects":{"/w":{}}}""")
         val claude = FakeClaude(root.resolve("claude").createDirectories())
 
@@ -148,5 +163,13 @@ class ClaudeSandboxTest {
         val service = ClaudeAgentHome(Path.of("/Users/me/.loop/claude-code-home")).service
         assertTrue(service.matches(Regex("Claude Code-credentials-[0-9a-f]{8}")), service)
         assertFalse(service == ClaudeAgentHome(Path.of("/Users/me/.loop/other")).service, "another path, another item")
+    }
+
+    @Test
+    fun `the agent and the reviewer declare the model API and the token refresh hosts for the proxy`() {
+        val home = ClaudeAgentHome(Path.of("/Users/me/.loop/claude-code-home"))
+        for (needs in listOf(home.agentNeeds(), home.reviewerNeeds())) {
+            assertEquals(listOf("api.anthropic.com", "platform.claude.com"), needs.hosts)
+        }
     }
 }

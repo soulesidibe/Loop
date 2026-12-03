@@ -3,8 +3,8 @@ package loop.cli
 import loop.api.AttemptContext
 import loop.api.IncompleteDenialsException
 import loop.api.ProjectId
-import loop.api.Redactor
 import loop.api.RecordedEvent
+import loop.api.Redactor
 import loop.api.RiskReview
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
@@ -147,7 +147,10 @@ fun hostPaths(
             userCache = Path.of(command(listOf("/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"), env)),
             keychainFile = keychainFile,
             agentPath = agentPath,
-            gitExecPath = runCatching { listOf(Path.of(command(listOf("/usr/bin/env", "PATH=$agentPath", "git", "--exec-path"), env))) }.getOrDefault(emptyList()),
+            gitExecPath =
+                runCatching {
+                    listOf(Path.of(command(listOf("/usr/bin/env", "PATH=$agentPath", "git", "--exec-path"), env)))
+                }.getOrDefault(emptyList()),
             gradleUserHomes = gradleHomes,
         )
     }
@@ -252,7 +255,9 @@ class ReviewerDenials(
                 }
                 read.exceptionOrNull()?.let { error ->
                     val reason = redactor.redact(error.message ?: error::class.simpleName.orEmpty())
-                    record.sink(event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, reason, SandboxDenied.REVIEWER)))
+                    record.sink(
+                        event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, reason, SandboxDenied.REVIEWER)),
+                    )
                 }
             }
         }
@@ -293,7 +298,11 @@ fun claudeCodeLoginRefusal(
     val home = ClaudeAgentHome.of(loopHome)
     val signIn = "run `${ClaudeAgentHome.SIGN_IN_COMMAND}` and sign in"
     if (!Files.exists(home.keychain)) return "Claude Code has no agent keychain at ${home.keychain} to run in the sandbox: $signIn"
-    home.unlock(security).exceptionOrNull()?.let { return "the agent keychain ${home.keychain} cannot be unlocked (${it.sentence()}): $signIn" }
+    home
+        .unlock(
+            security,
+        ).exceptionOrNull()
+        ?.let { return "the agent keychain ${home.keychain} cannot be unlocked (${it.sentence()}): $signIn" }
     return home.hasLogin(security).fold(
         onSuccess = { found -> if (found) null else "Claude Code is not signed in in its agent keychain ${home.keychain}: $signIn" },
         onFailure = { "cannot read the agent keychain ${home.keychain} (${it.sentence()}): $signIn" },
@@ -313,7 +322,14 @@ private fun command(
         process.destroyForcibly()
         throw IllegalStateException("${argv.joinToString(" ")} did not end within $COMMAND_SECONDS seconds")
     }
-    val line = process.inputStream.bufferedReader().readText().lineSequence().firstOrNull()?.trim().orEmpty()
+    val line =
+        process.inputStream
+            .bufferedReader()
+            .readText()
+            .lineSequence()
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
     check(process.exitValue() == 0 && line.isNotEmpty()) { "${argv.joinToString(" ")} failed, exit ${process.exitValue()}" }
     return line
 }

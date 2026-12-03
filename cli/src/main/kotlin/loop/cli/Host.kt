@@ -681,7 +681,14 @@ fun riskReviewerFor(
                     ClaudeCodeRiskReviewer(command, hostEnv, allowedEnvNames, holdoutDir, workflow.config.deny.entries, recording)
                 if (recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
             }
-        RiskReviewerRuntime.Codex, RiskReviewerRuntime.Gemini -> if (sandbox != null) null else unsandboxedReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir)
+        RiskReviewerRuntime.Codex, RiskReviewerRuntime.Gemini ->
+            if (sandbox !=
+                null
+            ) {
+                null
+            } else {
+                unsandboxedReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir)
+            }
     }
 
 /** Codex's or Gemini's merge risk reviewer of [workflow], outside any sandbox; null for Claude Code's, see [riskReviewerFor]. */

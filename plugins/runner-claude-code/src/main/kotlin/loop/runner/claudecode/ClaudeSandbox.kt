@@ -78,7 +78,8 @@ internal class ClaudeSandbox(
         workspace: Path,
         temp: Path,
         files: List<Path>,
-    ): SandboxLaunch = SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.reviewer(workspace, RunnerProcess(temp, home.reviewerNeeds(), files)))
+    ): SandboxLaunch =
+        SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.reviewer(workspace, RunnerProcess(temp, home.reviewerNeeds(), files)))
 
     companion object {
         /** The command that makes the agent home and its keychain and signs Claude Code in there (m5-19). */

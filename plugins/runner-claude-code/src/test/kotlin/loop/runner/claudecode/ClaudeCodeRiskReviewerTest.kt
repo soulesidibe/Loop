@@ -66,8 +66,11 @@ class ClaudeCodeRiskReviewerTest {
     @Test
     fun `in the sandbox the reviewer runs wrapped in its read only profile, in the agent home, and hands its denials to the seam`() =
         runBlocking {
-            val claude = fakeClaude("""cat > /dev/null
-echo '{"type":"result","is_error":false,"result":"ok"}'""")
+            val claude =
+                fakeClaude(
+                    """cat > /dev/null
+echo '{"type":"result","is_error":false,"result":"ok"}'""",
+                )
             val loopHome = Files.createDirectories(folder.resolve("loop-home"))
             val denial = SandboxDenial("file-write-create", workspace.resolve("x").toString())
             val read = mutableListOf<List<SandboxDenial>>()
