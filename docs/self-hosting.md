@@ -206,6 +206,8 @@ security add-generic-password -a "$USER" -s loop-pr-token -w
 
 Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
 
+This stores the item in the login keychain, which is where Loop reads it today. Before the M5 sandbox runs agents, the items move to a keychain file of Loop's own, which every sandbox profile makes unreadable while the runtimes keep their own logins in the login keychain: [#196](https://github.com/soulesidibe/Loop/issues/196) changes how Loop reads them and how to store them, decided in the m5-05 spike.
+
 - Only a key the tracker declares a secret, `tracker.provider.token` for `github`, and the pull request token are read from the Keychain. A `keychain:` value under another key, such as `repo`, is taken as written.
 - `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the Keychain while `loop run` runs is not read again: restart `loop run` to use it.
 - `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
