@@ -126,6 +126,14 @@ class PullRequestConfigTest {
     }
 
     @Test
+    fun `Loop-221 milestone_bases refuses two titles that are the same once trimmed, never letting the last one win`() {
+        assertEquals(
+            "kinds.code.delivery.pull_request.milestone_bases holds the milestone title M5 twice once trimmed",
+            error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5, \" M5 \": release/m6 } }"),
+        )
+    }
+
+    @Test
     fun `Loop-221 a workflow that sets both milestone_bases and verify guards base is refused, naming both keys`() {
         val message =
             error(

@@ -445,7 +445,8 @@ sealed class Wait(
 
         /**
          * The `Waiting(ask)` of an agent's question of [questionKind] (m4-31), asked while the issue was in [state], under
-         * the [kind] the issue was dispatched under (m4-18).
+         * the [kind] the issue was dispatched under (m4-18). [base] is the issue's base branch (Loop-221), kept so a restart
+         * still knows it, null without pull request delivery.
          */
         fun ask(
             projectId: ProjectId,
@@ -457,9 +458,11 @@ sealed class Wait(
             state: String,
             questionKind: String,
             kind: String? = null,
+            base: String? = null,
         ): Ask {
             val data =
-                mapOf(WaitKeys.STATE to state, WaitKeys.QUESTION_KIND to questionKind) + listOfNotNull(kind?.let { WaitKeys.KIND to it })
+                mapOf(WaitKeys.STATE to state, WaitKeys.QUESTION_KIND to questionKind) +
+                    listOfNotNull(kind?.let { WaitKeys.KIND to it }, base?.let { WaitKeys.BASE to it })
             return Ask(WaitingIssue(projectId, issueId, identifier, WaitReason.Ask, attemptId, runId, since, data))
         }
 

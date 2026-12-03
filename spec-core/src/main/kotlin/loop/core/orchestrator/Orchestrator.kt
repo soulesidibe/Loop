@@ -83,6 +83,7 @@ import loop.core.events.BaseFetchFailed
 import loop.core.events.BaseFetched
 import loop.core.events.BudgetReached
 import loop.core.events.BudgetWarning
+import loop.core.events.CandidateSkipEnded
 import loop.core.events.CandidateSkipped
 import loop.core.events.ConfigReloadFailed
 import loop.core.events.ConfigReloaded
@@ -872,6 +873,9 @@ class Orchestrator(
     /** The last `candidate_skipped` reason recorded per issue id, so an unchanged skip is recorded once. */
     private val lastSkipReasons = mutableMapOf<String, String>()
 
+    /** Loop-221: the issues the last poll skipped for their base, with the reason, by issue id. */
+    private val baseSkips = mutableMapOf<String, Pair<Issue, String>>()
+
     /** Issue ids bounced by the readiness check in this process and still not ready (m2-11). */
     private val bounced = mutableSetOf<String>()
 
@@ -935,6 +939,8 @@ class Orchestrator(
         if (!retries.restore(effective)) return Dispatched(candidates = issues.size, attempts = emptyList())
         // m2-04: nor before the stored waits are back, so a waiting issue is never dispatched. One read per tick (bl-79).
         if (!readWaits()) return Dispatched(candidates = issues.size, attempts = emptyList())
+        // Loop-221: the base each wait keeps, read before any wait can end this tick, so a restored wait's base is kept.
+        waits.current().forEach { wait -> wait.base?.let { issueBases[wait.issueId] = it } }
         val restored = if (polled.failures.isEmpty()) restoreWaiting(scope, issues) else emptyList()
         // m2-24: approvals given from another terminal, and the approval waits a human ended by moving the issue.
         val delivered = syncApprovals(issues)
@@ -1218,7 +1224,6 @@ class Orchestrator(
         skips: MutableMap<Issue, String>,
     ): Set<String> {
         val workflow = effective
-        waits.current().forEach { wait -> wait.base?.let { issueBases[wait.issueId] = it } }
         val held = mutableSetOf<String>()
         val exists = mutableMapOf<String, Result<Boolean>>()
         for (issue in candidates) {
@@ -1264,6 +1269,14 @@ class Orchestrator(
      */
     private suspend fun recordSkips(skips: Map<Issue, String>) {
         val byId = skips.mapKeys { it.key.id }
+        // Loop-221: a base skip that ended, the issue no longer skipped at all, is said, so `loop status` drops its line.
+        for ((issue, reason) in baseSkips.filterKeys { it !in byId }.values) {
+            recordIssueEvent(issue, CandidateSkipEnded, mapOf(CandidateSkipEnded.REASON to redactor.redact(reason)))
+        }
+        baseSkips.clear()
+        for ((issue, reason) in skips) {
+            if (reason.substringBefore(' ') in IssueBase.SKIP_REASONS) baseSkips[issue.id] = issue to reason
+        }
         lastSkipReasons.keys.retainAll(byId.keys)
         for ((issue, reason) in skips) {
             if (lastSkipReasons[issue.id] == reason) continue
@@ -2063,6 +2076,12 @@ class Orchestrator(
                 ?.pullRequest
                 ?.base
 
+        /** Loop-221: true when [issueBase] is a release branch `milestone_bases` maps, which no other base ever stands in for. */
+        private val releaseBase: Boolean = issueBase != null && IssueBase.mapped(effective, issueBase)
+
+        /** Why this attempt's fetch of its base failed (Loop-221), null when it succeeded or fetched nothing. */
+        private var baseFetchFailure: String? = null
+
         val runner: AgentRunner = runnerFor(workflow)
         private val workspaces: WorkspaceManager = KindWorkspaces.manager(workspacesFor(workflow), kind)
 
@@ -2636,6 +2655,7 @@ class Orchestrator(
                     current.state,
                     request.questionKind,
                     kind?.name,
+                    issueBase,
                 )
             return Asks
                 .start(
@@ -3125,8 +3145,22 @@ class Orchestrator(
             val fetchedBase = attemptBase()
             val hookEnv = env + fetchedBase?.let { mapOf(LOOP_BASE_REF to it) }.orEmpty()
             val codeKind = workflow.config.kinds?.code
-            val configuredBase = codeKind?.guards?.base ?: codeKind?.delivery?.pullRequest?.base
+            val pullRequest = codeKind?.delivery?.pullRequest
+            // Loop-221: with `milestone_bases`, `guards.base` is never written (refused at load) and only defaults to main,
+            // so the issue's own base comes first.
+            val configuredBase =
+                if (pullRequest?.milestoneBases.isNullOrEmpty()) codeKind?.guards?.base ?: pullRequest?.base else pullRequest.base
             val start = cloneStart(fetchedBase, configuredBase)
+            if (releaseBase && workspaces.clones != null && start.base == null) {
+                // Loop-221: a clone never starts from another branch than the issue's release branch, said loudly.
+                recordPhase(AttemptPhase.PreparingWorkspace, mapOf(Phase.WORKSPACE_KEY to key.value))
+                val reason =
+                    "no commit of the release branch $issueBase resolves in the project" +
+                        baseFetchFailure?.let { " ($it)" }.orEmpty() +
+                        ", and the clone of a release branch issue never starts from another branch"
+                log.log(LogLevel.WARN, "clone_start", LogOutcome.FAILED, logContext(), reason = reason)
+                return Executed(AttemptOutcome.Failed, reason)
+            }
             // bl-04: the phase is recorded once the folder exists, before after_create and before_run, as plan 10.1 shows it.
             var phaseRecorded = false
             val workspace =
@@ -4418,6 +4452,7 @@ class Orchestrator(
                 },
                 onFailure = { error ->
                     val reason = redactor.redact("cannot fetch $base: ${error.describe()}").take(REASON_MAX)
+                    baseFetchFailure = reason
                     val earlier = lastFetchedBase(base)
                     record(BaseFetchFailed, data = mapOfNotNull(Delivery.BASE to base, Delivery.SHA to earlier, Delivery.REASON to reason))
                     log.log(

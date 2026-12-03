@@ -32,7 +32,7 @@ The conventions of a file issue:
 
 - Pull request numbers up to #119 named in issues and specs (for example "pull request #115") belong to the old private repository, which this one replaced in November 2026. Do not look them up here.
 - One file per issue: `.loop/issues/<id>-<slug>.md`, in the main checkout, versioned in git.
-- Front matter: `id`, `title`, `state`, `priority`, `labels`, `blocked_by` (a list of issue ids), the optional `area` (a list of repository relative paths, see [areas](#areas)) and the optional `milestone` (a milestone title, see [the base branch](#the-base-branch)).
+- Front matter: `id`, `title`, `state`, `priority`, `labels`, `blocked_by` (a list of issue ids), the optional `area` (a list of repository relative paths, see [areas](#areas)) and the optional `milestone` (one milestone title, never a list, see [the base branch](#the-base-branch)).
 - Body sections: `## Parent` (link to the spec), `## What`, `## Acceptance criteria`, `## Comments`.
 - States: `todo`, `in_progress` (active); `review`, `needs_info` (handoff states); `done`, `canceled` (terminal).
 - Acceptance criteria are checkable, each with the command that checks it where one exists. Judgment calls are marked as prose. See [runnable criteria](#runnable-criteria).

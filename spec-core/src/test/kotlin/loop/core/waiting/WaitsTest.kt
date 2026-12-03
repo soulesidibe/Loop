@@ -507,6 +507,27 @@ class WaitsTest {
     }
 
     @Test
+    fun `Loop-221 an ask wait holds the issue's base, and its record restores it`() {
+        val ask =
+            Wait.ask(
+                project,
+                "id-1",
+                "t-1",
+                AttemptId("a1"),
+                RunId("r1"),
+                since,
+                state = "todo",
+                questionKind = "product",
+                kind = "code",
+                base = "release/m5",
+            )
+
+        assertEquals("release/m5", ask.toRecord().data[WaitKeys.BASE])
+        assertEquals("release/m5", assertIs<Wait.Ask>(Wait.of(ask.toRecord())).base)
+        assertNull(Wait.ask(project, "id-1", "t-1", null, null, since, state = "todo", questionKind = "product").base)
+    }
+
+    @Test
     fun `m4-31 an ask wait ends when its issue is gone, left the active states or a human moved it`() {
         val ask = Wait.ask(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, state = "todo", questionKind = "human")
 
