@@ -150,6 +150,7 @@ class KeychainSecretsTest {
         assertEquals(value, keychain().read("loop-crlf").getOrNull())
     }
 
+    // Like every test of the fake security, this one needs /bin/sh and sleep, so it runs on macOS and Linux only.
     @Test
     fun `a security that does not answer in time fails naming the service and the timeout, and returns in time`() {
         // The fake's sleep is a child of its shell and holds its output open, so only a read that does not block the
@@ -243,6 +244,31 @@ class KeychainSecretsTest {
         keychain.read("loop-absent")
 
         assertEquals(3, calls.readText().lines().count { it.isNotBlank() })
+    }
+
+    @Test
+    fun `a read that timed out is kept for a while, so a hung Keychain costs the timeout once, not on every read`() {
+        var now = 0L
+        val keychain =
+            KeychainSecrets(
+                security = fakeSecurity(),
+                env = mapOf("HOME" to root.toString()),
+                file = file,
+                timeoutSeconds = 1,
+                nanoTime = { now },
+            )
+
+        val first = keychain.read("loop-hang").exceptionOrNull()
+        val again = keychain.read("loop-hang").exceptionOrNull()
+        now += KeychainSecrets.TIMED_OUT_KEPT.toNanos() - 1
+        val stillKept = keychain.read("loop-hang").exceptionOrNull()
+        now += 1
+        keychain.read("loop-hang")
+
+        assertEquals("the Keychain item loop-hang could not be read, security did not answer within 1 seconds", first?.message)
+        assertEquals(first?.message, again?.message)
+        assertEquals(first?.message, stillKept?.message)
+        assertEquals(2, calls.readText().lines().count { it.isNotBlank() })
     }
 
     @Test

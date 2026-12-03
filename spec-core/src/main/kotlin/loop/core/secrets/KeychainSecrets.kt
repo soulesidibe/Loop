@@ -3,6 +3,7 @@ package loop.core.secrets
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
@@ -36,8 +37,10 @@ object KeychainReference {
  * stays in memory: it is never put in Loop's environment, a file, an argument or a child's environment.
  * [security] runs with the few basic names of [env] only ([SECURITY_ENV]), never the host's other variables, which can
  * hold `$NAME` secrets. A value read is kept for the life of this object, so a preflight on every tick runs `security`
- * once per item, and an item changed in the Keychain is read again only by a new process; a failure is not kept, so the
- * next read tries again. [security] must be an absolute path, never a name looked up on `PATH`.
+ * once per item, and an item changed in the Keychain is read again only by a new process. A failure is not kept, so the
+ * next read tries again, but for a `security` that did not answer within [timeoutSeconds], at the prompt of a locked
+ * file for example: that failure is kept for [TIMED_OUT_KEPT] (Loop-161), so a hung Keychain costs the timeout once in
+ * that time, not on every tick. [security] must be an absolute path, never a name looked up on `PATH`.
  */
 class KeychainSecrets(
     private val security: Path = DEFAULT_SECURITY,
@@ -45,13 +48,27 @@ class KeychainSecrets(
     /** Loop's own keychain file, [fileOf] [env] by default: `LOOP_KEYCHAIN`, else `~/Library/Keychains/loop.keychain-db`. */
     val file: Path = fileOf(env),
     private val timeoutSeconds: Long = DEFAULT_TIMEOUT_SECONDS,
+    /** The clock of [TIMED_OUT_KEPT], [System.nanoTime] but in tests. */
+    private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val read = ConcurrentHashMap<String, String>()
+
+    /** A read that timed out, by service, with the [nanoTime] it was made at. */
+    private val timedOut = ConcurrentHashMap<String, Pair<Long, Result<String>>>()
 
     /** The value of the item of [service], or a [KeychainError] that names the service and never a value. */
     fun read(service: String): Result<String> {
         read[service]?.let { return Result.success(it) }
-        return fetch(service).onSuccess { read[service] = it }
+        timedOut[service]?.let { (at, result) -> if (nanoTime() - at < TIMED_OUT_KEPT.toNanos()) return result }
+        val started = nanoTime()
+        val result = fetch(service)
+        result.onSuccess { read[service] = it }
+        if ((result.exceptionOrNull() as? KeychainError)?.reason == timeoutReason()) {
+            timedOut[service] = started to result
+        } else {
+            timedOut.remove(service)
+        }
+        return result
     }
 
     /** The values read so far, by service, without running `security`: what a redactor learns after a failure. */
@@ -79,7 +96,7 @@ class KeychainSecrets(
             val stderr = drain(process.errorStream)
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 stop(process)
-                return failure(service, "could not be read, security did not answer within $timeoutSeconds seconds")
+                return failure(service, timeoutReason())
             }
             val exit = process.exitValue()
             val out = collect(stdout) ?: return failure(service, "could not be read, the output of security did not close")
@@ -119,7 +136,15 @@ class KeychainSecrets(
             null
         }
 
-    /** Kills [process] and every process it started, which closes the streams the readers wait on. */
+    private fun timeoutReason(): String = "could not be read, security did not answer within $timeoutSeconds seconds"
+
+    /**
+     * Kills [process] and every process it started, which closes the streams the readers wait on. Loop-161: a child
+     * that left the tree, a detached grandchild whose parent already exited, is not among [Process.descendants], so a
+     * grandchild that keeps the output open is not killed. Its reader then waits until it exits, on a daemon thread that
+     * never keeps Loop from exiting, and the read fails after [COLLECT_SECONDS] with "the output of security did not
+     * close". The JVM offers no kill of a process group, and `/usr/bin/security` starts no child, so this is left as is.
+     */
     private fun stop(process: Process) {
         process.descendants().forEach { it.destroyForcibly() }
         process.destroyForcibly()
@@ -172,6 +197,12 @@ class KeychainSecrets(
             val home = env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
             return (named ?: Path(home, "Library", "Keychains", DEFAULT_FILE_NAME)).toAbsolutePath().normalize()
         }
+
+        /**
+         * Loop-161: how long a read that timed out is kept before `security` runs again, a few preflight ticks of 30
+         * seconds, so a file unlocked meanwhile is read again within about 2 minutes.
+         */
+        val TIMED_OUT_KEPT: Duration = Duration.ofSeconds(120)
 
         /** `errSecItemNotFound`, the exit code of `security` for an item that is not in the Keychain. */
         private const val ITEM_NOT_FOUND = 44
