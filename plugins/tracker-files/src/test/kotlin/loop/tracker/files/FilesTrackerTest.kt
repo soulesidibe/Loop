@@ -314,7 +314,14 @@ class FilesTrackerTest {
             assertEquals("M6", tracker.todo("ms-2").milestone)
             assertEquals(null, tracker.todo("ms-3").milestone)
             assertEquals(null, tracker.todo("ms-4").milestone)
-            assertEquals("M5", tracker.fetchIssuesByIds(listOf("ms-1")).getOrThrow().single().milestone)
+            assertEquals(
+                "M5",
+                tracker
+                    .fetchIssuesByIds(listOf("ms-1"))
+                    .getOrThrow()
+                    .single()
+                    .milestone,
+            )
         }
 
     @Test

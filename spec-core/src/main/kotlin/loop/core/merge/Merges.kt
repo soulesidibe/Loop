@@ -25,6 +25,7 @@ import loop.core.delivery.CiVerdict
 import loop.core.delivery.CiWait
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
+import loop.core.delivery.withBase
 import loop.core.events.AutoMergeFallback
 import loop.core.events.BaseFetched
 import loop.core.events.BranchPushFailed
@@ -144,10 +145,10 @@ internal class Merges(
     private val ciPolls = mutableMapOf<String, CiPoll>()
 
     /**
-     * The base tip the merge waits fetched last in this process, with the base branch it was fetched for (bl-178): the
-     * merge check's fetch and the round skip's. Null before the first fetch.
+     * The base tip the merge waits fetched last in this process, by the base branch it was fetched for (bl-178,
+     * Loop-221): the merge check's fetch and the round skip's. Empty before the first fetch.
      */
-    private var fetchedBase: Pair<String, String>? = null
+    private val fetchedBases = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * The head and the base tip of the last early conflict check of each queued merge wait that answered, clean or
@@ -215,15 +216,14 @@ internal class Merges(
         wait: Wait.Merge,
         issue: Issue,
     ): Boolean {
-        val workflow = workflow()
+        val workflow = workflowOf(wait)
         val base =
             workflow.config.kinds
                 ?.code
                 ?.delivery
                 ?.pullRequest
                 ?.base ?: return false
-        val (fetchedFor, tip) = fetchedBase ?: return false
-        if (fetchedFor != base) return false
+        val tip = fetchedBases[base] ?: return false
         val head = WorkspaceFingerprint.committedHead(wait.fingerprint.orEmpty()) ?: return false
         if (earlyChecked[wait.issueId] == head to tip) return false
 
@@ -309,7 +309,7 @@ internal class Merges(
         val context = waitContext(wait)
         val branch = PullRequestDelivery.branch(keyOf(wait).value)
         val found =
-            deliveryStep { executorFor(workflow()).findPullRequest(branch) }.getOrElse { error ->
+            deliveryStep { executorFor(workflowOf(wait)).findPullRequest(branch) }.getOrElse { error ->
                 log.log(
                     LogLevel.WARN,
                     WAITING,
@@ -335,6 +335,12 @@ internal class Merges(
         )
     }
 
+    /**
+     * Loop-221: the workflow as [wait]'s issue sees it, its pull request base the one the wait holds, [WaitKeys.BASE],
+     * the issue's from its first dispatch; the workflow's own base for a wait of an older Loop, which holds none.
+     */
+    private fun workflowOf(wait: Wait): WorkflowFile = workflow().withBase(wait.base)
+
     /** m4-12: the workspace key of [wait]'s issue, a primary tracker's issue keeping the key of its identifier. */
     private fun keyOf(wait: Wait): WorkspaceKey = NamespacedId.workspaceKey(wait.issueId, wait.identifier, workflow().trackerId)
 
@@ -342,7 +348,7 @@ internal class Merges(
         start: Wait.Merge,
         issue: Issue,
     ) {
-        val workflow = workflow()
+        val workflow = workflowOf(start)
         val pullRequest =
             workflow.config.kinds
                 ?.code
@@ -444,7 +450,7 @@ internal class Merges(
         onSettled: () -> Unit,
     ): Wait.Merge? {
         val context = waitContext(wait)
-        val workflow = workflow()
+        val workflow = workflowOf(wait)
         val merge =
             workflow.config.kinds
                 ?.code
@@ -608,7 +614,7 @@ internal class Merges(
                     deliveryStep { executorFor(workflow).fetchBase() }
                         .getOrElse { return mergeStepFailed(wait, MergeCheck.STEP_FETCH, it) }
                 recordWaitEvent(wait, BaseFetched, mapOf(Delivery.SHA to fetched, Delivery.BASE to base))
-                fetchedBase = base to fetched
+                fetchedBases[base] = fetched
                 fetched
             }
         val located = locate(workflow, keyOf(wait))
@@ -1055,7 +1061,7 @@ internal class Merges(
         }
         val tip = deliveryStep { executor.fetchBase() }.getOrElse { return stop("cannot fetch the base: ${it.describe()}") }
         recordWaitEvent(wait, BaseFetched, mapOf(Delivery.SHA to tip, Delivery.BASE to pullRequest.base))
-        fetchedBase = pullRequest.base to tip
+        fetchedBases[pullRequest.base] = tip
         val workspace =
             locate(workflow, keyOf(wait)).getOrNull()
                 ?: return stop("cannot locate the workspace of ${wait.identifier}")
@@ -1138,7 +1144,7 @@ internal class Merges(
     ) {
         val context = waitContext(wait)
         // bl-266: the state for the issue's own tracker.
-        val workflow = workflow()
+        val workflow = workflowOf(wait)
         val moveTo =
             workflow.config.kinds
                 ?.code

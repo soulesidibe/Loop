@@ -203,7 +203,13 @@ class FakeGitHub : GitHubTransport {
                         "milestone" to
                             (
                                 milestone?.let {
-                                    JsonObject(mapOf("number" to JsonPrimitive(5), "title" to JsonPrimitive(it), "state" to JsonPrimitive("open")))
+                                    JsonObject(
+                                        mapOf(
+                                            "number" to JsonPrimitive(5),
+                                            "title" to JsonPrimitive(it),
+                                            "state" to JsonPrimitive("open"),
+                                        ),
+                                    )
                                 } ?: JsonNull
                             ),
                         "repository_url" to JsonPrimitive("$API/repos/$repo"),

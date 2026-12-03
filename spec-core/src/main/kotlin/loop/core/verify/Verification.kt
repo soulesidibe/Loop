@@ -865,6 +865,13 @@ class Verification(
                 pullRequest = pullRequest,
                 kind = kind?.name,
                 state = from,
+                // Loop-221: the issue's base, which the workflow this verification was given already holds.
+                base =
+                    kind
+                        ?.config
+                        ?.delivery
+                        ?.pullRequest
+                        ?.base,
             )
         // m4-30: an unapproved wait tells the human once, its notice key saved with it.
         host.startApprovalWait(wait, "a verified result waits for approval to move to $to")

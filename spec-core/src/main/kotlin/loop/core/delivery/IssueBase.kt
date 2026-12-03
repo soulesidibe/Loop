@@ -14,7 +14,11 @@ object IssueBase {
         workflow: WorkflowFile,
         issue: Issue,
     ): String? {
-        val pullRequest = workflow.config.kinds?.code?.delivery?.pullRequest ?: return null
+        val pullRequest =
+            workflow.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest ?: return null
         return issue.milestone?.let { pullRequest.milestoneBases[it] } ?: pullRequest.base
     }
 
@@ -23,9 +27,25 @@ object IssueBase {
         workflow: WorkflowFile,
         base: String,
     ): Boolean {
-        val pullRequest = workflow.config.kinds?.code?.delivery?.pullRequest ?: return false
+        val pullRequest =
+            workflow.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest ?: return false
         return base != pullRequest.base && base in pullRequest.milestoneBases.values
     }
+
+    /** Why a candidate whose milestone maps a release branch the remote does not have is not dispatched. */
+    const val MISSING: String = "base_missing"
+
+    /** Why a candidate whose release branch could not be read is not dispatched this tick. */
+    const val UNREADABLE: String = "base_unreadable"
+
+    /** Why an issue whose pull request targets a base it no longer resolves to is parked. */
+    const val CHANGED: String = "base_changed"
+
+    /** The `candidate_skipped` reasons of a base, which `loop status` shows while the live run skips the issue. */
+    val SKIP_REASONS: Set<String> = setOf(MISSING, UNREADABLE)
 }
 
 /**
@@ -36,7 +56,9 @@ object IssueBase {
  */
 fun WorkflowFile.withBase(base: String?): WorkflowFile {
     val kinds = config.kinds ?: return this
-    val current = kinds.code.delivery.pullRequest?.base ?: return this
+    val current =
+        kinds.code.delivery.pullRequest
+            ?.base ?: return this
     if (base == null || base == current) return this
     val named =
         kinds.named.mapValues { (_, kind) ->
