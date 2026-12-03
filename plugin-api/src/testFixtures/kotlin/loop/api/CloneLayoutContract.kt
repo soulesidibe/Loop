@@ -75,8 +75,13 @@ public abstract class CloneLayoutContract {
 
     @Test
     public fun `a git file naming another repository`() {
+        // m5-17: the mode and the fix first, the path once, so a reason cut at 200 characters still says what to do.
         Files.writeString(dotGit, "gitdir: ${outside.resolve(".git")}\n")
-        assertEquals("$dotGit is not a folder, the workspace is a worktree or a submodule, not a clone", check())
+        assertEquals(
+            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or in the project run git " +
+                "worktree remove --force $workspace, then Loop makes a clone; its .git is a file",
+            check(),
+        )
     }
 
     @Test
