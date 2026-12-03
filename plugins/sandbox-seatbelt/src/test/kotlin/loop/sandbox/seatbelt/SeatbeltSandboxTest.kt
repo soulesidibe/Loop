@@ -279,15 +279,28 @@ class SeatbeltSandboxTest {
     private fun markCount(): Int = runCatching { marks().readText().lines().count { it == "mark" } }.getOrDefault(0)
 
     /**
-     * The lines of a recorded `log show --style ndjson` read, a resource of `log-show/`, or for `no-start` the whole run
-     * without its start marker.
+     * The lines of a recorded `log show --style ndjson` read, a resource of `log-show/`, or a derived variant:
+     * `no-start` omits the start marker, `partial-with-markers` keeps both markers with only the first denial.
      */
     private fun recorded(name: String): List<String> =
-        if (name == "no-start") {
-            recorded("complete").filterNot { "$recordedTag:start" in it }
-        } else {
-            checkNotNull(javaClass.getResource("/log-show/$name.ndjson")) { "no recording $name" }.readText().lines()
+        when (name) {
+            "no-start" -> recorded("complete").filterNot { "$recordedTag:start" in it }
+            "partial-with-markers" -> recorded("complete").filterNot { "file-write-create" in it }
+            else -> checkNotNull(javaClass.getResource("/log-show/$name.ndjson")) { "no recording $name" }.readText().lines()
         }
+
+    /** A marker `sandbox-exec` whose first call (start) exits at once and whose later calls (end) hang. */
+    private fun slowEndMarker(): Path {
+        val count = dir.resolve("slow-end-calls")
+        return dir.resolve("slow-end-marker").also {
+            it.writeText(
+                "#!/bin/sh\n" +
+                    "n=$(cat '$count' 2>/dev/null || echo 0); n=$((n + 1)); echo \$n > '$count'\n" +
+                    "if [ \"\$n\" -ge 2 ]; then exec sleep 30; fi\n",
+            )
+            it.toFile().setExecutable(true)
+        }
+    }
 
     /**
      * A `log` that prints the recorded reads [reads], one per call, the last one again on every later call, as a store
@@ -347,6 +360,16 @@ class SeatbeltSandboxTest {
     }
 
     @Test
+    fun `doubled log show lines with the same timestamp, thread id and message are skipped`() {
+        val doubled = recorded("complete").flatMap { line -> listOf(line, line) }
+        val read = LogShowRead.parse(doubled.asSequence(), recordedTag)
+
+        assertEquals(recordedDenials, read.denials)
+        assertEquals(setOf("start", "end"), read.markers)
+        assertEquals(0, read.overflow)
+    }
+
+    @Test
     fun `denials past the most kept are counted, not kept`() {
         val read = LogShowRead.parse(recorded("complete").asSequence(), recordedTag, maxKept = 1)
 
@@ -370,8 +393,45 @@ class SeatbeltSandboxTest {
         )
         val start = ZonedDateTime.parse(args[2], DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ssZ")).toInstant()
         assertTrue(start <= opened.minusSeconds(5) && start > opened.minusSeconds(8), "read from $start, opened at $opened")
-        assertEquals(1, calls())
+        assertEquals(2, calls(), "initial read plus one agreeing settle read")
         assertEquals(2, markCount(), "a start marker and an end marker")
+    }
+
+    @Test
+    fun `when the settle re-read agrees with the initial read, only one extra read is made`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settlePause = 200.milliseconds,
+                settleMaxPause = 400.milliseconds,
+                settleTimeout = 5.seconds,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(2, calls())
+    }
+
+    @Test
+    fun `when late denials arrive after both markers show, the settle re-read returns the later list`() {
+        assertEquals(recordedDenials.take(1), LogShowRead.parse(recorded("partial-with-markers").asSequence(), recordedTag).denials)
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("partial-with-markers", "complete", "complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settlePause = 200.milliseconds,
+                settleMaxPause = 400.milliseconds,
+                settleTimeout = 5.seconds,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(3, calls())
     }
 
     @Test
@@ -390,8 +450,8 @@ class SeatbeltSandboxTest {
 
         val took = (System.nanoTime() - started) / 1_000_000
         assertEquals(recordedDenials, denials)
-        assertEquals(3, calls())
-        assertTrue(took in 1_400..10_000, "two pauses, half a second then a second, took $took ms in all")
+        assertEquals(4, calls(), "three reads until both markers show plus one agreeing settle read")
+        assertTrue(took in 2_400..12_000, "pauses of 0.5s, 1s and 1s settle took $took ms in all")
         assertEquals(2, markCount(), "the end is marked once")
     }
 
@@ -432,7 +492,7 @@ class SeatbeltSandboxTest {
         val denials = log.open(recordedTag, marker()).finish()
 
         assertEquals(recordedDenials, denials)
-        assertEquals(2, calls())
+        assertEquals(3, calls(), "two reads until both markers show plus one agreeing settle read")
     }
 
     @Test
@@ -462,11 +522,50 @@ class SeatbeltSandboxTest {
     }
 
     @Test
-    fun `an end marker that hangs fails fast at the marker bound and keeps the denials already in the log`() {
+    fun `a start marker that hangs fails fast at the marker bound and keeps the denials already in the log`() {
         val log =
             UnifiedLog(
                 logCommand = recordedLog("no-end"),
                 sandboxExec = slowMarker(),
+                readTimeout = 30.seconds,
+                markTimeout = 300.milliseconds,
+            )
+        val started = System.nanoTime()
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 5_000, "the failed start marker waited $took ms instead of failing fast")
+        assertEquals(recordedDenials, failure.denials)
+        assertTrue("could not mark the start" in failure.message.orEmpty(), failure.message)
+        assertEquals(1, calls())
+    }
+
+    @Test
+    fun `a start marker that cannot start fails fast and keeps the denials already in the log`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end"),
+                sandboxExec = dir.resolve("absent-sandbox-exec"),
+                readTimeout = 30.seconds,
+            )
+        val started = System.nanoTime()
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 5_000, "the missing start marker waited $took ms instead of failing fast")
+        assertEquals(recordedDenials, failure.denials)
+        assertTrue("could not mark the start" in failure.message.orEmpty(), failure.message)
+        assertEquals(1, calls())
+    }
+
+    @Test
+    fun `an end marker that hangs fails fast at the marker bound and keeps the denials already in the log`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end"),
+                sandboxExec = slowEndMarker(),
                 readTimeout = 30.seconds,
                 markTimeout = 300.milliseconds,
             )

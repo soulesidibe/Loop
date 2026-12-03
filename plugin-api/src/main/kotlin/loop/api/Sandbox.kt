@@ -55,9 +55,11 @@ public interface SandboxedCommand {
 
     /**
      * The denials the sandbox recorded for the process, in order, called once after the process ended and its group was
-     * cleaned up. Empty when nothing was denied. A provider that reads them from a log may block a short while. Throws
-     * [IncompleteDenialsException] with those it read when it cannot tell that it read them all, so a lost denial is
-     * never read as none.
+     * cleaned up. A provider that reads them from a system log, such as Seatbelt, returns a best effort lower bound
+     * after a short settle window: its markers bound the process in the log, but bursts can arrive late or be dropped
+     * by the kernel without a loss event, so an empty or complete looking list is never proof that nothing was denied
+     * (m5-27). Throws [IncompleteDenialsException] with those it read when it detects an incomplete read (for example a
+     * missing or failed marker, an unreadable log, or denials past its cap).
      */
     public fun denials(): List<SandboxDenial>
 
@@ -177,9 +179,11 @@ public data class SandboxNeeds(
 }
 
 /**
- * The denials of a process are not all known (m5-38): [denials] are those the sandbox read, in order, and the message
- * says why the rest are unknown, never a secret value. Thrown by [SandboxedCommand.denials]; the shared start keeps
- * [denials] and records the denials of the process as incomplete.
+ * The sandbox detected that its denial read for a process is incomplete (m5-38), for example a missing or failed
+ * marker, an unreadable log, or denials past its cap: [denials] are those it read, in order, and the message says why
+ * the read is incomplete, never a secret value. Thrown by [SandboxedCommand.denials]; the shared start keeps [denials]
+ * and records the denials of the process as incomplete. Returning normally without this exception does not guarantee
+ * a log backed provider saw every kernel denial under load.
  */
 public class IncompleteDenialsException(
     message: String,

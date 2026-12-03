@@ -77,6 +77,16 @@ jobs:
       - name: sandbox-exec applies a profile
         run: sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
 
+      # Keep the per push module list below in sync with every *SeatbeltTest class in the repository.
+      - name: every SeatbeltTest module is in the per push command
+        run: |
+          extra=$(find . -name '*SeatbeltTest.kt' -not -path './plugins/sandbox-seatbelt/*' -not -path './cli/*')
+          if [ -n "$extra" ]; then
+            echo "Found *SeatbeltTest outside plugins/sandbox-seatbelt and cli: $extra" >&2
+            echo "Add its Gradle module to the seatbelt job in .github/workflows/build.yml." >&2
+            exit 1
+          fi
+
       - run: ./gradlew :plugins:sandbox-seatbelt:test :cli:test -PseatbeltTests -x :cli:installDist -x :cli:generateTestCdsArchive
 
   cli-test:

@@ -33,8 +33,9 @@ internal fun interface DenialLog {
 /** The denials of one process, read once it ended. */
 internal interface DenialReader {
     /**
-     * Every denial of the process, in order, once it ended. Throws [IncompleteDenialsException] with those it read when
-     * it cannot tell that it read them all.
+     * Best effort lower bound of the denials of the process, in order, once it ended. Throws
+     * [IncompleteDenialsException] with those it read when it detects an incomplete read (a missing or failed marker,
+     * an unrunnable log command, or denials past the cap).
      */
     fun finish(): List<SandboxDenial>
 
@@ -51,22 +52,32 @@ internal interface DenialReader {
  *
  * The denials are read from the stored log once the process ended (decided on 2026-12-03): `log show --start` from
  * [SLACK] before [open], `--style ndjson`, sender `Sandbox` and the tag. A live `log stream` read while the process ran
- * lost or delayed lines on the loaded x64 CI runner, six runs in a row, and the store keeps them. [open] only notes the
- * time and marks the start; nothing waits on the log before the process starts.
+ * lost or delayed lines on the loaded x64 CI runner, six runs in a row, and the store keeps more of them. [open] only
+ * notes the time and marks the start; nothing waits on the log before the process starts.
  *
- * Two markers, denials of the [marker] file tagged `<tag>:start` and `<tag>:end`, bound the process in the log. They are
- * Seatbelt's own lines, written by the kernel the way the denials are, so an end marker in the store proves the denials
- * before it are there too; a line of `logger` takes another path into the log, with no order against the kernel's. The
- * start is marked as the process starts, without a wait, the end once it ended. The store is read again, each pause
- * twice the last from half a second up to 8 seconds, until it shows the end marker, within [readTimeout], 2 minutes by
- * default. A read that never shows it, or shows the end but not the start (the read began too late), hands back what it
- * read as [IncompleteDenialsException], so a lost denial is never read as none.
+ * Two markers, denials of the [marker] file tagged `<tag>:start` and `<tag>:end`, bound the process in the log, but
+ * they do not prove every denial between them reached the store. The returned list is best effort and a lower bound:
+ * measured on macOS 27, a burst of denials can reach the store tens of seconds after the end marker, and under heavy
+ * bursts the kernel drops Sandbox lines for good with no `lossEvent`. For m5-27, an empty or complete looking Seatbelt
+ * list is never proof that nothing was denied.
+ *
+ * The start is marked as the process starts, without a wait, the end once it ended; if either marker cannot start or
+ * times out within [markTimeout], [DenialReader.finish] fails fast with [IncompleteDenialsException] and whatever a
+ * single read finds. Otherwise the store is read again, each pause twice the last from half a second up to 8 seconds,
+ * until both markers show within [readTimeout] (2 minutes by default). Once both markers show, a bounded settle re-read
+ * pauses [settlePause] (1 second, doubling up to [settleMaxPause]) until two reads in a row return the same denials,
+ * for at most [settleTimeout] (10 seconds) and within [readTimeout], then returns the last read. Detected incomplete
+ * reads (a missing or failed marker, an unrunnable `log`, or denials past the cap) throw [IncompleteDenialsException]
+ * with the denials read so far.
  */
 internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
     private val sandboxExec: Path = SeatbeltSandbox.SANDBOX_EXEC,
     private val readTimeout: Duration = READ_TIMEOUT,
     private val markTimeout: Duration = MARK_TIMEOUT,
+    private val settlePause: Duration = SETTLE_PAUSE,
+    private val settleMaxPause: Duration = SETTLE_MAX_PAUSE,
+    private val settleTimeout: Duration = SETTLE_TIMEOUT,
 ) : DenialLog {
     override fun open(
         tag: String,
@@ -88,23 +99,37 @@ internal class UnifiedLog(
         override fun finish(): List<SandboxDenial> {
             try {
                 // The start marker's own process first, so its line comes before the end's.
-                start?.let { waitForMarker(it) }
+                val startProcess = start
+                val startProblem =
+                    if (startProcess == null) {
+                        "cannot start $sandboxExec for marker $START"
+                    } else {
+                        waitForMarker(startProcess)
+                    }
+                if (startProblem != null) {
+                    throw IncompleteDenialsException(
+                        "could not mark the start of the process in the unified log: $startProblem",
+                        singleRead(),
+                    )
+                }
                 val endProblem = markAndWait(END)
                 if (endProblem != null) {
-                    val callNanos = minOf(readTimeout, MAX_CALL).inWholeNanoseconds.coerceAtLeast(MIN_CALL.inWholeNanoseconds)
-                    val denials =
-                        when (val single = show(callNanos)) {
-                            is Shown.Read -> single.read.denials
-                            is Shown.Failed, is Shown.Unrunnable -> emptyList()
-                        }
                     throw IncompleteDenialsException(
                         "could not mark the end of the process in the unified log: $endProblem",
-                        denials,
+                        singleRead(),
                     )
                 }
                 return readUntilEnd()
             } finally {
                 close()
+            }
+        }
+
+        private fun singleRead(): List<SandboxDenial> {
+            val callNanos = minOf(readTimeout, MAX_CALL).inWholeNanoseconds.coerceAtLeast(MIN_CALL.inWholeNanoseconds)
+            return when (val single = show(callNanos)) {
+                is Shown.Read -> single.read.denials
+                is Shown.Failed, is Shown.Unrunnable -> emptyList()
             }
         }
 
@@ -134,7 +159,7 @@ internal class UnifiedLog(
                         last = result.read
                         problem = ""
                         if (START in result.read.markers && END in result.read.markers) {
-                            return complete(result.read)
+                            return complete(settle(result.read, deadline))
                         }
                     }
                     is Shown.Failed -> problem = result.why
@@ -163,6 +188,33 @@ internal class UnifiedLog(
                 "the unified log did not show its end marker within $readTimeout, after ${reads(reads)} of log show$why",
                 read.denials,
             )
+        }
+
+        /**
+         * Bounded settle after both markers appear: pauses [settlePause], doubling up to [settleMaxPause], and re-reads
+         * until two reads in a row return the same denials, for at most [settleTimeout] and within [readDeadline].
+         */
+        private fun settle(
+            first: LogShowRead,
+            readDeadline: Long,
+        ): LogShowRead {
+            val settleDeadline = minOf(readDeadline, System.nanoTime() + settleTimeout.inWholeNanoseconds)
+            var previous = first
+            var pause = settlePause
+            while (true) {
+                val wait = minOf(pause.inWholeNanoseconds, settleDeadline - System.nanoTime())
+                if (wait <= 0) return previous
+                TimeUnit.NANOSECONDS.sleep(wait)
+                val left = (settleDeadline - System.nanoTime()).coerceAtLeast(MIN_CALL.inWholeNanoseconds)
+                when (val next = show(minOf(left, MAX_CALL.inWholeNanoseconds))) {
+                    is Shown.Read -> {
+                        if (next.read.denials == previous.denials) return next.read
+                        previous = next.read
+                    }
+                    is Shown.Failed, is Shown.Unrunnable -> return previous
+                }
+                pause = minOf(pause * 2, settleMaxPause)
+            }
         }
 
         private fun complete(read: LogShowRead): List<SandboxDenial> {
@@ -260,6 +312,15 @@ internal class UnifiedLog(
         /** How long a start or end marker process may take before being stopped. */
         val MARK_TIMEOUT: Duration = 20.seconds
 
+        /** Initial pause before re-reading once both markers appear. */
+        val SETTLE_PAUSE: Duration = 1.seconds
+
+        /** Longest pause between settle re-reads. */
+        val SETTLE_MAX_PAUSE: Duration = 4.seconds
+
+        /** Longest total settle window after both markers appear. */
+        val SETTLE_TIMEOUT: Duration = 10.seconds
+
         /** The longest one `log show` may run: a read once took over 100 seconds on macOS 27, over hours of log. */
         val MAX_CALL: Duration = 60.seconds
 
@@ -309,11 +370,14 @@ internal data class LogShowRead(
         ): LogShowRead {
             val denials = ArrayList<SandboxDenial>()
             val seen = HashSet<SandboxDenial>()
+            val seenEvents = HashSet<RawEvent>()
             val markers = LinkedHashSet<String>()
             var overflow = 0
             for (line in lines) {
-                val message = message(line) ?: continue
-                when (val entry = SeatbeltLogLine.parse(message, tag)) {
+                val event = parseEvent(line) ?: continue
+                // `log show` sometimes emits the exact same event twice right after the process ends.
+                if (event.timestamp != null && event.threadId != null && !seenEvents.add(event)) continue
+                when (val entry = SeatbeltLogLine.parse(event.message, tag)) {
                     null -> {}
                     is SeatbeltLogLine.Marker -> markers += entry.name
                     is SeatbeltLogLine.Denied -> {
@@ -330,11 +394,20 @@ internal data class LogShowRead(
             return LogShowRead(denials, markers, overflow)
         }
 
-        /** The `eventMessage` of one `ndjson` line, null for the closing count or a line that is not an event. */
-        private fun message(line: String): String? {
+        private data class RawEvent(
+            val timestamp: String?,
+            val threadId: String?,
+            val message: String,
+        )
+
+        /** One `ndjson` event's timestamp, thread id and `eventMessage`, null for the closing count or a non-event. */
+        private fun parseEvent(line: String): RawEvent? {
             if (!line.startsWith("{")) return null
             val event = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return null
-            return (event["eventMessage"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val message = (event["eventMessage"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            val timestamp = (event["timestamp"] as? JsonPrimitive)?.content
+            val threadId = (event["threadID"] as? JsonPrimitive)?.content
+            return RawEvent(timestamp, threadId, message)
         }
     }
 }
