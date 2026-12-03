@@ -286,4 +286,72 @@ class SeatbeltSandboxTest {
         assertTrue(Regex("""after \d+ marks""").containsMatchIn(message), message)
         assertTrue("log stream printed 1 line" in message, message)
     }
+
+    /**
+     * A `log` that prints the start marker of the tag in its predicate at once, then a denial, and the end marker only
+     * after [endDelaySeconds], or never when null, as `log stream` lagging on a loaded machine; then stays alive.
+     */
+    private fun laggingLog(endDelaySeconds: Int?): Path =
+        dir.resolve("lagging-log").also {
+            val event = "printf '{\"eventMessage\":\"Sandbox: %s(1) deny(1) %s\\\\n%s\"}\\n'"
+            val end = if (endDelaySeconds == null) "" else "sleep $endDelaySeconds\n$event cat 'file-read-data /m' \"\$tag:end\"\n"
+            it.writeText(
+                "#!/bin/sh\necho 'Filtering the log data using the predicate'\n" +
+                    "tag=$(printf '%s' \"\$5\" | sed 's/.*CONTAINS \"\\(loop-[0-9a-f]*\\)\".*/\\1/')\n" +
+                    "$event cat 'file-read-data /m' \"\$tag:start\"\n" +
+                    "$event sh 'file-write-create /outside/written.txt' \"\$tag\"\n" +
+                    end +
+                    "exec sleep 600\n",
+            )
+            it.toFile().setExecutable(true)
+        }
+
+    /** A `sandbox-exec` for the markers that only counts them, one line each in [marks]. */
+    private fun countingMarker(marks: Path): Path =
+        dir.resolve("marker-exec").also {
+            it.writeText("#!/bin/sh\necho mark >> '$marks'\n")
+            it.toFile().setExecutable(true)
+        }
+
+    @Test
+    fun `the end marker wait outlasts a log stream that lags on a loaded machine, marking again until it shows`() {
+        // The x64 CI runner of run 47094599344: log stream showed no end marker within the 30 seconds of then.
+        assertTrue(UnifiedLog.END_TIMEOUT >= 180.seconds, "the default end wait is ${UnifiedLog.END_TIMEOUT}")
+        val marks = dir.resolve("marks")
+        val log = UnifiedLog(logCommand = laggingLog(endDelaySeconds = 4), sandboxExec = countingMarker(marks), endTimeout = 20.seconds)
+        val reader = log.open(SeatbeltSandbox.newTag(), dir.resolve("marker").also { it.writeText("") })
+        val startMarks = marks.readText().lines().count { it == "mark" }
+
+        val denials = reader.finish()
+
+        assertEquals(listOf(SandboxDenial("file-write-create", "/outside/written.txt")), denials)
+        val endMarks = marks.readText().lines().count { it == "mark" } - startMarks
+        assertTrue(endMarks in 2..6, "the end was marked $endMarks times in 4 seconds, again and again but backing off")
+    }
+
+    @Test
+    fun `the launcher waits for the denials longer than the unified log waits for its end marker`() {
+        // Otherwise a run through the launcher would cut the wait short, and a lagging log would leave the denials unknown.
+        assertTrue(
+            ProcessGroupLauncher.DENIALS_TIMEOUT > UnifiedLog.END_TIMEOUT,
+            "the launcher waits ${ProcessGroupLauncher.DENIALS_TIMEOUT}, the end marker ${UnifiedLog.END_TIMEOUT}",
+        )
+    }
+
+    @Test
+    fun `an end marker the log never shows within the bound leaves the denials incomplete, saying why`() {
+        val log =
+            UnifiedLog(
+                logCommand = laggingLog(endDelaySeconds = null),
+                sandboxExec = countingMarker(dir.resolve("marks")),
+                endTimeout = 2.seconds,
+            )
+        val sandbox = SeatbeltSandbox(folder = ::profiles, log = log, sandboxExec = standIn())
+
+        val exited = assertIs<ProcessEvent.Exited>(launch(sandbox).last())
+
+        val reason = exited.incomplete?.reason.orEmpty()
+        assertTrue("did not show its end marker within 2s" in reason, exited.toString())
+        assertTrue(Regex("""after \d+ marks, log stream printed 3 lines""").containsMatchIn(reason), reason)
+    }
 }
