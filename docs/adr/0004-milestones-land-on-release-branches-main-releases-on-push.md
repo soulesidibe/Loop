@@ -1,0 +1,22 @@
+# Milestones land on release branches, each issue's base comes from its milestone, and main releases on every push
+
+Loop delivered every issue to one base branch per workflow, `delivery.pull_request.base`, `main` by default, and Loop had no release: a version was a git sha, and the releases spec planned tags pushed by hand. A milestone's issues reached `main` one by one, so `main` held half a milestone for weeks, and nothing told a user which build was finished.
+
+A milestone now lands on its own release branch, `release/<name>` (for M5, `release/m5`), cut from `main`. An issue's base branch comes from the tracker's milestone field, mapped to a branch by an explicit list in `WORKFLOW.md`. An issue with no milestone, or one with no mapping, keeps the default branch, so backlog fixes go on reaching `main` during a milestone. An issue whose mapped branch does not exist is not dispatched. After the milestone's exit review, the release branch reaches `main` in one pull request, merged with a merge commit by the owner. Each release of `main` is synced into the open release branch by a pull request the owner merges. A release branch has the same ruleset as `main`: a pull request and CI required, no force push, no deletion.
+
+Every push to `main` that changes what ships starts a release. The version is `0.<milestone>.<patch>`: the merge of a release branch sets the minor, anything else bumps the patch. The publish job waits for the owner's approval, and only then creates the tag and the release, so a push nobody approves publishes nothing.
+
+## Considered options
+
+- **One base per workflow, switched to the release branch for the length of a milestone:** no code, but backlog fixes would wait for the whole milestone, and the feature that lifts that limit would itself land on the release branch, out of reach of the running Loop, which follows `main`.
+- **The base from a label or a body line:** free text an issue author sets would choose where merged code goes. The milestone field with a map in `WORKFLOW.md` keeps the allowed branches in config.
+- **Fall back to `main` when the mapped branch is missing:** milestone work would land on `main` silently, the very thing this decision prevents.
+- **`milestone/<name>` or `feature/<name>`:** the M5 spec already protects `release/*` and its deny list already refuses an agent's push to it, so a new prefix would need a new ruleset and a new entry for the same rule.
+- **Releases from tags pushed by hand:** cheap and safe, but a release depends on remembering to tag. Releasing on push with the approval kept gives the same safety without the step.
+- **Plain semver from commit messages:** Loop's commits do not follow conventional commits, and the milestone number already tells a reader what a release holds.
+
+## Consequences
+
+The base branch is per issue everywhere Loop read the one base: the workspace start, the pull request, the merge check, verification's pinned diff base, reactions, and the prompt through `{{ issue.base }}`. Before the feature lands, the milestone in flight pauses, so the feature ships on `main` as a patch and the running Loop gets it. A blocker still resolves on tracker state only: an issue of a release branch blocked by a backlog fix waits for the next sync to have the fix in its base. GitHub closes an issue from `Closes #n` only on the default branch, so Loop's own move closes an issue delivered to a release branch, and the tracker's milestone stays open until the release branch reaches `main`. The tag ruleset lets the release workflow create version tags, and nobody else but the owner.
+
+Issues: #221 the per issue base branch, #222 the sync pull requests, #223 blockers across base branches, bl-160 the release workflow, #147 (m5-34) the `release/*` ruleset.
