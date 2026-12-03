@@ -485,6 +485,8 @@ class PullRequestDeliveryCommandTest {
         val repo = setUp("human", token = "keychain:loop-m513-pr")
         val noToken = env - "LOOP_PR_TOKEN"
         val properties = mapOf(Host.SECURITY_PROPERTY to security.toString())
+        // #196: Loop's own keychain file at its default path, which the installed launcher reads.
+        fixture.keychainFile
 
         fun run() =
             fixture.loop("run", fixture.workflow.toString(), "--once", env = noToken, properties = properties).also {
