@@ -126,7 +126,19 @@ class AgentProfileSeatbeltTest {
             .resolve("hosts.yml")
             .writeText("oauth_token: $secret\n")
 
-        gitExecPath = Path.of(host("git", "--exec-path").trim())
+        val agentPath =
+            listOf(
+                bin.toString(),
+                shims.toString(),
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin",
+            ).joinToString(":")
+        // The exec path of the git the probe runs, the first on the agent's PATH, which may not be the test's own.
+        gitExecPath = Path.of(host("/usr/bin/env", "PATH=$agentPath", "git", "--exec-path").trim())
         val project = home.resolve("PROJECTS/probe").createDirectories()
         project.resolve("README.md").writeText("probe\n")
         host("git", "-C", project.toString(), "init", "-q")
@@ -153,17 +165,6 @@ class AgentProfileSeatbeltTest {
             """.trimIndent() + "\n",
         )
 
-        val agentPath =
-            listOf(
-                bin.toString(),
-                shims.toString(),
-                "/opt/homebrew/bin",
-                "/usr/local/bin",
-                "/usr/bin",
-                "/bin",
-                "/usr/sbin",
-                "/sbin",
-            ).joinToString(":")
         val config = SandboxConfig(kind = "seatbelt", writable = listOf(hostGradle))
         profile =
             Profiles
@@ -342,7 +343,8 @@ class AgentProfileSeatbeltTest {
         val udid =
             booted ?: run {
                 val available =
-                    host("xcrun", "simctl", "list", "devices", "available")
+                    runCatching { host("xcrun", "simctl", "list", "devices", "available") }
+                        .getOrDefault("")
                         .lines()
                         .firstNotNullOfOrNull { line -> SHUTDOWN_IPHONE.find(line)?.groupValues?.get(1) }
                         ?: abort<String>("no iOS simulator runtime or iPhone device is installed, so the simulator case cannot run")
