@@ -160,6 +160,19 @@ public sealed interface RunnerEvent {
     ) : RunnerEvent
 
     /**
+     * The sandbox denied the runner's process [operation] on [target], the path or the executable (m5-18), written
+     * `sandbox_denied` with the process kind `agent`: one per [SandboxDenial] the seam handed back once the process ended
+     * ([SandboxedCommand.denials]). [turnId] is the turn the process ran last. Loop redacts [target]. Each runner proves
+     * it in its own sandbox slice (m5-19, m5-21, m5-22).
+     */
+    public data class SandboxDenied(
+        public val sessionId: SessionId,
+        public val turnId: TurnId,
+        public val operation: String,
+        public val target: String,
+    ) : RunnerEvent
+
+    /**
      * The turn ended normally with [exitCode]. [deniedCommands] names each tool call the runtime denied by policy during
      * the turn, as the agent wrote it: a shell command's text, else the tool's name with the path or pattern it was
      * given (m5-07). A denial never fails a turn that ended normally: Loop names the denied calls in the next turn's
