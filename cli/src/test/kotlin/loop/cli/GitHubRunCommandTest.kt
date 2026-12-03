@@ -204,6 +204,8 @@ class GitHubRunCommandTest {
                 "  max_turns: 1\n" +
                 "workspace:\n" +
                 "  root: ./workspaces\n" +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +

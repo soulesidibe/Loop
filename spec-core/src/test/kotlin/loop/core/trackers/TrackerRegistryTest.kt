@@ -68,7 +68,7 @@ class TrackerRegistryTest {
         folder.resolve("WORKFLOW.md").also {
             it.writeText(
                 "---\n$front" +
-                    "runner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n---\nWork on {{ issue.identifier }}\n",
+                    "sandbox:\n  kind: none\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n---\nWork on {{ issue.identifier }}\n",
             )
         }
 

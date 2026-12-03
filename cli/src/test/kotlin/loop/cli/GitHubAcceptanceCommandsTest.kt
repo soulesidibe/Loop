@@ -185,6 +185,8 @@ class GitHubAcceptanceCommandsTest {
                 "  max_retry_backoff_ms: 1000\n" +
                 "workspace:\n" +
                 "  root: ./workspaces\n" +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +

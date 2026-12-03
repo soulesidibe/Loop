@@ -74,7 +74,7 @@ class MoveToByTrackerConfigTest {
                 "---\n" +
                     "tracker:\n  kind: github\n  id: gh\n" +
                     "trackers:\n  - id: $extraId\n    kind: files\n    provider: { dir: ./issues }\n" +
-                    "runner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
+                    "sandbox:\n  kind: none\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
                     "kinds:\n" + kinds.trimIndent().prependIndent("  ") + "\n" +
                     "---\nPrompt\n",
             )
@@ -239,7 +239,7 @@ class MoveToByTrackerConfigTest {
     fun `a move map is read on a single tracker workflow too, keyed by its primary id`() {
         val path = folder.resolve("WORKFLOW.md")
         path.writeText(
-            "---\ntracker:\n  kind: files\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
+            "---\ntracker:\n  kind: files\nsandbox:\n  kind: none\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
                 "kinds:\n" + code("{ default: done }").trimIndent().prependIndent("  ") + "\n---\nPrompt\n",
         )
 

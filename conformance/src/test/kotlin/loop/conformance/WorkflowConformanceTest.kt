@@ -49,6 +49,8 @@ class WorkflowConformanceTest {
             |tracker:
             |  kind: files
             |$tracker
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: command
             |runners:
@@ -124,6 +126,8 @@ class WorkflowConformanceTest {
                 """
                 |tracker:
                 |  kind: jira
+                |sandbox:
+                |  kind: none
                 |runner:
                 |  kind: command
                 |runners:
