@@ -3,11 +3,12 @@ package loop.core.events
 import loop.api.RecordedEvent
 
 /**
- * The sandbox denials of a process are not all known (m5-18), so the audit (m5-27) reads them as unknown, never as none:
- * [DROPPED] is how many denials past the launcher's cap were not reported, or [UNKNOWN] when the sandbox could not hand
- * them back at all (it failed, or did not answer in time). [REASON] says which, redacted and cut at [REASON_MAX]
- * characters, and [PROCESS] is the process kind, one of [SandboxDenied.PROCESSES]. A runner reports it through
- * `RunnerEvent.SandboxDenialsIncomplete`, recorded with the kind `agent`.
+ * A detected gap in the sandbox denials of a process (m5-18), so the audit (m5-27) reads them as incomplete (absence
+ * of this event is still not proof of completeness for a log backed provider such as Seatbelt): [DROPPED] is how many
+ * denials past the launcher's cap were not reported, or [UNKNOWN] when the sandbox detected an incomplete read (a
+ * missing or failed marker, an unreadable log, a timeout, or another failure). [REASON] says which, redacted and cut
+ * at [REASON_MAX] characters, and [PROCESS] is the process kind, one of [SandboxDenied.PROCESSES]. A runner reports it
+ * through `RunnerEvent.SandboxDenialsIncomplete`, recorded with the kind `agent`.
  */
 object SandboxDenialsIncomplete : EventDefinition("sandbox_denials_incomplete") {
     const val DROPPED = "dropped"

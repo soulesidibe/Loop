@@ -1,8 +1,10 @@
 package loop.runner.process
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import loop.api.IncompleteDenialsException
 import loop.api.RunnerEvent.Output.Stream
 import loop.api.Sandbox
 import loop.api.SandboxCommand
@@ -172,6 +174,26 @@ class SandboxWrapTest {
     }
 
     @Test
+    fun `a sandbox that read only some of its denials hands back those it read, and the end says they are incomplete`() {
+        // m5-38: the Seatbelt provider whose log never showed its end marker within its bound.
+        val read = List(7) { SandboxDenial("file-read-data", "/secret/$it") }
+        val partial = handing { throw IncompleteDenialsException("the unified log did not show its end marker within 2m", read) }
+
+        val events = launchAll(sandboxed(partial), ProcessGroupLauncher(maxDenials = 5))
+
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(read.take(5), exited.denials)
+        assertEquals(
+            IncompleteDenials(
+                dropped = null,
+                reason = "the handing sandbox read only some of its denials: the unified log did not show its end marker within 2m",
+            ),
+            exited.incomplete,
+        )
+        assertTrue(events.any { it is ProcessEvent.Line && it.stream == Stream.Stderr && "end marker" in it.text }, events.toString())
+    }
+
+    @Test
     fun `a sandbox that throws an Error, in its wrap or its denials, fails the start or leaves the denials unknown`() {
         val broken = handing { throw NotImplementedError("no log reader") }
 
@@ -190,5 +212,64 @@ class SandboxWrapTest {
             }
         val failed = assertIs<ProcessEvent.SpawnFailed>(launchAll(sandboxed(failing)).single())
         assertTrue("erring" in failed.message && "no render" in failed.message, failed.message)
+    }
+
+    /** A sandbox that counts the [SandboxedCommand.release] calls of the commands it wrapped, and whether [denials] ran first. */
+    private class Releasing : Sandbox {
+        override val kind = "releasing"
+        val released =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        override fun wrap(
+            command: SandboxCommand,
+            profile: SandboxProfile,
+        ): SandboxedCommand =
+            object : SandboxedCommand {
+                override val argv = command.argv
+                override val environment = command.environment
+
+                override fun denials(): List<SandboxDenial> = emptyList<SandboxDenial>().also { events += "denials" }
+
+                override fun release() {
+                    released.incrementAndGet()
+                    events += "release"
+                }
+            }
+    }
+
+    @Test
+    fun `the wrapped command is released once, after its denials, when the process ends`() {
+        val sandbox = Releasing()
+
+        launchAll(sandboxed(sandbox))
+
+        assertEquals(listOf("denials", "release"), sandbox.events)
+    }
+
+    @Test
+    fun `a cancelled collection still releases the wrapped command, though its denials are never asked for`() {
+        val sandbox = Releasing()
+        val spec = LaunchSpec(listOf("sleep", "30"), workspace, environment, sandbox = SandboxLaunch(sandbox, SandboxProfile()))
+
+        runBlocking {
+            withTimeout(10.seconds) {
+                ProcessGroupLauncher().launch(spec).first { it is ProcessEvent.Started }
+            }
+        }
+
+        assertEquals(listOf("release"), sandbox.events)
+    }
+
+    @Test
+    fun `a start that fails after the wrap still releases the wrapped command`() {
+        val sandbox = Releasing()
+        val missing = workspace.resolve("gone")
+
+        val events = launchAll(LaunchSpec(listOf("true"), missing, environment, sandbox = SandboxLaunch(sandbox, SandboxProfile())))
+
+        assertIs<ProcessEvent.SpawnFailed>(events.single())
+        assertEquals(1, sandbox.released.get())
     }
 }

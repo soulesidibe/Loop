@@ -55,9 +55,20 @@ public interface SandboxedCommand {
 
     /**
      * The denials the sandbox recorded for the process, in order, called once after the process ended and its group was
-     * cleaned up. Empty when nothing was denied. A provider that reads them from a log may block a short while.
+     * cleaned up. A provider that reads them from a system log, such as Seatbelt, returns a best effort lower bound
+     * after a short settle window: its markers bound the process in the log, but bursts can arrive late or be dropped
+     * by the kernel without a loss event, so an empty or complete looking list is never proof that nothing was denied
+     * (m5-27). Throws [IncompleteDenialsException] with those it read when it detects an incomplete read (for example a
+     * missing or failed marker, an unreadable log, or denials past its cap).
      */
     public fun denials(): List<SandboxDenial>
+
+    /**
+     * Frees what the sandbox holds for the process, such as the reader of its denials (m5-38). Called once when the
+     * starter is done with the command, after [denials] or in its place when the start failed or the run was cancelled.
+     * Never throws; a no op by default.
+     */
+    public fun release() {}
 }
 
 /**
@@ -126,7 +137,7 @@ public data class SandboxNetwork(
  *   again, and writable again when also under [writable] and not under [readOnly] (the attempt's settings file).
  * - [secrets] is unreadable and unwritable whatever any other rule says, the [exceptions] included.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
- *   [machServices] can be looked up. Signals reach only processes of the same sandbox.
+ *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
  * - [pseudoTerminal] makes `/dev/ptmx` and `/dev/ttys*` writable, for a runner that declares it needs one; the process
  *   starts in a new session with no controlling terminal either way.
@@ -166,6 +177,18 @@ public data class SandboxNeeds(
         public val NONE: SandboxNeeds = SandboxNeeds()
     }
 }
+
+/**
+ * The sandbox detected that its denial read for a process is incomplete (m5-38), for example a missing or failed
+ * marker, an unreadable log, or denials past its cap: [denials] are those it read, in order, and the message says why
+ * the read is incomplete, never a secret value. Thrown by [SandboxedCommand.denials]; the shared start keeps [denials]
+ * and records the denials of the process as incomplete. Returning normally without this exception does not guarantee
+ * a log backed provider saw every kernel denial under load.
+ */
+public class IncompleteDenialsException(
+    message: String,
+    public val denials: List<SandboxDenial>,
+) : RuntimeException(message)
 
 /** A sandbox that cannot apply its profile; the message names the kind and why, never a secret value. */
 public class SandboxException(
