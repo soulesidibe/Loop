@@ -171,6 +171,9 @@ public data class SandboxProfile(
  * is writable by prefix, so the runtime can write it through a temporary file beside it (`.claude.json.tmp.<pid>.<id>`)
  * and rename it. Its [config], what the runtime loads as config, instructions or code, is never writable, whatever
  * else allows it, since the home is shared by every attempt and the reviewer.
+ *
+ * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, for the
+ * proxy's allow list (m5-33). Until the proxy lands, outbound connections stay open and no profile reads them.
  */
 public data class SandboxNeeds(
     public val stateFolders: List<Path> = emptyList(),
@@ -180,6 +183,7 @@ public data class SandboxNeeds(
     public val home: Path? = null,
     public val stateFiles: List<Path> = emptyList(),
     public val config: List<Path> = emptyList(),
+    public val hosts: List<String> = emptyList(),
 ) {
     public companion object {
         /** A runtime that needs nothing beyond the attempt's own paths. */

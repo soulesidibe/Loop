@@ -76,6 +76,14 @@ class RealIntegrationTest {
     }
 
     @Test
+    fun `claude-code is a known real integration target, so naming it skips the other targets`() {
+        assertTrue("claude-code" in RealIntegration.TARGETS)
+        assertThrows<TestAbortedException> {
+            RealIntegration.require("codex", mapOf(RealIntegration.VARIABLE to "claude-code")) { emptyList() }
+        }
+    }
+
+    @Test
     fun `run ids are fresh and prefixed`() {
         val first = RealIntegration.runId()
 

@@ -689,7 +689,17 @@ class ClaudeCodeRunner internal constructor(
                 }
                 // m5-19: the agent home's config rewritten and its keychain unlocked before each start.
                 sandbox?.prepare()?.let { problem ->
-                    end(listOf(RunnerEvent.TurnFailed(sessionId, turnId, null, "$AGENT_HOME_UNAVAILABLE: $problem", Category.RunnerUnavailable)))
+                    end(
+                        listOf(
+                            RunnerEvent.TurnFailed(
+                                sessionId,
+                                turnId,
+                                null,
+                                "$AGENT_HOME_UNAVAILABLE: $problem",
+                                Category.RunnerUnavailable,
+                            ),
+                        ),
+                    )
                     return null
                 }
                 val stdin = Channel<String>(Channel.UNLIMITED)
@@ -785,7 +795,13 @@ class ClaudeCodeRunner internal constructor(
                         is ProcessEvent.Started -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             val reason =
-                                if (sandbox != null && SANDBOX_WRAP in event.message) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message)
+                                if (sandbox != null &&
+                                    SANDBOX_WRAP in event.message
+                                ) {
+                                    "$SANDBOX_FAILED: ${event.message}"
+                                } else {
+                                    agentNotFound(event.message)
+                                }
                             failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, null, reason))
                             return false
                         }

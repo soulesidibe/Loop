@@ -89,11 +89,18 @@ class SignInClaudeCodeCommand(
         val provider =
             host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
                 ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
-        val claude = resolveCommand(command, host.rawEnv)?.let { Path.of(it) } ?: fail("cannot find $command, install Claude Code or pass --command")
-        val paths = hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse { fail("cannot read the paths of this machine: ${it.sentence()}") }
+        val claude =
+            resolveCommand(command, host.rawEnv)?.let { Path.of(it) } ?: fail("cannot find $command, install Claude Code or pass --command")
+        val paths =
+            hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
+                fail("cannot read the paths of this machine: ${it.sentence()}")
+            }
         val sandbox = provider.create()
         setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv).onFailure { fail(it.message.orEmpty()) }
-        home.unlock(AgentHomeSecurity(home, host.rawEnv)).onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
+        home
+            .unlock(
+                AgentHomeSecurity(home, host.rawEnv),
+            ).onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
         val temp = Files.createTempDirectory(paths.userTemp, TEMP_PREFIX)
         try {
             val claudeFiles = listOf(claude, runCatching { claude.toRealPath() }.getOrDefault(claude)).distinct()
@@ -102,7 +109,11 @@ class SignInClaudeCodeCommand(
                     .agentHome(SandboxConfig(SEATBELT, readHome = claudeFiles), DenyList(), home.agentNeeds(), host.loopHome, temp, paths)
                     .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
             echo("Signing Claude Code in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
-            val code = run(sandbox.wrap(SandboxCommand(listOf(claude.toString(), "auth", "login"), home.root, environment(home, temp)), profile), home.root)
+            val code =
+                run(
+                    sandbox.wrap(SandboxCommand(listOf(claude.toString(), "auth", "login"), home.root, environment(home, temp)), profile),
+                    home.root,
+                )
             if (code != 0) {
                 echo(redact("loop sign-in claude-code: claude auth login exited with $code."), err = true)
                 throw ProgramResult(code)

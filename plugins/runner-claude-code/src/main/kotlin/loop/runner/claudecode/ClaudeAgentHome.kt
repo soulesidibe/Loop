@@ -85,6 +85,7 @@ class ClaudeAgentHome(
             stateFiles = listOf(globalConfig, configDir.resolve(HISTORY)),
             config = config,
             machServices = MACH_SERVICES,
+            hosts = HOSTS,
         )
 
     /** What the reviewer needs: the agent home readable, writable only at the keychain folder and `.claude.json`. */
@@ -95,6 +96,7 @@ class ClaudeAgentHome(
             stateFiles = listOf(globalConfig),
             config = config,
             machServices = MACH_SERVICES,
+            hosts = HOSTS,
         )
 
     /**
@@ -221,7 +223,11 @@ class ClaudeAgentHome(
         /** Runs [args] and fails naming the subcommand when it exits non zero. */
         fun require(args: List<String>) {
             val result = run(args)
-            if (result.exitCode != 0) throw IllegalStateException("security ${args.first()} failed, exit ${result.exitCode}: ${result.firstLine()}")
+            if (result.exitCode !=
+                0
+            ) {
+                throw IllegalStateException("security ${args.first()} failed, exit ${result.exitCode}: ${result.firstLine()}")
+            }
         }
     }
 
@@ -230,10 +236,22 @@ class ClaudeAgentHome(
         val exitCode: Int,
         val output: String,
     ) {
-        fun firstLine(): String = output.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(LINE_MAX)
+        fun firstLine(): String =
+            output
+                .lineSequence()
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
+                .trim()
+                .take(LINE_MAX)
     }
 
     companion object {
+        /**
+         * The hosts Claude Code 2.1.330 reaches, declared for the proxy (m5-33): its model API, and the token endpoint of
+         * its login, which a token refresh calls (`https://platform.claude.com/v1/oauth/token`).
+         */
+        val HOSTS: List<String> = listOf("api.anthropic.com", "platform.claude.com")
+
         /** The folder of the agent home in `LOOP_HOME`. */
         const val FOLDER = "claude-code-home"
 
@@ -318,7 +336,16 @@ class ClaudeAgentHome(
         /** What Claude Code loads as config, instructions or code in its config folder. */
         private val CONFIG =
             listOf(SETTINGS, CLAUDE_MD) + EMPTIED +
-                listOf("rules", "memory", "agent-memory", "output-styles", "themes", "workflows", "keybindings.json", "remote-settings.json")
+                listOf(
+                    "rules",
+                    "memory",
+                    "agent-memory",
+                    "output-styles",
+                    "themes",
+                    "workflows",
+                    "keybindings.json",
+                    "remote-settings.json",
+                )
 
         private fun sha256(text: String): String =
             MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
