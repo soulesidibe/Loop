@@ -142,7 +142,8 @@ class WorkflowFileTest {
     }
 
     @Test
-    fun `m5-17 workspace git is hooks when absent on a folder that is not a git repository, and as written`() {
+    fun `bl-28 workspace git is hooks when absent and clone when written`() {
+        // m5-17: absent means hooks here because the test folder is not a git repository.
         assertEquals(WorkspaceGitMode.Hooks, load(minimal).workspaceGit)
         assertEquals(WorkspaceGitMode.Clone, load(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: clone")).workspaceGit)
         assertEquals(WorkspaceGitMode.Hooks, load(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: hooks")).workspaceGit)
@@ -170,7 +171,7 @@ class WorkflowFileTest {
     }
 
     @Test
-    fun `bl-28 a workspace git other than clone or hooks is refused`() {
+    fun `bl-28 a workspace git other than clone is refused`() {
         val error = loadError(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: worktree"))
 
         assertEquals("workspace.git must be clone or hooks, got \"worktree\"", assertIs<WorkflowError.InvalidConfig>(error).message)

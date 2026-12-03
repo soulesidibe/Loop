@@ -162,7 +162,7 @@ class CloneWorkspaceCommandTest {
     }
 
     @Test
-    fun `with git hooks the same agent in a worktree workspace moves the project's main, so the clone is what protects it`() {
+    fun `the same agent in a worktree workspace moves the project's main, so the clone is what protects it`() {
         fixture.issue("t-1")
         writeAgent()
         fixture.writeWorkflow(extra = verify, git = "hooks")
