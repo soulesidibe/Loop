@@ -85,6 +85,8 @@ class ReloadConformanceTest {
         |workspace:
         |  root: ./workspaces
         |  git: $git
+        |sandbox:
+        |  kind: none
         |runner:
         |  kind: command
         |runners:

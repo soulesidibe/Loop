@@ -323,6 +323,8 @@ class CodexClientToolsRunTest {
             |${github?.trackersYaml?.trimEnd()?.replace("\n", "\n|").orEmpty()}
             |workspace:
             |  root: ./workspaces
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: codex-app-server
             |runners:
