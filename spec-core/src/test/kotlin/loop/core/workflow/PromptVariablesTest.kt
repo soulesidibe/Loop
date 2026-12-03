@@ -167,4 +167,16 @@ class PromptVariablesTest {
         assertEquals("454 example-app-454 gh", template.render(PromptVariables.of(github, null)).getOrThrow())
         assertEquals("sample-id SAMPLE-1 default", template.render(PromptVariables.of(issue, null)).getOrThrow())
     }
+
+    @Test
+    fun `Loop-221 issue base renders the issue's base branch in a prompt template`() {
+        val source = "git merge refs/loop/base/{{ issue.base }}"
+        val template = engine.parse(source, PromptVariables.schema).getOrThrow()
+
+        assertEquals(
+            "git merge refs/loop/base/release/m5",
+            template.render(PromptVariables.of(issue, null, base = "release/m5")).getOrThrow(),
+        )
+        assertEquals("git merge refs/loop/base/main", template.render(PromptVariables.of(issue, null, base = "main")).getOrThrow())
+    }
 }

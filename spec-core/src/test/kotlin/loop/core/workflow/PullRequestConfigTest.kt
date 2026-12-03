@@ -108,7 +108,10 @@ class PullRequestConfigTest {
     @Test
     fun `Loop-221 milestone_bases refuses a value that is not a map and a branch name git or GitPush would not take`() {
         val prefix = "kinds.code.delivery.pull_request.milestone_bases"
-        assertEquals("$prefix must be a map of milestone title to branch name", error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: [M5] }"))
+        assertEquals(
+            "$prefix must be a map of milestone title to branch name",
+            error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: [M5] }"),
+        )
         for (bad in listOf("release/..m5", "release m5", "-release", "release/", "release/m5.lock", "\"\"")) {
             assertEquals(
                 "$prefix.M5 must be a branch name, got \"${bad.trim('"')}\"",
@@ -138,9 +141,20 @@ class PullRequestConfigTest {
         // Guards without their own base are fine: the base of each issue is its milestone's.
         val loaded =
             loader
-                .load(write("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5 } }", guards = "{ protect: [WORKFLOW.md] }"))
-                .getOrThrow()
-        assertEquals(mapOf("M5" to "release/m5"), loaded.config.kinds?.code?.delivery?.pullRequest?.milestoneBases)
+                .load(
+                    write(
+                        "{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5 } }",
+                        guards = "{ protect: [WORKFLOW.md] }",
+                    ),
+                ).getOrThrow()
+        assertEquals(
+            mapOf("M5" to "release/m5"),
+            loaded.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest
+                ?.milestoneBases,
+        )
     }
 
     @Test

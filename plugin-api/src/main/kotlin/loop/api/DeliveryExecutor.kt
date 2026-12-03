@@ -61,7 +61,8 @@ public interface DeliveryExecutor {
      * a release branch is dispatched: false when the provider says there is no such branch. Its failures are those of
      * [baseTip]. Not supported by default.
      */
-    public suspend fun baseExists(): Result<Boolean> = Result.failure(DeliveryError.Rejected("this delivery cannot read whether the base exists"))
+    public suspend fun baseExists(): Result<Boolean> =
+        Result.failure(DeliveryError.Rejected("this delivery cannot read whether the base exists"))
 
     /** The commit the configured base is at on the provider now (m2-26), read once more right before a merge. */
     public suspend fun baseTip(): Result<String> = Result.failure(DeliveryError.Rejected("this delivery cannot read the base"))

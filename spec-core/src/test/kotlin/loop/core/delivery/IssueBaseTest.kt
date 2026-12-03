@@ -38,7 +38,8 @@ class IssueBaseTest {
     private val mapped =
         workflow(PullRequestConfig(repo = "acme/widgets", tokenEnvName = "T", base = "main", milestoneBases = mapOf("M5" to "release/m5")))
 
-    private fun issue(milestone: String?) = Issue("1", "T-1", "Title", "todo", 1, emptyList(), emptyList(), null, null, milestone = milestone)
+    private fun issue(milestone: String?) =
+        Issue("1", "T-1", "Title", "todo", 1, emptyList(), emptyList(), null, null, milestone = milestone)
 
     @Test
     fun `Loop-221 an issue in a mapped milestone has the mapped branch as its base`() {
@@ -61,9 +62,23 @@ class IssueBaseTest {
     @Test
     fun `Loop-221 withBase gives the workflow whose pull request base is the issue's, the same workflow for its default base`() {
         val released = mapped.withBase("release/m5")
-        assertEquals("release/m5", released.config.kinds?.code?.delivery?.pullRequest?.base)
+        assertEquals(
+            "release/m5",
+            released.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest
+                ?.base,
+        )
         assertEquals(mapped.sourceHash, released.sourceHash)
-        assertEquals(mapOf("M5" to "release/m5"), released.config.kinds?.code?.delivery?.pullRequest?.milestoneBases)
+        assertEquals(
+            mapOf("M5" to "release/m5"),
+            released.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest
+                ?.milestoneBases,
+        )
         assertSame(mapped, mapped.withBase("main"))
         assertSame(mapped, mapped.withBase(null))
         val none = workflow(null)

@@ -634,7 +634,9 @@ class WorkflowLoader(
         val delivery = parseDelivery(kindKey, kind, trackerKind, deferred, keychainRefs, deliverable)
         // Loop-221: an issue's base is its milestone's, so one guards base for every issue would diff a release branch
         // issue against it and count every commit of its milestone as the agent's.
-        if (delivery.pullRequest?.milestoneBases?.isNotEmpty() == true && verify.child("guards", "$kindKey.verify.guards").node("base") != null) {
+        if (delivery.pullRequest?.milestoneBases?.isNotEmpty() == true &&
+            verify.child("guards", "$kindKey.verify.guards").node("base") != null
+        ) {
             throw WorkflowError.InvalidConfig(
                 "$kindKey.delivery.pull_request.milestone_bases and $kindKey.verify.guards.base cannot both be set: an issue of " +
                     "a release branch diffed against the guards base would count every commit of its milestone as the agent's",
@@ -1345,7 +1347,10 @@ class WorkflowLoader(
         pullRequest: YamlMap,
     ): Map<String, String> {
         val name = "$prefix.milestone_bases"
-        val node = pullRequest.entries.entries.firstOrNull { it.key.content == "milestone_bases" }?.value
+        val node =
+            pullRequest.entries.entries
+                .firstOrNull { it.key.content == "milestone_bases" }
+                ?.value
         val map =
             when (node) {
                 null, is YamlNull -> return emptyMap()
@@ -1357,7 +1362,9 @@ class WorkflowLoader(
             if (title.isEmpty()) throw WorkflowError.InvalidConfig("$name must not hold a blank milestone title")
             val branch =
                 (value as? YamlScalar)?.content?.trim()
-                    ?: throw WorkflowError.InvalidConfig("$name.$title must be a branch name, got ${if (value is YamlMap) "a map" else "a list"}")
+                    ?: throw WorkflowError.InvalidConfig(
+                        "$name.$title must be a branch name, got ${if (value is YamlMap) "a map" else "a list"}",
+                    )
             if (!BranchName.isBase(branch)) throw WorkflowError.InvalidConfig("$name.$title must be a branch name, got \"$branch\"")
             title to branch
         }

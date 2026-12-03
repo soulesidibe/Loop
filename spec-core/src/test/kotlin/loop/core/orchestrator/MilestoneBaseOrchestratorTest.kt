@@ -1,0 +1,442 @@
+package loop.core.orchestrator
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
+import loop.api.DeliveryExecutor
+import loop.api.Issue
+import loop.api.MergeMethod
+import loop.api.ProjectId
+import loop.api.PullRequest
+import loop.api.PullRequestState
+import loop.api.Redactor
+import loop.api.RunId
+import loop.api.SecretRedactor
+import loop.api.WaitReason
+import loop.api.WaitingIssue
+import loop.core.delivery.MergeCheck
+import loop.core.log.KeyValueLog
+import loop.core.verify.CheckResult
+import loop.core.verify.CheckRunner
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
+import loop.core.waiting.WaitKeys
+import loop.core.workflow.AgentConfig
+import loop.core.workflow.CheckConfig
+import loop.core.workflow.CiMode
+import loop.core.workflow.DeliveryConfig
+import loop.core.workflow.DeliveryPolicy
+import loop.core.workflow.HooksConfig
+import loop.core.workflow.KindConfig
+import loop.core.workflow.KindsConfig
+import loop.core.workflow.MergeConfig
+import loop.core.workflow.PullRequestConfig
+import loop.core.workflow.WorkflowConfig
+import loop.core.workflow.WorkflowFile
+import loop.core.workflow.commandRunner
+import loop.core.workspace.WorkspaceManager
+import loop.core.workspace.Workspaces
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+
+/**
+ * Loop-221, ADR 0004: an issue whose milestone `delivery.pull_request.milestone_bases` maps is worked from that release
+ * branch, its pull request targets it and its merge check merges and lands on it; any other issue keeps the default
+ * base. A mapped branch missing on the remote holds the issue back, and an issue whose pull request targets a base it
+ * no longer resolves to parks. The delivery is one fake per base, as the host builds one executor per base.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MilestoneBaseOrchestratorTest {
+    private val root: Path = createTempDirectory("loop-milestone-base").toRealPath()
+    private val home: Path = Files.createDirectories(root.resolve("home-dir"))
+    private val project: Path = Files.createDirectories(root.resolve("project"))
+    private val workspace: Path = root.resolve("workspaces/t-1")
+    private val gitEnv = mapOf("PATH" to System.getenv("PATH").orEmpty(), "HOME" to home.toString(), "LANG" to "C")
+    private val workspaceGit = WorkspaceGit(gitEnv)
+    private val sink = FakeSink()
+    private val parked = FakeParkedIssues()
+    private val bases = mapOf("M5" to "release/m5", "M6" to "release/m6")
+
+    private fun git(
+        dir: Path,
+        vararg args: String,
+    ): String {
+        val process =
+            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null") + args)
+                .directory(dir.toFile())
+                .redirectErrorStream(true)
+                .apply {
+                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
+                }.start()
+        val output = process.inputStream.bufferedReader().readText()
+        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        return output.trim()
+    }
+
+    private fun commit(
+        dir: Path,
+        file: String,
+        text: String,
+    ): String {
+        dir.resolve(file).writeText(text)
+        git(dir, "add", file)
+        git(dir, "commit", "-q", "-m", "change $file")
+        return git(dir, "rev-parse", "HEAD")
+    }
+
+    private fun workflow(template: String = "Work on {{ issue.identifier }} from {{ issue.base }}"): WorkflowFile =
+        WorkflowFile(
+            config =
+                WorkflowConfig(
+                    agent = AgentConfig(maxTurns = 1, maxConcurrentAgents = 10),
+                    kinds =
+                        KindsConfig(
+                            KindConfig(
+                                listOf(CheckConfig.Command("./gradlew test")),
+                                delivery =
+                                    DeliveryConfig(
+                                        DeliveryPolicy.Human,
+                                        PullRequestConfig(
+                                            "acme/widgets",
+                                            "LOOP_PR_TOKEN",
+                                            merge = MergeConfig(MergeMethod.Merge, CiMode.None),
+                                            milestoneBases = bases,
+                                        ),
+                                        onDeliveredMoveTo = "closed",
+                                    ),
+                            ),
+                        ),
+                ),
+            path = project.resolve("WORKFLOW.md"),
+            trackerKind = "github",
+            trackerDir = root.resolve(".loop/issues"),
+            activeStates = listOf("open"),
+            terminalStates = listOf("closed"),
+            requiredLabels = listOf("ready-for-agent"),
+            workspaceRoot = root.resolve("workspaces"),
+            runner = commandRunner("./agent.sh"),
+            pollingIntervalMs = 1_000,
+            promptTemplate = template,
+        )
+
+    /** One base branch on the remote: its tip, whether it exists, its pull requests by head branch, what was asked of it. */
+    private inner class Branch(
+        val base: String,
+        var tip: String = "0123456789abcdef0123456789abcdef01234567",
+        var exists: Boolean = true,
+    ) : DeliveryExecutor {
+        override val repository: String = "acme/widgets"
+        val pulls = mutableMapOf<String, PullRequest>()
+        val calls = mutableListOf<String>()
+        val pushes = mutableListOf<Pair<String, String>>()
+        val merges = mutableListOf<Pair<Long, String>>()
+
+        override suspend fun push(
+            sha: String,
+            branch: String,
+        ): Result<Unit> {
+            calls += "push"
+            pushes += sha to branch
+            pulls[branch]?.let { pulls[branch] = it.copy(headSha = sha) }
+            return Result.success(Unit)
+        }
+
+        override suspend fun findPullRequest(branch: String): Result<PullRequest?> {
+            calls += "find"
+            return Result.success(pulls[branch]?.copy(created = false))
+        }
+
+        override suspend fun openPullRequest(
+            branch: String,
+            title: String,
+            body: String,
+        ): Result<PullRequest> {
+            calls += "open"
+            val pull = PullRequest(7, "https://github.com/acme/widgets/pull/7", created = true, headSha = pushes.lastOrNull()?.first)
+            pulls[branch] = pull
+            return Result.success(pull)
+        }
+
+        override suspend fun updatePullRequest(
+            number: Long,
+            title: String,
+            body: String,
+        ): Result<PullRequest> = Result.success(pulls.values.single { it.number == number }.copy(created = false))
+
+        /** Writes `refs/loop/base/<base>` in the project at the tip, as the real fetch does. */
+        override suspend fun fetchBase(): Result<String> {
+            calls += "fetch"
+            if (Files.isDirectory(project.resolve(".git"))) git(project, "update-ref", MergeCheck.baseRef(base), tip)
+            return Result.success(tip)
+        }
+
+        override suspend fun baseExists(): Result<Boolean> {
+            calls += "exists"
+            return Result.success(exists)
+        }
+
+        override suspend fun baseTip(): Result<String> = Result.success(tip)
+
+        override suspend fun mergePullRequest(
+            number: Long,
+            sha: String,
+            method: MergeMethod,
+        ): Result<String> {
+            calls += "merge"
+            merges += number to sha
+            val branch = pulls.entries.single { it.value.number == number }.key
+            pulls[branch] = pulls.getValue(branch).copy(state = PullRequestState.Merged, headSha = sha)
+            return Result.success("feedface".repeat(5))
+        }
+    }
+
+    private val remotes = mutableMapOf<String, Branch>()
+
+    private fun remote(base: String): Branch = remotes.getOrPut(base) { Branch(base) }
+
+    private fun TestScope.orchestrator(
+        tracker: FakeTracker,
+        waiting: FakeWaitingIssues = FakeWaitingIssues(),
+        runner: FakeRunner = FakeRunner(),
+        workflow: WorkflowFile = workflow(),
+    ): Orchestrator {
+        var next = 0
+        val clock = SchedulerClock(testScheduler)
+        return Orchestrator(
+            workflow = workflow,
+            tracker = tracker,
+            runner = runner,
+            sink = sink,
+            log = KeyValueLog(out = {}, clock = clock, redactor = Redactor.NONE),
+            clock = clock,
+            workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(), FakeHookRunner()),
+            newId = { "a${++next}" },
+            runId = RunId("r1"),
+            projectId = PROJECT,
+            launcher = root.resolve("install/bin/loop"),
+            loopHome = root.resolve("home"),
+            hostPath = "/usr/bin",
+            parked = parked,
+            redactor = SecretRedactor(),
+            secretsOf = { emptyMap() },
+            checkRunnerFor = { PASSING },
+            waiting = waiting,
+            fingerprinter = WorkspaceFingerprinter(workspaceGit),
+            // The host builds one executor per base, from the workflow's `delivery.pull_request.base`.
+            deliveryFor = {
+                remote(
+                    checkNotNull(
+                        it.config.kinds
+                            ?.code
+                            ?.delivery
+                            ?.pullRequest
+                            ?.base,
+                    ),
+                )
+            },
+            workspaceGit = workspaceGit,
+        )
+    }
+
+    private fun issue(
+        identifier: String,
+        milestone: String?,
+    ): Issue = issue(identifier, state = "open").copy(milestone = milestone)
+
+    private fun fetchedBases(): List<String?> = sink.events.filter { it.kind == "base_fetched" }.map { it.data["base"] }
+
+    @Test
+    fun `Loop-221 an issue in milestone M5 is worked from release m5 and its prompt renders issue base`() =
+        runTest {
+            val runner = FakeRunner()
+            remote("release/m5").tip = "5555555555555555555555555555555555555555"
+
+            orchestrator(FakeTracker(listOf(issue("t-1", "M5"))), runner = runner).tick()
+
+            assertEquals(listOf("exists", "fetch"), remote("release/m5").calls, "the release branch is read, then fetched for the attempt")
+            assertTrue("main" !in remotes, "nothing is asked of main: ${remotes.keys}")
+            assertEquals(listOf<String?>("release/m5"), fetchedBases())
+            assertEquals(
+                "5555555555555555555555555555555555555555",
+                runner.calls
+                    .single()
+                    .first.baseRef,
+            )
+            assertEquals("Work on t-1 from release/m5", runner.calls.single().second)
+        }
+
+    @Test
+    fun `Loop-221 an issue with no milestone and one whose milestone is not in the map use the pull request base`() =
+        runTest {
+            val runner = FakeRunner()
+
+            orchestrator(FakeTracker(listOf(issue("t-1", null), issue("t-2", "M9"))), runner = runner).tick()
+
+            assertEquals(listOf("fetch", "fetch"), remote("main").calls, "the default base is never checked for existence")
+            assertEquals(listOf<String?>("main", "main"), fetchedBases())
+            assertEquals(setOf("Work on t-1 from main", "Work on t-2 from main"), runner.calls.map { it.second }.toSet())
+            assertEquals(setOf("main"), remotes.keys)
+        }
+
+    @Test
+    fun `Loop-221 a mapped milestone whose branch is missing is skipped with base_missing and never dispatched against main`() =
+        runTest {
+            val runner = FakeRunner()
+            remote("release/m5").exists = false
+            val orchestrator = orchestrator(FakeTracker(listOf(issue("t-1", "M5"))), runner = runner)
+
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(emptyList(), runner.calls, "an attempt started")
+            assertEquals(listOf("exists", "exists"), remote("release/m5").calls, "the branch is read again at each tick, never fetched")
+            assertTrue("main" !in remotes, "main was used in its place: ${remote("main").calls}")
+            assertEquals(emptyList(), fetchedBases())
+            val skipped = sink.events.filter { it.kind == "candidate_skipped" }
+            assertEquals(listOf("base_missing release/m5"), skipped.map { it.data["reason"] }, "an unchanged skip is recorded once")
+
+            // The branch is created: the next tick dispatches the issue from it.
+            remote("release/m5").exists = true
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+            assertEquals(listOf<String?>("release/m5"), fetchedBases())
+            assertEquals("Work on t-1 from release/m5", runner.calls.single().second)
+        }
+
+    @Test
+    fun `Loop-221 an issue holding a pull request whose milestone moves to another mapped branch parks with base_changed`() =
+        runTest {
+            val runner = FakeRunner()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            val orchestrator = orchestrator(tracker, runner = runner)
+            orchestrator.tick()
+            assertEquals(listOf<String?>("release/m5"), fetchedBases())
+            // Its pull request is open against release/m5, then a human moves the issue to milestone M6.
+            remote("release/m5").pulls["loop/t-1"] = PullRequest(7, "https://github.com/acme/widgets/pull/7", created = false)
+            tracker.issues[0] = issue("t-1", "M6")
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(1, runner.calls.size, "the continuation retry ran")
+            val park = sink.events.single { it.kind == "issue_parked" }
+            assertEquals("base_changed", park.data["reason"])
+            assertEquals("base_changed release/m5 release/m6", park.data["error"])
+            assertEquals(
+                "base_changed",
+                parked.records.values
+                    .single()
+                    .reason.wire,
+            )
+            assertEquals(listOf("exists", "fetch", "find"), remote("release/m5").calls, "the pull request is only looked up")
+            assertTrue("release/m6" !in remotes, "the new base was used: ${remote("release/m6").calls}")
+            assertEquals(listOf<String?>("release/m5"), fetchedBases())
+        }
+
+    @Test
+    fun `Loop-221 an issue whose milestone moves before it holds a pull request moves to the new base`() =
+        runTest {
+            val runner = FakeRunner()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            val orchestrator = orchestrator(tracker, runner = runner)
+            orchestrator.tick()
+            tracker.issues[0] = issue("t-1", "M6")
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(emptyList(), sink.events.filter { it.kind == "issue_parked" })
+            assertEquals(listOf<String?>("release/m5", "release/m6"), fetchedBases())
+            assertEquals(listOf("Work on t-1 from release/m5", "Work on t-1 from release/m6"), runner.calls.map { it.second })
+        }
+
+    @Test
+    fun `Loop-221 the pull request of a release branch issue targets release m5 and its merge check merges refs loop base release m5`() =
+        runTest {
+            git(project, "init", "-q", "-b", "main")
+            commit(project, "a.txt", "one\n")
+            git(project, "checkout", "-q", "-b", "release/m5")
+            val release = commit(project, "r.txt", "release\n")
+            git(project, "checkout", "-q", "main")
+            git(project, "worktree", "add", "-q", "-b", "loop/t-1", workspace.toString(), "main")
+            val verified = commit(workspace, "work.txt", "work\n")
+            remote("release/m5").tip = release
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            val waiting = FakeWaitingIssues(approvedWait(MergeCheck.cleanFingerprint(verified), "release/m5"))
+
+            orchestrator(tracker, waiting).tick()
+
+            val m5 = remote("release/m5")
+            assertEquals(listOf("find", "push", "open"), m5.calls.take(3), "the pull request is opened against release/m5")
+            assertTrue("fetch" in m5.calls && "merge" in m5.calls, m5.calls.toString())
+            assertTrue("main" !in remotes, "main was asked: ${remote("main").calls}")
+            assertEquals(release, git(project, "rev-parse", "refs/loop/base/release/m5"))
+            assertFalse(git(project, "for-each-ref", "refs/loop/base/main").isNotEmpty(), "refs/loop/base/main was written")
+            val merged = git(project, "rev-parse", "refs/heads/loop/t-1")
+            assertEquals("$verified $release", git(project, "log", "-1", "--format=%P", merged))
+            assertEquals(
+                "t-1: merge release/m5 at ${release.take(12)} for the merge check",
+                git(project, "log", "-1", "--format=%s", merged),
+            )
+            assertEquals(listOf(7L to merged), m5.merges)
+            assertEquals(listOf<String?>("release/m5"), fetchedBases())
+            assertEquals(listOf("id-t-1" to "closed"), tracker.moves)
+        }
+
+    @Test
+    fun `Loop-221 the merge wait keeps the base its approval wait holds`() =
+        runTest {
+            git(project, "init", "-q", "-b", "main")
+            commit(project, "a.txt", "one\n")
+            git(project, "worktree", "add", "-q", "-b", "loop/t-1", workspace.toString(), "main")
+            val verified = commit(workspace, "work.txt", "work\n")
+            remote("release/m5").tip = git(project, "rev-parse", "main")
+            val waiting = FakeWaitingIssues(approvedWait(MergeCheck.cleanFingerprint(verified), "release/m5"))
+
+            orchestrator(FakeTracker(listOf(issue("t-1", "M5"))), waiting).tick()
+
+            val merge = waiting.history.first { it.reason == WaitReason.Merge }
+            assertEquals("release/m5", merge.data[WaitKeys.BASE])
+        }
+
+    private fun approvedWait(
+        fingerprint: String,
+        base: String,
+    ): WaitingIssue =
+        WaitingIssue(
+            projectId = PROJECT,
+            issueId = "id-t-1",
+            identifier = "t-1",
+            reason = WaitReason.Approval,
+            attemptId = AttemptId("dead1"),
+            runId = RunId("r0"),
+            since = Instant.parse("2026-01-01T00:00:00Z"),
+            data =
+                mapOf(
+                    WaitKeys.TO to "review",
+                    WaitKeys.FINGERPRINT to fingerprint,
+                    WaitKeys.CHECKS to "- check 0, ./gradlew test: passed with exit code 0 in 1.2s",
+                    WaitKeys.JUDGMENT_CALLS to "0",
+                    WaitKeys.BASE to base,
+                    WaitingIssue.APPROVED_BY to "soule",
+                    WaitingIssue.APPROVED_AT to "2026-01-01T00:00:00Z",
+                ),
+        )
+
+    private companion object {
+        val PROJECT = ProjectId("p1")
+        val PASSING = CheckRunner { _, _, _ -> CheckResult(0, timedOut = false, durationMs = 5) }
+    }
+}

@@ -46,6 +46,7 @@ import loop.api.LedgerTurn
 import loop.api.ParkReason
 import loop.api.ParkedIssues
 import loop.api.ProjectId
+import loop.api.PullRequestState
 import loop.api.RecordedEvent
 import loop.api.ResourceLockStore
 import loop.api.RetryStates
@@ -69,8 +70,10 @@ import loop.core.delivery.AutoMerge
 import loop.core.delivery.CloneDelivery
 import loop.core.delivery.DeliveryFacts
 import loop.core.delivery.DeliveryOutcome
+import loop.core.delivery.IssueBase
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
+import loop.core.delivery.withBase
 import loop.core.events.AcceptanceCommands
 import loop.core.events.AcceptanceCommandsFrozen
 import loop.core.events.AttemptFinished
@@ -860,6 +863,12 @@ class Orchestrator(
     /** Signalled when an attempt ends, so the poll sleep of [runUntilCancelled] can see a new retry. */
     private val attemptEnded = Channel<Unit>(Channel.CONFLATED)
 
+    /**
+     * Loop-221: the base branch of each issue Loop dispatched, read at its first dispatch and kept for the life of the
+     * process, and taken from its wait, [WaitKeys.BASE], which a restart keeps. Every attempt of the issue starts from it.
+     */
+    private val issueBases = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** The last `candidate_skipped` reason recorded per issue id, so an unchanged skip is recorded once. */
     private val lastSkipReasons = mutableMapOf<String, String>()
 
@@ -986,10 +995,12 @@ class Orchestrator(
         for (issue in dispatchable.filter { it.id in notReady }) {
             skips[issue] = "$NOT_READY (missing ${notReady.getValue(issue.id).joinToString(", ")})"
         }
+        // Loop-221: a candidate whose release branch is missing, or whose base changed under its pull request, waits.
+        val baseHeld = holdOnBase(dispatchable.filter { it.id !in notReady }, skips)
         // m4-17: a candidate whose area overlaps a claimed issue's is skipped in its place.
         val eligible =
             areas.admit(
-                dispatchable.filter { it.id !in notReady },
+                dispatchable.filter { it.id !in notReady && it.id !in baseHeld },
                 holders = claimed + waits.verifying + retries.queued().keys,
                 seen = executions.values.map { it.issue } + issues,
                 skips = skips,
@@ -1076,6 +1087,8 @@ class Orchestrator(
             claimed += issue.id
             running[issue.id] = issue.state.normalized()
             executions[issue.id] = Execution(issue)
+            // Loop-221: the base is read at the first dispatch and kept; [holdOnBase] moved it when no pull request held it.
+            IssueBase.of(effective, issue)?.let { issueBases.putIfAbsent(issue.id, it) }
             retryAttempts[issue.id]?.let { dispatchAttempts[issue.id] = it }
             retryKinds[issue.id]?.let { dispatchRetryKinds[issue.id] = it }
             waits.answered(issue.id)?.let { dispatchAnswers[issue.id] = it }
@@ -1190,6 +1203,57 @@ class Orchestrator(
                 data = data,
             )
         log.guardSink(sinkName, context) { sink.record(event).getOrThrow() }
+    }
+
+    /**
+     * Loop-221: the ids of the [candidates] not dispatched this tick for their base, each skip's reason added to [skips].
+     * An issue that holds a base from an earlier dispatch, or from its wait, and now resolves to another (its milestone
+     * moved or was remapped) is looked up on the old base, read only: an open pull request there parks it with
+     * `base_changed <old> <new>` and nothing changes on the provider; none, and it moves to the new base. Then an issue
+     * whose base is a mapped release branch is dispatched only when that branch exists on the remote: `base_missing
+     * <branch>` when it does not, `base_unreadable <branch>` when the read fails. Never the default base in its place.
+     */
+    private suspend fun holdOnBase(
+        candidates: List<Issue>,
+        skips: MutableMap<Issue, String>,
+    ): Set<String> {
+        val workflow = effective
+        waits.current().forEach { wait -> wait.base?.let { issueBases[wait.issueId] = it } }
+        val held = mutableSetOf<String>()
+        val exists = mutableMapOf<String, Result<Boolean>>()
+        for (issue in candidates) {
+            val base = IssueBase.of(workflow, issue) ?: continue
+            val kept = issueBases[issue.id]
+            if (kept != null && kept != base) {
+                val branch = PullRequestDelivery.branch(NamespacedId.workspaceKey(issue.id, issue.identifier, workflow.trackerId).value)
+                val found =
+                    deliveryStep { executorFor(workflow.withBase(kept)).findPullRequest(branch) }.getOrElse { error ->
+                        skips[issue] =
+                            redactor
+                                .redact(
+                                    "${IssueBase.CHANGED} $kept $base: cannot look up the pull request, ${error.describe()}",
+                                ).take(REASON_MAX)
+                        held += issue.id
+                        continue
+                    }
+                if (found?.state == PullRequestState.Open) {
+                    retries.parkNow(issue, null, ParkReason.BaseChanged, mapOf(IssueParked.ERROR to "${IssueBase.CHANGED} $kept $base"))
+                    held += issue.id
+                    continue
+                }
+                issueBases[issue.id] = base
+            }
+            if (!IssueBase.mapped(workflow, base)) continue
+            val answer = exists.getOrPut(base) { deliveryStep { executorFor(workflow.withBase(base)).baseExists() } }
+            val reason =
+                answer.fold(
+                    onSuccess = { present -> if (present) null else "${IssueBase.MISSING} $base" },
+                    onFailure = { error -> redactor.redact("${IssueBase.UNREADABLE} $base: ${error.describe()}").take(REASON_MAX) },
+                ) ?: continue
+            skips[issue] = reason
+            held += issue.id
+        }
+        return held
     }
 
     /**
@@ -1986,10 +2050,18 @@ class Orchestrator(
          * The workflow in effect when the attempt starts, used for its whole life: a reload reaches the
          * next attempt, never this one (m1-15). Its hash is the config version the attempt records.
          */
-        val workflow: WorkflowFile = effective
+        val workflow: WorkflowFile = effective.withBase(issueBases[issue.id])
 
         /** The kind of the issue as dispatched (m4-18), for the whole attempt like [workflow]; null in Symphony mode. */
         val kind: IssueKind? = KindLookup.of(workflow, issue)
+
+        /** `issue.base` of the prompt (Loop-221): the issue's base branch, null when the kind delivers no pull request. */
+        private val issueBase: String? =
+            kind
+                ?.config
+                ?.delivery
+                ?.pullRequest
+                ?.base
 
         val runner: AgentRunner = runnerFor(workflow)
         private val workspaces: WorkspaceManager = KindWorkspaces.manager(workspacesFor(workflow), kind)
@@ -2618,7 +2690,13 @@ class Orchestrator(
                 unverified = verification.unverified
                 return null
             }
-            val wait = Wait.verify(projectId, issue.id, issue.identifier, attemptId, runId, clock.now(), to, kind?.name)
+            val base =
+                kind
+                    ?.config
+                    ?.delivery
+                    ?.pullRequest
+                    ?.base
+            val wait = Wait.verify(projectId, issue.id, issue.identifier, attemptId, runId, clock.now(), to, kind?.name, base)
             return waitingFor(wait, write = true, endOnCancel = { executions[issue.id]?.stop != null }) {
                 val passed = buildGate.withBuild(logContext()) { verification.verify() }.also { submitted = it }
                 progress.verified(verification.failingChecks)
@@ -3118,7 +3196,17 @@ class Orchestrator(
                         it to
                             it
                                 .render(
-                                    PromptVariables.of(issue, attempt, findings, workspaceReused, brief, retryKind, sources, answer),
+                                    PromptVariables.of(
+                                        issue,
+                                        attempt,
+                                        findings,
+                                        workspaceReused,
+                                        brief,
+                                        retryKind,
+                                        sources,
+                                        answer,
+                                        issueBase,
+                                    ),
                                 ).getOrThrow()
                     }.getOrElse { error ->
                         recordPhase(AttemptPhase.BuildingPrompt)
@@ -3135,7 +3223,14 @@ class Orchestrator(
             }
             // m3-14: over its limit the prompt is filled slot by slot, each slot cut by its rule.
             val filled =
-                fillPrompt(template, rendered, PromptContent(issue, findings, brief, sources, answer), attempt, workspaceReused, retryKind)
+                fillPrompt(
+                    template,
+                    rendered,
+                    PromptContent(issue, findings, brief, sources, answer, issueBase),
+                    attempt,
+                    workspaceReused,
+                    retryKind,
+                )
             val prompt = filled.prompt
             val promptRecordError = recordPrompt(prompt)
             val promptData =
@@ -3209,7 +3304,8 @@ class Orchestrator(
 
         /**
          * The session brief of [issue] in [workspace] (m3-10, plan 9.2), diffed against [fetchedBase], the base fetched
-         * for this attempt (bl-59), else the code kind's `guards.base`. It never fails: a part it cannot read is one line.
+         * for this attempt (bl-59), else the issue's base when the kind maps milestones (Loop-221), else the code kind's
+         * `guards.base`. It never fails: a part it cannot read is one line.
          */
         private suspend fun sessionBrief(
             issue: Issue,
@@ -3218,8 +3314,16 @@ class Orchestrator(
             findings: String?,
             rotations: Int = 0,
         ): String {
+            // Loop-221: with milestone_bases no guards base is set, so the issue's own base names the diff.
+            val issueBase =
+                kind
+                    ?.config
+                    ?.delivery
+                    ?.pullRequest
+                    ?.takeIf { it.milestoneBases.isNotEmpty() }
+                    ?.base
             val base =
-                fetchedBase ?: kind
+                fetchedBase ?: issueBase ?: kind
                     ?.config
                     ?.guards
                     ?.base ?: GuardsConfig.DEFAULT_BASE
@@ -3432,6 +3536,7 @@ class Orchestrator(
                     counter,
                     content.contextSources,
                     content.answer,
+                    content.base,
                 )
             if (slots == null) {
                 val reason = "the template does not render without the issue"
@@ -3775,6 +3880,7 @@ class Orchestrator(
                                 brief,
                                 PromptVariables.RETRY_ROTATION,
                                 sources,
+                                base = issueBase,
                             )
                         it to it.render(variables).getOrThrow()
                     }.getOrElse { error ->
@@ -3784,7 +3890,7 @@ class Orchestrator(
                         return Rotation.Ended(Executed(AttemptOutcome.Failed, "template error: ${error.describe()}", turns = number))
                     }
             // m3-14: filled to the prompt limit like the attempt's first prompt, the notices trimmed after it.
-            val content = PromptContent(issue, findings, brief, sources)
+            val content = PromptContent(issue, findings, brief, sources, base = issueBase)
             val filled = fillPrompt(template, rendered, content, inputs.attempt, inputs.workspaceReused, PromptVariables.RETRY_ROTATION)
             val prompt = filled.prompt + noticesText(notices, workflow.config.context.toolOutputTokens)
             // A cut rotated prompt records its budget and its cuts on the session_rotated event, as the first prompt does
@@ -4962,7 +5068,8 @@ class Orchestrator(
                     proceed = { waits.stillApproved(wait) },
                 ).takeUnless { merges }
         val record: suspend (EventDefinition, Map<String, String>) -> Unit = { definition, data -> recordWaitEvent(wait, definition, data) }
-        val outcome = pullRequestDelivery(effective, record).deliver(facts, handoff)
+        // Loop-221: the pull request targets the base the approval wait holds, the issue's from its first dispatch.
+        val outcome = pullRequestDelivery(effective.withBase(wait.base), record).deliver(facts, handoff)
         if (outcome is DeliveryOutcome.Delivered && merges) return startMergeWait(wait, outcome.pullRequest)
         if (outcome is DeliveryOutcome.Delivered) {
             log.log(LogLevel.INFO, DELIVERY, LogOutcome.COMPLETED, context, mapOf("to" to to))
@@ -5372,7 +5479,8 @@ class Orchestrator(
             return null
         }
         val to = wait.to
-        val workflow = effective
+        // Loop-221: the checks of the restored wait run against the base it started with.
+        val workflow = effective.withBase(wait.base)
         val target = candidate?.let { RetryTarget.of(it, workflow) }
         val located = workspacesFor(workflow).locate(NamespacedId.workspaceKey(wait.issueId, wait.identifier, workflow.trackerId))
         val dropped =
