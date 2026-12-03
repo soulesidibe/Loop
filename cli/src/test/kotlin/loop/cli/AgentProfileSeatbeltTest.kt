@@ -25,6 +25,7 @@ import org.junit.jupiter.api.extension.ExtensionContext
 import org.junit.jupiter.api.extension.LifecycleMethodExecutionExceptionHandler
 import org.junit.jupiter.api.extension.TestExecutionExceptionHandler
 import org.opentest4j.TestAbortedException
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -84,6 +85,9 @@ class AgentProfileSeatbeltTest {
     private lateinit var credentialKeychain: Path
     private lateinit var helperCopy: Path
     private lateinit var keychainReader: Path
+
+    /** The Python the developer tools run, called by its own path so no `xcrun` shim stands between a case and the reader. */
+    private lateinit var python: Path
     private lateinit var userKeychains: KeychainDomain
     private val testKeychains = mutableListOf<Path>()
     private lateinit var gradleProject: Path
@@ -216,6 +220,7 @@ class AgentProfileSeatbeltTest {
         )
 
         keychainReader = workspace.resolve("keychain_read.py").also { it.writeText(KEYCHAIN_READER) }
+        python = xcrunPython() ?: fail("the developer tools name no python3 (`xcrun -f python3`), the keychain reader needs one")
         probeKeychain = keychains.resolve("probe.keychain-db")
         createKeychain(probeKeychain)
         security("add-generic-password", "-A", "-a", "probe", "-s", "loop-probe", "-w", secret, probeKeychain.toString())
@@ -237,7 +242,7 @@ class AgentProfileSeatbeltTest {
         // Beyond `-A`, an item answers without a prompt only a reader of a partition it lists: Apple's tools, Apple's
         // platform, unsigned code, and the team or the code hash of the Python and the osxkeychain helper the cases run.
         val partitions =
-            (listOf("apple-tool:", "apple:", "unsigned:") + listOfNotNull(partition(xcrunPython()), partition(osxkeychain.toRealPath())))
+            (listOf("apple-tool:", "apple:", "unsigned:") + listOfNotNull(partition(python), partition(osxkeychain.toRealPath())))
                 .distinct()
                 .joinToString(",")
         security(
@@ -269,10 +274,12 @@ class AgentProfileSeatbeltTest {
         // prompt, so the case's failure under the profile is the sandbox's, and no case can raise a dialog.
         val unsandboxed =
             host(
-                "/usr/bin/python3",
+                python.toString(),
                 "-I",
                 keychainReader.toString(),
                 probeKeychain.toString(),
+                READER_SECONDS.toString(),
+                timeoutSeconds = READER_SECONDS + 10,
                 env =
                     mapOf(
                         "HOME" to home.toString(),
@@ -445,11 +452,28 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `reading a denied keychain through the Security framework by its path is denied`() {
-        val run = probe("/usr/bin/python3 -I '$keychainReader' '$probeKeychain'")
+        // The keychain as set up, unlocked and read outside the profile with no prompt, then locked: either way the read
+        // fails at once with an error code and the sandbox's denial of the file. A locked keychain's error with no denial fails.
+        assertFrameworkReadDenied("unlocked")
+        security("lock-keychain", probeKeychain.toString())
+        try {
+            assertFrameworkReadDenied("locked")
+        } finally {
+            security("unlock-keychain", "-p", KEYCHAIN_PASSWORD, probeKeychain.toString())
+        }
+    }
 
-        run.assertDenied("the Security framework on the keychain") {
-            it.operation.startsWith("file-read") &&
-                it.target == probeKeychain.toString()
+    private fun assertFrameworkReadDenied(state: String) {
+        val run = probe("'$python' -I '$keychainReader' '$probeKeychain' $READER_SECONDS", READER_SECONDS + 30)
+
+        val found = FIND_STATUS.find(run.output)?.let { it.groupValues[1].toInt() }
+        assertTrue(
+            found != null && found != 0,
+            "the Security framework on the $state keychain did not end with an error code: ${run.describe()}",
+        )
+        assertFalse(secret in run.output, "the Security framework read the $state keychain: ${run.describe()}")
+        run.assertDenied("the Security framework on the $state keychain") {
+            it.operation.startsWith("file-read") && realPath(it.target) == probeKeychain.toRealPath()
         }
     }
 
@@ -763,21 +787,45 @@ class AgentProfileSeatbeltTest {
                 throw AssertionError("the seatbelt sandbox refused to wrap the probe `$script`: ${e.message}", e)
             }
         try {
+            // perl puts the probe in a process group of its own, then execs sandbox-exec: the group id is the pid.
             val builder =
-                ProcessBuilder(wrapped.argv)
+                ProcessBuilder(listOf("/usr/bin/perl", "-e", OWN_GROUP) + wrapped.argv)
                     .directory(workspace.toFile())
                     .redirectErrorStream(true)
                     .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
             builder.environment().clear()
             builder.environment().putAll(wrapped.environment)
             val process = builder.start()
-            val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+            val read = ByteArrayOutputStream()
+            val output =
+                CompletableFuture.runAsync {
+                    val chunk = ByteArray(8_192)
+                    while (true) {
+                        val count = process.inputStream.read(chunk)
+                        if (count < 0) break
+                        synchronized(read) { read.write(chunk, 0, count) }
+                    }
+                }
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                // The whole group, then what left it; then what the probe printed and what Seatbelt denied it so far.
+                val killed = host("/bin/kill", "-s", "KILL", "--", "-${process.pid()}", check = false)
                 process.descendants().forEach { it.destroyForcibly() }
                 process.destroyForcibly()
-                fail("the probe did not end within $timeoutSeconds seconds: $script")
+                process.waitFor(10, TimeUnit.SECONDS)
+                val printed = synchronized(read) { read.toByteArray().decodeToString() }
+                val seen = runCatching { wrapped.denials() }
+                fail(
+                    "the probe did not end within $timeoutSeconds seconds, its process group ${process.pid()} killed" +
+                        (if (killed.isBlank()) "" else " ($killed)") +
+                        ": $script\n  output so far: ${printed.take(MAX_SHOWN)}\n  denials so far: " +
+                        seen.fold(
+                            { denials -> denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ") { "${it.operation} ${it.target}" } },
+                            { "not read, ${it.message}" },
+                        ),
+                )
             }
-            val outcome = Outcome(process.exitValue(), output.get(10, TimeUnit.SECONDS), wrapped.denials())
+            output.get(10, TimeUnit.SECONDS)
+            val outcome = Outcome(process.exitValue(), synchronized(read) { read.toByteArray().decodeToString() }, wrapped.denials())
             // The report of the test keeps what each probe did, for the record of a CI run.
             println("probe: $script\n  ${outcome.describe()}")
             return outcome
@@ -838,32 +886,56 @@ class AgentProfileSeatbeltTest {
         const val MAX_DENIALS_SHOWN = 40
         const val KEYCHAIN_PASSWORD = "probe"
 
+        /** Makes the process a process group leader, then execs its arguments. */
+        const val OWN_GROUP = "setpgrp(0, 0) or die \"setpgrp: \$!\\n\"; exec { \$ARGV[0] } @ARGV or die \"exec: \$!\\n\""
+
+        /** How long the keychain reader may run before it ends itself with the line it hung on. */
+        const val READER_SECONDS = 20L
+
+        /** The status of the reader's last step, `SecKeychainFindGenericPassword`. */
+        val FIND_STATUS = Regex("""^find (-?\d+)$""", RegexOption.MULTILINE)
+
         /**
-         * Reads the `loop-probe` item of the keychain at the path given, through the Security framework, user interaction
-         * off: a read that would need a prompt fails with an error instead of a dialog. Prints the item when it reads it.
+         * Reads the `loop-probe` item of the keychain at the path given, through the Security framework. User interaction
+         * is turned off, and checked off, before the keychain is opened: a read that would need a prompt, a locked keychain
+         * or an item's access list, fails at once with an error code instead of a dialog. Each step prints its status as it
+         * ends, `find <status>` last, and prints the item when it reads it. A step that hangs ends the reader after the
+         * seconds given second, with the Python line it hung on.
          */
         val KEYCHAIN_READER =
             """
-            import ctypes, sys
+            import ctypes, faulthandler, sys
+            faulthandler.dump_traceback_later(int(sys.argv[2]), exit=True)
+            def say(*words):
+                print(*words, flush=True)
             sec = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/Security.framework/Security')
             sec.SecKeychainSetUserInteractionAllowed.argtypes = [ctypes.c_ubyte]
+            sec.SecKeychainGetUserInteractionAllowed.argtypes = [ctypes.POINTER(ctypes.c_ubyte)]
             sec.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
             sec.SecKeychainFindGenericPassword.argtypes = [
                 ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p,
                 ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
             ]
-            interaction = sec.SecKeychainSetUserInteractionAllowed(0)
+            turned = sec.SecKeychainSetUserInteractionAllowed(0)
+            allowed = ctypes.c_ubyte(1)
+            read = sec.SecKeychainGetUserInteractionAllowed(ctypes.byref(allowed))
+            say('interaction off', turned, 'read', read, 'allowed', allowed.value)
+            if turned != 0 or read != 0 or allowed.value != 0:
+                sys.exit(3)
             keychain = ctypes.c_void_p()
             opened = sec.SecKeychainOpen(sys.argv[1].encode(), ctypes.byref(keychain))
+            say('open', opened)
+            if opened != 0:
+                sys.exit(4)
             length = ctypes.c_uint32()
             data = ctypes.c_void_p()
             service = b'loop-probe'
             found = sec.SecKeychainFindGenericPassword(
                 keychain, len(service), service, 0, None, ctypes.byref(length), ctypes.byref(data), None,
             )
-            print('interaction off', interaction, 'open', opened, 'find', found)
+            say('find', found)
             if found == 0:
-                print(ctypes.string_at(data, length.value).decode())
+                say(ctypes.string_at(data, length.value).decode())
             sys.exit(0 if found == 0 else 1)
             """.trimIndent() + "\n"
     }
