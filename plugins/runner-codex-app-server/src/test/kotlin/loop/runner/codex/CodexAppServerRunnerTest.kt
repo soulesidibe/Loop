@@ -624,11 +624,12 @@ class CodexAppServerRunnerTest {
                 shell("exec sleep 1000")
             }
 
-        val events = runAll(runner(server.command, readTimeout = 300.milliseconds))
+        // Long enough for the server's shell to write its pid on a machine loaded by the whole build, where 300 ms was not.
+        val events = runAll(runner(server.command, readTimeout = 2.seconds))
 
-        val pid = checkNotNull(pid(pidFile)).also { pids += it }
+        val pid = checkNotNull(pid(pidFile)) { "the app server was stopped before it wrote its pid" }.also { pids += it }
         val failed = assertIs<RunnerEvent.TurnFailed>(events.last())
-        assertEquals("response_timeout: no initialize response within 300 ms", failed.reason)
+        assertEquals("response_timeout: no initialize response within 2000 ms", failed.reason)
         assertNull(failed.exitCode)
         assertTrue(awaitDead(pid), "the app server is gone")
     }
