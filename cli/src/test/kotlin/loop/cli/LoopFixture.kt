@@ -113,12 +113,16 @@ class LoopFixture(
      * m5-17: [git] is the `workspace.git` line, written right after `root`, `hooks` unless a test asks otherwise, so the
      * tests keep the mode they were written for now that `clone` is the default on a git repository. Null writes no
      * line, for a test of the default itself.
+     *
+     * m5-20: [sandbox] is the `sandbox.kind`, `none` unless a test asks otherwise, since preflight refuses a workflow with
+     * no `sandbox:` block. Null writes no block, for a test of that refusal.
      */
     fun writeWorkflow(
         activeStates: List<String> = listOf("todo"),
         extra: String = "",
         prompt: String = "Work on {{ issue.identifier }}: {{ issue.title }}\n",
         git: String? = "hooks",
+        sandbox: String? = "none",
     ) {
         val extraLines = if (extra.isEmpty()) "" else extra.trimEnd() + "\n"
         val text =
@@ -130,6 +134,7 @@ class LoopFixture(
                 "workspace:\n" +
                 "  root: ./workspaces\n" +
                 (git?.let { "  git: $it\n" } ?: "") +
+                (sandbox?.let { "sandbox:\n  kind: $it\n" } ?: "") +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +
@@ -494,6 +499,8 @@ class LoopFixture(
         cwd: Path = projectDir,
         env: Map<String, String?> = emptyMap(),
         keychain: KeychainSecrets? = null,
+        /** m5-20: the `os.name` the command sees, this JVM's when null. */
+        osName: String? = null,
     ): LoopResult {
         val processEnv =
             System
@@ -512,6 +519,7 @@ class LoopFixture(
                 userHome = homeDir.toString(),
                 workingDir = cwd,
                 keychain = keychain ?: KeychainSecrets(env = processEnv),
+                osName = osName ?: System.getProperty("os.name").orEmpty(),
             )
         val recorder = TerminalRecorder()
         var exitCode = 0

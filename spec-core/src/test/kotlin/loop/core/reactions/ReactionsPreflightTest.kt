@@ -25,6 +25,8 @@ class ReactionsPreflightTest {
                     |---
                     |tracker:
                     |  kind: files
+                    |sandbox:
+                    |  kind: none
                     |runner:
                     |  kind: command
                     |runners:

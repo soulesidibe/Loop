@@ -142,6 +142,8 @@ class AttachDeliveryRunTest {
                     github.trackersYaml +
                     "workspace:\n" +
                     "  root: ./workspaces\n" +
+                    "sandbox:\n" +
+                    "  kind: none\n" +
                     "runner:\n" +
                     "  kind: command\n" +
                     "runners:\n" +
