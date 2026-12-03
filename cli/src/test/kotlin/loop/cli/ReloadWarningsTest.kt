@@ -26,6 +26,8 @@ class ReloadWarningsTest {
                 "  provider:\n" +
                 "    dir: $dir\n" +
                 provider +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +
