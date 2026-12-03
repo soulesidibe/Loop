@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import loop.api.IncompleteDenialsException
 import loop.api.RunnerEvent.Output.Stream
 import loop.api.Sandbox
 import loop.api.SandboxCommand
@@ -170,6 +171,26 @@ class SandboxWrapTest {
             IncompleteDenials(dropped = null, reason = "the handing sandbox did not hand back its denials within 300ms"),
             exited.incomplete,
         )
+    }
+
+    @Test
+    fun `a sandbox that read only some of its denials hands back those it read, and the end says they are incomplete`() {
+        // m5-38: the Seatbelt provider whose log never showed its end marker within its bound.
+        val read = List(7) { SandboxDenial("file-read-data", "/secret/$it") }
+        val partial = handing { throw IncompleteDenialsException("the unified log did not show its end marker within 2m", read) }
+
+        val events = launchAll(sandboxed(partial), ProcessGroupLauncher(maxDenials = 5))
+
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(read.take(5), exited.denials)
+        assertEquals(
+            IncompleteDenials(
+                dropped = null,
+                reason = "the handing sandbox read only some of its denials: the unified log did not show its end marker within 2m",
+            ),
+            exited.incomplete,
+        )
+        assertTrue(events.any { it is ProcessEvent.Line && it.stream == Stream.Stderr && "end marker" in it.text }, events.toString())
     }
 
     @Test

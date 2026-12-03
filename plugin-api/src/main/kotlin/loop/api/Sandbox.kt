@@ -55,7 +55,9 @@ public interface SandboxedCommand {
 
     /**
      * The denials the sandbox recorded for the process, in order, called once after the process ended and its group was
-     * cleaned up. Empty when nothing was denied. A provider that reads them from a log may block a short while.
+     * cleaned up. Empty when nothing was denied. A provider that reads them from a log may block a short while. Throws
+     * [IncompleteDenialsException] with those it read when it cannot tell that it read them all, so a lost denial is
+     * never read as none.
      */
     public fun denials(): List<SandboxDenial>
 
@@ -173,6 +175,16 @@ public data class SandboxNeeds(
         public val NONE: SandboxNeeds = SandboxNeeds()
     }
 }
+
+/**
+ * The denials of a process are not all known (m5-38): [denials] are those the sandbox read, in order, and the message
+ * says why the rest are unknown, never a secret value. Thrown by [SandboxedCommand.denials]; the shared start keeps
+ * [denials] and records the denials of the process as incomplete.
+ */
+public class IncompleteDenialsException(
+    message: String,
+    public val denials: List<SandboxDenial>,
+) : RuntimeException(message)
 
 /** A sandbox that cannot apply its profile; the message names the kind and why, never a secret value. */
 public class SandboxException(

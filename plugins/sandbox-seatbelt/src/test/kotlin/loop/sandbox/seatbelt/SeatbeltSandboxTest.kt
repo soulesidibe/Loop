@@ -3,6 +3,7 @@ package loop.sandbox.seatbelt
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import loop.api.IncompleteDenialsException
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
 import loop.api.SandboxException
@@ -17,6 +18,9 @@ import loop.runner.process.SandboxLaunch
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.ServiceLoader
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
@@ -29,6 +33,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -55,7 +60,6 @@ class SeatbeltSandboxTest {
     private class ScriptedLog(
         private val denials: List<SandboxDenial> = emptyList(),
         private val failure: Throwable? = null,
-        private val openFailure: Throwable? = null,
     ) : DenialLog {
         val tags = mutableListOf<String>()
         var closed = 0
@@ -64,7 +68,6 @@ class SeatbeltSandboxTest {
             tag: String,
             marker: Path,
         ): DenialReader {
-            openFailure?.let { throw it }
             tags += tag
             return object : DenialReader {
                 override fun finish(): List<SandboxDenial> = failure?.let { throw it } ?: denials
@@ -165,12 +168,23 @@ class SeatbeltSandboxTest {
     }
 
     @Test
-    fun `a log that cannot be read fails the start, and no profile file is left`() {
-        val sandbox = sandbox(ScriptedLog(openFailure = IllegalStateException("log is gone")))
+    fun `the wrap waits for no log, and a log that cannot be read leaves the denials unknown, never the start failed`() {
+        // m5-38, 2026-12-03: the live stream and its start marker made a loaded CI runner refuse wraps. Nothing waits now.
+        val slow = UnifiedLog(logCommand = dir.resolve("absent-log"), sandboxExec = slowMarker(), readTimeout = 2.seconds)
+        val started = System.nanoTime()
+        val wrapped =
+            SeatbeltSandbox(folder = ::profiles, log = slow, sandboxExec = standIn())
+                .wrap(SandboxCommand(listOf("true"), dir, environment), SandboxProfile())
+        val took = (System.nanoTime() - started) / 1_000_000
+        wrapped.release()
+        assertTrue(took < 1_000, "the wrap took $took ms, though its start marker takes 30 seconds")
+        val unreadable = UnifiedLog(logCommand = dir.resolve("absent-log"), sandboxExec = countingMarker(marks()), readTimeout = 2.seconds)
 
-        val failed = assertIs<ProcessEvent.SpawnFailed>(launch(sandbox).single())
+        val events = launch(SeatbeltSandbox(folder = ::profiles, log = unreadable, sandboxExec = standIn()))
 
-        assertTrue("seatbelt" in failed.message && "log is gone" in failed.message, failed.message)
+        assertTrue(events.any { it is ProcessEvent.Line && it.text == "ran" }, events.toString())
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertTrue("cannot run" in exited.incomplete?.reason.orEmpty(), exited.toString())
         assertEquals(emptyList(), profiles().listDirectoryEntries())
     }
 
@@ -245,64 +259,10 @@ class SeatbeltSandboxTest {
         )
     }
 
-    /**
-     * A `log` that prints the start marker of the tag in its predicate after [delaySeconds], or never when null, then
-     * stays alive, as `log stream` does.
-     */
-    private fun slowLog(delaySeconds: Int?): Path =
-        dir.resolve("log").also {
-            val marker =
-                if (delaySeconds == null) {
-                    ""
-                } else {
-                    "sleep $delaySeconds\n" +
-                        "tag=$(printf '%s' \"\$5\" | sed 's/.*CONTAINS \"\\(loop-[0-9a-f]*\\)\".*/\\1/')\n" +
-                        "printf '{\"eventMessage\":\"Sandbox: cat(1) deny(1) file-read-data /p\\\\n%s:start\"}\\n' \"\$tag\"\n"
-                }
-            it.writeText("#!/bin/sh\necho 'Filtering the log data using the predicate'\n${marker}exec sleep 60\n")
-            it.toFile().setExecutable(true)
-        }
-
-    @Test
-    fun `the unified log waits for a start marker a busy machine shows late`() {
-        // A small x64 CI runner right after a simulator boot, for example: the wait must outlast a slow log.
-        val marker = dir.resolve("marker").also { it.writeText("") }
-        val log = UnifiedLog(logCommand = slowLog(delaySeconds = 6), sandboxExec = Path.of("/usr/bin/true"))
-
-        val reader = log.open(SeatbeltSandbox.newTag(), marker)
-
-        reader.close()
-    }
-
-    @Test
-    fun `a start marker never shown fails the wrap, saying how many marks were tried and what the stream read`() {
-        val marker = dir.resolve("marker").also { it.writeText("") }
-        val log = UnifiedLog(logCommand = slowLog(delaySeconds = null), sandboxExec = Path.of("/usr/bin/true"), startTimeout = 2.seconds)
-
-        val failure = assertFailsWith<SandboxException> { log.open(SeatbeltSandbox.newTag(), marker) }
-
-        val message = failure.message.orEmpty()
-        assertTrue("did not show its start marker within 2s" in message, message)
-        assertTrue(Regex("""after \d+ marks""").containsMatchIn(message), message)
-        assertTrue("log stream printed 1 line" in message, message)
-    }
-
-    /**
-     * A `log` that prints the start marker of the tag in its predicate at once, then a denial, and the end marker only
-     * after [endDelaySeconds], or never when null, as `log stream` lagging on a loaded machine; then stays alive.
-     */
-    private fun laggingLog(endDelaySeconds: Int?): Path =
-        dir.resolve("lagging-log").also {
-            val event = "printf '{\"eventMessage\":\"Sandbox: %s(1) deny(1) %s\\\\n%s\"}\\n'"
-            val end = if (endDelaySeconds == null) "" else "sleep $endDelaySeconds\n$event cat 'file-read-data /m' \"\$tag:end\"\n"
-            it.writeText(
-                "#!/bin/sh\necho 'Filtering the log data using the predicate'\n" +
-                    "tag=$(printf '%s' \"\$5\" | sed 's/.*CONTAINS \"\\(loop-[0-9a-f]*\\)\".*/\\1/')\n" +
-                    "$event cat 'file-read-data /m' \"\$tag:start\"\n" +
-                    "$event sh 'file-write-create /outside/written.txt' \"\$tag\"\n" +
-                    end +
-                    "exec sleep 600\n",
-            )
+    /** A `sandbox-exec` for the markers that sleeps 30 seconds, as on a machine too loaded to start one at once. */
+    private fun slowMarker(): Path =
+        dir.resolve("slow-marker-exec").also {
+            it.writeText("#!/bin/sh\nexec sleep 30\n")
             it.toFile().setExecutable(true)
         }
 
@@ -313,45 +273,184 @@ class SeatbeltSandboxTest {
             it.toFile().setExecutable(true)
         }
 
+    private fun marks(): Path = dir.resolve("marks")
+
+    private fun markCount(): Int = runCatching { marks().readText().lines().count { it == "mark" } }.getOrDefault(0)
+
+    /**
+     * The lines of a recorded `log show --style ndjson` read, a resource of `log-show/`, or for `no-start` the whole run
+     * without its start marker.
+     */
+    private fun recorded(name: String): List<String> =
+        if (name == "no-start") {
+            recorded("complete").filterNot { "$recordedTag:start" in it }
+        } else {
+            checkNotNull(javaClass.getResource("/log-show/$name.ndjson")) { "no recording $name" }.readText().lines()
+        }
+
+    /**
+     * A `log` that prints the recorded reads [reads], one per call, the last one again on every later call, as a store
+     * that catches up. Each call writes its arguments, one per line, to `args`, and counts itself in `calls`.
+     */
+    private fun recordedLog(vararg reads: String): Path {
+        val cases =
+            reads.mapIndexed { index, name ->
+                val copy = dir.resolve("read-$index.ndjson").also { it.writeText(recorded(name).joinToString("\n")) }
+                val pattern = if (index == reads.lastIndex) "*" else "${index + 1}"
+                "  $pattern) cat '$copy' ;;\n"
+            }
+        return dir.resolve("log").also {
+            it.writeText(
+                "#!/bin/sh\nprintf '%s\\n' \"\$@\" > '${dir.resolve("args")}'\n" +
+                    "n=$(cat '${dir.resolve("calls")}' 2>/dev/null || echo 0); n=$((n + 1)); echo \$n > '${dir.resolve("calls")}'\n" +
+                    "case \$n in\n${cases.joinToString("")}esac\n",
+            )
+            it.toFile().setExecutable(true)
+        }
+    }
+
+    private fun calls(): Int =
+        dir
+            .resolve("calls")
+            .readText()
+            .trim()
+            .toInt()
+
+    /** The tag of the recorded reads, a real run of 2026-12-03 on macOS 27. */
+    private val recordedTag = "loop-b93fd4fbba2ddbd11aba102744e9bf3b"
+
+    private val recordedDenials =
+        listOf(
+            SandboxDenial("file-read-data", "/private/tmp/lsx/secret"),
+            SandboxDenial("file-write-create", "/private/tmp/lsx/out"),
+        )
+
+    private fun marker(): Path = dir.resolve("marker").also { it.writeText("") }
+
     @Test
-    fun `the end marker wait outlasts a log stream that lags on a loaded machine, marking again until it shows`() {
-        // The x64 CI runner of run 47094599344: log stream showed no end marker within the 30 seconds of then.
-        assertTrue(UnifiedLog.END_TIMEOUT >= 180.seconds, "the default end wait is ${UnifiedLog.END_TIMEOUT}")
-        val marks = dir.resolve("marks")
-        val log = UnifiedLog(logCommand = laggingLog(endDelaySeconds = 4), sandboxExec = countingMarker(marks), endTimeout = 20.seconds)
-        val reader = log.open(SeatbeltSandbox.newTag(), dir.resolve("marker").also { it.writeText("") })
-        val startMarks = marks.readText().lines().count { it == "mark" }
+    fun `a recorded log show read of a whole run gives its denials, a repeat folded, and both markers`() {
+        val read = LogShowRead.parse(recorded("complete").asSequence(), recordedTag)
+
+        assertEquals(recordedDenials, read.denials)
+        assertEquals(setOf("start", "end"), read.markers)
+        assertEquals(0, read.overflow)
+    }
+
+    @Test
+    fun `a recorded read of a store that has not caught up has the denials so far and no end marker`() {
+        val read = LogShowRead.parse(recorded("no-end").asSequence(), recordedTag)
+
+        assertEquals(recordedDenials, read.denials)
+        assertEquals(setOf("start"), read.markers)
+        assertEquals(LogShowRead(emptyList(), emptySet(), 0), LogShowRead.parse(recorded("complete").asSequence(), "loop-other"))
+    }
+
+    @Test
+    fun `denials past the most kept are counted, not kept`() {
+        val read = LogShowRead.parse(recorded("complete").asSequence(), recordedTag, maxKept = 1)
+
+        assertEquals(recordedDenials.take(1), read.denials)
+        assertEquals(1, read.overflow)
+    }
+
+    @Test
+    fun `log show reads from a few seconds before the start, for the sandbox's lines of the tag, in ndjson`() {
+        val log = UnifiedLog(logCommand = recordedLog("complete"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
+        val opened = Instant.now()
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        val args = dir.resolve("args").readText().lines()
+        assertEquals(listOf("show", "--start"), args.take(2))
+        assertEquals(
+            listOf("--style", "ndjson", "--predicate", "sender == \"Sandbox\" AND eventMessage CONTAINS \"$recordedTag\""),
+            args.subList(3, 7),
+        )
+        val start = ZonedDateTime.parse(args[2], DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ssZ")).toInstant()
+        assertTrue(start <= opened.minusSeconds(5) && start > opened.minusSeconds(8), "read from $start, opened at $opened")
+        assertEquals(1, calls())
+        assertEquals(2, markCount(), "a start marker and an end marker")
+    }
+
+    @Test
+    fun `a store that shows the end marker only on a later read is read again, backing off, until it does`() {
+        // The stored log keeps what the live stream dropped on the loaded x64 CI runner, but it may lag behind the end.
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end", "no-end", "complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+            )
+        val reader = log.open(recordedTag, marker())
+        val started = System.nanoTime()
 
         val denials = reader.finish()
 
-        assertEquals(listOf(SandboxDenial("file-write-create", "/outside/written.txt")), denials)
-        val endMarks = marks.readText().lines().count { it == "mark" } - startMarks
-        assertTrue(endMarks in 2..6, "the end was marked $endMarks times in 4 seconds, again and again but backing off")
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertEquals(recordedDenials, denials)
+        assertEquals(3, calls())
+        assertTrue(took in 1_400..10_000, "two pauses, half a second then a second, took $took ms in all")
+        assertEquals(2, markCount(), "the end is marked once")
     }
 
     @Test
-    fun `the launcher waits for the denials longer than the unified log waits for its end marker`() {
-        // Otherwise a run through the launcher would cut the wait short, and a lagging log would leave the denials unknown.
-        assertTrue(
-            ProcessGroupLauncher.DENIALS_TIMEOUT > UnifiedLog.END_TIMEOUT,
-            "the launcher waits ${ProcessGroupLauncher.DENIALS_TIMEOUT}, the end marker ${UnifiedLog.END_TIMEOUT}",
-        )
+    fun `an end marker the store never shows within the bound hands back the denials read, incomplete, saying why`() {
+        val log = UnifiedLog(logCommand = recordedLog("no-end"), sandboxExec = countingMarker(marks()), readTimeout = 3.seconds)
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        assertEquals(recordedDenials, failure.denials)
+        val message = failure.message.orEmpty()
+        assertTrue("the unified log did not show its end marker within 3s" in message, message)
+        assertTrue(Regex("""after [3-5] reads of log show""").containsMatchIn(message), message)
     }
 
     @Test
-    fun `an end marker the log never shows within the bound leaves the denials incomplete, saying why`() {
-        val log =
-            UnifiedLog(
-                logCommand = laggingLog(endDelaySeconds = null),
-                sandboxExec = countingMarker(dir.resolve("marks")),
-                endTimeout = 2.seconds,
-            )
-        val sandbox = SeatbeltSandbox(folder = ::profiles, log = log, sandboxExec = standIn())
+    fun `through the shared start, a missing end marker keeps the denials read and records them as incomplete`() {
+        val log = UnifiedLog(logCommand = recordedLog("no-end"), sandboxExec = countingMarker(marks()), readTimeout = 2.seconds)
+        // The recorded reads carry their own tag, so the log is opened with it whatever tag the wrap drew.
+        val sandbox = SeatbeltSandbox(folder = ::profiles, log = { _, marker -> log.open(recordedTag, marker) }, sandboxExec = standIn())
 
         val exited = assertIs<ProcessEvent.Exited>(launch(sandbox).last())
 
-        val reason = exited.incomplete?.reason.orEmpty()
-        assertTrue("did not show its end marker within 2s" in reason, exited.toString())
-        assertTrue(Regex("""after \d+ marks, log stream printed 3 lines""").containsMatchIn(reason), reason)
+        assertEquals(recordedDenials, exited.denials)
+        assertTrue("did not show its end marker within 2s" in exited.incomplete?.reason.orEmpty(), exited.toString())
+    }
+
+    @Test
+    fun `an end marker shown without the start marker means the read missed the start, so the denials are incomplete at once`() {
+        val log = UnifiedLog(logCommand = recordedLog("no-start"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        assertEquals(recordedDenials, failure.denials)
+        assertTrue("not its start marker" in failure.message.orEmpty(), failure.message)
+        assertEquals(1, calls())
+    }
+
+    @Test
+    fun `a log show that hangs is stopped at the bound`() {
+        val hanging = dir.resolve("hanging-log").also { it.writeText("#!/bin/sh\nexec sleep 600\n") }
+        hanging.toFile().setExecutable(true)
+        val log = UnifiedLog(logCommand = hanging, sandboxExec = countingMarker(marks()), readTimeout = 2.seconds)
+        val started = System.nanoTime()
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 6_000, "the read took $took ms")
+        assertEquals(emptyList(), failure.denials)
+        assertTrue("did not end" in failure.message.orEmpty(), failure.message)
+    }
+
+    @Test
+    fun `the denials are read for about 2 minutes, and the launcher waits longer`() {
+        assertEquals(2.minutes, UnifiedLog.READ_TIMEOUT)
+        // Otherwise a run through the launcher would cut the reads short, and a slow store would leave the denials unknown.
+        assertTrue(
+            ProcessGroupLauncher.DENIALS_TIMEOUT >= UnifiedLog.READ_TIMEOUT + UnifiedLog.MAX_CALL + 10.seconds,
+            "the launcher waits ${ProcessGroupLauncher.DENIALS_TIMEOUT}, the reads ${UnifiedLog.READ_TIMEOUT} and one more call",
+        )
     }
 }

@@ -1,5 +1,6 @@
 package loop.cli
 
+import loop.api.IncompleteDenialsException
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
@@ -813,7 +814,10 @@ class AgentProfileSeatbeltTest {
                 process.destroyForcibly()
                 process.waitFor(10, TimeUnit.SECONDS)
                 val printed = synchronized(read) { read.toByteArray().decodeToString() }
-                val seen = runCatching { wrapped.denials() }
+                val seen =
+                    runCatching { wrapped.denials() }.recoverCatching { failure ->
+                        if (failure is IncompleteDenialsException) failure.denials else throw failure
+                    }
                 fail(
                     "the probe did not end within $timeoutSeconds seconds, its process group ${process.pid()} killed" +
                         (if (killed.isBlank()) "" else " ($killed)") +
@@ -825,9 +829,19 @@ class AgentProfileSeatbeltTest {
                 )
             }
             output.get(10, TimeUnit.SECONDS)
-            val outcome = Outcome(process.exitValue(), synchronized(read) { read.toByteArray().decodeToString() }, wrapped.denials())
-            // The report of the test keeps what each probe did, for the record of a CI run.
-            println("probe: $script\n  ${outcome.describe()}")
+            val printed = synchronized(read) { read.toByteArray().decodeToString() }
+            val reading = System.nanoTime()
+            val denials =
+                try {
+                    wrapped.denials()
+                } catch (e: IncompleteDenialsException) {
+                    val outcome = Outcome(process.exitValue(), printed, e.denials)
+                    fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
+                }
+            val readMillis = (System.nanoTime() - reading) / 1_000_000
+            val outcome = Outcome(process.exitValue(), printed, denials)
+            // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
+            println("probe: $script\n  denials read in $readMillis ms\n  ${outcome.describe()}")
             return outcome
         } finally {
             wrapped.release()

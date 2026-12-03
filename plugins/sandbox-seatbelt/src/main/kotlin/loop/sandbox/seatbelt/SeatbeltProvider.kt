@@ -36,7 +36,7 @@ public class SeatbeltProvider : SandboxProvider {
 
 /**
  * A Seatbelt sandbox: each [wrap] writes the rendered profile to a file of its own in [folder], made on the first wrap,
- * and opens a reader of the process's denials in [log] before the process starts. The default folder is a fresh
+ * and opens a reader of the process's denials in [log], which reads them once the process ended. The default folder is a fresh
  * `loop-seatbelt-*` folder of the host's temporary folder, mode 0700, each file mode 0600: every profile the core builds denies the entries
  * of Loop there (the `loop` prefix rule), and [wrap] refuses a profile under which the file would be writable.
  */
@@ -73,13 +73,8 @@ internal class SeatbeltSandbox(
         } catch (e: Exception) {
             throw SandboxException("cannot write the profile file $file: ${e.message}", e)
         }
-        val reader =
-            try {
-                log.open(tag, file)
-            } catch (e: Throwable) {
-                Files.deleteIfExists(file)
-                throw e as? SandboxException ?: SandboxException("cannot read its denials: ${e.message ?: e}", e)
-            }
+        // The log only notes the time and marks the start: nothing waits on it before the process starts.
+        val reader = log.open(tag, file)
         return Wrapped(listOf(sandboxExec.toString(), "-f", file.toString()) + command.argv, command.environment, reader, file)
     }
 
