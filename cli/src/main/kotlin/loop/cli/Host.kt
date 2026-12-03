@@ -73,7 +73,9 @@ class Host(
     val workingDir: Path = Path("").toAbsolutePath().normalize(),
     /**
      * m5-13: what the command's loads read a `keychain:<service>` reference with, host side: `/usr/bin/security`, over
-     * the basic names of [env] only. One per command, so `loop run` reads an item once. Tests give a fake `security`.
+     * the basic names of [env] only, from Loop's own keychain file, `LOOP_KEYCHAIN` of [env] or
+     * `~/Library/Keychains/loop.keychain-db` (#196). One per command, so `loop run` reads an item once. Tests give a
+     * fake `security`.
      */
     val keychain: KeychainSecrets = KeychainSecrets(env = env),
 ) {
@@ -179,9 +181,10 @@ class Host(
             )
 
         /**
-         * m5-13: the Keychain reader of this process, `/usr/bin/security` unless [SECURITY_PROPERTY] names another. [main]
-         * builds one and shares it between the [Host] and its internal error fallback, so a crash never runs `security`
-         * again and still redacts a value already read.
+         * m5-13: the Keychain reader of this process, `/usr/bin/security` unless [SECURITY_PROPERTY] names another, over
+         * the keychain file the process env names (#196, [KeychainSecrets.fileOf]). [main] builds one and shares it
+         * between the [Host] and its internal error fallback, so a crash never runs `security` again and still redacts
+         * a value already read.
          */
         fun keychain(): KeychainSecrets =
             KeychainSecrets(

@@ -5,6 +5,7 @@ import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.core.secrets.KeychainSecrets
 import java.nio.file.Path
+import kotlin.io.path.createFile
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -24,6 +25,9 @@ import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
  */
 class KeychainReferenceConfigTest {
     private val folder: Path = createTempDirectory("loop-keychain-reference").toRealPath()
+
+    /** #196: Loop's own keychain file, empty: the fake `security` answers for it. */
+    private val file: Path = folder.resolve("loop.keychain-db").createFile()
 
     private val trackerValue = "github_pat_m513TrackerValue0123456789"
     private val pullRequestValue = "github_pat_m513PullRequestValue0123456"
@@ -65,7 +69,7 @@ class KeychainReferenceConfigTest {
             env = emptyMap(),
             trackerCheck = TrackerCheck.of(listOf(tracker, FakeTrackerProvider(kind = "files"))),
             deferSecrets = deferSecrets,
-            keychain = KeychainSecrets(security = security, env = emptyMap()),
+            keychain = KeychainSecrets(security = security, env = emptyMap(), file = file),
         )
 
     private fun write(
@@ -107,7 +111,7 @@ class KeychainReferenceConfigTest {
 
     @Test
     fun `a value a load read before it failed stays in the host's reader, for the redactor`() {
-        val keychain = KeychainSecrets(security = security, env = emptyMap())
+        val keychain = KeychainSecrets(security = security, env = emptyMap(), file = file)
         val loader = WorkflowLoader(env = emptyMap(), trackerCheck = TrackerCheck.of(listOf(tracker)), keychain = keychain)
 
         val error = loader.load(write("keychain:loop-tracker", pullRequestToken = "keychain:loop-absent")).exceptionOrNull()

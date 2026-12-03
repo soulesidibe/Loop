@@ -9,6 +9,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.io.path.Path
+import kotlin.io.path.exists
 
 /**
  * m5-13: a secret value of `WORKFLOW.md` written `keychain:<service>`, beside `$NAME`. Loop reads the generic password
@@ -29,8 +30,10 @@ object KeychainReference {
 }
 
 /**
- * m5-13: reads the value of a [KeychainReference] by running [security] `find-generic-password -s <service> -w`, host
- * side. The value stays in memory: it is never put in Loop's environment, a file, an argument or a child's environment.
+ * m5-13: reads the value of a [KeychainReference] by running [security] `find-generic-password -s <service> -w <file>`,
+ * host side. #196: the item is read from [file], Loop's own keychain file, by its path, never from the keychain search
+ * list, which that file is never on; a missing [file] fails each read naming its path, before `security` runs. The value
+ * stays in memory: it is never put in Loop's environment, a file, an argument or a child's environment.
  * [security] runs with the few basic names of [env] only ([SECURITY_ENV]), never the host's other variables, which can
  * hold `$NAME` secrets. A value read is kept for the life of this object, so a preflight on every tick runs `security`
  * once per item, and an item changed in the Keychain is read again only by a new process; a failure is not kept, so the
@@ -39,6 +42,8 @@ object KeychainReference {
 class KeychainSecrets(
     private val security: Path = DEFAULT_SECURITY,
     private val env: Map<String, String> = System.getenv(),
+    /** Loop's own keychain file, [fileOf] [env] by default: `LOOP_KEYCHAIN`, else `~/Library/Keychains/loop.keychain-db`. */
+    val file: Path = fileOf(env),
     private val timeoutSeconds: Long = DEFAULT_TIMEOUT_SECONDS,
 ) {
     private val read = ConcurrentHashMap<String, String>()
@@ -55,9 +60,11 @@ class KeychainSecrets(
     private fun fetch(service: String): Result<String> {
         // A bare name would be looked up on PATH, where any folder could stand in for security.
         if (!security.isAbsolute) return failure(service, "could not be read, security must be an absolute path, got \"$security\"")
+        // security reads a missing file as an item it cannot find, so the file is checked first and named.
+        if (!file.exists()) return failure(service, "could not be read, Loop's keychain file $file does not exist")
         val process =
             try {
-                ProcessBuilder(security.toString(), "find-generic-password", "-s", service, "-w")
+                ProcessBuilder(security.toString(), "find-generic-password", "-s", service, "-w", file.toString())
                     .apply {
                         environment().clear()
                         environment().putAll(env.filterKeys { it in SECURITY_ENV })
@@ -148,6 +155,23 @@ class KeychainSecrets(
 
         /** The names of the host env `security` keeps: what it needs to find the user's Keychain. */
         val SECURITY_ENV: Set<String> = setOf("HOME", "USER", "LOGNAME", "TMPDIR", "LANG")
+
+        /** #196: the host env variable that names Loop's own keychain file in place of [DEFAULT_FILE_NAME]. */
+        const val FILE_ENV: String = "LOOP_KEYCHAIN"
+
+        /** #196: the name of Loop's own keychain file in `~/Library/Keychains`, the folder of the login keychain. */
+        const val DEFAULT_FILE_NAME: String = "loop.keychain-db"
+
+        /**
+         * #196: Loop's own keychain file for the host env [env]: [FILE_ENV] when set and not blank, else
+         * [DEFAULT_FILE_NAME] in `Library/Keychains` of `HOME`, the JVM's user home when `HOME` is unset, as the host's
+         * home. Absolute and normalized, like `LOOP_HOME`, so the path `security` gets is the one the docs name.
+         */
+        fun fileOf(env: Map<String, String>): Path {
+            val named = env[FILE_ENV]?.takeIf { it.isNotBlank() }?.let(::Path)
+            val home = env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
+            return (named ?: Path(home, "Library", "Keychains", DEFAULT_FILE_NAME)).toAbsolutePath().normalize()
+        }
 
         /** `errSecItemNotFound`, the exit code of `security` for an item that is not in the Keychain. */
         private const val ITEM_NOT_FOUND = 44

@@ -755,7 +755,7 @@ class StatusCommandTest {
             """.trimMargin(),
         )
         script.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
-        KeychainSecrets(security = script, env = emptyMap())
+        KeychainSecrets(security = script, env = emptyMap(), file = fixture.keychainFile)
     }
 
     private fun securityRuns(): List<String> =
@@ -845,7 +845,7 @@ class StatusCommandTest {
             rulesetLine(result),
         )
         assertEquals(listOf("/api/repos/owner/playground/rules/branches/main Bearer $WORKER_TOKEN"), authorizations.toList())
-        assertEquals(listOf("find-generic-password -s $PR_SERVICE -w"), securityRuns())
+        assertEquals(listOf("find-generic-password -s $PR_SERVICE -w ${fixture.keychainFile}"), securityRuns())
         assertFalse(WORKER_TOKEN in result.stdout || WORKER_TOKEN in result.stderr, "the token leaked\n$result")
     }
 
