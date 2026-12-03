@@ -31,6 +31,11 @@ public data class Issue(
      * [IssueArea]; empty when it declares none. Two issues whose areas overlap are never worked at once.
      */
     public val area: List<String> = emptyList(),
+    /**
+     * The title of the tracker's milestone the issue is in (Loop-221), trimmed; null when it is in none. A milestone
+     * mapped in `delivery.pull_request.milestone_bases` gives the issue its base branch.
+     */
+    public val milestone: String? = null,
 ) {
     /** False while a blocker holds the issue back; the orchestrator dispatches only dispatchable issues. */
     public val dispatchable: Boolean get() = blockedReason == null
