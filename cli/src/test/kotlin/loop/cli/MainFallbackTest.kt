@@ -29,7 +29,10 @@ class MainFallbackTest {
     /** `LOOP_WORKFLOW` names a workflow whose `tracker.provider.token` is `$LOOP_TEST_SECRET`. */
     private fun env(): Map<String, String> {
         val workflow = root.resolve("WORKFLOW.md")
-        workflow.writeText("---\ntracker:\n  kind: files\n  provider:\n    token: \$LOOP_TEST_SECRET\n---\nbody\n")
+        workflow.writeText(
+            "---\ntracker:\n  kind: files\n  provider:\n    token: \$LOOP_TEST_SECRET\n" +
+                "sandbox:\n  kind: none\n---\nbody\n",
+        )
         return mapOf("LOOP_TEST_SECRET" to secret, "LOOP_WORKFLOW" to workflow.toString())
     }
 
@@ -106,7 +109,10 @@ class MainFallbackTest {
     @Test
     fun `a relative LOOP_WORKFLOW resolves against workingDir when redacting fallback errors`() {
         val sub = root.resolve("sub").createDirectories()
-        sub.resolve("custom.md").writeText("---\ntracker:\n  kind: files\n  provider:\n    token: \$LOOP_TEST_SECRET\n---\nbody\n")
+        sub.resolve("custom.md").writeText(
+            "---\ntracker:\n  kind: files\n  provider:\n    token: \$LOOP_TEST_SECRET\n" +
+                "sandbox:\n  kind: none\n---\nbody\n",
+        )
         val outcome = Outcome()
         val env = mapOf("LOOP_TEST_SECRET" to secret, "LOOP_WORKFLOW" to "custom.md")
 
@@ -126,7 +132,10 @@ class MainFallbackTest {
         security.writeText("#!/bin/sh\necho \"${'$'}*\" >> \"$calls\"\nprintf '%s\\n' \"$value\"\n")
         security.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
         val workflow = root.resolve("WORKFLOW.md")
-        workflow.writeText("---\ntracker:\n  kind: files\n  provider:\n    token: keychain:loop-m513-token\n---\nbody\n")
+        workflow.writeText(
+            "---\ntracker:\n  kind: files\n  provider:\n    token: keychain:loop-m513-token\n" +
+                "sandbox:\n  kind: none\n---\nbody\n",
+        )
         val keychain = KeychainSecrets(security = security, env = emptyMap(), file = root.resolve("loop.keychain-db").createFile())
         val outcome = Outcome()
 

@@ -243,7 +243,7 @@ class ContextSourcesTest {
     ): Path =
         folder.resolve("WORKFLOW.md").also {
             it.writeText(
-                "---\ntracker:\n  kind: files\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n$kinds\n---\n$body",
+                "---\ntracker:\n  kind: files\nsandbox:\n  kind: none\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n$kinds\n---\n$body",
             )
         }
 

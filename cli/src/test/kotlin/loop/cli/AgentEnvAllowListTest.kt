@@ -116,6 +116,8 @@ class AgentEnvAllowListTest {
             |---
             |tracker:
             |  kind: files
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: command
             |runners:

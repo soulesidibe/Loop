@@ -142,6 +142,8 @@ class CodexRotationRunTest {
         |    $MODEL: 1000
         |workspace:
         |  root: ./workspaces
+        |sandbox:
+        |  kind: none
         |runner:
         |  kind: codex-app-server
         |runners:
