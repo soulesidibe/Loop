@@ -27,6 +27,8 @@ import loop.api.RunnerCapabilities
 import loop.api.RunnerConfigException
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.RunnerEvent.TurnFailed.Category
+import loop.api.RunnerSandbox
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.DeniedCommands
@@ -235,18 +237,29 @@ class ClaudeCodeRunner internal constructor(
     /** How many lines no turn needs the process may queue while idle, see [LiveProcess.keeps]. */
     private val idleLineBound: Int = IDLE_LINE_BOUND,
     private val newSettingsDir: () -> Path = { createTempDirectory(SETTINGS_DIR_PREFIX) },
+    /** m5-19: how every process starts in the host's sandbox, null when the workflow's `sandbox.kind` is `none`. */
+    private val sandbox: ClaudeSandbox? = null,
 ) : AgentRunner {
     constructor(
         settings: ClaudeCodeSettings,
         hostEnv: Map<String, String> = System.getenv(),
         allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
-    ) : this(settings, hostEnv, allowedEnvNames, ProcessGroupLauncher()::launch, addedEnv)
+        runnerSandbox: RunnerSandbox? = null,
+    ) : this(
+        settings,
+        hostEnv,
+        allowedEnvNames,
+        ProcessGroupLauncher()::launch,
+        addedEnv,
+        stopGrace = if (runnerSandbox != null) STOP_GRACE + SANDBOX_SETTLE else STOP_GRACE,
+        sandbox = runnerSandbox?.let { ClaudeSandbox(it, hostEnv) },
+    )
 
     /**
      * Continuation (one long lived process), Loop's tools through its MCP server, usage and cost from the `result`
-     * lines, occupancy from the per message usage of the main session (m3-08), and no sandbox: the generated deny
-     * rules are a guardrail.
+     * lines, occupancy from the per message usage of the main session (m3-08), and the sandbox (m5-19): given a
+     * [RunnerSandbox], every process starts wrapped by it in Claude Code's agent home, and its denials are reported.
      */
     override val capabilities: RunnerCapabilities = CAPABILITIES
 
@@ -258,7 +271,13 @@ class ClaudeCodeRunner internal constructor(
             val session = ClaudeSession(ctx)
             try {
                 session.runTurn(prompt, 1).collect { event ->
-                    if (event.isTerminal()) session.shutdown().forEach { emit(RunnerEvent.Output(Stream.Stderr, it)) }
+                    if (event.isTerminal()) {
+                        // m5-19: what the sandbox denied the process is known once it ended, so it comes before the end.
+                        val reports = mutableListOf<RunnerEvent>()
+                        val problems = session.shutdown { if (it.isSandboxReport()) reports += it }
+                        reports.forEach { emit(it) }
+                        problems.forEach { emit(RunnerEvent.Output(Stream.Stderr, it)) }
+                    }
                     emit(event)
                 }
             } finally {
@@ -367,6 +386,10 @@ class ClaudeCodeRunner internal constructor(
                                 val read =
                                     withTimeoutOrNull(stopGrace) {
                                         for (event in process.events) {
+                                            // m5-19: what the sandbox denied the process, known once it ended.
+                                            if (event is ProcessEvent.Exited) {
+                                                latest?.let { ClaudeSandbox.denials(event, it.sessionId, it.turnId) }?.forEach(report)
+                                            }
                                             if (event !is ProcessEvent.Line) continue
                                             if (GROUP_PROBLEMS.any { event.text.startsWith(it) }) {
                                                 problems += event.text
@@ -382,6 +405,11 @@ class ClaudeCodeRunner internal constructor(
                                 false
                             }
                         if (graceExpired) graceExpired(wake).forEach(report)
+                        if (graceExpired && sandbox != null) {
+                            latest?.let { ids ->
+                                report(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
+                            }
+                        }
                         process.job?.cancelAndJoin()
                         val pid = process.pid
                         if (!exited && pid != null && probe(pid)) leftGroups += pid
@@ -602,7 +630,11 @@ class ClaudeCodeRunner internal constructor(
                             if (event.stream == Stream.Stdout) lastStdout = TimeSource.Monotonic.markNow()
                             line(event, process, idle = true)
                         }
-                        is ProcessEvent.Exited, is ProcessEvent.SpawnFailed -> return gone(process)
+                        is ProcessEvent.Exited -> {
+                            ClaudeSandbox.denials(event, sessionId, turnId).forEach { emit(it) }
+                            return gone(process)
+                        }
+                        is ProcessEvent.SpawnFailed -> return gone(process)
                         is ProcessEvent.Started -> Unit
                     }
                 }
@@ -620,6 +652,8 @@ class ClaudeCodeRunner internal constructor(
                     val queued = process.events.tryReceive().getOrNull() ?: break
                     if (queued is ProcessEvent.Line) line(queued, process, idle = true)
                 }
+                // m5-19: a killed process's denials are never read, so the audit must not read them as none.
+                if (sandbox != null) emit(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
                 failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, exitCode = null, reason = reason))
                 return null
             }
@@ -653,6 +687,11 @@ class ClaudeCodeRunner internal constructor(
                         }
                     emit(RunnerEvent.Output(Stream.Stderr, "${LOOP_PREFIX}warning: $warning"))
                 }
+                // m5-19: the agent home's config rewritten and its keychain unlocked before each start.
+                sandbox?.prepare()?.let { problem ->
+                    end(listOf(RunnerEvent.TurnFailed(sessionId, turnId, null, "$AGENT_HOME_UNAVAILABLE: $problem", Category.RunnerUnavailable)))
+                    return null
+                }
                 val stdin = Channel<String>(Channel.UNLIMITED)
                 val events = Channel<ProcessEvent>(Channel.UNLIMITED)
                 // Outside the workspace, so the agent cannot edit its own guardrail; kept until the process is gone.
@@ -666,18 +705,29 @@ class ClaudeCodeRunner internal constructor(
                 val turnEnv = mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
                 // m2-16: Loop's MCP server, beside the settings, with the ids of the turn that spawns the process.
                 val mcpConfig = ClaudeMcpConfig.json(ctx.env + turnEnv)?.let { dir.resolve(MCP_CONFIG_FILE).apply { writeText(it) } }
+                val environment =
+                    agentEnvironment(
+                        ctx.env + turnEnv,
+                        allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES,
+                        hostEnv,
+                        resolveAddedEnv(addedEnv, ctx.workspace),
+                    )
+                // m5-19: in the sandbox, the process gets its own temporary folder beside its settings and the agent home.
+                val temp = sandbox?.temp(dir)
+                val launch =
+                    try {
+                        temp?.let { sandbox.agent(ctx, it, listOfNotNull(settingsFile, mcpConfig)) }
+                    } catch (e: Exception) {
+                        failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, null, "$SANDBOX_FAILED: ${e.message ?: e}"))
+                        return null
+                    }
                 val spec =
                     LaunchSpec(
                         argv = argv(settingsFile, mcpConfig, resume),
                         cwd = ctx.workspace,
-                        environment =
-                            agentEnvironment(
-                                ctx.env + turnEnv,
-                                allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES,
-                                hostEnv,
-                                resolveAddedEnv(addedEnv, ctx.workspace),
-                            ),
+                        environment = temp?.let { sandbox.environment(ctx, environment, it) } ?: environment,
                         stdinLines = stdin,
+                        sandbox = launch,
                     )
                 process.job =
                     scope.launch {
@@ -734,7 +784,9 @@ class ClaudeCodeRunner internal constructor(
                     when (val event = next.getOrThrow()) {
                         is ProcessEvent.Started -> Unit
                         is ProcessEvent.SpawnFailed -> {
-                            failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, null, agentNotFound(event.message)))
+                            val reason =
+                                if (sandbox != null && SANDBOX_WRAP in event.message) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message)
+                            failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, null, reason))
                             return false
                         }
                         is ProcessEvent.Line -> {
@@ -761,6 +813,7 @@ class ClaudeCodeRunner internal constructor(
                             return false
                         }
                         is ProcessEvent.Exited -> {
+                            ClaudeSandbox.denials(event, sessionId, turnId).forEach { emit(it) }
                             if (reused && !answered) {
                                 gone(process)
                                 return true
@@ -914,7 +967,8 @@ class ClaudeCodeRunner internal constructor(
             listOf("--input-format", "stream-json", "--output-format", "stream-json", "--verbose") +
             listOf("--settings", settingsFile.toString(), "--permission-mode", "bypassPermissions") +
             // bl-72: alone, without a config, it loads no MCP server at all (Claude Code 2.1.319).
-            (if (settings.strictMcp) listOf("--strict-mcp-config") else emptyList()) +
+            // m5-19: in the sandbox always, so no MCP server of the shared agent home's config loads.
+            (if (settings.strictMcp || sandbox != null) listOf("--strict-mcp-config") else emptyList()) +
             (mcpConfig?.let { listOf("--mcp-config", it.toString()) } ?: emptyList()) +
             (settings.model?.let { listOf("--model", it) } ?: emptyList())
 
@@ -1079,6 +1133,8 @@ class ClaudeCodeRunner internal constructor(
             }
     }
 
+    private fun RunnerEvent.isSandboxReport(): Boolean = this is RunnerEvent.SandboxDenied || this is RunnerEvent.SandboxDenialsIncomplete
+
     private fun RunnerEvent.isTerminal(): Boolean =
         this is RunnerEvent.TurnCompleted || this is RunnerEvent.TurnFailed || this is RunnerEvent.TurnInputRequired
 
@@ -1126,6 +1182,24 @@ class ClaudeCodeRunner internal constructor(
         /** How long [AgentSession.stop] waits for the process to exit once its stdin is closed. */
         val STOP_GRACE = 5.seconds
 
+        /**
+         * m5-19: what the stop grace gets in the sandbox, the wait for the denials once the process exited, about 1 to 2
+         * seconds for the Seatbelt provider's markers and up to about 10 more after a burst (m5-38).
+         */
+        val SANDBOX_SETTLE = 15.seconds
+
+        /** m5-19: the reason of a turn whose process the sandbox could not wrap, or whose profile could not be built. */
+        const val SANDBOX_FAILED = "sandbox_failed"
+
+        /** m5-19: the reason of a turn whose agent home could not be made ready, its keychain missing for example. */
+        const val AGENT_HOME_UNAVAILABLE = "agent_home_unavailable"
+
+        /** The launcher's message when the sandbox could not wrap the command, see ProcessGroupLauncher. */
+        const val SANDBOX_WRAP = "sandbox cannot wrap the command"
+
+        /** m5-19: why the denials of a sandboxed process that was killed are not known. */
+        const val DENIALS_UNREAD = "the claude-code process was killed before it ended, its sandbox denials were not read"
+
         /** The launcher's lines that say a process group could not be killed, see ProcessGroupLauncher. */
         val GROUP_PROBLEMS = listOf("${LOOP_PREFIX}could not signal process group", "${LOOP_PREFIX}processes still alive after SIGKILL")
 
@@ -1136,7 +1210,7 @@ class ClaudeCodeRunner internal constructor(
                 usage = true,
                 cost = true,
                 occupancy = true,
-                sandbox = false,
+                sandbox = true,
             )
     }
 }

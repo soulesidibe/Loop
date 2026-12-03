@@ -8,9 +8,19 @@ import kotlinx.coroutines.withTimeout
 import loop.api.DenyClass
 import loop.api.DenyEntry
 import loop.api.DenyListFixture
+import loop.api.FakeRunnerSandbox
+import loop.api.FakeSandbox
 import loop.api.LedgerTokens
 import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
+import loop.api.RunnerProcess
+import loop.api.RunnerSandbox
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
+import loop.runner.process.DeniedCommands
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -52,6 +62,63 @@ class ClaudeCodeRiskReviewerTest {
             "SSH_AUTH_SOCK" to "/tmp/agent.sock",
             "JAVA_HOME" to "/jdk",
         )
+
+    @Test
+    fun `in the sandbox the reviewer runs wrapped in its read only profile, in the agent home, and hands its denials to the seam`() =
+        runBlocking {
+            val claude = fakeClaude("""cat > /dev/null
+echo '{"type":"result","is_error":false,"result":"ok"}'""")
+            val loopHome = Files.createDirectories(folder.resolve("loop-home"))
+            val denial = SandboxDenial("file-write-create", workspace.resolve("x").toString())
+            val read = mutableListOf<List<SandboxDenial>>()
+            val sandbox =
+                object : RunnerSandbox by FakeRunnerSandbox(loopHome, listOf(denial)) {
+                    val fake = FakeSandbox(denials = listOf(denial))
+                    override val sandbox: Sandbox =
+                        object : Sandbox by fake {
+                            override fun wrap(
+                                command: SandboxCommand,
+                                profile: SandboxProfile,
+                            ): SandboxedCommand {
+                                val wrapped = fake.wrap(command, profile)
+                                return object : SandboxedCommand by wrapped {
+                                    override fun denials(): List<SandboxDenial> = wrapped.denials().also { read += it }
+                                }
+                            }
+                        }
+                    val asked = mutableListOf<RunnerProcess>()
+
+                    override fun reviewer(
+                        workspace: Path,
+                        process: RunnerProcess,
+                    ): SandboxProfile = SandboxProfile().also { asked += process }
+                }
+            var prepared = 0
+            val reviewer =
+                ClaudeCodeRiskReviewer(
+                    claude.toString(),
+                    host,
+                    emptySet(),
+                    null,
+                    DeniedCommands.ENTRIES,
+                    ClaudeSandbox(sandbox, host, prepareHome = { prepared++.let { Result.success(Unit) } }),
+                )
+
+            assertEquals("ok", reviewer.review(request()).getOrThrow().text)
+
+            val home = ClaudeAgentHome.of(loopHome)
+            assertEquals(1, prepared, "the keychain is unlocked before the review")
+            assertTrue(home.settings.exists(), "the agent home's config is written first")
+            val wrapped = sandbox.fake.wrapped.single()
+            assertEquals(workspace, wrapped.command.cwd)
+            val process = sandbox.asked.single()
+            assertEquals(home.reviewerNeeds(), process.needs, "the reviewer's needs: the keychain folder and the claude json")
+            assertEquals(process.temp.toString(), wrapped.command.environment["TMPDIR"])
+            assertEquals(process.temp.toString(), wrapped.command.environment["CLAUDE_CODE_TMPDIR"])
+            assertEquals(home.root.toString(), wrapped.command.environment["HOME"])
+            assertEquals(home.configDir.toString(), wrapped.command.environment["CLAUDE_CONFIG_DIR"])
+            assertEquals(listOf(listOf(denial)), read, "the denials are read through the seam once the reviewer ended")
+        }
 
     @Test
     fun `the answer is the result text with its usage and cost, from a read only run in the workspace`() =
