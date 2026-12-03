@@ -52,6 +52,20 @@ public interface RunnerProvider {
         holdoutDir: Path?,
         denyList: List<DenyEntry>,
     ): AgentRunner = create(config, env, holdoutDir)
+
+    /**
+     * Builds the runner like the four argument [create], with the [sandbox] of its processes (m5-19), null when the
+     * workflow's `sandbox.kind` is `none` or the workflow has no `sandbox:` block. Loop calls this one. By default it
+     * ignores [sandbox] and calls the four argument [create]: such a runner declares the `sandbox` capability false, and
+     * preflight refuses a sandbox for it.
+     */
+    public fun create(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        holdoutDir: Path?,
+        denyList: List<DenyEntry>,
+        sandbox: RunnerSandbox?,
+    ): AgentRunner = create(config, env, holdoutDir, denyList)
 }
 
 /** An invalid runner section; the message names the key, `runners.<section>.<key>`, never a secret value. */

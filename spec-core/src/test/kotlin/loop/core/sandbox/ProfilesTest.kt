@@ -96,6 +96,62 @@ class ProfilesTest {
             }
         }
 
+    private val agentHome: Path = loopHome.resolve("claude-code-home").createDirectories()
+
+    /** Claude Code's session state folders, writable in its agent profile. */
+    private val sessionState = listOf("projects", "sessions", "backups", "shell-snapshots", "todos").map { agentHome.resolve(".claude/$it") }
+
+    /** What Claude Code loads as config, instructions or code in its agent home, and Loop writes. */
+    private val unwritableInHome =
+        listOf(
+            "Library/Preferences/com.apple.security.plist",
+            ".claude/settings.json",
+            ".claude/CLAUDE.md",
+            ".claude/agents/x.md",
+            ".claude/skills/x/SKILL.md",
+            ".claude/commands/x.md",
+            ".claude/plugins/x.json",
+        ).map { agentHome.resolve(it) }
+
+    private val claudeNeeds =
+        SandboxNeeds(
+            home = agentHome,
+            stateFolders = listOf(agentHome.resolve("Library/Keychains")) + sessionState,
+            stateFiles = listOf(agentHome.resolve(".claude/.claude.json")),
+            config =
+                listOf("Library/Preferences", ".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills")
+                    .map { agentHome.resolve(it) } + listOf(".claude/commands", ".claude/plugins").map { agentHome.resolve(it) },
+        )
+
+    private fun reviewer(needs: SandboxNeeds) =
+        Profiles.reviewer(sandbox, DenyList(), needs.copy(stateFolders = listOf(agentHome.resolve("Library/Keychains"))), attempt, host)
+
+    /** Whether a process under [profile] reads [path], the rules applied in the order Seatbelt applies them, the last match winning. */
+    private fun readable(
+        profile: SandboxProfile,
+        path: Path,
+    ): Boolean {
+        var allowed = !covers(profile.closed, path)
+        if (covers(profile.writable + profile.readable + profile.readOnly, path)) allowed = true
+        if (covers(profile.denied, path)) allowed = false
+        if (covers(profile.exceptions, path)) allowed = true
+        if (covers(profile.secrets, path)) allowed = false
+        return allowed
+    }
+
+    /** Whether a process under [profile] writes [path], in the same order. */
+    private fun writable(
+        profile: SandboxProfile,
+        path: Path,
+    ): Boolean {
+        var allowed = covers(profile.writable, path)
+        if (covers(profile.denied, path)) allowed = false
+        if (covers(profile.exceptions, path) && covers(profile.writable, path)) allowed = true
+        if (covers(profile.readOnly, path)) allowed = false
+        if (covers(profile.secrets, path)) allowed = false
+        return allowed
+    }
+
     @Test
     fun `the workspace, its scratch folder, the attempt's temporary folder, the runner's state folder and sandbox writable are writable`() {
         val writable = profile().writable
@@ -293,20 +349,69 @@ class ProfilesTest {
     }
 
     @Test
-    fun `the login keychain is readable only for a runner that declares it, and never writable`() {
+    fun `no profile reads or writes anything under the owner's Library Keychains, whatever the runner needs`() {
         val keychains = home.resolve("Library/Keychains")
-        val loginKeychain = keychains.resolve("login.keychain-db")
+        val files = listOf(keychains.resolve("login.keychain-db"), keychains.resolve("metadata.keychain-db"), keychains.resolve("x/y"))
+        // Every profile Profiles builds: the agent's and the reviewer's, with no need and with Claude Code's agent home.
+        // The check's and the hook's are built from the agent's in m5-23 and m5-24 and join this list there.
+        val profiles =
+            listOf(SandboxNeeds.NONE, claudeNeeds, SandboxNeeds(login = listOf(keychains), stateFolders = listOf(keychains))).flatMap {
+                listOf("agent" to Profiles.agent(sandbox, DenyList(), it, attempt, host), "reviewer" to reviewer(it))
+            }
+        for ((name, built) in profiles) {
+            val profile = built.getOrNull() ?: continue
+            assertContains(profile.denied, subpath(keychains), "$name denies the folder")
+            for (file in files + listOf(keychains)) {
+                assertFalse(readable(profile, file), "the $name profile reads $file")
+                assertFalse(writable(profile, file), "the $name profile writes $file")
+            }
+        }
+    }
 
-        val without = profile(needs = SandboxNeeds.NONE)
-        assertContains(without.denied, subpath(keychains))
-        assertFalse(covers(without.exceptions + without.readable, loginKeychain))
+    @Test
+    fun `Claude Code's agent profile reads its agent home and writes only its keychain folder, its claude json and its session state`() {
+        val profile = profile(needs = claudeNeeds)
 
-        val with = profile(needs = SandboxNeeds(loginKeychain = true))
-        assertContains(with.denied, subpath(keychains))
-        assertContains(with.exceptions, literal(loginKeychain))
-        assertContains(with.readOnly, literal(loginKeychain))
-        assertFalse(covers(with.writable, loginKeychain))
-        assertFalse(covers(with.exceptions, keychains.resolve("other.keychain-db")), "the rest of the folder stays denied")
+        assertTrue(readable(profile, agentHome.resolve(".claude/settings.json")), "the agent home is readable")
+        assertTrue(readable(profile, agentHome.resolve("Library/Keychains/agent.keychain-db")), "the agent keychain is readable")
+        val written =
+            listOf(
+                agentHome.resolve("Library/Keychains/agent.keychain-db"),
+                agentHome.resolve("Library/Keychains/.fl1234"),
+                agentHome.resolve(".claude/.claude.json"),
+                agentHome.resolve(".claude/.claude.json.tmp.9140.014b21e0d2ae"),
+            ) + sessionState.map { it.resolve("x") }
+        written.forEach { assertTrue(writable(profile, it), "$it writable") }
+        unwritableInHome.forEach { assertFalse(writable(profile, it), "$it is config, never writable") }
+        assertFalse(writable(profile, agentHome.resolve("other")), "nothing else of the agent home is writable")
+        assertFalse(writable(profile, agentHome.resolve(".claude/new-folder/x")), "nothing else of the config folder is writable")
+        assertFalse(readable(profile, loopHome.resolve("attempts/x/events.jsonl")), "the rest of LOOP_HOME stays denied")
+    }
+
+    @Test
+    fun `the reviewer's profile writes only its temporary folder, the keychain folder and the claude json`() {
+        val profile = reviewer(claudeNeeds).getOrThrow()
+
+        assertTrue(writable(profile, attemptTemp.resolve("x")), "its temporary folder")
+        assertTrue(writable(profile, agentHome.resolve("Library/Keychains/agent.keychain-db")), "the keychain folder")
+        assertTrue(writable(profile, agentHome.resolve(".claude/.claude.json.tmp.1.2")), "the claude json")
+        assertTrue(readable(profile, workspace.resolve("src/Main.kt")), "the workspace is readable")
+        assertTrue(readable(profile, agentHome.resolve(".claude/settings.json")), "the agent home is readable")
+        listOf(workspace.resolve("src/Main.kt"), workspace.resolve(".scratch/x"), home.resolve(".gradle/x"), userTemp.resolve("x"), userCache.resolve("x"))
+            .forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
+        (unwritableInHome + sessionState.map { it.resolve("x") }).forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
+        assertTrue(profile.unixSockets.isEmpty(), "the reviewer reaches no broker")
+        assertFalse(readable(profile, loopHome.resolve("attempts/x/tool-config.json")), "nothing of LOOP_HOME")
+        assertTrue(readable(profile, settings), "its settings file")
+        assertFalse(writable(profile, settings), "its settings file is never writable")
+    }
+
+    @Test
+    fun `an agent home that is or holds a denied folder is refused`() {
+        listOf(loopHome, home).forEach { folder ->
+            val built = Profiles.agent(sandbox, DenyList(), SandboxNeeds(home = folder), attempt, host)
+            assertTrue(built.isFailure, "$folder as the agent home")
+        }
     }
 
     @Test
