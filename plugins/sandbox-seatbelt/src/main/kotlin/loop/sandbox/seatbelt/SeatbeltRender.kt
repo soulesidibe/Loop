@@ -18,8 +18,9 @@ import loop.api.SandboxProfile
  * 5. `/dev/ptmx` and `/dev/ttys*` writable for a profile that needs a pseudo terminal.
  * 6. The [SandboxProfile.readOnly] paths unwritable, then the [SandboxProfile.secrets] unreadable and unwritable,
  *    whatever any rule above says.
- * 7. The denied executables, the denied operations, every mach lookup but the listed services, and every signal but to
- *    the same sandbox.
+ * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
+ *    the same sandbox, and the information of every process outside the same sandbox: `lsof` lists no listener of the
+ *    machine and no process reads another's arguments or environment, another attempt's broker token for example (#202).
  * 8. The network: outbound open before the proxy (m5-33), loopback allowed, and of the Unix sockets only the listed ones.
  *
  * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
@@ -86,6 +87,8 @@ internal object SeatbeltRender {
         allow("mach-lookup", profile.machServices.joinToString(" ") { "(global-name ${string(it)})" })
         rules += "(deny signal $with)"
         rules += "(allow signal (target same-sandbox))"
+        rules += "(deny process-info* $with)"
+        rules += "(allow process-info* (target same-sandbox))"
 
         rules += "(allow network-outbound (remote ip))"
         if (profile.network.loopback) {
