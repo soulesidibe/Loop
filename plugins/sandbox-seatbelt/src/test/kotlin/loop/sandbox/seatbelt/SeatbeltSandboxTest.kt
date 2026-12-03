@@ -1,0 +1,247 @@
+package loop.sandbox.seatbelt
+
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxException
+import loop.api.SandboxPath
+import loop.api.SandboxPath.Match
+import loop.api.SandboxProfile
+import loop.api.SandboxProvider
+import loop.runner.process.LaunchSpec
+import loop.runner.process.ProcessEvent
+import loop.runner.process.ProcessGroupLauncher
+import loop.runner.process.SandboxLaunch
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.ServiceLoader
+import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * m5-38: the Seatbelt sandbox around `sandbox-exec`, with a stand in `sandbox-exec` that runs the command as it is and a
+ * scripted denial log, so it runs anywhere. A wrap or a denial read that fails gives a failed start or denials marked
+ * unknown, never a silent end (#209, item 1). The real `sandbox-exec` runs are the `SeatbeltTest` classes.
+ */
+class SeatbeltSandboxTest {
+    @TempDir
+    lateinit var dir: Path
+
+    private val environment = mapOf("PATH" to "/usr/bin:/bin")
+
+    /** A `sandbox-exec` that drops `-f <file>` and runs the command unsandboxed. */
+    private fun standIn(): Path =
+        dir.resolve("sandbox-exec").also {
+            it.writeText("#!/bin/sh\nshift 2\nexec \"\$@\"\n")
+            it.toFile().setExecutable(true)
+        }
+
+    private fun profiles(): Path = Files.createDirectories(dir.resolve("loop-seatbelt-test")).toRealPath()
+
+    /** A scripted log whose readers record their tag and hand back [denials], or throw [failure]. */
+    private class ScriptedLog(
+        private val denials: List<SandboxDenial> = emptyList(),
+        private val failure: Throwable? = null,
+        private val openFailure: Throwable? = null,
+    ) : DenialLog {
+        val tags = mutableListOf<String>()
+        var closed = 0
+
+        override fun open(
+            tag: String,
+            marker: Path,
+        ): DenialReader {
+            openFailure?.let { throw it }
+            tags += tag
+            return object : DenialReader {
+                override fun finish(): List<SandboxDenial> = failure?.let { throw it } ?: denials
+
+                override fun close() {
+                    closed++
+                }
+            }
+        }
+    }
+
+    private fun sandbox(log: DenialLog) = SeatbeltSandbox(folder = ::profiles, log = log, sandboxExec = standIn())
+
+    private fun launch(
+        sandbox: SeatbeltSandbox,
+        profile: SandboxProfile = SandboxProfile(writable = listOf(SandboxPath(dir.toRealPath().resolve("ws").toString()))),
+    ): List<ProcessEvent> {
+        val spec = LaunchSpec(listOf("sh", "-c", "echo ran"), dir, environment, sandbox = SandboxLaunch(sandbox, profile))
+        return runBlocking { withTimeout(10.seconds) { ProcessGroupLauncher().launch(spec).toList() } }
+    }
+
+    @Test
+    fun `the provider is found through ServiceLoader under the kind seatbelt`() {
+        val providers = ServiceLoader.load(SandboxProvider::class.java).toList()
+
+        val seatbelt = providers.single { it.kind == "seatbelt" }
+        assertIs<SeatbeltProvider>(seatbelt)
+        assertEquals("seatbelt", seatbelt.create().kind)
+    }
+
+    @Test
+    fun `the wrap starts sandbox-exec with the profile file it wrote, the command and its environment unchanged`() {
+        val log = ScriptedLog()
+        val sandbox = sandbox(log)
+        val profile = SandboxProfile(writable = listOf(SandboxPath("/w")))
+        val command = SandboxCommand(listOf("echo", "hi"), dir, mapOf("A" to "1"))
+
+        val wrapped = sandbox.wrap(command, profile)
+
+        val file = Path.of(wrapped.argv[2])
+        assertEquals(listOf(standIn().toString(), "-f", file.toString(), "echo", "hi"), wrapped.argv)
+        assertEquals(mapOf("A" to "1"), wrapped.environment)
+        assertEquals(profiles(), file.parent)
+        assertEquals(SeatbeltRender.render(profile, log.tags.single()), file.readText())
+        assertTrue(log.tags.single().matches(Regex("loop-[0-9a-f]{32}")), log.tags.single())
+    }
+
+    @Test
+    fun `each wrap gets its own tag and its own file, deleted once its denials are read`() {
+        val sandbox = sandbox(ScriptedLog())
+
+        val first = sandbox.wrap(SandboxCommand(listOf("true"), dir, environment), SandboxProfile())
+        val second = sandbox.wrap(SandboxCommand(listOf("true"), dir, environment), SandboxProfile())
+
+        assertTrue(first.argv[2] != second.argv[2])
+        first.denials()
+        assertFalse(Path.of(first.argv[2]).exists(), "the read denials delete the profile file")
+        assertTrue(Path.of(second.argv[2]).exists())
+        second.release()
+        assertFalse(Path.of(second.argv[2]).exists(), "a release deletes it too")
+    }
+
+    @Test
+    fun `a profile under which its own file would be writable is refused`() {
+        val sandbox = sandbox(ScriptedLog())
+        val opened = SandboxProfile(writable = listOf(SandboxPath(dir.toRealPath().toString())))
+
+        val refused = assertFailsWith<SandboxException> { sandbox.wrap(SandboxCommand(listOf("true"), dir, environment), opened) }
+
+        assertTrue("write its own profile file" in refused.message.orEmpty(), refused.message)
+        assertEquals(emptyList(), profiles().listDirectoryEntries())
+    }
+
+    @Test
+    fun `a profile file inside a denied folder of a writable one is unwritable, unless an exception writable reopens it`() {
+        val file = "/T/loop-seatbelt-1/profile-1.sb"
+        val profile =
+            SandboxProfile(
+                writable = listOf(SandboxPath("/T")),
+                denied = listOf(SandboxPath("/T/loop", Match.Prefix)),
+                exceptions = listOf(SandboxPath("/T/loop-attempt-7")),
+            )
+
+        assertFalse(SeatbeltSandbox.writableUnder(profile, file))
+        assertTrue(SeatbeltSandbox.writableUnder(profile, "/T/loop-attempt-7/x"))
+        assertFalse(SeatbeltSandbox.writableUnder(profile.copy(readOnly = listOf(SandboxPath("/T/loop-attempt-7"))), "/T/loop-attempt-7/x"))
+        assertFalse(SeatbeltSandbox.writableUnder(profile.copy(secrets = listOf(SandboxPath("/T/loop-attempt-7"))), "/T/loop-attempt-7/x"))
+        assertTrue(SeatbeltSandbox.writableUnder(profile, "/T/other"))
+    }
+
+    @Test
+    fun `with no sandbox-exec, the wrap fails and the start fails naming seatbelt`() {
+        val sandbox = SeatbeltSandbox(folder = ::profiles, log = ScriptedLog(), sandboxExec = dir.resolve("absent"))
+
+        val failed = assertIs<ProcessEvent.SpawnFailed>(launch(sandbox).single())
+
+        assertTrue("seatbelt" in failed.message && "only macOS ships" in failed.message, failed.message)
+    }
+
+    @Test
+    fun `a log that cannot be read fails the start, and no profile file is left`() {
+        val sandbox = sandbox(ScriptedLog(openFailure = IllegalStateException("log is gone")))
+
+        val failed = assertIs<ProcessEvent.SpawnFailed>(launch(sandbox).single())
+
+        assertTrue("seatbelt" in failed.message && "log is gone" in failed.message, failed.message)
+        assertEquals(emptyList(), profiles().listDirectoryEntries())
+    }
+
+    @Test
+    fun `the denials of the log come back on the end of the process`() {
+        val denials = listOf(SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519"))
+        val log = ScriptedLog(denials)
+
+        val events = launch(sandbox(log))
+
+        assertTrue(events.any { it is ProcessEvent.Line && it.text == "ran" }, events.toString())
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(denials, exited.denials)
+        assertNull(exited.incomplete)
+        assertEquals(1, log.closed)
+        assertEquals(emptyList(), profiles().listDirectoryEntries())
+    }
+
+    @Test
+    fun `a log that cannot hand back the denials leaves them unknown, never none`() {
+        val log = ScriptedLog(failure = SandboxException("the unified log did not show its end marker within 8s"))
+
+        val exited = assertIs<ProcessEvent.Exited>(launch(sandbox(log)).last())
+
+        assertEquals(emptyList(), exited.denials)
+        assertNull(exited.incomplete?.dropped)
+        assertTrue("end marker" in exited.incomplete?.reason.orEmpty(), exited.toString())
+        assertEquals(1, log.closed)
+    }
+
+    @Test
+    fun `the denials are read once`() {
+        val wrapped = sandbox(ScriptedLog()).wrap(SandboxCommand(listOf("true"), dir, environment), SandboxProfile())
+
+        wrapped.denials()
+
+        assertFailsWith<SandboxException> { wrapped.denials() }
+    }
+
+    @Test
+    fun `a log line of the tag is a denial with its operation and its target`() {
+        val tag = "loop-abc"
+
+        assertEquals(
+            SeatbeltLogLine.Denied(SandboxDenial("file-read-data", "/Users/me/.zshrc"), repeated = false),
+            SeatbeltLogLine.parse("Sandbox: cat(76708) deny(1) file-read-data /Users/me/.zshrc\n$tag", tag),
+        )
+        assertEquals(
+            SeatbeltLogLine.Denied(SandboxDenial("signal", "others [sleep(77705)] signum:15"), repeated = false),
+            SeatbeltLogLine.parse("Sandbox: bash(77708) deny(1) signal others [sleep(77705)] signum:15\n$tag", tag),
+        )
+        assertEquals(
+            SeatbeltLogLine.Denied(SandboxDenial("file-write-create", "/tmp/a b"), repeated = false),
+            SeatbeltLogLine.parse("Sandbox: Google Chrome (Helper)(12) deny(1) file-write-create /tmp/a b\n$tag", tag),
+        )
+        assertEquals(
+            SeatbeltLogLine.Denied(SandboxDenial("mach-lookup", "com.apple.logd"), repeated = true),
+            SeatbeltLogLine.parse("5 duplicate reports for Sandbox: java(1) deny(1) mach-lookup com.apple.logd\n$tag", tag),
+        )
+    }
+
+    @Test
+    fun `a marker, another tag and a line in an unknown form`() {
+        val tag = "loop-abc"
+
+        assertEquals(SeatbeltLogLine.Marker("end"), SeatbeltLogLine.parse("Sandbox: cat(1) deny(1) file-read-data /p\n$tag:end", tag))
+        assertNull(SeatbeltLogLine.parse("Sandbox: cat(1) deny(1) file-read-data /p\nloop-other", tag))
+        assertNull(SeatbeltLogLine.parse("Sandbox: cat(1) deny(1) file-read-data /p", tag))
+        assertEquals(
+            SeatbeltLogLine.Denied(SandboxDenial("unknown", "Sandbox: something new"), repeated = false),
+            SeatbeltLogLine.parse("Sandbox: something new\n$tag", tag),
+        )
+    }
+}

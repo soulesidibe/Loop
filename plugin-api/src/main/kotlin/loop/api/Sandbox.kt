@@ -58,6 +58,13 @@ public interface SandboxedCommand {
      * cleaned up. Empty when nothing was denied. A provider that reads them from a log may block a short while.
      */
     public fun denials(): List<SandboxDenial>
+
+    /**
+     * Frees what the sandbox holds for the process, such as the reader of its denials (m5-38). Called once when the
+     * starter is done with the command, after [denials] or in its place when the start failed or the run was cancelled.
+     * Never throws; a no op by default.
+     */
+    public fun release() {}
 }
 
 /**

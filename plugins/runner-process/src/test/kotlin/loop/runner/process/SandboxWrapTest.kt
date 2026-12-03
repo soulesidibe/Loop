@@ -1,5 +1,6 @@
 package loop.runner.process
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -190,5 +191,64 @@ class SandboxWrapTest {
             }
         val failed = assertIs<ProcessEvent.SpawnFailed>(launchAll(sandboxed(failing)).single())
         assertTrue("erring" in failed.message && "no render" in failed.message, failed.message)
+    }
+
+    /** A sandbox that counts the [SandboxedCommand.release] calls of the commands it wrapped, and whether [denials] ran first. */
+    private class Releasing : Sandbox {
+        override val kind = "releasing"
+        val released =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        override fun wrap(
+            command: SandboxCommand,
+            profile: SandboxProfile,
+        ): SandboxedCommand =
+            object : SandboxedCommand {
+                override val argv = command.argv
+                override val environment = command.environment
+
+                override fun denials(): List<SandboxDenial> = emptyList<SandboxDenial>().also { events += "denials" }
+
+                override fun release() {
+                    released.incrementAndGet()
+                    events += "release"
+                }
+            }
+    }
+
+    @Test
+    fun `the wrapped command is released once, after its denials, when the process ends`() {
+        val sandbox = Releasing()
+
+        launchAll(sandboxed(sandbox))
+
+        assertEquals(listOf("denials", "release"), sandbox.events)
+    }
+
+    @Test
+    fun `a cancelled collection still releases the wrapped command, though its denials are never asked for`() {
+        val sandbox = Releasing()
+        val spec = LaunchSpec(listOf("sleep", "30"), workspace, environment, sandbox = SandboxLaunch(sandbox, SandboxProfile()))
+
+        runBlocking {
+            withTimeout(10.seconds) {
+                ProcessGroupLauncher().launch(spec).first { it is ProcessEvent.Started }
+            }
+        }
+
+        assertEquals(listOf("release"), sandbox.events)
+    }
+
+    @Test
+    fun `a start that fails after the wrap still releases the wrapped command`() {
+        val sandbox = Releasing()
+        val missing = workspace.resolve("gone")
+
+        val events = launchAll(LaunchSpec(listOf("true"), missing, environment, sandbox = SandboxLaunch(sandbox, SandboxProfile())))
+
+        assertIs<ProcessEvent.SpawnFailed>(events.single())
+        assertEquals(1, sandbox.released.get())
     }
 }

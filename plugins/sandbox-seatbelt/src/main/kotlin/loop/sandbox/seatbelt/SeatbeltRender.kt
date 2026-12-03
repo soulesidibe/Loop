@@ -1,0 +1,134 @@
+package loop.sandbox.seatbelt
+
+import loop.api.SandboxException
+import loop.api.SandboxPath
+import loop.api.SandboxPath.Match
+import loop.api.SandboxProfile
+
+/**
+ * A [SandboxProfile] in SBPL, the language of `sandbox-exec -f` (m5-38). The profile starts from `(allow default)` and
+ * adds its rules in order, since in SBPL the last rule that matches an operation wins:
+ *
+ * 1. Every write denied, then allowed under [SandboxProfile.writable].
+ * 2. The [SandboxProfile.closed] folders unreadable, then their allow list readable again: the writable, readable and
+ *    read only paths.
+ * 3. The [SandboxProfile.denied] folders unreadable and unwritable, then the [SandboxProfile.exceptions] readable again,
+ *    and writable again when also writable.
+ * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
+ * 5. `/dev/ptmx` and `/dev/ttys*` writable for a profile that needs a pseudo terminal.
+ * 6. The [SandboxProfile.readOnly] paths unwritable, then the [SandboxProfile.secrets] unreadable and unwritable,
+ *    whatever any rule above says.
+ * 7. The denied executables, the denied operations, every mach lookup but the listed services, and every signal but to
+ *    the same sandbox.
+ * 8. The network: outbound open before the proxy (m5-33), loopback allowed, and of the Unix sockets only the listed ones.
+ *
+ * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
+ * so the provider finds the denials of one wrapped process among those of every other sandbox of the machine. A rule
+ * with an empty list is left out: an SBPL rule with no filter applies to every path.
+ */
+internal object SeatbeltRender {
+    private val OPERATION = Regex("[a-z][a-z0-9*-]*")
+    private val TAG = Regex("[A-Za-z0-9:_-]+")
+    private const val PTY = "(literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\")"
+    private const val LOOPBACK = "\"localhost:*\""
+
+    /** [profile] in SBPL, each deny rule tagged with [tag]. Throws [SandboxException] on a text SBPL cannot hold. */
+    fun render(
+        profile: SandboxProfile,
+        tag: String,
+    ): String {
+        if (!TAG.matches(tag)) throw SandboxException("the seatbelt sandbox cannot tag its rules with \"$tag\"")
+        val with = "(with message ${string(tag)})"
+        val writable = filters(profile.writable)
+        val rules =
+            mutableListOf(
+                "(version 1)",
+                ";; Loop's Seatbelt profile for one process (m5-38), rendered from the core's profile.",
+                "(allow default)",
+            )
+
+        fun allow(
+            operations: String,
+            filters: String,
+        ) {
+            if (filters.isNotEmpty()) rules += "(allow $operations $filters)"
+        }
+
+        fun deny(
+            operations: String,
+            filters: String,
+        ) {
+            if (filters.isNotEmpty()) rules += "(deny $operations $filters $with)"
+        }
+
+        rules += "(deny file-write* $with)"
+        allow("file-write*", writable)
+
+        deny("file-read*", filters(profile.closed))
+        allow("file-read*", filters(profile.writable + profile.readable + profile.readOnly))
+
+        deny("file-read* file-write*", filters(profile.denied))
+        val exceptions = filters(profile.exceptions)
+        allow("file-read*", exceptions)
+        if (exceptions.isNotEmpty() && writable.isNotEmpty()) {
+            rules += "(allow file-write* (require-all (require-any $exceptions) (require-any $writable)))"
+        }
+
+        allow("file-read-metadata", profile.metadata.joinToString(" ") { "(literal ${string(it)})" })
+        if (profile.pseudoTerminal) allow("file-write*", PTY)
+
+        deny("file-write*", filters(profile.readOnly))
+        deny("file-read* file-write*", filters(profile.secrets))
+
+        deny("process-exec*", filters(profile.deniedExecutables))
+        if (profile.deniedOperations.isNotEmpty()) rules += "(deny ${profile.deniedOperations.joinToString(" ") { operation(it) }} $with)"
+        rules += "(deny mach-lookup $with)"
+        allow("mach-lookup", profile.machServices.joinToString(" ") { "(global-name ${string(it)})" })
+        rules += "(deny signal $with)"
+        rules += "(allow signal (target same-sandbox))"
+
+        rules += "(allow network-outbound (remote ip))"
+        if (profile.network.loopback) {
+            rules += "(allow network* (remote ip $LOOPBACK))"
+            rules += "(allow network* (local ip $LOOPBACK))"
+        } else {
+            rules += "(deny network* (remote ip $LOOPBACK) $with)"
+        }
+        rules += "(deny network-outbound (remote unix-socket) $with)"
+        allow("network-outbound", profile.unixSockets.joinToString(" ") { "(remote unix-socket (path-literal ${string(it)}))" })
+        return rules.joinToString("\n", postfix = "\n")
+    }
+
+    /** The SBPL filters of [paths], in order, separated by a space; empty for no path. */
+    private fun filters(paths: List<SandboxPath>): String =
+        paths.joinToString(" ") { path ->
+            val kind =
+                when (path.match) {
+                    Match.Literal -> "literal"
+                    Match.Subpath -> "subpath"
+                    Match.Prefix -> "prefix"
+                }
+            "($kind ${string(path.path)})"
+        }
+
+    /** [text] as an SBPL string: a quote and a backslash escaped, a control character refused. */
+    fun string(text: String): String {
+        if (text.any { it < ' ' || it == '\u007f' }) {
+            throw SandboxException(
+                "the seatbelt sandbox cannot write a control character in a rule: ${text.replace(Regex("\\p{Cntrl}"), "?")}",
+            )
+        }
+        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    }
+
+    /** [name] as an SBPL operation, refused unless it is one word such as `lsopen` or `file-read*`. */
+    private fun operation(name: String): String {
+        if (!OPERATION.matches(
+                name,
+            )
+        ) {
+            throw SandboxException("the seatbelt sandbox cannot deny the operation \"$name\", which is not one word")
+        }
+        return name
+    }
+}
