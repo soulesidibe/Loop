@@ -16,9 +16,11 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.PrintableText
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
+import loop.core.sandbox.SandboxConfig
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Waits
 import loop.core.workflow.DeferredSecret
+import loop.core.workflow.SandboxPreflight
 import loop.store.SqliteEventStore
 import loop.tracker.github.BranchRules
 import loop.tracker.github.GitHubClients
@@ -45,6 +47,8 @@ import kotlin.time.Instant
  * workflow, and per resource an issue of the project holds or waits for, names its holder and its queue. Since m5-30 one
  * line per pending mid run approval request, with its id and the commands that answer it. Since m5-28 one line per pull
  * request repository says whether a ruleset protects its base on GitHub, and warns when it does not or cannot be read.
+ * Since m5-20 one line names the sandbox kind the workers run under, with a warning for `none` and for no `sandbox:`
+ * block.
  */
 class StatusCommand(
     private val host: Host,
@@ -114,6 +118,7 @@ class StatusCommand(
         echo("Project ${projectId.value}   ${workflow.path}")
         val draining = if (snapshot.drain != null) "  draining" else ""
         echo(live?.let { "Run ${id(it.runId)}  pid ${it.pid}$draining" } ?: "No run in progress.")
+        echo(sandboxLine(workflow.config.sandbox))
         machine.forEach { echo(redact(it)) }
         resources.forEach { echo(redact(it)) }
         approvals.forEach { echo(redact(it)) }
@@ -191,6 +196,19 @@ class StatusCommand(
                 "${dollars(usd)} usd${of(limits.perDayUsd?.let(::dollars))}",
         )
     }
+
+    /**
+     * The sandbox line (m5-20, story 155): the `sandbox.kind` the workers run under, with a warning for `none`, which
+     * runs them unsandboxed, and for a workflow with no `sandbox:` block, which `loop run` refuses.
+     */
+    private fun sandboxLine(sandbox: SandboxConfig?): String =
+        when {
+            sandbox == null ->
+                "Sandbox kind=unset  warning: loop run refuses a workflow with no sandbox: block, " +
+                    "add sandbox: { kind: ${SandboxPreflight.SEATBELT} } or sandbox: { kind: ${SandboxConfig.NONE} }"
+            sandbox.none -> "Sandbox kind=${SandboxConfig.NONE}  warning: the workers run unsandboxed, with all of your access"
+            else -> "Sandbox kind=${sandbox.kind}"
+        }
 
     /**
      * The resource lines (m4-50): each resource of [declared], in the order written, then each other resource whose

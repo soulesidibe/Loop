@@ -41,6 +41,8 @@ class ToolConfigSnapshotTest {
                 "    dir: \$LOOP_TEST_ISSUES\n" +
                 "    token: \$LOOP_TEST_TRACKER_TOKEN\n" +
                 "    team: team-a\n" +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +
@@ -98,6 +100,8 @@ class ToolConfigSnapshotTest {
                 "    provider:\n" +
                 "      repo: octocat/Hello-World\n" +
                 "      token: \$LOOP_TEST_GITHUB_TOKEN\n" +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +

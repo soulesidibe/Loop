@@ -52,6 +52,11 @@ class Preflight(
      * takes the smallest window of `context.windows`.
      */
     private val promptModel: (WorkflowFile) -> String?,
+    /**
+     * m5-20: what refuses a workflow that would run its workers unsandboxed in silence, or in a sandbox that cannot hold
+     * them. The default sees this JVM's platform and cannot tell the runner's `sandbox` capability; `loop run` hands it.
+     */
+    private val sandbox: SandboxPreflight = SandboxPreflight(),
     /** A sentence naming what is wrong with the tracker settings, or null when they are fine. */
     private val trackerCheck: (WorkflowFile) -> String?,
 ) : PreflightCheck {
@@ -61,7 +66,7 @@ class Preflight(
         path: Path,
         templates: TemplateEngine,
         trackerCheck: (WorkflowFile) -> String?,
-    ) : this(loader, path, templates, { null }, trackerCheck)
+    ) : this(loader, path, templates, { null }, SandboxPreflight(), trackerCheck)
 
     override suspend fun check(): PreflightResult =
         try {
@@ -96,6 +101,8 @@ class Preflight(
             templateOverLimit(workflow, template, prompt.name)?.let { return PreflightResult.Failed(INVALID_CONFIG, it) }
             unreadAnswer(workflow, prompt, template)?.let { warnings += it }
         }
+        // m5-20: last, so a workflow refused for another reason keeps that reason.
+        sandbox.refusal(workflow)?.let { return PreflightResult.Failed(INVALID_CONFIG, it) }
         return PreflightResult.Ok(workflow, warnings.toList())
     }
 

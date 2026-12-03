@@ -48,6 +48,8 @@ class GitHubWorkflowTest {
                     provider +
                     states +
                     requiredLabels +
+                    "sandbox:\n" +
+                    "  kind: none\n" +
                     "runner:\n" +
                     "  kind: command\n" +
                     "runners:\n" +
