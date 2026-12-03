@@ -538,6 +538,7 @@ The template is rendered with the spec's strict rules. Loop adds variables under
 | Variable | Content |
 |---|---|
 | `issue`, `attempt` (S) | As in the spec |
+| `issue.base` | Since Loop-221: the issue's base branch, the release branch `delivery.pull_request.milestone_bases` maps its milestone to, else `delivery.pull_request.base`; null without pull request delivery. A prompt syncs with `refs/loop/base/{{ issue.base }}` |
 | `loop.kind` | The matched kind and its deliverable |
 | `loop.checks` | The visible checks, so the agent can run them first |
 | `loop.context_sources` | Since m4-19: the kind's context sources as a short list of paths, one `- <path>` line each, a path missing from the workspace marked so; null when the kind declares none. Preflight renders it null and set for every kind (8.6) |
