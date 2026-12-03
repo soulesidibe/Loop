@@ -131,7 +131,7 @@ object Profiles {
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
                 SECRET_FILES.map { literal(home.resolve(it)) } +
-                keychainPaths(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
+                withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
                 subpath(attempt.holdouts) +
                 sandbox.denyRead.map(::subpath)
         val sockets = listOfNotNull(attempt.brokerSocket).map { real(it).toString() }
@@ -165,7 +165,7 @@ object Profiles {
         keychain: Path,
         folders: List<Pair<String, List<Path>>>,
     ): String? {
-        val files = keychainPaths(keychain)
+        val files = withRealPath(keychain)
         for ((key, paths) in folders) {
             for (folder in paths) {
                 val bounds = listOf(folder.toAbsolutePath().normalize(), real(folder)).distinct()
@@ -234,10 +234,10 @@ object Profiles {
             helperFolders.flatMap { folder ->
                 runCatching { folder.listDirectoryEntries("$GIT_CREDENTIAL*") }.getOrDefault(emptyList())
             }
-        val security = keychainPaths(Path.of(SECURITY)).map { it.toString() }.toSet()
+        val security = withRealPath(Path.of(SECURITY)).map { it.toString() }.toSet()
         val literals =
             (listed + gh + helpers)
-                .flatMap(::keychainPaths)
+                .flatMap(::withRealPath)
                 .map { it.toString() }
                 .filter { it !in security }
                 .map { SandboxPath(it, Match.Literal) }
@@ -249,7 +249,7 @@ object Profiles {
     }
 
     /** [path] as written, normalized, then its real path when it differs: the file a tool opens may be a link. */
-    private fun keychainPaths(path: Path): List<Path> = listOf(path.toAbsolutePath().normalize(), real(path)).distinct()
+    private fun withRealPath(path: Path): List<Path> = listOf(path.toAbsolutePath().normalize(), real(path)).distinct()
 
     /** Every ancestor of [paths], the root included, sorted: each gets `file-read-metadata` so `getcwd` works. */
     private fun ancestors(paths: List<String>): List<String> =
