@@ -356,6 +356,26 @@ class ProfilesTest {
     }
 
     @Test
+    fun `the login keychain is readable only for a runner that declares it, and never writable`() {
+        // Since m5-19 no runner can declare it: `SandboxNeeds.loginKeychain` is gone (the spec's open question 12,
+        // decided 2026-12-03), so the login keychain is readable for none. The nearest declarations a runner has left,
+        // its login paths and state folders, cannot open it either.
+        val keychains = home.resolve("Library/Keychains")
+        val loginKeychain = keychains.resolve("login.keychain-db")
+
+        val without = profile(needs = SandboxNeeds.NONE)
+        assertContains(without.denied, subpath(keychains))
+        assertFalse(covers(without.exceptions + without.readable, loginKeychain))
+
+        val asking = SandboxNeeds(login = listOf(loginKeychain), stateFiles = listOf(loginKeychain))
+        val with = Profiles.agent(sandbox, DenyList(), asking, attempt, host).getOrThrow()
+        assertContains(with.denied, subpath(keychains))
+        assertFalse(readable(with, loginKeychain), "a runner asking for the login keychain reads it")
+        assertFalse(writable(with, loginKeychain), "a runner asking for the login keychain writes it")
+        assertFalse(covers(with.exceptions, keychains.resolve("other.keychain-db")), "the rest of the folder stays denied")
+    }
+
+    @Test
     fun `no profile reads or writes anything under the owner's Library Keychains, whatever the runner needs`() {
         val keychains = home.resolve("Library/Keychains")
         val files = listOf(keychains.resolve("login.keychain-db"), keychains.resolve("metadata.keychain-db"), keychains.resolve("x/y"))
