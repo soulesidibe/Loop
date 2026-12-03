@@ -115,6 +115,7 @@ import loop.core.events.RunnerHoldLifted
 import loop.core.events.RunnerHoldStarted
 import loop.core.events.RunnerOutput
 import loop.core.events.RunnerOutputRecordFailed
+import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.events.SessionRotated
 import loop.core.events.SessionStopFailed
@@ -4242,6 +4243,12 @@ class Orchestrator(
                     record(
                         SandboxDenied,
                         data = SandboxDenied.data(redactor.redact(event.operation), redactor.redact(event.target), SandboxDenied.AGENT),
+                    )
+                // m5-18: the sandbox's denials of the runner's process are not all known, so the audit never reads them as none.
+                is RunnerEvent.SandboxDenialsIncomplete ->
+                    record(
+                        SandboxDenialsIncomplete,
+                        data = SandboxDenialsIncomplete.data(event.dropped, redactor.redact(event.reason), SandboxDenied.AGENT),
                     )
                 // m4-03: counted at the turn's end, against agent.max_wake_turns instead of agent.max_turns.
                 is RunnerEvent.WakeTurn -> turn.wake = true

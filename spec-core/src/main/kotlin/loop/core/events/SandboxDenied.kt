@@ -4,11 +4,12 @@ import loop.api.RecordedEvent
 
 /**
  * An operation the sandbox denied a process (m5-18, story 149): one per denial the sandbox seam handed back once the
- * process ended, with the [OPERATION] as the provider names it, the [TARGET], the path or the executable, redacted and
- * cut at [TARGET_MAX] characters, and the [PROCESS] kind, one of [PROCESSES]. It is the carrier the audit (m5-27) reads,
- * whatever the provider: a denial of a deny list path or executable is a violation there, the others evidence. A runner
- * reports the denials of its process through `RunnerEvent.SandboxDenied`, recorded with the kind [AGENT]; the checks,
- * holdouts and hooks the core starts itself record theirs in m5-23 and m5-24.
+ * process ended, with the [OPERATION] as the provider names it, cut at [OPERATION_MAX] characters, the [TARGET], the
+ * path or the executable, redacted and cut at [TARGET_MAX] characters, and the [PROCESS] kind, one of [PROCESSES]. It is
+ * the carrier the audit (m5-27) reads, whatever the provider: a denial of a deny list path or executable is a violation
+ * there, the others evidence. A runner reports the denials of its process through `RunnerEvent.SandboxDenied`, recorded
+ * with the kind [AGENT]; the checks, holdouts and hooks the core starts itself record theirs in m5-23 and m5-24. When
+ * the denials of a process are not all known, [SandboxDenialsIncomplete] says so.
  */
 object SandboxDenied : EventDefinition("sandbox_denied") {
     const val OPERATION = "operation"
@@ -26,6 +27,9 @@ object SandboxDenied : EventDefinition("sandbox_denied") {
     /** The longest [TARGET] kept, like a denied command. */
     const val TARGET_MAX = PolicyDenied.COMMAND_MAX
 
+    /** The longest [OPERATION] kept: a provider names an operation in a few words, `file-read-data`. */
+    const val OPERATION_MAX = 200
+
     /** The longest target the human log line shows. */
     private const val HUMAN_MAX = 120
 
@@ -40,7 +44,7 @@ object SandboxDenied : EventDefinition("sandbox_denied") {
         process: String,
     ): Map<String, String> {
         require(process in PROCESSES) { "unknown process kind $process, not one of $PROCESSES" }
-        return mapOf(OPERATION to operation, TARGET to target.take(TARGET_MAX), PROCESS to process)
+        return mapOf(OPERATION to operation.take(OPERATION_MAX), TARGET to target.take(TARGET_MAX), PROCESS to process)
     }
 
     /** `operation=<operation> target=<path> process=<kind>`. */

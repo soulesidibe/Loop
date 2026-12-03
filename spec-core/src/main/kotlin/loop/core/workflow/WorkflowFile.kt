@@ -320,9 +320,10 @@ class WorkflowLoader(
                 ?.let { resolve(folder, expandEnv("workspace.root", it, envRefs)) }
                 ?: systemTemp.resolve(DEFAULT_WORKSPACES_DIR).toAbsolutePath().normalize()
         val workspaceGit = parseWorkspaceGit(config.child("workspace"), folder)
-        // m5-18: Loop's own keychain file never sits inside a folder the agent's profile makes readable or writable.
+        // m5-18: Loop's own keychain file never sits inside a folder the agent's profile makes readable or writable; the
+        // workspace root holds every workspace. The runner's state folders are checked once a runner declares them (m5-19).
         if (sandbox != null && !sandbox.none) {
-            Profiles.keychainRefusal(keychain.file, sandbox)?.let {
+            Profiles.keychainRefusal(keychain.file, sandbox, workspaceRoot)?.let {
                 throw WorkflowError.InvalidConfig(it)
             }
         }

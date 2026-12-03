@@ -17,7 +17,9 @@ import kotlin.io.path.listDirectoryEntries
  * The paths of the machine a profile reads (m5-18): the owner's [home], `DARWIN_USER_TEMP_DIR` ([userTemp], also the
  * `TMPDIR` of `loop run`) and `DARWIN_USER_CACHE_DIR` ([userCache]), both from `getconf` on macOS, Loop's own
  * [keychainFile] ([KeychainSecrets.file], #196), the `PATH` the agent gets ([agentPath]), the folders of git's helpers
- * ([gitExecPath], `git --exec-path`) and the Gradle user homes whose `daemon` folder every profile denies.
+ * ([gitExecPath], `git --exec-path`) and the Gradle user homes whose `daemon` folder every profile denies
+ * ([gradleUserHomes]). The default holds `~/.gradle` only: a caller must pass every other Gradle user home a profile can
+ * read, a `GRADLE_USER_HOME` set in the agent's or a check's environment, in the workflow or in the host's (m5-19, m5-23).
  */
 data class HostPaths(
     val home: Path,
@@ -83,6 +85,9 @@ object Profiles {
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
 
+    /** The characters `xargs` leaves alone in a word, besides letters and digits. */
+    private const val GRADLE_SAFE = "-_./:=@+,%"
+
     /**
      * The agent's profile under [sandbox], with the executables of [deny], what the runner [needs], and the paths of the
      * [attempt] and the [host]. Fails with [WorkflowError.InvalidConfig] when Loop's keychain file sits inside a folder
@@ -103,6 +108,7 @@ object Profiles {
             ) +
                 listOf("the workspace" to listOf(attempt.workspace), "the runner's state folders" to needs.stateFolders)
         keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
+        widening(attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
 
         val home = host.home
         val loginKeychain = home.resolve(KEYCHAINS).resolve(LOGIN_KEYCHAIN).takeIf { needs.loginKeychain }
@@ -114,15 +120,10 @@ object Profiles {
         val readable =
             (listOf(attempt.workspace) + needs.stateFolders + sandbox.writable + sandbox.readHome + attempt.sharedObjects).map(::subpath) +
                 needs.login.map(::fileOrFolder) + listOfNotNull(loginKeychain).map(::literal)
-        val readOnly = sandbox.readOnly.map(::subpath) + listOfNotNull(loginKeychain).map(::literal)
-        val denied =
-            listOf(
-                SandboxPath("${real(host.userTemp)}/$LOOP_ENTRY_PREFIX", Match.Prefix),
-                SandboxPath("${real(Path.of("/tmp"))}/$LOOP_ENTRY_PREFIX", Match.Prefix),
-                subpath(attempt.loopHome),
-                subpath(attempt.workspaceRoot),
-                subpath(home.resolve(KEYCHAINS)),
-            ) + host.gradleUserHomes.map { subpath(it.resolve(GRADLE_DAEMON)) }
+        // The settings file carries the attempt's deny list: readable again as an exception, never writable, though the
+        // user temporary folder it sits in is.
+        val readOnly = sandbox.readOnly.map(::subpath) + listOfNotNull(loginKeychain, attempt.settingsFile).map(::literal)
+        val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         val exceptions =
             listOf(subpath(attempt.workspace), subpath(attempt.temp)) +
                 listOfNotNull(attempt.settingsFile).map(::literal) +
@@ -157,6 +158,50 @@ object Profiles {
     }
 
     /**
+     * The real folders every profile denies, with how each matches: a prefix rule on `loop` in the user temporary folder
+     * and in `/tmp`, the broker's fallback, then `LOOP_HOME`, the workspace root, `~/Library/Keychains` and the `daemon`
+     * folder of every Gradle user home.
+     */
+    private fun deniedFolders(
+        attempt: AttemptPaths,
+        host: HostPaths,
+    ): List<Pair<Path, Match>> =
+        listOf(
+            real(host.userTemp).resolve(LOOP_ENTRY_PREFIX) to Match.Prefix,
+            real(Path.of("/tmp")).resolve(LOOP_ENTRY_PREFIX) to Match.Prefix,
+            real(attempt.loopHome) to Match.Subpath,
+            real(attempt.workspaceRoot) to Match.Subpath,
+            real(host.home.resolve(KEYCHAINS)) to Match.Subpath,
+        ) + host.gradleUserHomes.map { real(it.resolve(GRADLE_DAEMON)) to Match.Subpath }
+
+    /**
+     * Why the [attempt]'s own paths cannot be the profile's exceptions: one of them, its workspace, its temporary folder
+     * or what it needs of `LOOP_HOME`, is a denied folder or holds one, so excepting it would reopen Loop's entries, the
+     * other workspaces or `LOOP_HOME` whole. A temporary folder equal to the user temporary folder is one. Null when each
+     * sits strictly inside, or outside, every denied folder.
+     */
+    private fun widening(
+        attempt: AttemptPaths,
+        host: HostPaths,
+    ): String? {
+        val exceptions =
+            listOf("the workspace" to attempt.workspace, "the attempt's temporary folder" to attempt.temp) +
+                attempt.loopHomeNeeds.map { "what the attempt needs of LOOP_HOME" to it }
+        for ((name, path) in exceptions) {
+            val excepted = real(path)
+            for ((folder, match) in deniedFolders(attempt, host)) {
+                // A prefix rule covers entries of its parent folder: excepting that folder reopens every one.
+                val covered = if (match == Match.Prefix) folder.parent else folder
+                if (covered.startsWith(excepted)) {
+                    return "$name $path is or holds the denied folder $covered, so excepting it would reopen it; " +
+                        "give the attempt its own folder inside it"
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * Why a profile cannot make the [folders] of each key readable or writable: Loop's [keychain] file, by its path or
      * its real path, sits inside one of them. Null when it sits in none. Preflight refuses such a workflow, since the
      * deny on the file is all that keeps an agent from Loop's tokens.
@@ -178,10 +223,14 @@ object Profiles {
         return null
     }
 
-    /** [keychainRefusal] for the paths of the `sandbox:` block [sandbox]. */
+    /**
+     * [keychainRefusal] for what preflight knows: the paths of the `sandbox:` block [sandbox] and the [workspaceRoot],
+     * which holds every workspace a profile makes writable.
+     */
     fun keychainRefusal(
         keychain: Path,
         sandbox: SandboxConfig,
+        workspaceRoot: Path? = null,
     ): String? =
         keychainRefusal(
             keychain,
@@ -189,13 +238,13 @@ object Profiles {
                 "sandbox.writable" to sandbox.writable,
                 "sandbox.read_only" to sandbox.readOnly,
                 "sandbox.read_home" to sandbox.readHome,
-            ),
+            ) + listOfNotNull(workspaceRoot?.let { "workspace.root" to listOf(it) }),
         )
 
     /**
      * The environment of a process under [sandbox], from the [env] it would get: `TMPDIR` the attempt's temporary folder
      * [temp], Loop's own Gradle daemon registry under the [workspace]'s `.scratch/` added at the end of `GRADLE_OPTS`, so
-     * it wins over one the workflow sets while the rest of its options stay, and clang's module cache under the same
+     * it wins over one the workflow sets while the rest of its options stay, quoted when its path needs it, and clang's module cache under the same
      * folder unless the workflow names one. Unchanged without a sandbox or under `kind: none`. The agent's environment
      * gets it in the first runner slice in the sandbox (m5-19), every check's in m5-23.
      */
@@ -207,16 +256,26 @@ object Profiles {
     ): Map<String, String> {
         if (sandbox == null || sandbox.none) return env
         val scratch = workspace.resolve(SCRATCH)
-        val registry = "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}"
+        val registry = gradleOption("-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}")
         val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $registry" } ?: registry
         return env + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
             (CLANG_MODULE_CACHE to (env[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString()))
     }
 
     /**
-     * The deny list's executables but [SECURITY], every `gh` on the agent's `PATH` and at [GH_INSTALL_PATHS], and the
-     * `git-credential-*` helpers of each `PATH` folder and of git's exec path, by a prefix rule that also covers a helper
-     * installed later. Each by its path and its real path.
+     * [option] as one word of `GRADLE_OPTS`: `gradlew` and the `gradle` launcher split it with `xargs -n1`, so an option
+     * with a space or a quote, a workspace path with a space for example, is put in single quotes, each single quote in it
+     * closed, written in double quotes, and opened again.
+     */
+    private fun gradleOption(option: String): String =
+        if (option.all { it.isLetterOrDigit() || it in GRADLE_SAFE }) option else "'" + option.replace("'", "'\"'\"'") + "'"
+
+    /**
+     * The deny list's executables but [SECURITY], `gh` in every folder of the agent's `PATH`, installed yet or not, and at
+     * [GH_INSTALL_PATHS], and the `git-credential-*` helpers of each `PATH` folder and of git's exec path, by a prefix rule
+     * that also covers a helper installed later. Each by its path, and by its real path when that keeps the tool's name
+     * ([sameTool]): on a standard Mac `git-credential-store` links to `git` itself, and a `gh` shim to its launcher, both
+     * of which must stay runnable.
      */
     private fun deniedExecutables(
         deny: DenyList,
@@ -228,7 +287,7 @@ object Profiles {
                 .filter { it.isNotBlank() }
                 .map { Path.of(it) }
         val listed = deny.entries.flatMap { it.executables }.map { Path.of(it) }
-        val gh = pathFolders.map { it.resolve("gh") }.filter { Files.exists(it) } + GH_INSTALL_PATHS.map { Path.of(it) }
+        val gh = pathFolders.map { it.resolve("gh") } + GH_INSTALL_PATHS.map { Path.of(it) }
         val helperFolders = (pathFolders + host.gitExecPath).filter { it.isDirectory() }
         val helpers =
             helperFolders.flatMap { folder ->
@@ -237,7 +296,7 @@ object Profiles {
         val security = withRealPath(Path.of(SECURITY)).map { it.toString() }.toSet()
         val literals =
             (listed + gh + helpers)
-                .flatMap(::withRealPath)
+                .flatMap { path -> withRealPath(path).filter { sameTool(path, it) } }
                 .map { it.toString() }
                 .filter { it !in security }
                 .map { SandboxPath(it, Match.Literal) }
@@ -246,6 +305,19 @@ object Profiles {
                 SandboxPath("$it/$GIT_CREDENTIAL", Match.Prefix)
             }
         return (literals + prefixes).distinct()
+    }
+
+    /**
+     * Whether [real], the real path of the executable [path], is still that tool: the same file name, or both a
+     * `git-credential-*` helper. A link to a multi call binary, `git` or a version manager's shim launcher, is not.
+     */
+    private fun sameTool(
+        path: Path,
+        real: Path,
+    ): Boolean {
+        val name = path.fileName?.toString() ?: return false
+        val realName = real.fileName?.toString() ?: return false
+        return name == realName || (name.startsWith(GIT_CREDENTIAL) && realName.startsWith(GIT_CREDENTIAL))
     }
 
     /** [path] as written, normalized, then its real path when it differs: the file a tool opens may be a link. */

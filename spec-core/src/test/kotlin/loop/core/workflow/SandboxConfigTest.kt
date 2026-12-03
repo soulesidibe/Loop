@@ -130,4 +130,31 @@ class SandboxConfigTest {
         assertContains(result.message, "sandbox.read_home")
         assertIs<PreflightResult.Ok>(preflight("sandbox:\n  kind: none\n  read_home: [~/Library]"), "kind none opens nothing")
     }
+
+    @Test
+    fun `a sandbox path with a variable or another user's home folder fails with invalid_config, never read as relative`() {
+        listOf(
+            "sandbox:\n  kind: seatbelt\n  writable: [\$HOME/.gradle]" to "sandbox.writable holds \$HOME/.gradle",
+            "sandbox:\n  kind: seatbelt\n  read_home: [\"\${HOME}/.m2\"]" to "sandbox.read_home holds \${HOME}/.m2",
+            "sandbox:\n  kind: seatbelt\n  deny_read: [~alice/keys]" to "sandbox.deny_read holds ~alice/keys",
+        ).forEach { (extra, message) ->
+            val result = preflight(extra)
+            assertIs<PreflightResult.Failed>(result, extra)
+            assertEquals("invalid_config", result.code, extra)
+            assertContains(result.message, message)
+        }
+    }
+
+    @Test
+    fun `Loop's keychain file inside the workspace root fails preflight under a sandbox, not at the attempt`() {
+        val extra = "workspace:\n  root: ~/Library/Keychains\nsandbox:\n  kind: seatbelt"
+
+        val result = preflight(extra)
+
+        assertIs<PreflightResult.Failed>(result, result.toString())
+        assertEquals("invalid_config", result.code)
+        assertContains(result.message, "workspace.root")
+        assertContains(result.message, "Loop's keychain file")
+        assertIs<PreflightResult.Ok>(preflight("workspace:\n  root: ~/Library/Keychains\nsandbox:\n  kind: none"))
+    }
 }

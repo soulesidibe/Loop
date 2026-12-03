@@ -157,6 +157,56 @@ class ProfilesTest {
     }
 
     @Test
+    fun `a git credential helper that links to git itself, and a gh that links to a shim launcher, leave git and the launcher runnable`() {
+        val developer = root.resolve("Xcode.app/Contents/Developer/usr").createDirectories()
+        val git =
+            developer
+                .resolve("bin")
+                .createDirectories()
+                .resolve("git")
+                .also { it.writeText("#!/bin/sh\n") }
+        val xcodeCore = developer.resolve("libexec/git-core").createDirectories()
+        listOf("git-credential-store", "git-credential-cache", "git-credential-cache--daemon").forEach {
+            Files.createSymbolicLink(xcodeCore.resolve(it), Path.of("../../bin/git"))
+        }
+        val mise =
+            root
+                .resolve("mise/bin")
+                .createDirectories()
+                .resolve("mise")
+                .also { it.writeText("#!/bin/sh\n") }
+        val shims = root.resolve("shims").createDirectories()
+        Files.createSymbolicLink(shims.resolve("gh"), mise)
+        val brew =
+            root
+                .resolve("Cellar/gh/2.80/bin")
+                .createDirectories()
+                .resolve("gh")
+                .also { it.writeText("#!/bin/sh\n") }
+        val brewBin = root.resolve("brew-bin").createDirectories()
+        Files.createSymbolicLink(brewBin.resolve("gh"), brew)
+
+        val executables =
+            profile(hostPaths = host.copy(agentPath = "$shims:$brewBin", gitExecPath = listOf(xcodeCore))).deniedExecutables
+
+        assertFalse(covers(executables, git), "git status and git commit run inside")
+        assertFalse(covers(executables, mise), "the shim launcher runs every tool it serves")
+        assertTrue(covers(executables, xcodeCore.resolve("git-credential-store")), "the helper by its own path")
+        assertTrue(covers(executables, shims.resolve("gh")), "the shim by its own path")
+        assertContains(executables, literal(brew), "a link to a real gh is denied by its real path too")
+    }
+
+    @Test
+    fun `a gh installed later in a folder of the agent's PATH is denied by its path`() {
+        val later = root.resolve("later").createDirectories()
+
+        val executables = profile(hostPaths = host.copy(agentPath = "$later:$bin")).deniedExecutables
+
+        assertContains(executables, literal(later.resolve("gh")))
+        assertContains(executables, literal(bin.resolve("gh")))
+    }
+
+    @Test
     fun `before the proxy, outbound connections are open, loopback allowed and the network not audited`() {
         val network = profile().network
 
@@ -187,6 +237,29 @@ class ProfilesTest {
         assertTrue(covers(profile.denied, loopHome.resolve("runs.db")), "LOOP_HOME")
         assertEquals(listOf(socket.toString()), profile.unixSockets, "the connect to the broker's socket, by its literal path")
         assertTrue(covers(profile.writable, userTemp.resolve("other-app.tmp")), "the rest of the user temporary folder, a named cost")
+    }
+
+    @Test
+    fun `the attempt's own settings file, which carries its deny list, is readable and never writable`() {
+        val profile = profile()
+
+        assertContains(profile.exceptions, literal(settings))
+        assertContains(profile.readOnly, literal(settings))
+        assertTrue(covers(profile.denied, settings.parent), "the settings folder itself stays denied")
+        assertFalse(covers(profile.exceptions, settings.parent))
+    }
+
+    @Test
+    fun `an attempt path that holds a denied folder is refused, so it cannot reopen Loop's entries or the other workspaces`() {
+        listOf(
+            attempt.copy(temp = userTemp) to "temporary folder",
+            attempt.copy(workspace = workspaceRoot) to "workspace",
+            attempt.copy(loopHomeNeeds = listOf(loopHome)) to "LOOP_HOME",
+        ).forEach { (paths, named) ->
+            val refused = Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, paths, host).exceptionOrNull()
+            assertIs<IllegalArgumentException>(refused, named)
+            assertContains(refused.message.orEmpty(), named)
+        }
     }
 
     @Test
@@ -257,6 +330,28 @@ class ProfilesTest {
 
         assertContains(profile.readable, subpath(objects))
         assertFalse(covers(profile.writable, objects))
+    }
+
+    @Test
+    fun `a workspace path with a space stays one Gradle option, as gradlew splits GRADLE_OPTS with xargs`() {
+        val spaced = root.resolve("my projects/it's/Loop-131")
+
+        val opts =
+            Profiles
+                .environment(
+                    sandbox,
+                    mapOf("GRADLE_OPTS" to "-Xmx2g \"-Dname=a b\""),
+                    spaced,
+                    attemptTemp,
+                ).getValue("GRADLE_OPTS")
+
+        // gradlew and the gradle launcher both split DEFAULT_JVM_OPTS, JAVA_OPTS and GRADLE_OPTS with xargs -n1.
+        val split = ProcessBuilder("sh", "-c", "printf '%s\\n' \"\$GRADLE_OPTS\" | xargs -n1").redirectErrorStream(true)
+        split.environment()["GRADLE_OPTS"] = opts
+        val process = split.start()
+        val lines = process.inputStream.bufferedReader().readLines()
+        assertEquals(0, process.waitFor(), lines.joinToString("\n"))
+        assertEquals(listOf("-Xmx2g", "-Dname=a b", "-Dorg.gradle.daemon.registry.base=$spaced/.scratch/gradle-daemon"), lines)
     }
 
     @Test

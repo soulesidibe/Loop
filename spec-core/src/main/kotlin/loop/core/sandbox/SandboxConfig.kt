@@ -9,7 +9,7 @@ import java.nio.file.Path
  * agent's profile ([Profiles]): [writable] caches and toolchains, [readOnly] paths inside a writable one that stay
  * unwritable (`~/.gradle/init.d`), [readHome] folders of the home folder the profile may read (`~/.m2`), and [denyRead]
  * paths unreadable even inside an allowed folder. Each is absolute, `~/` resolved against the home folder and a relative
- * path against the workflow's folder.
+ * path against the workflow's folder; a variable (`$HOME`) or another user's home folder (`~alice`) is refused.
  *
  * A workflow without the block has none, null in `WorkflowConfig.sandbox`; m5-20 refuses it once the first runner runs
  * in the sandbox.
@@ -75,13 +75,29 @@ data class SandboxConfig(
                     null -> emptyList()
                     is List<*> ->
                         value.map { item ->
-                            (item as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let(resolve)
-                                ?: throw WorkflowError.InvalidConfig("$KEY.$key must be a list of paths")
+                            val text =
+                                (item as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: throw WorkflowError.InvalidConfig("$KEY.$key must be a list of paths")
+                            unexpanded(text)?.let { throw WorkflowError.InvalidConfig("$KEY.$key holds $text, $it") }
+                            resolve(text)
                         }
                     else -> throw WorkflowError.InvalidConfig("$KEY.$key must be a list of paths")
                 }
             return SandboxConfig(kind, paths(WRITABLE), paths(READ_ONLY), paths(READ_HOME), paths(DENY_READ))
         }
+
+        /**
+         * Why the path [text] cannot be read as written: a `$` names a variable and a `~` not followed by `/` another
+         * user's home folder, neither expanded here, so `$HOME/.gradle` would silently become a path under the workflow's
+         * folder. Null when the path is plain.
+         */
+        private fun unexpanded(text: String): String? =
+            when {
+                '$' in text -> "and sandbox paths expand no variable; write ~/ or an absolute path"
+                text.startsWith("~") && text != "~" && !text.startsWith("~/") ->
+                    "and sandbox paths expand only ~/, the owner's home folder; write an absolute path"
+                else -> null
+            }
     }
 }
 

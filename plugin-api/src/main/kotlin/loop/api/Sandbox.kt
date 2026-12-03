@@ -123,7 +123,7 @@ public data class SandboxNetwork(
  *   an allowed path, gives its metadata only, so `getcwd` and `realpath` work.
  * - Writes are allowed only under [writable], never under [readOnly].
  * - [denied] is unreadable and unwritable whatever allows it, but for the attempt's own [exceptions], which are readable
- *   again, and writable again when also under [writable].
+ *   again, and writable again when also under [writable] and not under [readOnly] (the attempt's settings file).
  * - [secrets] is unreadable and unwritable whatever any other rule says, the [exceptions] included.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
  *   [machServices] can be looked up. Signals reach only processes of the same sandbox.

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -75,13 +76,25 @@ sealed interface ProcessEvent {
 
     /**
      * The process exited with [exitCode] and its group is cleaned up; always the last event. [denials] are what the
-     * sandbox denied the process, in order (m5-18), always empty without a sandbox.
+     * sandbox denied the process, in order (m5-18), always empty without a sandbox. [incomplete] says when they are not
+     * all known, null when they are: a runner reports it as `RunnerEvent.SandboxDenialsIncomplete`, so the audit never
+     * reads a lost denial as none.
      */
     data class Exited(
         val exitCode: Int,
         val denials: List<SandboxDenial> = emptyList(),
+        val incomplete: IncompleteDenials? = null,
     ) : ProcessEvent
 }
+
+/**
+ * The sandbox's denials of a process are not all known (m5-18): [dropped] denials past the launcher's cap were left out,
+ * or null when the sandbox could not hand them back at all, failing or not answering in time. [reason] says which.
+ */
+data class IncompleteDenials(
+    val dropped: Int?,
+    val reason: String,
+)
 
 /**
  * Starts processes in their own process group and cleans the group up after them.
@@ -114,8 +127,11 @@ sealed interface ProcessEvent {
  * Sandbox (m5-18): with [LaunchSpec.sandbox], the command is wrapped by the sandbox under its profile before the start,
  * so the setsid launcher execs the wrapped command: the sandboxed process starts in a new session with no controlling
  * terminal, and every child inherits the sandbox. Once the process exited and its group was cleaned up, the sandbox's
- * denials come back on [ProcessEvent.Exited]. A sandbox that cannot apply its profile fails the start with
- * [ProcessEvent.SpawnFailed] naming its kind. A cancelled collection emits nothing more, so its denials are not asked for.
+ * denials come back on [ProcessEvent.Exited], at most [maxDenials] of them, waited for at most [denialsTimeout]. Past the
+ * cap, the rest are counted, and a sandbox that fails or does not answer in time leaves them unknown: either way
+ * [ProcessEvent.Exited.incomplete] says so, after a `loop:` line on stderr. A sandbox that cannot apply its profile fails
+ * the start with [ProcessEvent.SpawnFailed] naming its kind. Any failure of the sandbox is caught, an `Error` included,
+ * but a cancellation. A cancelled collection emits nothing more, so its denials are not asked for.
  *
  * Containers: Loop needs an init that reaps orphans (`docker run --init`, tini), otherwise
  * zombie members keep the group probe true until [gracePeriod] ends.
@@ -128,6 +144,10 @@ class ProcessGroupLauncher(
     /** Starts the built process; a seam for tests. */
     private val start: (ProcessBuilder) -> Process = { it.start() },
     private val maxLineBytes: Int = MAX_LINE_BYTES,
+    /** The longest wait for a sandbox's denials once the process ended (m5-18). */
+    private val denialsTimeout: Duration = DENIALS_TIMEOUT,
+    /** The most denials one process hands back (m5-18); the rest are counted, not kept. */
+    private val maxDenials: Int = MAX_DENIALS,
 ) {
     /** A cold flow: collecting it starts the process, cancelling the collection kills its group. */
     fun launch(spec: LaunchSpec): Flow<ProcessEvent> =
@@ -135,7 +155,9 @@ class ProcessGroupLauncher(
             val wrapped =
                 try {
                     spec.sandbox?.let { (sandbox, profile) -> sandbox.wrap(SandboxCommand(spec.argv, spec.cwd, spec.environment), profile) }
-                } catch (e: RuntimeException) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
                     send(ProcessEvent.SpawnFailed("the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message}"))
                     return@channelFlow
                 }
@@ -196,9 +218,10 @@ class ProcessGroupLauncher(
                 killTree(process, pgid, seen, problems)
                 cleanedUp = true
                 problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
-                val denials = wrapped?.let { denialsOf(it) }.orEmpty()
+                val handed = if (wrapped != null && spec.sandbox != null) denialsOf(spec.sandbox.sandbox.kind, wrapped, readers) else null
+                handed?.incomplete?.let { send(ProcessEvent.Line(Stream.Stderr, "loop: ${it.reason}")) }
                 reported = true
-                send(ProcessEvent.Exited(exitCode, denials))
+                send(ProcessEvent.Exited(exitCode, handed?.denials.orEmpty(), handed?.incomplete))
             } finally {
                 if (!cleanedUp) killTree(process, pgid, seen, problems)
                 // Cancelled before the problems were emitted: the collector is gone, so they go to the log.
@@ -207,16 +230,36 @@ class ProcessGroupLauncher(
             }
         }
 
-    /** What the sandbox denied the ended process; a sandbox that cannot tell gives none and a `loop:` line through [warn]. */
-    private suspend fun denialsOf(wrapped: SandboxedCommand): List<SandboxDenial> =
-        try {
-            runInterruptible(Dispatchers.IO) { wrapped.denials() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: RuntimeException) {
-            warn("loop: the sandbox could not hand back its denials: ${e.message}")
-            emptyList()
+    /** The denials a [wrapped] command handed back, with what of them is lost. */
+    private data class Handed(
+        val denials: List<SandboxDenial>,
+        val incomplete: IncompleteDenials?,
+    )
+
+    /**
+     * What the sandbox of [kind] denied the ended process, at most [maxDenials], asked for in [scope], which outlives the
+     * wait: a sandbox that ignores the interrupt cannot hold the flow past [denialsTimeout].
+     */
+    private suspend fun denialsOf(
+        kind: String,
+        wrapped: SandboxedCommand,
+        scope: CoroutineScope,
+    ): Handed {
+        val asked = scope.async { runCatching { runInterruptible { wrapped.denials() } } }
+        val result = withTimeoutOrNull(denialsTimeout) { asked.await() }
+        if (result == null) {
+            asked.cancel()
+            return Handed(emptyList(), IncompleteDenials(null, "the $kind sandbox did not hand back its denials within $denialsTimeout"))
         }
+        val denials =
+            result.getOrElse { e ->
+                if (e is CancellationException) throw e
+                return Handed(emptyList(), IncompleteDenials(null, "the $kind sandbox could not hand back its denials: ${e.message ?: e}"))
+            }
+        if (denials.size <= maxDenials) return Handed(denials, null)
+        val reason = "the sandbox handed back ${denials.size} denials, more than the $maxDenials kept"
+        return Handed(denials.take(maxDenials), IncompleteDenials(denials.size - maxDenials, reason))
+    }
 
     private suspend fun writeStdin(
         process: Process,
@@ -369,6 +412,12 @@ class ProcessGroupLauncher(
     companion object {
         /** The longest line kept by default, 10 MB, the max line size of spec 10.1 for the Codex app server. */
         const val MAX_LINE_BYTES: Int = 10 * 1024 * 1024
+
+        /** The most denials kept for one process by default; the audit names a process with more as incomplete. */
+        const val MAX_DENIALS: Int = 1000
+
+        /** The longest wait for a sandbox's denials by default; a provider that reads a log may take a few seconds. */
+        val DENIALS_TIMEOUT: Duration = 10.seconds
 
         private const val POLL_MS = 100L
         private const val SNAPSHOT_MS = 200L
