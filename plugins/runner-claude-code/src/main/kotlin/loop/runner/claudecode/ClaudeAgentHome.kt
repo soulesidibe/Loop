@@ -98,6 +98,13 @@ class ClaudeAgentHome(
         )
 
     /**
+     * What the setup of the keychain needs ([createKeychain]): the agent home readable and writable whole, its
+     * preferences included, where `security` keeps the search list and the default keychain of that `HOME`, and the
+     * mach services of [MACH_SERVICES], `com.apple.SecurityServer` among them.
+     */
+    fun setupNeeds(): SandboxNeeds = SandboxNeeds(home = root, stateFolders = listOf(root), machServices = MACH_SERVICES)
+
+    /**
      * Makes the agent home's folders, mode 0700, and rewrites what Claude Code loads as config: `settings.json` is Loop's
      * ([SETTINGS_JSON]), `CLAUDE.md` is removed, `agents/`, `skills/`, `commands/` and `plugins/` are emptied, and the
      * config keys of `.claude.json` ([resetGlobalConfig]) are reset. Run before each start of Claude Code in the agent
@@ -141,6 +148,25 @@ class ClaudeAgentHome(
             security.require(listOf("default-keychain", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("set-keychain-settings", keychain.toString()))
             Files.setPosixFilePermissions(keychain, PosixFilePermissions.fromString(FILE_MODE))
+        }
+
+    /**
+     * Excludes the agent home from Time Machine backups with `tmutil addexclusion`, a sticky exclusion kept by the folder
+     * itself, so the agent keychain and the session state never land in a backup. Fails naming why.
+     */
+    fun excludeFromBackup(): Result<Unit> =
+        runCatching {
+            val process =
+                ProcessBuilder(TMUTIL, "addexclusion", root.toString())
+                    .redirectErrorStream(true)
+                    .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
+                    .start()
+            val output = process.inputStream.readAllBytes().decodeToString()
+            if (!process.waitFor(TMUTIL_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                throw IllegalStateException("tmutil addexclusion did not end within $TMUTIL_SECONDS seconds")
+            }
+            check(process.exitValue() == 0) { "tmutil addexclusion failed, exit ${process.exitValue()}: ${output.trim().take(LINE_MAX)}" }
         }
 
     /** Unlocks the agent keychain with its empty password, since a restart locks it. Fails naming why. */
@@ -211,6 +237,9 @@ class ClaudeAgentHome(
         /** The folder of the agent home in `LOOP_HOME`. */
         const val FOLDER = "claude-code-home"
 
+        /** The command that makes the agent home and its keychain and signs Claude Code in there. */
+        const val SIGN_IN_COMMAND = "loop sign-in claude-code"
+
         const val HOME = "HOME"
         const val CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
         const val SERVICE_PREFIX = "Claude Code-credentials-"
@@ -274,6 +303,8 @@ class ClaudeAgentHome(
         private const val HASH_DIGITS = 8
         private const val NOT_FOUND = 44
         private const val LINE_MAX = 300
+        private const val TMUTIL = "/usr/bin/tmutil"
+        private const val TMUTIL_SECONDS = 30L
 
         /** Loop's user settings: none, the attempt's own come with `--settings`. */
         private const val SETTINGS_JSON = "{}\n"

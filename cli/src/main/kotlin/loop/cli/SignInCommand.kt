@@ -1,0 +1,150 @@
+package loop.cli
+
+import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.core.Context
+import com.github.ajalt.clikt.core.ProgramResult
+import com.github.ajalt.clikt.core.subcommands
+import com.github.ajalt.clikt.parameters.options.default
+import com.github.ajalt.clikt.parameters.options.option
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxedCommand
+import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPaths
+import loop.core.sandbox.Profiles
+import loop.core.sandbox.SandboxConfig
+import loop.runner.claudecode.AgentHomeSecurity
+import loop.runner.claudecode.ClaudeAgentHome
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+
+/**
+ * Makes Claude Code's agent [home] under [loopHome] ready for a sign in (m5-19): its folders mode 0700 and its config
+ * rewritten, the home excluded from Time Machine, then its keychain made with its empty password, the default and only
+ * user keychain of that `HOME`, by `security` wrapped by [sandbox] inside the setup profile, which writes the agent home
+ * whole, the search list in its preferences included, and nothing else: a mistake can never change the owner's search
+ * list or default keychain ([paths] are this machine's, [hostEnv] gives `USER`). Fails with a sentence naming the step.
+ */
+fun setUpAgentHome(
+    home: ClaudeAgentHome,
+    sandbox: Sandbox,
+    paths: HostPaths,
+    loopHome: Path,
+    hostEnv: Map<String, String>,
+): Result<Unit> =
+    runCatching {
+        runCatching { home.writeConfig() }.onFailure {
+            throw IllegalStateException("cannot write the config of the agent home ${home.root}: ${it.sentence()}", it)
+        }
+        home.excludeFromBackup().onFailure {
+            throw IllegalStateException("cannot exclude the agent home ${home.root} from Time Machine: ${it.sentence()}", it)
+        }
+        val setup =
+            Profiles
+                .agentHome(SandboxConfig(SEATBELT), DenyList(), home.setupNeeds(), loopHome, null, paths)
+                .getOrElse { throw IllegalStateException("cannot build the profile of the agent home's setup: ${it.sentence()}", it) }
+        home.createKeychain(AgentHomeSecurity(home, hostEnv, sandbox, setup)).onFailure {
+            throw IllegalStateException("cannot make the agent keychain ${home.keychain}: ${it.sentence()}", it)
+        }
+    }
+
+private const val SEATBELT = "seatbelt"
+
+/** `loop sign-in <runtime>`: signs a runtime in in its agent home of Loop's (m5-19). */
+class SignInCommand(
+    host: Host,
+) : CliktCommand(name = "sign-in") {
+    init {
+        subcommands(SignInClaudeCodeCommand(host))
+    }
+
+    override fun help(context: Context): String = "Sign a runtime in in its own agent home, for its runs in the sandbox"
+
+    override fun run() = Unit
+}
+
+/**
+ * `loop sign-in claude-code` (m5-19): makes Claude Code's agent home under `LOOP_HOME` and its keychain when missing,
+ * rewrites the home's config files, then runs `claude auth login` there, with the agent home's `HOME` and
+ * `CLAUDE_CONFIG_DIR`, inside the Seatbelt sandbox, never with more reach than an agent: the home folder unreadable but
+ * the agent home and the `claude` it runs, all of `~/Library/Keychains` denied, `lsopen`, `appleevent-send` and
+ * `job-creation` refused, so the owner opens the printed address by hand. The keychain is made inside a profile that
+ * writes only the agent home, so `security` never changes the owner's search list or default keychain. The browser sign
+ * in is the owner's: Loop reads nothing of the login. It refuses to run without the Seatbelt sandbox, off macOS for
+ * example, and exits with the code of `claude auth login`.
+ */
+class SignInClaudeCodeCommand(
+    private val host: Host,
+) : GuardedCommand("claude-code", host) {
+    private val command by option(
+        "--command",
+        help = "The Claude Code command to sign in with, default claude, looked up on PATH",
+    ).default(DEFAULT_COMMAND)
+
+    override fun help(context: Context): String = "Sign Claude Code in in its agent home, the login kept in its agent keychain"
+
+    override fun body(scope: RedactorScope) {
+        val home = ClaudeAgentHome.of(host.loopHome)
+        val provider =
+            host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
+                ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
+        val claude = resolveCommand(command, host.rawEnv)?.let { Path.of(it) } ?: fail("cannot find $command, install Claude Code or pass --command")
+        val paths = hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse { fail("cannot read the paths of this machine: ${it.sentence()}") }
+        val sandbox = provider.create()
+        setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv).onFailure { fail(it.message.orEmpty()) }
+        home.unlock(AgentHomeSecurity(home, host.rawEnv)).onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
+        val temp = Files.createTempDirectory(paths.userTemp, TEMP_PREFIX)
+        try {
+            val claudeFiles = listOf(claude, runCatching { claude.toRealPath() }.getOrDefault(claude)).distinct()
+            val profile =
+                Profiles
+                    .agentHome(SandboxConfig(SEATBELT, readHome = claudeFiles), DenyList(), home.agentNeeds(), host.loopHome, temp, paths)
+                    .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
+            echo("Signing Claude Code in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            val code = run(sandbox.wrap(SandboxCommand(listOf(claude.toString(), "auth", "login"), home.root, environment(home, temp)), profile), home.root)
+            if (code != 0) {
+                echo(redact("loop sign-in claude-code: claude auth login exited with $code."), err = true)
+                throw ProgramResult(code)
+            }
+            echo("Claude Code is signed in in ${home.keychain}.")
+        } finally {
+            temp.toFile().deleteRecursively()
+        }
+    }
+
+    /** Runs [wrapped] in [cwd] on this terminal and gives its exit code, then says what the sandbox denied it. */
+    private fun run(
+        wrapped: SandboxedCommand,
+        cwd: Path,
+    ): Int {
+        try {
+            val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).inheritIO()
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val code = builder.start().waitFor()
+            runCatching { wrapped.denials() }.getOrNull()?.forEach { denial ->
+                echo(redact("loop sign-in claude-code: the sandbox denied ${denial.operation} on ${denial.target}."), err = true)
+            }
+            return code
+        } finally {
+            wrapped.release()
+        }
+    }
+
+    /** The sign in's environment: the agent home's `HOME` and `CLAUDE_CONFIG_DIR`, its own [temp], and the host's basic names. */
+    private fun environment(
+        home: ClaudeAgentHome,
+        temp: Path,
+    ): Map<String, String> =
+        BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() + home.environment() +
+            mapOf("TMPDIR" to temp.toString(), "CLAUDE_CODE_TMPDIR" to temp.createDirectories().toString())
+
+    private fun fail(message: String): Nothing = throw StartupFailure(message)
+
+    private companion object {
+        const val DEFAULT_COMMAND = "claude"
+        const val TEMP_PREFIX = "claude-sign-in-"
+        val BASIC_NAMES = listOf("PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL")
+    }
+}
