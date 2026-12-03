@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import loop.api.IncompleteDenialsException
 import loop.api.RunnerEvent.Output.Stream
 import loop.api.Sandbox
 import loop.api.SandboxCommand
@@ -90,7 +91,8 @@ sealed interface ProcessEvent {
 
 /**
  * The sandbox's denials of a process are not all known (m5-18): [dropped] denials past the launcher's cap were left out,
- * or null when the sandbox could not hand them back at all, failing or not answering in time. [reason] says which.
+ * or null when how many are missing is unknown: the sandbox could not hand them back at all, failing or not answering in
+ * time, or handed back only those it read (m5-38). [reason] says which.
  */
 data class IncompleteDenials(
     val dropped: Int?,
@@ -268,6 +270,11 @@ class ProcessGroupLauncher(
         val denials =
             result.getOrElse { e ->
                 if (e is CancellationException) throw e
+                if (e is IncompleteDenialsException) {
+                    // Those it read are kept, the cap still applies, and how many are missing is unknown.
+                    val reason = "the $kind sandbox read only some of its denials: ${e.message}"
+                    return Handed(e.denials.take(maxDenials), IncompleteDenials(null, reason))
+                }
                 return Handed(emptyList(), IncompleteDenials(null, "the $kind sandbox could not hand back its denials: ${e.message ?: e}"))
             }
         if (denials.size <= maxDenials) return Handed(denials, null)
@@ -432,7 +439,7 @@ class ProcessGroupLauncher(
 
         /**
          * The longest wait for a sandbox's denials by default, a guard against a provider that ignores the interrupt: above
-         * the Seatbelt provider's own bound, 3 minutes for the unified log of a loaded machine (m5-38), so the provider
+         * the Seatbelt provider's own bound, 2 minutes of reads of the unified log of a loaded machine (m5-38), so the provider
          * decides when its denials are unknown.
          */
         val DENIALS_TIMEOUT: Duration = 4.minutes
