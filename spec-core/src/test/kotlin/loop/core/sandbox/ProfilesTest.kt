@@ -197,6 +197,31 @@ class ProfilesTest {
     }
 
     @Test
+    fun `the helpers of a git on the agent's PATH are denied by their real path, with no exec path given`() {
+        // Homebrew's layout: a link on the PATH to the keg's git, whose exec path holds a helper that links into the
+        // keg's bin folder. The exec path a caller got may be another git's, or the link's folder, which does not exist.
+        val keg = root.resolve("Cellar/git/2.52.0").createDirectories()
+        val git =
+            keg
+                .resolve("bin")
+                .createDirectories()
+                .resolve("git")
+                .also { it.writeText("#!/bin/sh\n") }
+        val helper = keg.resolve("bin/git-credential-osxkeychain").also { it.writeText("#!/bin/sh\n") }
+        val kegCore = keg.resolve("libexec/git-core").createDirectories()
+        Files.createSymbolicLink(kegCore.resolve("git-credential-osxkeychain"), Path.of("../../bin/git-credential-osxkeychain"))
+        val brewBin = root.resolve("brew-bin").createDirectories()
+        Files.createSymbolicLink(brewBin.resolve("git"), git)
+
+        val executables =
+            profile(hostPaths = host.copy(agentPath = "$brewBin", gitExecPath = listOf(root.resolve("libexec/git-core")))).deniedExecutables
+
+        assertContains(executables, SandboxPath("$kegCore/git-credential-", Match.Prefix))
+        assertContains(executables, literal(helper), "the helper git runs, by its real path")
+        assertFalse(covers(executables, git), "git itself runs inside")
+    }
+
+    @Test
     fun `a gh installed later in a folder of the agent's PATH is denied by its path`() {
         val later = root.resolve("later").createDirectories()
 

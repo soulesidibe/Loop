@@ -244,4 +244,46 @@ class SeatbeltSandboxTest {
             SeatbeltLogLine.parse("Sandbox: something new\n$tag", tag),
         )
     }
+
+    /**
+     * A `log` that prints the start marker of the tag in its predicate after [delaySeconds], or never when null, then
+     * stays alive, as `log stream` does.
+     */
+    private fun slowLog(delaySeconds: Int?): Path =
+        dir.resolve("log").also {
+            val marker =
+                if (delaySeconds == null) {
+                    ""
+                } else {
+                    "sleep $delaySeconds\n" +
+                        "tag=$(printf '%s' \"\$5\" | sed 's/.*CONTAINS \"\\(loop-[0-9a-f]*\\)\".*/\\1/')\n" +
+                        "printf '{\"eventMessage\":\"Sandbox: cat(1) deny(1) file-read-data /p\\\\n%s:start\"}\\n' \"\$tag\"\n"
+                }
+            it.writeText("#!/bin/sh\necho 'Filtering the log data using the predicate'\n${marker}exec sleep 60\n")
+            it.toFile().setExecutable(true)
+        }
+
+    @Test
+    fun `the unified log waits for a start marker a busy machine shows late`() {
+        // A small x64 CI runner right after a simulator boot, for example: the wait must outlast a slow log.
+        val marker = dir.resolve("marker").also { it.writeText("") }
+        val log = UnifiedLog(logCommand = slowLog(delaySeconds = 6), sandboxExec = Path.of("/usr/bin/true"))
+
+        val reader = log.open(SeatbeltSandbox.newTag(), marker)
+
+        reader.close()
+    }
+
+    @Test
+    fun `a start marker never shown fails the wrap, saying how many marks were tried and what the stream read`() {
+        val marker = dir.resolve("marker").also { it.writeText("") }
+        val log = UnifiedLog(logCommand = slowLog(delaySeconds = null), sandboxExec = Path.of("/usr/bin/true"), startTimeout = 2.seconds)
+
+        val failure = assertFailsWith<SandboxException> { log.open(SeatbeltSandbox.newTag(), marker) }
+
+        val message = failure.message.orEmpty()
+        assertTrue("did not show its start marker within 2s" in message, message)
+        assertTrue(Regex("""after \d+ marks""").containsMatchIn(message), message)
+        assertTrue("log stream printed 1 line" in message, message)
+    }
 }

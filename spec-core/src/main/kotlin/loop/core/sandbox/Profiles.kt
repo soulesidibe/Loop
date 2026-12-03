@@ -272,8 +272,8 @@ object Profiles {
 
     /**
      * The deny list's executables but [SECURITY], `gh` in every folder of the agent's `PATH`, installed yet or not, and at
-     * [GH_INSTALL_PATHS], and the `git-credential-*` helpers of each `PATH` folder and of git's exec path, by a prefix rule
-     * that also covers a helper installed later. Each by its path, and by its real path when that keeps the tool's name
+     * [GH_INSTALL_PATHS], and the `git-credential-*` helpers of each `PATH` folder, of git's exec path and of the exec path
+     * of each `git` on the `PATH` ([pathGitExecPaths]), by a prefix rule that also covers a helper installed later. Each by its path, and by its real path when that keeps the tool's name
      * ([sameTool]): on a standard Mac `git-credential-store` links to `git` itself, and a `gh` shim to its launcher, both
      * of which must stay runnable.
      */
@@ -288,7 +288,7 @@ object Profiles {
                 .map { Path.of(it) }
         val listed = deny.entries.flatMap { it.executables }.map { Path.of(it) }
         val gh = pathFolders.map { it.resolve("gh") } + GH_INSTALL_PATHS.map { Path.of(it) }
-        val helperFolders = (pathFolders + host.gitExecPath).filter { it.isDirectory() }
+        val helperFolders = (pathFolders + host.gitExecPath + pathGitExecPaths(pathFolders)).filter { it.isDirectory() }
         val helpers =
             helperFolders.flatMap { folder ->
                 runCatching { folder.listDirectoryEntries("$GIT_CREDENTIAL*") }.getOrDefault(emptyList())
@@ -306,6 +306,18 @@ object Profiles {
             }
         return (literals + prefixes).distinct()
     }
+
+    /**
+     * The exec path of each `git` in [pathFolders], `libexec/git-core` beside the `bin` folder of its real path: git's
+     * default layout, the one of a Homebrew keg (`/usr/local/bin/git` links into `Cellar`). So the profile denies the
+     * helpers of whichever git the agent runs, even when the exec path the caller passed is another git's, or the folder
+     * of a link, which git built with `RUNTIME_PREFIX` reports.
+     */
+    private fun pathGitExecPaths(pathFolders: List<Path>): List<Path> =
+        pathFolders
+            .map { it.resolve("git") }
+            .filter { Files.isRegularFile(it) }
+            .mapNotNull { real(it).parent?.parent?.resolve("libexec/git-core") }
 
     /**
      * Whether [real], the real path of the executable [path], is still that tool: the same file name, or both a
