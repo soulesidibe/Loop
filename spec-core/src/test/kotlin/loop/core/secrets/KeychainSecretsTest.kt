@@ -3,6 +3,7 @@ package loop.core.secrets
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.time.Duration
+import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -61,11 +62,29 @@ class KeychainSecretsTest {
         KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), file = file, timeoutSeconds = timeoutSeconds)
 
     @Test
-    fun `a reference resolves to the value of the item, read from Loop's keychain file given by its path as the last argument`() {
+    fun `a reference resolves to the value of the item, read with the service as the only variable argument`() {
         val read = keychain().read("loop-token")
 
         assertEquals(value, read.getOrNull())
+        // #196: the keychain file is fixed for the reader's life, so the service stays the only argument that varies.
         assertEquals(listOf("find-generic-password -s loop-token -w $file"), calls.readText().lines().filter { it.isNotBlank() })
+    }
+
+    @Test
+    fun `security receives Loop's keychain file at its default path under HOME as its last argument`() {
+        val home = root.resolve("home")
+        val default =
+            home
+                .resolve("Library/Keychains")
+                .createDirectories()
+                .resolve("loop.keychain-db")
+                .createFile()
+
+        KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to home.toString())).read("loop-absent")
+
+        val call = calls.readText().lines().single { it.isNotBlank() }
+        assertEquals("find-generic-password -s loop-absent -w $default", call)
+        assertEquals(default.toString(), call.split(" ").last())
     }
 
     @Test
