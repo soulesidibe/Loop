@@ -455,7 +455,8 @@ class CloneLayoutTest {
             exec(listOf("git", "-C", file.workspace.toString(), "rev-parse", "--absolute-git-dir")).out,
         )
         proof("gitdir file live", "an unguarded git in the clone found the project's repository")
-        assertEveryOperationRefuses(file, file.dotGit.toString())
+        // m5-17: a `.git` file is refused with the mode and the fix first, which the session brief's cut line keeps too.
+        assertEveryOperationRefuses(file, "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered")
         val after = file.snapshot()
         assertEquals(before.refs, after.refs)
         assertEquals(before.index, after.index)

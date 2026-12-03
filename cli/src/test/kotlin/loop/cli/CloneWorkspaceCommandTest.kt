@@ -12,6 +12,9 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 /**
  * bl-28, end to end with the command runner: an agent that tries to move the operator's refs, write the shared config
@@ -72,10 +75,20 @@ class CloneWorkspaceCommandTest {
 
     @Test
     fun `in a clone the agent moves no project ref, writes neither its config nor its exclude, and cannot push to origin`() {
+        assertCloneIsolates(git = "clone")
+    }
+
+    @Test
+    fun `m5-17 with no workspace git on a git repository the workspace is a clone, which isolates the project the same way`() {
+        assertCloneIsolates(git = null)
+        assertFalse("git:" in fixture.workflow.readText(), "the workflow has no workspace.git line")
+    }
+
+    /** Runs [writeAgent] with `workspace.git: [git]`, none for null, and checks the clone kept the project untouched. */
+    private fun assertCloneIsolates(git: String?) {
         fixture.issue("t-1")
         writeAgent()
-        fixture.writeWorkflow(extra = verify)
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.writeWorkflow(extra = verify, git = git)
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         repo.git("tag", "v1")
         repo.git("branch", "feature")
@@ -130,7 +143,7 @@ class CloneWorkspaceCommandTest {
         )
         Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
         fixture.writeWorkflow(extra = verify)
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         repo.git("checkout", "-q", "-b", "loop/t-1")
         val operator = repo.git("rev-parse", "HEAD")
@@ -154,7 +167,8 @@ class CloneWorkspaceCommandTest {
     fun `the same agent in a worktree workspace moves the project's main, so the clone is what protects it`() {
         fixture.issue("t-1")
         writeAgent()
-        fixture.writeWorkflow(extra = verify)
+        fixture.writeWorkflow(extra = verify, git = "hooks")
+        assertContains(fixture.workflow.readText(), "  git: hooks\n")
         val repo = fixture.useGitWorktrees()
         val main = repo.git("rev-parse", "refs/heads/main")
 
@@ -168,6 +182,14 @@ class CloneWorkspaceCommandTest {
         assertEquals(head, repo.git("rev-parse", "refs/tags/v1"))
         assertEquals("/tmp/x", repo.git("config", "--local", "core.hooksPath"), "the agent wrote the shared config")
         assertContains(fixture.projectDir.resolve(".git/info/exclude").readText(), "agent-was-here")
+        assertTrue(
+            fixture
+                .workspace("t-1")
+                .resolve(".git")
+                .toFile()
+                .isFile,
+            "a worktree, its .git a file",
+        )
     }
 
     @Test
@@ -206,7 +228,7 @@ class CloneWorkspaceCommandTest {
                 |        protect: [guarded/]
                 """.trimMargin(),
         )
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         val main = repo.git("rev-parse", "refs/heads/main")
 
@@ -254,7 +276,7 @@ class CloneWorkspaceCommandTest {
                 |        protect: [README.md]
                 """.trimMargin(),
         )
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         fixture.projectDir.resolve("README.md").writeText("A project.\n")
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
 
@@ -268,5 +290,131 @@ class CloneWorkspaceCommandTest {
         assertEquals("todo", fixture.stateOf("t-1"))
         // No base resolves in the project, so the new clone started at its HEAD, and Loop said so.
         assertContains(result.stdout + result.stderr + fixture.humanLog.readText(), "clone_start")
+    }
+
+    @Test
+    fun `m5-17 a refuted worktree retried after the switch is refused, git worktree remove as it says, then a verified clone delivers`() {
+        assertRemedy { repo, workspace -> repo.git("worktree", "remove", "--force", workspace.toString()) }
+    }
+
+    @Test
+    fun `m5-17 a refuted worktree whose folder is deleted by hand after the refusal is pruned, then a verified clone delivers`() {
+        assertRemedy { _, workspace -> workspace.toFile().deleteRecursively() }
+    }
+
+    @Test
+    fun `m5-17 an empty git folder makes clone the default and fails the preflight naming the fix, nothing dispatched`() {
+        fixture.issue("t-1")
+        writeAgent()
+        fixture.writeWorkflow(extra = verify, git = null)
+        Files.createDirectories(fixture.projectDir.resolve(".git"))
+
+        val result = fixture.loop("run", "--once", fixture.workflow.toString())
+
+        assertNotEquals(0, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "workspace.git is clone, the default when the folder of WORKFLOW.md has a .git, and ${fixture.projectDir.toRealPath()}",
+        )
+        assertContains(result.stderr, "is not a usable git repository")
+        assertContains(result.stderr, "repair it, or write workspace.git: hooks")
+        assertEquals("todo", fixture.stateOf("t-1"))
+        assertFalse(seen.resolve("head.txt").exists(), "the agent never ran")
+    }
+
+    /**
+     * m5-17: a `git: hooks` attempt on t-1 commits and is refuted, a retry is due; the workflow drops its `git:` line, so
+     * clone is the mode, and the retry is refused naming `git worktree remove`; [remedy] clears the worktree; the next
+     * retry makes a clone from `loop/t-1`, is verified, and its commit is imported onto `loop/t-1`.
+     */
+    private fun assertRemedy(remedy: (TestRepo, Path) -> Unit) {
+        fixture.issue("t-1")
+        fixture.agentScript.writeText(
+            """
+            |#!/bin/sh
+            |set -e
+            |echo "hello from ${'$'}LOOP_ATTEMPT_ID" >> hello.txt
+            |git add hello.txt
+            |git -c user.name="Loop agent" -c user.email=agent@example.com commit -q -m "work on ${'$'}LOOP_ISSUE_IDENTIFIER"
+            |git rev-parse HEAD >> "$seen/heads.txt"
+            |loop tool move review
+            |
+            """.trimMargin(),
+        )
+        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        // Refuted on the first attempt, one line; verified on the next, two.
+        fixture.writeWorkflow(
+            extra =
+                """
+                |agent:
+                |  max_turns: 1
+                |  max_retry_backoff_ms: 1000
+                |retries:
+                |  max_attempts: 5
+                |kinds:
+                |  code:
+                |    delivery: { policy: auto, auto_merge: { enabled: true } }
+                |    verify:
+                |      checks:
+                |        - { type: command, run: "test ${'$'}(wc -l < hello.txt) -ge 2" }
+                """.trimMargin(),
+        )
+        val withoutHooks = fixture.workflow.readText()
+        val repo = fixture.useGitWorktrees()
+        val workspace = fixture.workspace("t-1")
+
+        runAfterRetryDue(first = true)
+        val refuted = heads().single()
+        assertEquals(refuted, repo.git("rev-parse", "refs/heads/loop/t-1"), "the refuted commit, on the worktree's branch")
+        assertTrue(
+            workspace
+                .resolve(".git")
+                .toFile()
+                .isFile,
+            "a worktree",
+        )
+
+        // The switch: no workspace.git, so clone on a git repository, and no worktree hooks.
+        fixture.workflow.writeText(withoutHooks.replace("  git: hooks\n", ""))
+        runAfterRetryDue()
+        assertEquals(listOf(refuted), heads(), "the retry is refused before the agent runs")
+        // The human log cuts a reason at 200 characters: the mode and the fix come first, the path last.
+        assertContains(
+            fixture.humanLog.readText(),
+            "retry 1 failed, cannot prepare workspace t-1: not a clone of the project, a worktree of workspace.git: hooks; write " +
+                "workspace.git: hooks until it is delivered, or in the project run git worktree remove --force /",
+        )
+
+        remedy(repo, workspace)
+        runAfterRetryDue()
+
+        assertEquals("review", fixture.stateOf("t-1"), fixture.humanLog.readText())
+        assertTrue(Files.isDirectory(workspace.resolve(".git")), "a clone now")
+        val verified = heads().last()
+        assertEquals(listOf(refuted, verified), heads(), "the agent ran twice")
+        assertNotEquals(refuted, verified)
+        assertEquals(refuted, repo.git("rev-parse", "$verified^"), "the clone started from the refuted commit")
+        assertEquals(verified, repo.git("rev-parse", "refs/heads/loop/t-1"), "the verified commit reached loop/t-1")
+        val worktrees = repo.git("worktree", "list", "--porcelain").lines().filter { it.startsWith("worktree ") }
+        assertEquals(emptyList(), worktrees.filter { it.endsWith("/workspaces/t-1") }, "the project registers no worktree there")
+    }
+
+    /** The commit each attempt of [assertRemedy]'s agent made, in order. */
+    private fun heads(): List<String> =
+        seen
+            .resolve("heads.txt")
+            .readText()
+            .lines()
+            .filter { it.isNotBlank() }
+
+    /** Waits for the retry due, if one is, then runs one tick; the [first] run has no store to read yet. */
+    private fun runAfterRetryDue(first: Boolean = false) {
+        if (!first) {
+            val due = fixture.query("SELECT due_at FROM retry_states").single()["due_at"]!!
+            val dueAt = Instant.parse(due)
+            while (Clock.System.now() <= dueAt) Thread.sleep(50)
+        }
+        val result = fixture.loop("run", "--once", fixture.workflow.toString())
+        assertEquals(0, result.exitCode, result.toString())
     }
 }

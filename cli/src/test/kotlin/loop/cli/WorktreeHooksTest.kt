@@ -752,7 +752,7 @@ class WorktreeHooksTest {
 
         val error = reused.exceptionOrNull()
         assertTrue(error is WorkspaceError.Clone, error.toString())
-        assertTrue("is not a clone of the project" in error.message.orEmpty(), error.message)
+        assertTrue("not a clone of the project" in error.message.orEmpty(), error.message)
         assertTrue(removed)
         assertFalse(workspacePath.exists())
         assertEquals(listOf(repo.dir.toString()), repo.worktrees())

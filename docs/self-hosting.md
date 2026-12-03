@@ -79,7 +79,7 @@ The version shows in three places:
 
 ## Running Loop on its own issues
 
-Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `todo` issues labeled `ready-for-agent`, runs Claude Code in a git worktree per issue on the branch `loop/<identifier>` (see [`workspaces.md`](workspaces.md)), and asks the agent to end with a commit and `loop tool move review`.
+Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `todo` issues labeled `ready-for-agent`, runs Claude Code in a clone of the project per issue on the branch `loop/<identifier>` (`workspace.git: clone`, see [`workspaces.md`](workspaces.md#clone-workspaces)), and asks the agent to end with a commit and `loop tool move review`.
 
 1. Run Loop from the main checkout's `WORKFLOW.md`, never from a worktree. A worktree has no `.loop/issues/`, so Loop would find no issues there.
 2. Make exactly one issue eligible. `max_concurrent_agents` is 1, so a second eligible issue waits for the first agent. Remove `ready-for-agent` from the others for now, or add a `blocked_by`.
@@ -99,6 +99,8 @@ A branch that already exists keeps its commits: a later attempt, one the retry q
 Since bl-59 Loop fetches `main` itself before every attempt, the first and every retry, with its token and the isolated fetch of the merge check, since Loop's kind has `delivery.pull_request`. It records `base_fetched`, writes `refs/loop/base/main` at the fetched commit, and passes that commit to the `after_create` and `before_run` hooks as `LOOP_BASE_REF`, so a new branch starts from it. Loop never moves the local `main` or any other branch. The ref a prompt syncs with is therefore `refs/loop/base/main`: `git merge-base --is-ancestor refs/loop/base/main HEAD`, else `git merge refs/loop/base/main`, the ref the merge check's send back comment names too. A failed fetch does not hold the attempt: Loop records `base_fetch_failed`, logs a warning that `loop log`, `loop trace` and the run log show, and the hooks get the last fetched `refs/loop/base/main`, or no `LOOP_BASE_REF` before the first fetch, when the hook falls back to the local `main`. Details in [Base fetch before every attempt](spec-decisions.md#base-fetch-before-every-attempt-extension-bl-59).
 
 Loop's own `WORKFLOW.md` uses the plain hooks of [`workspaces.md`](workspaces.md#usage) and a prompt that syncs with `refs/loop/base/main`, which Loop fetches before each run. The earlier `fetch-base.sh` workaround is gone.
+
+Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix (`write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force <path>`), see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone). Loop's own workflow writes `git: clone`, as a hardened workflow should: the default rests on a `.git` the agent's user can create or delete until the sandbox lands.
 
 Workspaces live in `workspaces/` at the repository root, which is gitignored. The agent keeps its progress file and evidence in `.scratch/<identifier>/` inside its workspace, also gitignored, so they are never committed.
 
@@ -291,7 +293,7 @@ Loop reaches the playground with a fine grained token held in the environment va
 
 ### A WORKFLOW.md for the playground
 
-Since bl-23, `tracker.kind: github` selects the [`github` tracker](plugins/tracker-github.md). This `WORKFLOW.md` reads the playground's issues and hands each one to the command runner. Put it in a folder of its own outside every repository, such as `~/loop-playground/WORKFLOW.md`. Its agent is a stub that only prints the issue it got:
+Since bl-23, `tracker.kind: github` selects the [`github` tracker](plugins/tracker-github.md). This `WORKFLOW.md` reads the playground's issues and hands each one to the command runner. Put it in a folder of its own outside every repository, such as `~/loop-playground/WORKFLOW.md`. That folder is not a git repository, so `workspace.git` defaults to `hooks` and the hooks, here none, own each Workspace folder. Its agent is a stub that only prints the issue it got:
 
 ```yaml
 ---
