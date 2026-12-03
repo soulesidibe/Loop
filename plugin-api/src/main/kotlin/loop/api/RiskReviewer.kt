@@ -19,6 +19,9 @@ public fun interface RiskReviewer {
  * workflow's `workspace.git` is `clone` and [workspace] is one of its clone workspaces. A reviewer whose runner runs its
  * own git in the workspace, such as the protected roots check of the ACP runner, passes both on, so that git follows
  * the clone rule and never takes its base from the clone's own refs. Both default to the `hooks` mode behavior.
+ *
+ * m5-19: [issueId], [issueIdentifier] and [attemptId] name the attempt whose result is reviewed, so the host records the
+ * sandbox denials of the reviewer's process as events of that attempt. Null when the caller has none.
  */
 public data class RiskReviewRequest(
     public val workspace: Path,
@@ -27,6 +30,9 @@ public data class RiskReviewRequest(
     public val timeoutMs: Long,
     public val baseRef: String? = null,
     public val cloneWorkspace: Boolean = false,
+    public val issueId: String? = null,
+    public val issueIdentifier: String? = null,
+    public val attemptId: AttemptId? = null,
 )
 
 /** What the reviewer answered: its final [text], and the [tokens] and [costUsd] it spent, null when not reported. */

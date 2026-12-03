@@ -161,22 +161,71 @@ public data class SandboxProfile(
 
 /**
  * What a runner's runtime needs inside the sandbox (m5-18), declared by the runner and read by the core when it builds
- * the agent's profile: its [stateFolders], writable, the files of its [login], readable, whether its login reads the
- * login keychain ([loginKeychain], readable and never writable), whether it needs a [pseudoTerminal], and the
- * [machServices] it looks up. No runner declares any before its own sandbox slice (m5-19, m5-21, m5-22).
+ * the agent's and the reviewer's profiles: its [stateFolders], writable, the files of its [login], readable, whether it
+ * needs a [pseudoTerminal], and the [machServices] it looks up. No profile reads the login keychain, whatever a runner
+ * needs (the spec's open question 12, decided 2026-12-03): a runtime that keeps its login in a keychain gets a
+ * keychain of its own in its agent home.
+ *
+ * A runtime with an agent home of Loop's (m5-19, Claude Code's) declares it as [home]: readable whole, also where Loop
+ * denies the folder that holds it (`LOOP_HOME`), and writable only at its [stateFolders] and [stateFiles]. A state file
+ * is writable by prefix, so the runtime can write it through a temporary file beside it (`.claude.json.tmp.<pid>.<id>`)
+ * and rename it. Its [config], what the runtime loads as config, instructions or code, is never writable, whatever
+ * else allows it, since the home is shared by every attempt and the reviewer.
  */
 public data class SandboxNeeds(
     public val stateFolders: List<Path> = emptyList(),
     public val login: List<Path> = emptyList(),
-    public val loginKeychain: Boolean = false,
     public val pseudoTerminal: Boolean = false,
     public val machServices: List<String> = emptyList(),
+    public val home: Path? = null,
+    public val stateFiles: List<Path> = emptyList(),
+    public val config: List<Path> = emptyList(),
 ) {
     public companion object {
         /** A runtime that needs nothing beyond the attempt's own paths. */
         public val NONE: SandboxNeeds = SandboxNeeds()
     }
 }
+
+/**
+ * The sandbox of a runner's processes (m5-19), handed to the runner by the host when the workflow's `sandbox.kind` is
+ * not `none` ([RunnerProvider.create]). The host builds every profile in the core, from the workflow's `sandbox:` block,
+ * the deny list, the attempt and what the runner declares ([RunnerProcess]); the runner only starts its process wrapped
+ * by [sandbox] under the profile it gets, and reports the denials the sandbox hands back.
+ */
+public interface RunnerSandbox {
+    /** The sandbox every process of the runner is wrapped by. */
+    public val sandbox: Sandbox
+
+    /**
+     * The agent's profile for one process of the attempt [ctx]: its workspace, the broker socket of its env, what it
+     * needs of `LOOP_HOME`, and the runner's [process]. Throws when the profile cannot be built, which fails the start.
+     */
+    public fun agent(
+        ctx: AttemptContext,
+        process: RunnerProcess,
+    ): SandboxProfile
+
+    /**
+     * The read only profile of a merge risk reviewer's process in [workspace]: no writable path but the [process]'s
+     * temporary folder and the state its runtime declares. Throws when the profile cannot be built.
+     */
+    public fun reviewer(
+        workspace: Path,
+        process: RunnerProcess,
+    ): SandboxProfile
+}
+
+/**
+ * What one process of a runner brings to its profile (m5-19): its own temporary folder [temp], writable (Claude Code's
+ * `TMPDIR` and `CLAUDE_CODE_TMPDIR`), what its runtime [needs], and the [files] the runner generated for it outside the
+ * workspace, its settings and its MCP config, readable and never writable.
+ */
+public data class RunnerProcess(
+    public val temp: Path,
+    public val needs: SandboxNeeds = SandboxNeeds.NONE,
+    public val files: List<Path> = emptyList(),
+)
 
 /**
  * The sandbox detected that its denial read for a process is incomplete (m5-38), for example a missing or failed

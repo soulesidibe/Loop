@@ -35,7 +35,9 @@ data class HostPaths(
  * The paths of one attempt (m5-18): its [workspace] in [workspaceRoot], its temporary folder [temp], given as `TMPDIR`,
  * `LOOP_HOME` ([loopHome]) and what of it the attempt needs ([loopHomeNeeds]), the [holdouts] folder, the runtime
  * settings file the runner generated for it ([settingsFile], Claude Code's `--settings`), the broker's socket
- * ([brokerSocket]) and the objects a `clone --shared` workspace borrows from the project ([sharedObjects]).
+ * ([brokerSocket]) and the objects a `clone --shared` workspace borrows from the project ([sharedObjects]). The other
+ * files the runner generated for the process ([runnerFiles], Claude Code's `--mcp-config`, m5-19) are readable and never
+ * writable, like the settings file.
  */
 data class AttemptPaths(
     val workspace: Path,
@@ -47,6 +49,7 @@ data class AttemptPaths(
     val settingsFile: Path? = null,
     val brokerSocket: Path? = null,
     val sharedObjects: List<Path> = emptyList(),
+    val runnerFiles: List<Path> = emptyList(),
 )
 
 /**
@@ -77,7 +80,6 @@ object Profiles {
     private val SECRET_FILES = listOf(".git-credentials", ".netrc", ".docker/config.json")
 
     private const val KEYCHAINS = "Library/Keychains"
-    private const val LOGIN_KEYCHAIN = "login.keychain-db"
     private const val GIT_CREDENTIAL = "git-credential-"
     private const val GRADLE_DAEMON = "daemon"
     private const val SCRATCH = ".scratch"
@@ -99,36 +101,74 @@ object Profiles {
         needs: SandboxNeeds,
         attempt: AttemptPaths,
         host: HostPaths,
+    ): Result<SandboxProfile> = build(Process.AGENT, sandbox, deny, needs, attempt, host)
+
+    /**
+     * The read only profile of a merge risk reviewer (m5-19): the agent's rules, but no writable path except the
+     * [attempt]'s temporary folder and the state its runtime declares in [needs] (Claude Code's keychain folder and
+     * `.claude.json`), the workspace readable only, `sandbox.writable` readable only, no broker socket and nothing of
+     * `LOOP_HOME`. Fails like [agent].
+     */
+    fun reviewer(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        needs: SandboxNeeds,
+        attempt: AttemptPaths,
+        host: HostPaths,
+    ): Result<SandboxProfile> =
+        build(Process.REVIEWER, sandbox, deny, needs, attempt.copy(brokerSocket = null, loopHomeNeeds = emptyList()), host)
+
+    /** Which process a profile is for: the agent writes its workspace, the reviewer only reads it. */
+    private enum class Process { AGENT, REVIEWER }
+
+    private fun build(
+        process: Process,
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        needs: SandboxNeeds,
+        attempt: AttemptPaths,
+        host: HostPaths,
     ): Result<SandboxProfile> {
+        val agent = process == Process.AGENT
         val opened =
             listOf(
                 "sandbox.writable" to sandbox.writable,
                 "sandbox.read_only" to sandbox.readOnly,
                 "sandbox.read_home" to sandbox.readHome,
             ) +
-                listOf("the workspace" to listOf(attempt.workspace), "the runner's state folders" to needs.stateFolders)
+                listOf(
+                    "the workspace" to listOf(attempt.workspace),
+                    "the runner's state folders" to needs.stateFolders + needs.stateFiles,
+                    "the runner's agent home" to listOfNotNull(needs.home),
+                )
         keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
         widening(attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
+        homeRefusal(needs, attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
 
         val home = host.home
-        val loginKeychain = home.resolve(KEYCHAINS).resolve(LOGIN_KEYCHAIN).takeIf { needs.loginKeychain }
+        val owned = if (agent) listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH)) + sandbox.writable else emptyList()
+        val shared = if (agent) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
         val writable =
-            (listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH), attempt.temp) + needs.stateFolders + sandbox.writable)
-                .map(::subpath) +
-                listOf(subpath(host.userTemp), subpath(host.userCache)) +
+            (owned + listOf(attempt.temp) + needs.stateFolders).map(::subpath) + needs.stateFiles.map(::prefix) + shared +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
+        val generated = listOfNotNull(attempt.settingsFile) + attempt.runnerFiles
         val readable =
-            (listOf(attempt.workspace) + needs.stateFolders + sandbox.writable + sandbox.readHome + attempt.sharedObjects).map(::subpath) +
-                needs.login.map(::fileOrFolder) + listOfNotNull(loginKeychain).map(::literal)
-        // The settings file carries the attempt's deny list: readable again as an exception, never writable, though the
-        // user temporary folder it sits in is.
-        val readOnly = sandbox.readOnly.map(::subpath) + listOfNotNull(loginKeychain, attempt.settingsFile).map(::literal)
+            (listOf(attempt.workspace) + needs.stateFolders + sandbox.writable + sandbox.readHome + attempt.sharedObjects)
+                .map(::subpath) + needs.stateFiles.map(::prefix) + needs.login.map(::fileOrFolder) +
+                listOfNotNull(needs.home).map(::subpath)
+        // The generated files carry the attempt's deny list and its broker token: readable again as an exception, never
+        // writable, though the user temporary folder they sit in is. The agent home's config likewise.
+        val readOnly =
+            sandbox.readOnly.map(::subpath) + generated.map(::literal) + needs.config.map(::subpath) +
+                (if (agent) emptyList() else listOf(subpath(attempt.workspace)))
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
+        // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
+        // also writable, its state.
         val exceptions =
             listOf(subpath(attempt.workspace), subpath(attempt.temp)) +
-                listOfNotNull(attempt.settingsFile).map(::literal) +
+                generated.map(::literal) +
                 attempt.loopHomeNeeds.map(::subpath) +
-                listOfNotNull(loginKeychain).map(::literal)
+                listOfNotNull(needs.home).map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
                 SECRET_FILES.map { literal(home.resolve(it)) } +
@@ -155,6 +195,22 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
             ),
         )
+    }
+
+    /**
+     * Why the runner's agent home cannot be an exception: it is or holds a denied folder, `LOOP_HOME` or the workspace
+     * root for example, or the owner's `~/Library/Keychains`, or it is the owner's home folder. Null when it sits
+     * strictly inside or outside each.
+     */
+    private fun homeRefusal(
+        needs: SandboxNeeds,
+        attempt: AttemptPaths,
+        host: HostPaths,
+    ): String? {
+        val agentHome = real(needs.home ?: return null)
+        val folders = deniedFolders(attempt, host).map { (folder, match) -> if (match == Match.Prefix) folder.parent else folder }
+        val held = (folders + listOf(real(host.home))).firstOrNull { it.startsWith(agentHome) } ?: return null
+        return "the runner's agent home ${needs.home} is or holds $held, so excepting it would reopen it; give it a folder of its own"
     }
 
     /**
@@ -345,6 +401,8 @@ object Profiles {
     private fun subpath(path: Path) = SandboxPath(real(path).toString(), Match.Subpath)
 
     private fun literal(path: Path) = SandboxPath(real(path).toString(), Match.Literal)
+
+    private fun prefix(path: Path) = SandboxPath(real(path).toString(), Match.Prefix)
 
     /** A folder as a subpath, anything else, a file or a path not made yet, as a literal. */
     private fun fileOrFolder(path: Path) = if (path.isDirectory()) subpath(path) else literal(path)
