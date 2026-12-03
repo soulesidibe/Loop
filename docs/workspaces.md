@@ -1,6 +1,6 @@
 # Workspaces and Loop's own worktree hooks
 
-Loop gives each Issue a Workspace, a folder under `workspace.root` named after the workspace key. Loop has no built in VCS logic: the hooks in `WORKFLOW.md` fill and clean the Workspace. This page documents the hook scripts Loop's own Project uses to make each Workspace a git worktree. With `workspace.git: clone` Loop makes each Workspace a clone of the project itself, before the hooks run, see [clone workspaces](#clone-workspaces).
+Loop gives each Issue a Workspace, a folder under `workspace.root` named after the workspace key. Loop has no built in VCS logic: the hooks in `WORKFLOW.md` fill and clean the Workspace. This page documents the hook scripts Loop's own Project uses to make each Workspace a git worktree. With `workspace.git: clone`, the default on a git repository since m5-17, Loop makes each Workspace a clone of the project itself, before the hooks run, see [clone workspaces](#clone-workspaces). The worktree scripts below run in `hooks` mode, written as `workspace.git: hooks`, and also accept a clone.
 
 Policies live in [`spec-decisions.md`](spec-decisions.md), not here:
 
@@ -112,7 +112,7 @@ So the hooks take turns through one lock, `worktree-lock.sh`:
 
 ## Clone workspaces
 
-Added in bl-28. A worktree shares with the project repository everything but `HEAD`, the index and a few per worktree refs: every branch and tag, `refs/loop/base/*`, `.git/config`, `info/exclude`, `info/attributes`, the hooks and the objects. So an agent in a worktree can run `git update-ref refs/heads/main HEAD` and move the operator's `main`, delete a tag, or set `core.hooksPath` in the shared config. With `workspace.git: clone` each Workspace is a clone of the project instead, and none of that reaches the project through git. The policy is in [Clone workspaces](spec-decisions.md#clone-workspaces-extension-bl-28).
+Added in bl-28. A worktree shares with the project repository everything but `HEAD`, the index and a few per worktree refs: every branch and tag, `refs/loop/base/*`, `.git/config`, `info/exclude`, `info/attributes`, the hooks and the objects. So an agent in a worktree can run `git update-ref refs/heads/main HEAD` and move the operator's `main`, delete a tag, or set `core.hooksPath` in the shared config. With `workspace.git: clone` each Workspace is a clone of the project instead, and none of that reaches the project through git. Since m5-17 `clone` is the default on a git repository. The policy is in [Clone workspaces](spec-decisions.md#clone-workspaces-extension-bl-28).
 
 ### Usage
 
@@ -122,7 +122,12 @@ workspace:
   git: clone
 ```
 
-`clone` is the only value. Without the key the hooks own the folder as before. With it, when Loop creates a Workspace folder, before `after_create`, it runs `git clone --shared --no-checkout --no-tags` of the project repository (the folder of `WORKFLOW.md`), then:
+`workspace.git` takes `clone` or `hooks`; any other value fails preflight with `workspace.git must be clone or hooks, got "<value>"`. Without the key (m5-17):
+
+- on a git repository, a folder of `WORKFLOW.md` with a `.git` folder or file right in it, the mode is `clone`;
+- on any other folder, the mode is `hooks`, and a kind runs as before: the hooks own the folder. A `WORKFLOW.md` in a subfolder of a repository is such a folder, since `git clone` of a path needs the repository at that path.
+
+`hooks` leaves the folder to the hooks, a git worktree with the scripts above, and is the choice to write where the hooks need a worktree. In clone mode, when Loop creates a Workspace folder, before `after_create`, it runs `git clone --shared --no-checkout --no-tags` of the project repository (the folder of `WORKFLOW.md`), then:
 
 1. removes the clone's `origin` remote, so `git push origin ...` from the Workspace fails instead of writing the project's refs;
 2. copies the project's repository local `user.name` and `user.email` into the clone's config, when set;
@@ -131,13 +136,13 @@ workspace:
 
 When a worktree of the project, the main checkout or a linked one, has `loop/<key>` checked out as a new clone is made, Loop logs a `clone_branch_checked_out` warning naming the branch and that worktree's path: delivery will refuse to move that branch until the operator switches that worktree to another branch, see [import](#import-before-push).
 
-Clone mode needs git 2.45 or later. Every git command Loop runs in a clone, and in the project for the clone steps, runs with lazy fetch off (`GIT_NO_LAZY_FETCH=1`), so a promisor an agent configures in its clone (`extensions.partialClone` set to an `ext::` URL, with a ref at a missing object) never runs its program as the operator. An older git ignores that variable, so creating or reusing a clone on it fails with the version found and the minimum. Worktree mode keeps working on an older git, and gets the same variable.
+Clone mode needs git 2.45 or later. Every git command Loop runs in a clone, and in the project for the clone steps, runs with lazy fetch off (`GIT_NO_LAZY_FETCH=1`), so a promisor an agent configures in its clone (`extensions.partialClone` set to an `ext::` URL, with a ref at a missing object) never runs its program as the operator. An older git ignores that variable, so creating or reusing a clone on it fails with the version found and the minimum. Worktree mode keeps working on an older git, and gets the same variable. Since clone is the default on a git repository, a workflow there that must run on an older git writes `workspace.git: hooks`.
 
 The clone is built in the sibling folder `.loop-clone-<key>` and moved into place once every step is done, so a run killed half way leaves no half made clone in the Workspace. A failed or cancelled creation, or a failed or cancelled `after_create`, deletes the folder and the keep refs.
 
 Loop sets no sparse pattern: hiding `.loop/issues/` stays the hooks' job. The scripts of [usage](#usage) accept a clone, see [hooks in a clone](#hooks-in-a-clone), so a workflow that clones keeps the same three hooks.
 
-A Workspace that already is a clone of the project (its `.git/objects/info/alternates` names the project's object folder, in the [layout Loop requires](#the-layout-of-a-clones-git)) is reused as it is on a retry or a restart, never reset. Loop first removes any remote the clone has, writes back a missing keep ref, and fails the Attempt if the clone has no `loop/<key>` branch. A folder whose `.git` is anything else, a worktree's `.git` file included, fails the Attempt with `cannot prepare workspace <key>: the workspace <path> is not a clone of the project, ...`. Since bl-253 the reason names what Loop refused: `<path>/.git/commondir is there, ...`, `<path> is a symbolic link, ...`, `<path> is hard linked (<n> links), ...`, or `extensions.refStorage in <path>/.git/config is "<value>", ...`.
+A Workspace that already is a clone of the project (its `.git/objects/info/alternates` names the project's object folder, in the [layout Loop requires](#the-layout-of-a-clones-git)) is reused as it is on a retry or a restart, never reset. Loop first removes any remote the clone has, writes back a missing keep ref, and fails the Attempt if the clone has no `loop/<key>` branch. A folder whose `.git` is anything else, a worktree's `.git` file included, fails the Attempt with `cannot prepare workspace <key>: the workspace is not a clone of the project, ...`. Since bl-253 the reason names what Loop refused: `<path>/.git/commondir is there, ...`, `<path> is a symbolic link, ...`, `<path> is hard linked (<n> links), ...`, or `extensions.refStorage in <path>/.git/config is "<value>", ...`.
 
 ### The layout of a clone's `.git`
 
@@ -182,7 +187,17 @@ All of them are set on the git command itself, after anything the caller passed.
 - Clean and smudge filters in the clone's config still run on the hooks' checkout, as they do in Loop's own git in the clone (`status`, `diff`), which the [threat model](#threat-model) accepts.
 - The agent's own git in its clone follows a `commondir`, a symlink or hard link in `.git`, an `extensions.refStorage` or a `core.worktree` it wrote there, so it can reach the project's refs and config, like any write by absolute path. Loop's own git in the clone has the same gap until bl-253 pins it to the clone and makes its check of a reused clone refuse those shapes; clone mode is not switched on for Loop's own workflow before that.
 
-To switch a workflow to `clone`, first reinstall a Loop build that knows `workspace.git`, and check that no worktree Workspace is left under `workspace.root`: `git worktree list` shows nothing under it. A Workspace left as a worktree fails its Attempt in clone mode with `is not a clone of the project`, and an import would move its branch while the worktree has it checked out. Removing it in clone mode still runs the worktree path of `before_remove`, which unregisters it and keeps its branch.
+To switch a workflow to `clone`, first reinstall a Loop build that knows `workspace.git`, and check that no worktree Workspace is left under `workspace.root`: `git worktree list` shows nothing under it. Removing one in clone mode still runs the worktree path of `before_remove`, which unregisters it and keeps its branch.
+
+#### A worktree left when the mode turns to clone
+
+Upgrading to m5-17 does this switch for every workflow on a git repository that writes no `workspace.git`. A Workspace made in `hooks` mode and still in flight, waiting for approval, a merge, CI or a retry, is a worktree, and Loop never reads the mode from what `.git` looks like (an agent could turn its clone's `.git` into a file). So in clone mode its reuse fails the Attempt, and its delivery fails with the issue back to waiting for approval, both naming the mode and the fix:
+
+```text
+Cannot import <sha> from the workspace <key>: the workspace is not a clone of the project, <path>/.git is a file, a git worktree as workspace.git: hooks makes or a submodule, not a clone; keep workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone. Nothing was pushed
+```
+
+Either write `workspace.git: hooks` until those issues are delivered, then drop it, or remove their Workspaces. A live reload may change `workspace.git` either way, with no restart: Attempts that start after it use the new mode, and a Workspace of the other mode is refused as above until the mode matches it again or it is removed. Write `workspace.git: hooks` before the upgrade on a workflow whose hooks need a worktree.
 
 ### What stays shared
 
