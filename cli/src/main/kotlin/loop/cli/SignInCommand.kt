@@ -99,7 +99,7 @@ class SignInClaudeCodeCommand(
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
         val sandbox = provider.create()
-        setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv).onFailure { fail(it.message.orEmpty()) }
+        setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv, host.excludeFromBackup).onFailure { fail(it.message.orEmpty()) }
         home
             .unlock(
                 AgentHomeSecurity(home, host.rawEnv),

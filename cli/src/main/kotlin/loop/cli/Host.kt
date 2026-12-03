@@ -31,6 +31,7 @@ import loop.core.workflow.WorkflowLoader
 import loop.runner.acp.AcpSettings
 import loop.runner.acp.AgyPreflight
 import loop.runner.acp.GeminiRiskReviewer
+import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodePreflight
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.claudecode.ClaudeCodeSettings
@@ -84,6 +85,11 @@ class Host(
     val keychain: KeychainSecrets = KeychainSecrets(env = env),
     /** m5-20: the `os.name` of this machine, which tells whether `sandbox.kind: seatbelt` can run; tests fake it. */
     val osName: String = System.getProperty("os.name").orEmpty(),
+    /**
+     * m5-19: what excludes Claude Code's agent home from Time Machine for `loop sign-in claude-code`, `tmutil
+     * addexclusion`, which took 11 seconds on an empty folder; tests fake it.
+     */
+    val excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
