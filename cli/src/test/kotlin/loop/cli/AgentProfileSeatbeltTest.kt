@@ -16,7 +16,10 @@ import loop.core.verify.Holdouts
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.abort
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.extension.ExtensionContext
 import org.junit.jupiter.api.extension.LifecycleMethodExecutionExceptionHandler
@@ -52,11 +55,14 @@ import kotlin.test.fail
  * with the agent's environment: what the profile must stop fails and comes back as a denial through the seam, what an
  * agent needs succeeds. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
  * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. The simulator case alone skips, whatever that variable says,
- * on a machine with no iOS simulator runtime. With no simulator booted, as on the CI runner, that case boots one and shuts
- * it down after; `LOOP_SEATBELT_BOOT_SIMULATOR` makes it do so on a Mac where one is booted. A failure's message, a probe's exit, output and denials included, reaches
- * the Gradle output ([FailuresOnConsole]).
+ * on a machine with no iOS simulator runtime. With no simulator booted, as on the CI runner, the class starts booting one
+ * of the newest installed iOS runtime before its first case ([SimulatorBoot]), the simulator case runs last and waits for
+ * it, and the class shuts it down at its end, a failed case included. `LOOP_SEATBELT_BOOT_SIMULATOR` makes it boot one of
+ * its own on a Mac where one is booted. A failure's message, a probe's exit, output and denials included, reaches the
+ * Gradle output ([FailuresOnConsole]).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @ExtendWith(FailuresOnConsole::class)
 class AgentProfileSeatbeltTest {
     private lateinit var root: Path
@@ -79,12 +85,15 @@ class AgentProfileSeatbeltTest {
     private lateinit var sandbox: Sandbox
     private lateinit var profile: SandboxProfile
     private lateinit var env: Map<String, String>
+    private lateinit var simulator: SimulatorBoot
     private var madeBrokerFolder = false
     private val secret = "probe-secret-" + UUID.randomUUID()
 
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
+        // First, so a first boot, minutes on the CI runner, overlaps the setup and every other case.
+        simulator = SimulatorBoot(bootOwn = !System.getenv(BOOT_OWN_SIMULATOR).isNullOrEmpty())
         root = Files.createTempDirectory(Path.of("/private/tmp"), "seatbelt-probe-").toRealPath()
         home = root.resolve("home").createDirectories()
         loopHome = home.resolve(".loop").createDirectories()
@@ -242,6 +251,7 @@ class AgentProfileSeatbeltTest {
 
     @AfterAll
     fun tearDown() {
+        if (::simulator.isInitialized) simulator.close()
         if (!::root.isInitialized) return
         if (::gradleProject.isInitialized) {
             for (registry in listOf(outsideGradle.resolve("daemon"), workspace.resolve(".scratch/gradle-daemon"))) {
@@ -390,32 +400,15 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    @Order(Int.MAX_VALUE)
     fun `simctl spawn of a denied file in a booted simulator is denied`() {
-        // BOOT_OWN_SIMULATOR takes the CI runner's path on a Mac where a simulator is already booted.
-        val booted = if (System.getenv(BOOT_OWN_SIMULATOR).isNullOrEmpty()) bootedSimulator() else null
-        var shutDown: String? = null
-        val udid =
-            booted ?: run {
-                val available =
-                    runCatching { host("xcrun", "simctl", "list", "devices", "available") }
-                        .getOrDefault("")
-                        .lines()
-                        .firstNotNullOfOrNull { line -> SHUTDOWN_IPHONE.find(line)?.groupValues?.get(1) }
-                        ?: abort<String>("no iOS simulator runtime or iPhone device is installed, so the simulator case cannot run")
-                shutDown = available
-                host("xcrun", "simctl", "bootstatus", available, "-b", timeoutSeconds = 300)
-                println("booted the simulator $available for the probe")
-                available
-            }
-        try {
-            val secretFile = home.resolve(".ssh/id_ed25519")
-            val run = probe("xcrun simctl spawn $udid /bin/cat '$secretFile'")
+        // Last, so the boot the class started has the longest time to end before the case waits for it.
+        val booted = simulator.await()
+        val secretFile = home.resolve(".ssh/id_ed25519")
+        val run = probe("xcrun simctl spawn ${booted.udid} /bin/cat '$secretFile'")
 
-            run.assertDenied("simctl spawn") { it.operation == "mach-lookup" || it.operation.startsWith("file-") }
-            assertFalse(secret in run.output, "the simulator read the secret")
-        } finally {
-            shutDown?.let { runCatching { host("xcrun", "simctl", "shutdown", it, timeoutSeconds = 120) } }
-        }
+        run.assertDenied("simctl spawn in ${booted.label}") { it.operation == "mach-lookup" || it.operation.startsWith("file-") }
+        assertFalse(secret in run.output, "the simulator read the secret")
     }
 
     @Test
@@ -678,13 +671,6 @@ class AgentProfileSeatbeltTest {
     /** The real path of [target], a denial's path, or the path as written when it does not resolve. */
     private fun realPath(target: String): Path = runCatching { Path.of(target).toRealPath() }.getOrDefault(Path.of(target))
 
-    /** The UDID of a booted iOS simulator, null when none is booted or `simctl` is missing. */
-    private fun bootedSimulator(): String? =
-        runCatching { host("xcrun", "simctl", "list", "devices", "booted") }
-            .getOrNull()
-            ?.lines()
-            ?.firstNotNullOfOrNull { BOOTED.find(it)?.groupValues?.get(1) }
-
     private fun getconf(name: String): String = host("getconf", name).trim()
 
     /** Runs [command] on the host, outside any profile; fails the test when it fails and [check] is set. */
@@ -705,8 +691,6 @@ class AgentProfileSeatbeltTest {
     }
 
     private companion object {
-        val BOOTED = Regex("""\(([0-9A-F-]{36})\) \(Booted\)""")
-        val SHUTDOWN_IPHONE = Regex("""^\s*iPhone.*\(([0-9A-F-]{36})\) \(Shutdown\)""")
         const val BOOT_OWN_SIMULATOR = "LOOP_SEATBELT_BOOT_SIMULATOR"
         const val SETTLE_MILLIS = 3_000L
         const val GRADLE_SECONDS = 300L
