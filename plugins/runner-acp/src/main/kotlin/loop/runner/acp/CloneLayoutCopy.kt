@@ -31,8 +31,8 @@ internal object CloneLayoutCopy {
         // path once, so a log line cut at 200 characters still says what to do; `git worktree remove` unregisters the
         // worktree, where deleting the folder alone leaves loop/<key> checked out in the project.
         if (!attributes.isDirectory) {
-            return "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or run git worktree " +
-                "remove --force $workspace in the project, then Loop makes a clone; its .git is a file"
+            return "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or in the project run git " +
+                "worktree remove --force $workspace, then Loop makes a clone; its .git is a file"
         }
         val commondir = dotGit.resolve("commondir")
         if (Files.exists(commondir, LinkOption.NOFOLLOW_LINKS)) {

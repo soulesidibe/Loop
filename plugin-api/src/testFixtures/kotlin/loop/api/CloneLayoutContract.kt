@@ -78,8 +78,8 @@ public abstract class CloneLayoutContract {
         // m5-17: the mode and the fix first, the path once, so a reason cut at 200 characters still says what to do.
         Files.writeString(dotGit, "gitdir: ${outside.resolve(".git")}\n")
         assertEquals(
-            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or run git worktree remove " +
-                "--force $workspace in the project, then Loop makes a clone; its .git is a file",
+            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or in the project run git " +
+                "worktree remove --force $workspace, then Loop makes a clone; its .git is a file",
             check(),
         )
     }

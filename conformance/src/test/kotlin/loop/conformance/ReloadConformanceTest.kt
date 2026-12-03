@@ -266,5 +266,24 @@ class ReloadConformanceTest {
             assertEquals(2, diffs.size, events.joinToString("\n"))
             assertTrue("-  git: clone\n+  git: hooks\n" in diffs[0], diffs[0])
             assertTrue("-  git: hooks\n+  git: clone\n" in diffs[1], diffs[1])
+            // The mode in effect, recorded and logged whenever a reload changes it.
+            val modes = events.filter { it.kind == "config_reloaded" }.map { it.data["workspace_git"] }
+            assertEquals(listOf("hooks", "clone"), modes)
+            val reloads = logLines.filter { "event=workflow_reload" in it }
+            assertTrue(reloads.any { "workspace_git=hooks" in it }, reloads.joinToString("\n"))
+            assertTrue(reloads.any { "workspace_git=clone" in it }, reloads.joinToString("\n"))
+        }
+
+    @Test
+    fun `m5-17 a reload that keeps workspace git records no mode`() =
+        runBlocking {
+            write(maxTurns = "3", git = "clone")
+            val orchestrator = orchestrator()
+
+            write(maxTurns = "4", git = "clone")
+            orchestrator.tick()
+
+            val reloaded = events.single { it.kind == "config_reloaded" }
+            assertEquals(null, reloaded.data["workspace_git"])
         }
 }

@@ -40,13 +40,17 @@ object ConfigReloaded : EventDefinition("config_reloaded") {
     const val DIFF = "diff"
     const val DIFF_TRUNCATED = "diff_truncated"
 
+    /** m5-17: the `workspace.git` in effect after the reload, `clone` or `hooks`, only when the reload changed it. */
+    const val WORKSPACE_GIT = "workspace_git"
+
     override val human = HumanShow.RUN
     override val sample = mapOf(CONFIG_VERSION to "0123456789abcdef", PREVIOUS_VERSION to "fedcba9876543210")
 
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
-    ) = "WORKFLOW.md reloaded, config ${short(data[CONFIG_VERSION])} replaces ${short(data[PREVIOUS_VERSION])}"
+    ) = "WORKFLOW.md reloaded, config ${short(data[CONFIG_VERSION])} replaces ${short(data[PREVIOUS_VERSION])}" +
+        data[WORKSPACE_GIT].orEmpty().let { if (it.isEmpty()) "" else ", workspace.git now $it" }
 }
 
 /** m1-15: an edited WORKFLOW.md rejected, the active config stays, run level. */

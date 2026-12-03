@@ -143,9 +143,9 @@ class WorkspaceManagerCloneTest {
         val error = runBlocking { manager.prepare(key, emptyMap(), clone = CloneStart(first)) }.exceptionOrNull()
 
         val clone = assertIs<WorkspaceError.Clone>(error)
-        assertContains(clone.message!!, "is not a clone of the project")
+        assertContains(clone.message!!, "not a clone of the project")
         // m5-17: the reason names the path, the message does not name it again.
-        assertTrue(clone.message!!.startsWith("cannot prepare workspace t-1: the workspace is not a clone of the project, "), clone.message)
+        assertTrue(clone.message!!.startsWith("cannot prepare workspace t-1: not a clone of the project, "), clone.message)
         assertEquals(1, clone.message!!.windowed(folder.toString().length).count { it == folder.toString() }, clone.message)
         assertTrue(folder.resolve(".git").exists(), "a folder Loop did not create now is never deleted")
         assertEquals(emptyList(), sawGit)
@@ -325,12 +325,12 @@ class WorkspaceManagerCloneTest {
 
         val message = assertIs<WorkspaceError.Clone>(error).message!!
         assertEquals(
-            "cannot prepare workspace t-1: the workspace is not a clone of the project, a worktree of workspace.git: hooks; write " +
-                "workspace.git: hooks until it is delivered, or run git worktree remove --force $worktree in the project, then " +
+            "cannot prepare workspace t-1: not a clone of the project, a worktree of workspace.git: hooks; write " +
+                "workspace.git: hooks until it is delivered, or in the project run git worktree remove --force $worktree, then " +
                 "Loop makes a clone; its .git is a file",
             message,
         )
-        assertContains(message.take(200), "or run git worktree remove --force ")
+        assertContains(message.take(200), "or in the project run git worktree remove --force ")
         assertTrue(worktree.resolve(".git").exists(), "the worktree is kept")
     }
 
