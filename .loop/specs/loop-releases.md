@@ -22,18 +22,19 @@ Linux users without Homebrew download the archive from the release, check it and
 
 1. As a new user on macOS, I want to install Loop with one Homebrew command, with Java 21 handled for me, so that I can try it without building it.
 2. As a Linux user, I want a release archive with a checksum and a provenance attestation, so that I can install Loop and check that it came from this repository's CI.
-3. As a user, I want `loop --version` to print a release number such as `0.1.0`, so that I know which release I run and can compare it with the changelog.
-4. As the maintainer, I want to publish a release by pushing a tag and approving one step, so that a release is cheap and nothing is published by accident.
+3. As a user, I want `loop --version` to print a release number such as `0.4.0`, so that I know which release I run and can compare it with the changelog.
+4. As the maintainer, I want every push to `main` that changes what ships to prepare a release I publish by approving one step, so that `main` is always released and nothing is published by accident (amended 2026-12-03, it was a tag pushed by hand).
 5. As the maintainer, I want an agent never to change the release machinery on its own, so that a merged branch cannot publish or leak a token.
 6. As a user whose project needs another JDK, I want Loop's own Java 21 to stay out of my agent's environment, so that my project builds with its own toolchain.
 
 ## Implementation decisions
 
-Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below.
+Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below. Amended on 2026-12-03 by the grilling on release branches, [ADR 0004](../../docs/adr/0004-milestones-land-on-release-branches-main-releases-on-push.md): a release on every push to `main` instead of a tag pushed by hand, and versions tied to milestones.
 
 ### Versions
 
-- Bare semver tags with no `v` prefix, the first one `0.1.0`. Pre 1.0, minor releases may break configuration.
+- Bare semver tags with no `v` prefix, `0.<milestone>.<patch>`. The first one is `0.4.0`, on `main` as it is when bl-160 lands (M4 closed, M5 in progress). Pre 1.0, minor releases may break configuration.
+- The merge of a release branch `release/m<n>` into `main` releases `0.<n>.0`. Any other push to `main` that starts a release bumps the patch of the last version tag reachable from it.
 - The version comes from `git describe --tags --match '[0-9]*' --abbrev=12`: `0.1.0` on a tag, `0.1.0-5-g3f2a9c1d7e4b` after it, `-dirty` appended for uncommitted tracked changes. With no tag reachable or a shallow clone without tags, it falls back to the 12 hex SHA of today, and to `unknown` without git.
 - `0.1.0-5-g…` is a label, not a semver to compare: it sorts before `0.1.0` in semver. The docs say so.
 - `build-info.properties` gains `commit=<full sha>`, so a trace still names the exact build. The readers of `version` (`BuildInfo.kt`, `LoopVersion.kt`) already accept the new shapes.
@@ -52,9 +53,10 @@ Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below.
 
 ### The release workflow
 
-- `.github/workflows/release.yml`, run by a tag matching `[0-9]+.[0-9]+.[0-9]+`, and by hand (`workflow_dispatch`) as a dry run that builds and attests nothing and publishes nothing.
-- Two jobs. `build`: read only permissions, full history (`fetch-depth: 0`), `./gradlew build` and the archives, then a refusal unless the unpacked `loop --version` equals the tag; uploads the archives as a workflow artifact. `publish`: needs `build`, runs in a GitHub environment `release` with the maintainer as required reviewer, holds `contents: write`, `id-token: write` and `attestations: write`, attests, writes `SHA256SUMS` and creates the release with generated notes.
-- A tag ruleset lets only the maintainer create or delete version tags.
+- `.github/workflows/release.yml`, run by a push to `main`, and by hand (`workflow_dispatch`) as a dry run that builds and attests nothing and publishes nothing. A push that only changes `docs/**`, `.loop/**` or `**/*.md` starts no release (`paths-ignore`); none of those ship in the archive.
+- One concurrency group for every run, never cancelled in progress, so two pushes never compute the same version: a newer push waiting behind a run that waits for approval replaces an older waiting one, which it contains.
+- Two jobs. `build`: read only permissions, full history (`fetch-depth: 0`), computes the next version (see Versions), tags the commit locally with it so `git describe` gives it, runs `./gradlew build` and the archives, then refuses unless the unpacked `loop --version` equals that version; uploads the archives and the version as a workflow artifact. `publish`: needs `build`, runs in a GitHub environment `release` with the maintainer as required reviewer, holds `contents: write`, `id-token: write` and `attestations: write`, refuses when the version tag already exists, attests, writes `SHA256SUMS` and creates the tag and the release together, `gh release create <version> --target <sha> --generate-notes`. A run nobody approves publishes nothing, and its approval request expires.
+- A tag ruleset lets only the maintainer and the release workflow create version tags, and only the maintainer delete them.
 - `build.yml` skips tag pushes, so a release does not build twice.
 - Actions stay pinned to commit SHAs, as in `build.yml`.
 
@@ -78,7 +80,7 @@ Everything under `.github/`, the build scripts and the tap repository is human l
 ## Issues
 
 - bl-159 (ready-for-human): versions from tags, the `runtime/` lookup, the release archives, `.github/` protected, the repository settings (environment, tag ruleset).
-- bl-160 (ready-for-human, after bl-159): `release.yml` and `build.yml` skipping tags, then the first tag `0.1.0`.
+- bl-160 (ready-for-human, after bl-159): `release.yml` on pushes to `main`, `build.yml` skipping tags, the tag ruleset letting the release workflow create version tags, then the first release `0.4.0`.
 - bl-161 (ready-for-human, after bl-160): the tap repository, the formula and its self update workflow.
 - bl-162 (ready-for-agent, after bl-161): the README and `docs/self-hosting.md` install paths.
 
@@ -86,7 +88,7 @@ Everything under `.github/`, the build scripts and the tap repository is human l
 
 - The version logic is tested through `BuildInfoTest` and a unit test of the parsing of `git describe` output (tag, after tag, dirty, no tag, no git).
 - The `runtime/` lookup is tested on the generated start script: with a fake `runtime/bin/java`, with only `JAVA_HOME`, with only `PATH`.
-- The release workflow is proven by its dry run, then by the `0.1.0` release.
+- The release workflow is proven by its dry run, then by the `0.4.0` release, then by a patch release from a later push and a docs only push that starts none.
 - The formula is proven by `brew install --build-from-source`, `brew test` and `brew audit --strict` on the tap.
 
 ## Out of scope
