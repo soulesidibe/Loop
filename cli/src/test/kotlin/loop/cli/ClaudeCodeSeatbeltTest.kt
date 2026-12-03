@@ -72,6 +72,9 @@ class ClaudeCodeSeatbeltTest {
     private lateinit var sandbox: Sandbox
     private lateinit var ownerKeychains: KeychainDomain
 
+    /** The `loop` launcher the agent's `loop tool mcp` runs, built from the test's classpath: no `installDist` needed. */
+    private lateinit var launcher: Path
+
     /** Every keychain a case made, with the `HOME` it was made with, deleted at the class's end. */
     private val keychains = ConcurrentLinkedQueue<Pair<Path, Path>>()
     private val user = System.getProperty("user.name")
@@ -83,6 +86,7 @@ class ClaudeCodeSeatbeltTest {
         // Not under the user temporary folder or a `/tmp/loop` prefix, which every profile closes or denies.
         base = Files.createTempDirectory(Path.of("/private/tmp"), "cc-seatbelt-").toRealPath()
         sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == SEATBELT }.create()
+        launcher = classpathLauncher(base.resolve("launcher/bin/loop"))
     }
 
     @AfterAll
@@ -124,6 +128,7 @@ class ClaudeCodeSeatbeltTest {
             val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), transcript, record)
             fixture.workflow.writeText(claudeWorkflow(claude, writable = record))
             fixture.issue("t-1")
+            TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
 
             val result = LoopCommand(host(fixture, tmp)).test(listOf("run", fixture.workflow.toString(), "--once"))
 
@@ -172,7 +177,7 @@ class ClaudeCodeSeatbeltTest {
         val env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
         val workflow = reviewedWorkflow(root.resolve("project"), claude, env)
         val recorded = ConcurrentLinkedQueue<RecordedEvent>()
-        val host = Host(env = env, launcherProperty = System.getProperty("loop.launcher"), userHome = home.toString())
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
         val reviewer: RiskReviewer =
             riskReviewerFor(
                 workflow,
@@ -311,6 +316,7 @@ class ClaudeCodeSeatbeltTest {
         val claude = executable(root.resolve("claude-bin/claude"), "#!/bin/sh\necho started > '${root.resolve("started")}'\n")
         fixture.workflow.writeText(claudeWorkflow(claude))
         fixture.issue("t-1")
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         val workflow = workflowLoader(hostEnv(fixture.homeDir, fixture.loopHome, root), root).load(fixture.workflow).getOrThrow()
         val calls = ConcurrentLinkedQueue<List<String>>()
         val recording =
@@ -405,6 +411,7 @@ class ClaudeCodeSeatbeltTest {
         assertContains(lines, "OWNER=denied")
         assertContains(lines, "OWNER_HOME=denied")
         assertTrue(agentHome.keychain.exists(), "the sign in made no agent keychain")
+        assertContains(this.host("/usr/bin/tmutil", "isexcluded", agentHome.root.toString()), "[Excluded]")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
     }
 
@@ -416,7 +423,8 @@ class ClaudeCodeSeatbeltTest {
 
     /**
      * Claude Code's agent home under [loopHome], set up as the sign in command sets it up, its keychain holding a stand
-     * in login item when [withLogin].
+     * in login item when [withLogin]. Not excluded from Time Machine: `tmutil addexclusion` takes about 11 seconds, and
+     * the setup case and the sign in case check the exclusion.
      */
     private fun signedIn(
         loopHome: Path,
@@ -424,7 +432,8 @@ class ClaudeCodeSeatbeltTest {
     ): ClaudeAgentHome {
         val home = ClaudeAgentHome.of(loopHome)
         val owner = loopHome.parent.resolve("setup-home").createDirectories()
-        setUpAgentHome(home, sandbox, paths(owner), loopHome, mapOf("USER" to user, "LOGNAME" to user)).getOrThrow()
+        setUpAgentHome(home, sandbox, paths(owner), loopHome, mapOf("USER" to user, "LOGNAME" to user)) { Result.success(Unit) }
+            .getOrThrow()
         keychains.add(home.keychain to home.root)
         if (withLogin) {
             security(
@@ -472,7 +481,7 @@ class ClaudeCodeSeatbeltTest {
     ): Host =
         Host(
             env = hostEnv(fixture.homeDir, fixture.loopHome, tmp),
-            launcherProperty = System.getProperty("loop.launcher"),
+            launcherProperty = launcher.toString(),
             userHome = fixture.homeDir.toString(),
             runnerPreflight = { PreflightResult() },
         )
@@ -489,6 +498,7 @@ class ClaudeCodeSeatbeltTest {
         |  required_labels: [ready-for-agent]
         |workspace:
         |  root: ./workspaces
+        |  git: clone
         |runner:
         |  kind: claude-code
         |runners:
@@ -521,6 +531,7 @@ class ClaudeCodeSeatbeltTest {
             |  kind: files
             |workspace:
             |  root: ./workspaces
+            |  git: clone
             |runner:
             |  kind: claude-code
             |runners:
@@ -592,6 +603,21 @@ class ClaudeCodeSeatbeltTest {
         path.writeText(text)
         Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwxr-xr-x"))
         return path
+    }
+
+    /**
+     * A `loop` launcher at [path] that runs the cli's main class from this test's classpath with the java running the
+     * test, as the installed start script would, its `loop.launcher` property naming itself. The per push Seatbelt CI
+     * job skips `installDist`, so the real cases never need the installed launcher.
+     */
+    private fun classpathLauncher(path: Path): Path {
+        val java = Path.of(System.getProperty("java.home"), "bin", "java")
+        val classpath = System.getProperty("java.class.path")
+        return executable(
+            path,
+            "#!/bin/sh\nexec '$java' --enable-native-access=ALL-UNNAMED -XX:TieredStopAtLevel=1 -Dloop.launcher='$path' " +
+                "-cp '$classpath' loop.cli.MainKt \"$@\"\n",
+        )
     }
 
     private fun mode(path: Path): String = PosixFilePermissions.toString(Files.getPosixFilePermissions(path))

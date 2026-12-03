@@ -24,7 +24,9 @@ import kotlin.io.path.createDirectories
  * rewritten, the home excluded from Time Machine, then its keychain made with its empty password, the default and only
  * user keychain of that `HOME`, by `security` wrapped by [sandbox] inside the setup profile, which writes the agent home
  * whole, the search list in its preferences included, and nothing else: a mistake can never change the owner's search
- * list or default keychain ([paths] are this machine's, [hostEnv] gives `USER`). Fails with a sentence naming the step.
+ * list or default keychain ([paths] are this machine's, [hostEnv] gives `USER`). [excludeFromBackup] is
+ * [ClaudeAgentHome.excludeFromBackup], `tmutil addexclusion`, which takes about 11 seconds on macOS 27 with no backup
+ * destination: tests that do not check the exclusion pass their own. Fails with a sentence naming the step.
  */
 fun setUpAgentHome(
     home: ClaudeAgentHome,
@@ -32,12 +34,13 @@ fun setUpAgentHome(
     paths: HostPaths,
     loopHome: Path,
     hostEnv: Map<String, String>,
+    excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
 ): Result<Unit> =
     runCatching {
         runCatching { home.writeConfig() }.onFailure {
             throw IllegalStateException("cannot write the config of the agent home ${home.root}: ${it.sentence()}", it)
         }
-        home.excludeFromBackup().onFailure {
+        excludeFromBackup(home).onFailure {
             throw IllegalStateException("cannot exclude the agent home ${home.root} from Time Machine: ${it.sentence()}", it)
         }
         val setup =

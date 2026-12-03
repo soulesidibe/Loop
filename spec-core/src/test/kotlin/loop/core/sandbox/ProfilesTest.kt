@@ -24,10 +24,11 @@ import kotlin.test.assertTrue
 /**
  * m5-18, story 151: the agent's profile, built in the core from the workflow's `sandbox:` block, the deny list, the
  * runner's declared needs and the attempt's paths. Every rule names a real path, so the test's folders are real paths
- * too, and it runs on Linux as on macOS.
+ * too, and it runs on Linux as on macOS. The root's name never starts with `loop`: on Linux it sits in `/tmp`, where
+ * every profile denies Loop's entries `/tmp/loop*`, which would deny the whole test home.
  */
 class ProfilesTest {
-    private val root: Path = createTempDirectory("loop-profiles").toRealPath()
+    private val root: Path = createTempDirectory("sandbox-profiles").toRealPath()
     private val home: Path = root.resolve("home").createDirectories()
     private val userTemp: Path = root.resolve("T").createDirectories()
     private val userCache: Path = root.resolve("C").createDirectories()
