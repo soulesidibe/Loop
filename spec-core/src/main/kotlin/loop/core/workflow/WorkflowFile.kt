@@ -20,6 +20,9 @@ import loop.core.reactions.ReactionsParser
 import loop.core.resources.ResourceCheck
 import loop.core.resources.ResourcesParser
 import loop.core.sandbox.DenyList
+import loop.core.sandbox.Profiles
+import loop.core.sandbox.SandboxCheck
+import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference
 import loop.core.secrets.KeychainSecrets
@@ -197,6 +200,8 @@ class WorkflowLoader(
      * it keeps for the run, so an item is read once.
      */
     private val keychain: KeychainSecrets = KeychainSecrets(),
+    /** m5-18: whether a sandbox plugin serves the `sandbox.kind` of a workflow; [SandboxCheck.NONE] sees no plugin. */
+    private val sandboxCheck: SandboxCheck = SandboxCheck.NONE,
 ) {
     fun load(path: Path): Result<WorkflowFile> = readSource(path).fold(onSuccess = ::parse, onFailure = { Result.failure(it) })
 
@@ -305,6 +310,7 @@ class WorkflowLoader(
         val reactions = ReactionsParser.parse(config.node("reactions")?.toPlain())
         val deny = DenyList.parse(config.node("deny")?.toPlain())
         val approvals = ApprovalsConfig.parse(config.node("approvals")?.toPlain())
+        val sandbox = SandboxConfig.parse(config.node("sandbox")?.toPlain(), sandboxCheck) { resolve(folder, it) }
         val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred, keychainRefs)
 
         val workspaceRoot =
@@ -314,6 +320,12 @@ class WorkflowLoader(
                 ?.let { resolve(folder, expandEnv("workspace.root", it, envRefs)) }
                 ?: systemTemp.resolve(DEFAULT_WORKSPACES_DIR).toAbsolutePath().normalize()
         val workspaceGit = parseWorkspaceGit(config.child("workspace"), folder)
+        // m5-18: Loop's own keychain file never sits inside a folder the agent's profile makes readable or writable.
+        if (sandbox != null && !sandbox.none) {
+            Profiles.keychainRefusal(keychain.file, sandbox)?.let {
+                throw WorkflowError.InvalidConfig(it)
+            }
+        }
 
         val terminalStates = tracker.terminalStates
         checkResourcesDeclared(kinds, resources)
@@ -363,6 +375,7 @@ class WorkflowLoader(
                     reactions = reactions,
                     deny = deny,
                     approvals = approvals,
+                    sandbox = sandbox,
                 ),
             sourceHash = workflowHash(text),
             sourceText = text,
