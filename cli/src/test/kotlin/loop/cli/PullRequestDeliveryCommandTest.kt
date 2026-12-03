@@ -293,7 +293,14 @@ class PullRequestDeliveryCommandTest {
         runOnce()
         assertEquals("todo", fixture.stateOf("t-1"), "it waits for approval")
         val verified = repo.git("rev-parse", "loop/t-1")
-        assertTrue(fixture.workspace("t-1").resolve(".git").toFile().isFile, "a worktree, made in hooks mode")
+        assertTrue(
+            fixture
+                .workspace("t-1")
+                .resolve(".git")
+                .toFile()
+                .isFile,
+            "a worktree, made in hooks mode",
+        )
 
         // The upgrade: the workflow had no workspace.git, so the new default, clone on a git repository, takes over.
         val hooksLine = "  git: hooks\n"
@@ -305,8 +312,15 @@ class PullRequestDeliveryCommandTest {
         assertEquals(null, remoteBranch(repo), "nothing is pushed from a worktree in clone mode")
         assertEquals(emptyList(), posts())
         val reason = events("delivery_failed").single()
-        assertContains(reason, "the workspace t-1: the workspace is not a clone of the project, ${fixture.workspace("t-1").toRealPath()}/.git is a file, a git worktree as workspace.git: hooks makes")
-        assertContains(reason, "keep workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone")
+        val worktree = fixture.workspace("t-1").toRealPath()
+        assertContains(
+            reason,
+            "the workspace t-1: the workspace is not a clone of the project, $worktree/.git is a file, a git worktree as workspace.git: hooks makes",
+        )
+        assertContains(
+            reason,
+            "keep workspace.git: hooks until its issue is delivered, or remove the workspace so Loop makes it again as a clone",
+        )
         // The human log line carries the whole reason, where a cut once left "is not a ." (m5-17).
         assertContains(fixture.humanLog.readText(), "keep workspace.git: hooks until its issue is delivered")
 

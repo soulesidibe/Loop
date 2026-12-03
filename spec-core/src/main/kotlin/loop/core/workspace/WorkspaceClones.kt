@@ -458,7 +458,10 @@ class WorkspaceClones(
             hostEnv: Map<String, String>,
         ): WorkspaceClones? {
             if (workflow.workspaceGit != WorkspaceGitMode.Clone) return null
-            return WorkspaceClones(workflow.path.toAbsolutePath().parent, WorkspaceGit(hostEnv, clones = CloneRoots.of(CloneScope.of(workflow))))
+            return WorkspaceClones(
+                workflow.path.toAbsolutePath().parent,
+                WorkspaceGit(hostEnv, clones = CloneRoots.of(CloneScope.of(workflow))),
+            )
         }
 
         /** The branch of the workspace [key], the one a verified commit is pushed to: `loop/<key>`. */
