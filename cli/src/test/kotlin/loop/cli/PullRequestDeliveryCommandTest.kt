@@ -338,6 +338,26 @@ class PullRequestDeliveryCommandTest {
     }
 
     @Test
+    fun `m5-17 a verified worktree waiting for approval, removed by git worktree remove after the switch, is delivered from its branch`() {
+        val repo = setUp("human")
+        runOnce()
+        val verified = repo.git("rev-parse", "loop/t-1")
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", ""))
+        approve()
+        runOnce()
+        assertEquals(null, remoteBranch(repo), "refused in clone mode")
+
+        // The other fix the refusal names: the worktree removed in the project, its branch kept at the verified commit.
+        repo.git("worktree", "remove", "--force", fixture.workspace("t-1").toString())
+        approve()
+        runOnce()
+
+        assertEquals(verified, remoteBranch(repo))
+        assertEquals(1, posts().size)
+        assertEquals("review", fixture.stateOf("t-1"))
+    }
+
+    @Test
     fun `m5-17 a worktree waiting for its merge when the default turns to clone is refused, then merged in hooks mode`() {
         val repo = setUp("human", merge = true)
         runOnce()

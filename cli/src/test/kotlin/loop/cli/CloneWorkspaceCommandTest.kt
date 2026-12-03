@@ -302,6 +302,26 @@ class CloneWorkspaceCommandTest {
         assertRemedy { _, workspace -> workspace.toFile().deleteRecursively() }
     }
 
+    @Test
+    fun `m5-17 an empty git folder makes clone the default and fails the preflight naming the fix, nothing dispatched`() {
+        fixture.issue("t-1")
+        writeAgent()
+        fixture.writeWorkflow(extra = verify, git = null)
+        Files.createDirectories(fixture.projectDir.resolve(".git"))
+
+        val result = fixture.loop("run", "--once", fixture.workflow.toString())
+
+        assertNotEquals(0, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "workspace.git is clone, the default when the folder of WORKFLOW.md has a .git, and ${fixture.projectDir.toRealPath()}",
+        )
+        assertContains(result.stderr, "is not a usable git repository")
+        assertContains(result.stderr, "repair it, or write workspace.git: hooks")
+        assertEquals("todo", fixture.stateOf("t-1"))
+        assertFalse(seen.resolve("head.txt").exists(), "the agent never ran")
+    }
+
     /**
      * m5-17: a `git: hooks` attempt on t-1 commits and is refuted, a retry is due; the workflow drops its `git:` line, so
      * clone is the mode, and the retry is refused naming `git worktree remove`; [remedy] clears the worktree; the next

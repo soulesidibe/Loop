@@ -100,7 +100,7 @@ Since bl-59 Loop fetches `main` itself before every attempt, the first and every
 
 Loop's own `WORKFLOW.md` uses the plain hooks of [`workspaces.md`](workspaces.md#usage) and a prompt that syncs with `refs/loop/base/main`, which Loop fetches before each run. The earlier `fetch-base.sh` workaround is gone.
 
-Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix, see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone).
+Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix (`write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force <path>`), see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone). Loop's own workflow writes `git: clone`, as a hardened workflow should: the default rests on a `.git` the agent's user can create or delete until the sandbox lands.
 
 Workspaces live in `workspaces/` at the repository root, which is gitignored. The agent keeps its progress file and evidence in `.scratch/<identifier>/` inside its workspace, also gitignored, so they are never committed.
 
