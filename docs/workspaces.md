@@ -8,6 +8,7 @@ Policies live in [`spec-decisions.md`](spec-decisions.md), not here:
 - A file already at the Workspace path, and what happens to a new Workspace when `after_create` fails: the non-directory and workspace population rows of the same table.
 - The `LOOP_` variables: [hook environment variables](spec-decisions.md#hook-environment-variables-extension-m1-04).
 - The allow listed environment of a hook, `hooks.env_allow` and the git pins: [hook environment](spec-decisions.md#hook-environment-extension-m5-12).
+- The sandbox profile of the workspace hooks, their `sandbox_denied` events and the notice hooks left host side: [the hook profile](spec-decisions.md#the-hook-profile-extension-m5-24).
 - Workspace removal on a terminal retry: [answer 4](spec-decisions.md#4-cleanup-on-a-terminal-retry).
 - Workspace removal when a running Issue turns terminal, and at startup for every terminal Issue: [reconciliation and startup cleanup](spec-decisions.md#reconciliation-and-startup-cleanup-clarification-of-85-86-and-163-m1-16).
 
@@ -36,6 +37,18 @@ hooks:
 ```
 
 Every git the scripts run, in a worktree, a clone or the repository, gets Loop's hook pins through the environment: `GIT_CONFIG_COUNT` sets `core.hooksPath=/dev/null` and `core.fsmonitor=false`, which win over the repository's config, so no git hook and no fsmonitor program of the repository runs, and `GIT_NO_LAZY_FETCH=1` turns lazy fetch off. The `clone_git` pins of [hooks in a clone](#hooks-in-a-clone) come on top in a clone. The full rule is in [hook environment](spec-decisions.md#hook-environment-extension-m5-12).
+
+### The hook profile
+
+Since m5-24, a workflow with a `sandbox:` block whose `kind` is not `none` runs `after_create`, `before_run`, `after_run` and `before_remove` in the hook profile, built from the agent's profile. What a hook may do there:
+
+- **Write** its Workspace, its own temporary folder (`TMPDIR`) and the project's git folder, `.git` beside `WORKFLOW.md`, or the common git folder when the project is itself a linked worktree. That is where the scripts above write: the issue branch, the worktree records of `git worktree add` and `prune`, and the lock of [how parallel hooks share the repository](#how-parallel-hooks-share-the-repository). Every other path of the project stays unwritable, `WORKFLOW.md`, `scripts/` and the other Workspaces included.
+- **Read** the project, so `sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/..."` finds its script, and git's global config, `~/.gitconfig` and `~/.config/git`, which git refuses to run without. The secrets of the home folder (`~/.ssh`, `~/.config/gh` and the rest), Loop's keychain file, the login keychain, `LOOP_HOME` and `~/.profile` stay unreadable, so a hook run as `sh -l` prints one line about `~/.profile` and goes on.
+- **Never** send an Apple Event, run `open` or submit a `launchctl` job, as in every profile built from the agent's.
+
+A hook script that writes anywhere else, a file of the project or a folder of the home, fails under the sandbox. Each denial is a `sandbox_denied` event of the process kind `hook` after the hook's `hook_finished`. With `kind: none`, or no `sandbox:` block, the hooks run as before. The notice hooks, `on_human_needed` (which runs `terminal-notifier`), `on_token_threshold` and `on_budget_warning`, always run on the host.
+
+**What it costs.** Seatbelt hands back a hook's denials from the unified log once the hook exits, so each sandboxed hook takes about 1 to 2 seconds more, and up to about 10 more only when it trips 16 or more denials. An Attempt runs `before_run` and `after_run`, and a new Workspace `after_create`, so an Attempt pays about 2 to 4 seconds.
 
 ## Branch
 
@@ -245,4 +258,4 @@ Switching a workflow from `clone` back to the worktree hooks leaves the keep ref
 
 ### Threat model
 
-Clones protect the operator's repository against mistakes and casual misuse by an agent, not against a hostile agent. Two hostile paths are closed: Loop's own git runs with lazy fetch off, so a promisor the agent configures never runs from it (bl-246), and Loop's own git never follows the clone's `.git` to the project, through the layout check and the three pins above (bl-253), the git of the core checks and of the protected roots check included (bl-254). Verification still runs the agent's build code unsandboxed as the operator, and any write by absolute path, `git push /abs/path/to/project` included, stays possible until the OS sandbox of M5. The decision and the options set aside are in [ADR 0002](adr/0002-clone-workspaces-isolate-the-operators-refs.md).
+Clones protect the operator's repository against mistakes and casual misuse by an agent, not against a hostile agent. Two hostile paths are closed: Loop's own git runs with lazy fetch off, so a promisor the agent configures never runs from it (bl-246), and Loop's own git never follows the clone's `.git` to the project, through the layout check and the three pins above (bl-253), the git of the core checks and of the protected roots check included (bl-254). Verification still runs the agent's build code unsandboxed as the operator, and any write by absolute path, `git push /abs/path/to/project` included, stays possible until the OS sandbox of M5. Under a sandbox, the agent's profile leaves the project unwritable and the hooks run in [the hook profile](#the-hook-profile), so the agent can no longer change the project between a check of Loop's and the git process that relies on it. The decision and the options set aside are in [ADR 0002](adr/0002-clone-workspaces-isolate-the-operators-refs.md).

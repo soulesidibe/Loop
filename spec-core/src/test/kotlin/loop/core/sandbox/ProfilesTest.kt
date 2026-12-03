@@ -472,13 +472,23 @@ class ProfilesTest {
 
         val workspace = plain.resolve("w").createDirectories()
         val writable = hookProfile(paths = hookAttempt.copy(workspace = workspace, workspaceRoot = plain), folder = plain).writable
-        assertEquals(setOf(workspace, workspace.resolve(".scratch")), writable.map { Path.of(it.path) }.filter { it.startsWith(plain) }.toSet())
+        assertEquals(
+            setOf(workspace, workspace.resolve(".scratch")),
+            writable.map { Path.of(it.path) }.filter { it.startsWith(plain) }.toSet(),
+        )
         assertContains(hookProfile(folder = linked).writable, subpath(common))
     }
 
     @Test
     fun `m5-24 Loop's keychain file inside the project is refused, since the hook profile reads the project`() {
-        val refused = Profiles.hook(sandbox, DenyList(), hookAttempt, host.copy(keychainFile = project.resolve("loop.keychain-db")), project)
+        val refused =
+            Profiles.hook(
+                sandbox,
+                DenyList(),
+                hookAttempt,
+                host.copy(keychainFile = project.resolve("loop.keychain-db")),
+                project,
+            )
 
         val error = refused.exceptionOrNull()
         assertIs<WorkflowError.InvalidConfig>(error)

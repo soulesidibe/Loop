@@ -419,7 +419,14 @@ class HookRunnerTest {
         assertTrue(first.profile.writable.any { it.path == workspace.toString() }, "the workspace is writable")
         // Each hook gets a temporary folder of its own as TMPDIR, removed once it ended.
         val temp = first.command.environment.getValue("TMPDIR")
-        assertTrue(Path.of(temp).fileName.toString().startsWith("loop-hook-"), temp)
+        assertTrue(
+            Path
+                .of(temp)
+                .fileName
+                .toString()
+                .startsWith("loop-hook-"),
+            temp,
+        )
         assertFalse(Path.of(temp).exists(), "the hook's temporary folder is removed")
         assertEquals("1", first.command.environment["GIT_NO_LAZY_FETCH"], "the git pins still reach the hook")
     }
@@ -459,7 +466,11 @@ class HookRunnerTest {
                     runner = commandRunner("./agent.sh"),
                     pollingIntervalMs = 1000,
                     promptTemplate = "Do {{ issue.identifier }}",
-                    config = WorkflowConfig(agent = AgentConfig(maxTurns = 1), hooks = HooksConfig(afterCreate = "echo created > made.txt")),
+                    config =
+                        WorkflowConfig(
+                            agent = AgentConfig(maxTurns = 1),
+                            hooks = HooksConfig(afterCreate = "echo created > made.txt"),
+                        ),
                 )
             val hostHome = createTempDirectory("loop-hook-denied-home").toRealPath()
             val hooks =
@@ -544,11 +555,13 @@ class HookRunnerTest {
                         override val argv = command.argv
                         override val environment = command.environment
 
-                        override fun denials(): List<SandboxDenial> = throw IncompleteDenialsException("the end marker is missing", read.take(1))
+                        override fun denials(): List<SandboxDenial> =
+                            throw IncompleteDenialsException("the end marker is missing", read.take(1))
                     }
             }
 
-        val incomplete = runBlocking { ShellHookRunner(sandbox = hookSandbox(failing)).run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) }
+        val incomplete =
+            runBlocking { ShellHookRunner(sandbox = hookSandbox(failing)).run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) }
         assertTrue(incomplete.ok)
         assertEquals(read.take(1), incomplete.denials)
         assertNull(incomplete.denialsIncomplete?.dropped)
@@ -575,7 +588,8 @@ class HookRunnerTest {
                 ): SandboxedCommand = throw SandboxException("the fake sandbox cannot apply the profile")
             }
 
-        val result = runBlocking { ShellHookRunner(sandbox = hookSandbox(refusing)).run(HookName.AFTER_CREATE, "touch ran", workspace, env, 10_000) }
+        val result =
+            runBlocking { ShellHookRunner(sandbox = hookSandbox(refusing)).run(HookName.AFTER_CREATE, "touch ran", workspace, env, 10_000) }
 
         assertFalse(result.ok)
         assertNull(result.exitCode)

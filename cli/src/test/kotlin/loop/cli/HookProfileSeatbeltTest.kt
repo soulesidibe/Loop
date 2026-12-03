@@ -118,7 +118,8 @@ class HookProfileSeatbeltTest {
         val script =
             "project=\$(dirname \"\$LOOP_WORKFLOW\") && echo made > made.txt && " +
                 "git -C \"\$project\" update-ref refs/loop/hook-probe HEAD && git config --global user.name > name.txt"
-        val manager = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(afterCreate = script, timeoutMs = 60_000), runner, clones)
+        val manager =
+            WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(afterCreate = script, timeoutMs = 60_000), runner, clones)
         var ran: HookResult? = null
         val listener =
             object : HookListener {
@@ -187,12 +188,19 @@ class HookProfileSeatbeltTest {
         started: Long,
     ) {
         val total = (System.nanoTime() - started) / 1_000_000
-        println("hook $name: shell ${result.durationMs} ms, ${total - result.durationMs} ms more for its denials and cleanup\n  ${describe(result)}")
+        println(
+            "hook $name: shell ${result.durationMs} ms, ${total - result.durationMs} ms more for its denials and cleanup\n  ${describe(
+                result,
+            )}",
+        )
     }
 
     private fun describe(result: HookResult): String =
         "exit ${result.exitCode}, output: ${result.output.take(MAX_SHOWN)}, denials: " +
-            result.denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ", transform = SandboxDenial::describe) +
+            result.denials
+                .distinct()
+                .take(MAX_DENIALS_SHOWN)
+                .joinToString("; ", transform = SandboxDenial::describe) +
             (result.denialsIncomplete?.let { ", incomplete: ${it.reason}" } ?: "")
 
     private companion object {
