@@ -108,11 +108,15 @@ public class SecretRedactor(
     ) {
         // Two names with one value: the first name in sort order names the marker. A value with a
         // quote, a backslash or a control character is also known in its json escaped form, the
-        // form a raw stream-json runner line carries, under the same name.
+        // form a raw stream-json runner line carries, under the same name. Loop-161: a value with
+        // a leading or trailing space is also known trimmed, the form a tracker uses, when that
+        // form is still MIN_SECRET_LENGTH characters or more.
         val nameOf: Map<String, String> =
             secrets
-                .flatMap { (name, value) -> listOf(name to value, name to jsonEscaped(value)) }
-                .sortedByDescending { (name, _) -> name }
+                .flatMap { (name, value) ->
+                    val trimmed = value.trim().takeIf { it != value && it.length >= MIN_SECRET_LENGTH }
+                    listOfNotNull(name to value, name to jsonEscaped(value), trimmed?.let { name to it })
+                }.sortedByDescending { (name, _) -> name }
                 .associate { (name, value) -> value to name }
 
         val known: Regex? =

@@ -204,7 +204,8 @@ Since [#196](https://github.com/soulesidibe/Loop/issues/196) the items live in a
 
 - **The file.** `~/Library/Keychains/loop.keychain-db` by default. `LOOP_KEYCHAIN`, in the environment of `loop`, names another path; Loop makes it absolute. The file is never added to the keychain search list, so no runtime's own search walks it: Loop reads it by its path only.
 - **A missing file** stops startup, naming the key, the service and the path, never a value: `tracker.provider.token: the Keychain item loop-token could not be read, Loop's keychain file /Users/me/Library/Keychains/loop.keychain-db does not exist`. Loop runs no `security` then.
-- **A locked file** behaves like a locked Keychain: `security` waits at the unlock prompt, and Loop stops it after 30 seconds and fails the read. Unlock the file before you start `loop run`.
+- **A locked file** behaves like a locked Keychain: `security` waits at the unlock prompt, and Loop stops it after 30 seconds and fails the read. Unlock the file before you start `loop run`. Since Loop-161 a read that timed out is kept for 2 minutes, so a hung Keychain costs `loop run` 30 seconds once in that time, not on every tick: once you unlock the file, the next read can take up to 2 minutes to come.
+- **A value that starts with `$`** is refused, since Loop-161, naming the key and the service: a tracker would read it as the name of another variable. No GitHub token starts with `$`.
 
 Create the file once. `security` asks for the file's own password, which unlocks it after a restart; keep it in your password manager:
 
