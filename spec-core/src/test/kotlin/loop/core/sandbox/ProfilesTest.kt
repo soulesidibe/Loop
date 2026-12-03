@@ -357,7 +357,13 @@ class ProfilesTest {
         val profiles =
             listOf(SandboxNeeds.NONE, claudeNeeds, SandboxNeeds(login = listOf(keychains), stateFolders = listOf(keychains))).flatMap {
                 listOf("agent" to Profiles.agent(sandbox, DenyList(), it, attempt, host), "reviewer" to reviewer(it))
-            }
+            } +
+                listOf(
+                    "sign in" to signIn(),
+                    "agent home setup" to setup(),
+                    "agent home setup asking for the keychains" to
+                        Profiles.agentHome(sandbox, DenyList(), setupNeeds.copy(login = listOf(keychains)), loopHome, null, host),
+                )
         for ((name, built) in profiles) {
             val profile = built.getOrNull() ?: continue
             assertContains(profile.denied, subpath(keychains), "$name denies the folder")
@@ -404,6 +410,51 @@ class ProfilesTest {
         assertFalse(readable(profile, loopHome.resolve("attempts/x/tool-config.json")), "nothing of LOOP_HOME")
         assertTrue(readable(profile, settings), "its settings file")
         assertFalse(writable(profile, settings), "its settings file is never writable")
+    }
+
+    private val signInTemp: Path = userTemp.resolve("claude-sign-in-1").createDirectories()
+
+    /** What the keychain setup of the agent home needs: the agent home writable whole. */
+    private val setupNeeds = SandboxNeeds(home = agentHome, stateFolders = listOf(agentHome))
+
+    private fun signIn() = Profiles.agentHome(sandbox, DenyList(), claudeNeeds, loopHome, signInTemp, host)
+
+    private fun setup() = Profiles.agentHome(sandbox, DenyList(), setupNeeds, loopHome, null, host)
+
+    @Test
+    fun `the sign in reads only its agent home of the home folder and writes no more than the agent`() {
+        val profile = signIn().getOrThrow()
+
+        assertTrue(readable(profile, agentHome.resolve(".claude/settings.json")), "the agent home is readable")
+        assertTrue(readable(profile, home.resolve(".m2/settings.xml")), "sandbox read_home stays readable")
+        listOf(home.resolve("Documents/x"), home.resolve(".claude/settings.json"), home.resolve(".ssh/id_ed25519"), loopHome.resolve("x"))
+            .forEach { assertFalse(readable(profile, it), "the sign in reads $it") }
+        listOf(agentHome.resolve("Library/Keychains/agent.keychain-db"), agentHome.resolve(".claude/.claude.json"), signInTemp.resolve("x"))
+            .forEach { assertTrue(writable(profile, it), "$it writable") }
+        (unwritableInHome + listOf(home.resolve("Library/Preferences/com.apple.security.plist"), workspace.resolve("x"), userTemp.resolve("x")))
+            .forEach { assertFalse(writable(profile, it), "the sign in writes $it") }
+        assertEquals(Profiles.DENIED_OPERATIONS, profile.deniedOperations)
+        assertTrue(profile.unixSockets.isEmpty(), "the sign in reaches no broker")
+    }
+
+    @Test
+    fun `the agent home setup writes only the agent home, never the owner's preferences`() {
+        val profile = setup().getOrThrow()
+
+        listOf(agentHome.resolve("Library/Keychains/agent.keychain-db"), agentHome.resolve("Library/Preferences/com.apple.security.plist"))
+            .forEach { assertTrue(writable(profile, it), "$it writable") }
+        listOf(home.resolve("Library/Preferences/com.apple.security.plist"), home.resolve("x"), loopHome.resolve("x"), userTemp.resolve("x"))
+            .forEach { assertFalse(writable(profile, it), "the setup writes $it") }
+        assertFalse(readable(profile, home.resolve("Library/Keychains/login.keychain-db")), "the login keychain")
+    }
+
+    @Test
+    fun `an agent home profile without an agent home, or with one that holds a denied folder, is refused`() {
+        assertTrue(Profiles.agentHome(sandbox, DenyList(), SandboxNeeds.NONE, loopHome, null, host).isFailure, "no agent home")
+        listOf(loopHome, home).forEach { folder ->
+            val built = Profiles.agentHome(sandbox, DenyList(), SandboxNeeds(home = folder), loopHome, null, host)
+            assertTrue(built.isFailure, "$folder as the agent home")
+        }
     }
 
     @Test

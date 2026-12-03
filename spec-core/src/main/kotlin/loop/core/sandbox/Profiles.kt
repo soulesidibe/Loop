@@ -118,6 +118,73 @@ object Profiles {
     ): Result<SandboxProfile> =
         build(Process.REVIEWER, sandbox, deny, needs, attempt.copy(brokerSocket = null, loopHomeNeeds = emptyList()), host)
 
+    /**
+     * The profile of a process Loop starts in a runner's agent home outside any attempt (m5-19): the setup of its
+     * keychain, whose [needs] write the agent home whole, and the owner's sign in, whose [needs] are the runtime's agent
+     * needs. Never more reach than an agent: the home folder closed but the agent home ([SandboxNeeds.home]), what the
+     * [sandbox] block opens to reading and the process's own temporary folder [temp]; writable only the state of
+     * [needs] and [temp]; `~/Library/Keychains`, `LOOP_HOME` ([loopHome]) but the agent home, Loop's entries in the
+     * temporary folders and the Gradle daemons denied, the secrets unreadable, the executables of [deny] and the
+     * [DENIED_OPERATIONS] refused. The owner's `~/Library/Preferences` is never writable, so a mistake of `security` cannot
+     * change the owner's search list or default keychain. Fails when [needs] has no agent home or the agent home is or
+     * holds a denied folder or the home folder.
+     */
+    fun agentHome(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        needs: SandboxNeeds,
+        loopHome: Path,
+        temp: Path?,
+        host: HostPaths,
+    ): Result<SandboxProfile> {
+        val agentHome = needs.home ?: return Result.failure(IllegalArgumentException("the runtime declares no agent home"))
+        val denied =
+            listOf(
+                real(host.userTemp).resolve(LOOP_ENTRY_PREFIX) to Match.Prefix,
+                real(Path.of("/tmp")).resolve(LOOP_ENTRY_PREFIX) to Match.Prefix,
+                real(loopHome) to Match.Subpath,
+                real(host.home.resolve(KEYCHAINS)) to Match.Subpath,
+            ) + host.gradleUserHomes.map { real(it.resolve(GRADLE_DAEMON)) to Match.Subpath }
+        val real = real(agentHome)
+        (denied.map { (folder, match) -> if (match == Match.Prefix) folder.parent else folder } + listOf(real(host.home)))
+            .firstOrNull { it.startsWith(real) }
+            ?.let { held ->
+                return Result.failure(IllegalArgumentException("the agent home $agentHome is or holds $held; give it a folder of its own"))
+            }
+        val home = host.home
+        val writable =
+            (needs.stateFolders + listOfNotNull(temp)).map(::subpath) + needs.stateFiles.map(::prefix) +
+                DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
+        val readable =
+            (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome + sandbox.readOnly).map(::subpath) +
+                needs.login.map(::fileOrFolder)
+        val readOnly = needs.config.map(::subpath)
+        val exceptions = (listOf(agentHome) + listOfNotNull(temp)).map(::subpath)
+        val secrets =
+            SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
+                SECRET_FILES.map { literal(home.resolve(it)) } +
+                withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
+                sandbox.denyRead.map(::subpath)
+        val allowed = writable + readable + readOnly + exceptions
+        return Result.success(
+            SandboxProfile(
+                writable = writable.distinct(),
+                readable = readable.distinct(),
+                readOnly = readOnly.distinct(),
+                closed = listOf(subpath(home)),
+                denied = denied.map { (folder, match) -> SandboxPath(folder.toString(), match) }.distinct(),
+                exceptions = exceptions.distinct(),
+                secrets = secrets.distinct(),
+                metadata = ancestors(allowed.filter { it.match != Match.Prefix }.map { it.path }),
+                deniedExecutables = deniedExecutables(deny, host),
+                deniedOperations = DENIED_OPERATIONS,
+                machServices = needs.machServices,
+                network = SandboxNetwork.BEFORE_PROXY,
+                pseudoTerminal = needs.pseudoTerminal,
+            ),
+        )
+    }
+
     /** Which process a profile is for: the agent writes its workspace, the reviewer only reads it. */
     private enum class Process { AGENT, REVIEWER }
 

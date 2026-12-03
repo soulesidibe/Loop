@@ -198,6 +198,23 @@ public interface RunnerSandbox {
     public val sandbox: Sandbox
 
     /**
+     * `LOOP_HOME`, under which a runner keeps the agent home of its runtime, a folder of Loop's outside every workspace
+     * (Claude Code's `claude-code-home`, m5-19).
+     */
+    public val loopHome: Path
+
+    /**
+     * The environment of one sandboxed process of the attempt [ctx], from the [env] it would get: its own temporary
+     * folder [temp] as `TMPDIR`, and what the sandbox needs of the build tools (Gradle's daemon registry under the
+     * workspace's `.scratch/`, for example).
+     */
+    public fun environment(
+        ctx: AttemptContext,
+        env: Map<String, String>,
+        temp: Path,
+    ): Map<String, String>
+
+    /**
      * The agent's profile for one process of the attempt [ctx]: its workspace, the broker socket of its env, what it
      * needs of `LOOP_HOME`, and the runner's [process]. Throws when the profile cannot be built, which fails the start.
      */
