@@ -1,5 +1,6 @@
 package loop.runner.process
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,6 +19,11 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
@@ -31,7 +37,8 @@ import kotlin.time.Duration.Companion.seconds
  * What to start: [argv] run in [cwd] with exactly [environment] (nothing is inherited from
  * the host, see [hostEnvironment]), [stdin] written then closed. With [stdinLines] (m3-07),
  * stdin stays open after [stdin]: each text received from the channel is written and flushed
- * as it comes, and stdin is closed once the channel is closed.
+ * as it comes, and stdin is closed once the channel is closed. With [sandbox] (m5-18), the command starts wrapped in the
+ * attempt's sandbox under its profile, see [ProcessGroupLauncher].
  */
 data class LaunchSpec(
     val argv: List<String>,
@@ -39,6 +46,13 @@ data class LaunchSpec(
     val environment: Map<String, String>,
     val stdin: String = "",
     val stdinLines: ReceiveChannel<String>? = null,
+    val sandbox: SandboxLaunch? = null,
+)
+
+/** The attempt's [sandbox] and the [profile] its process runs under (m5-18), both from the core. */
+data class SandboxLaunch(
+    val sandbox: Sandbox,
+    val profile: SandboxProfile,
 )
 
 /** What a launched process did, in order. */
@@ -59,9 +73,13 @@ sealed interface ProcessEvent {
         val text: String,
     ) : ProcessEvent
 
-    /** The process exited with [exitCode] and its group is cleaned up; always the last event. */
+    /**
+     * The process exited with [exitCode] and its group is cleaned up; always the last event. [denials] are what the
+     * sandbox denied the process, in order (m5-18), always empty without a sandbox.
+     */
     data class Exited(
         val exitCode: Int,
+        val denials: List<SandboxDenial> = emptyList(),
     ) : ProcessEvent
 }
 
@@ -93,6 +111,12 @@ sealed interface ProcessEvent {
  * memory: a `loop:` line on stderr names its stream and its size in its place, and reading
  * goes on with the next line.
  *
+ * Sandbox (m5-18): with [LaunchSpec.sandbox], the command is wrapped by the sandbox under its profile before the start,
+ * so the setsid launcher execs the wrapped command: the sandboxed process starts in a new session with no controlling
+ * terminal, and every child inherits the sandbox. Once the process exited and its group was cleaned up, the sandbox's
+ * denials come back on [ProcessEvent.Exited]. A sandbox that cannot apply its profile fails the start with
+ * [ProcessEvent.SpawnFailed] naming its kind. A cancelled collection emits nothing more, so its denials are not asked for.
+ *
  * Containers: Loop needs an init that reaps orphans (`docker run --init`, tini), otherwise
  * zombie members keep the group probe true until [gracePeriod] ends.
  */
@@ -108,12 +132,19 @@ class ProcessGroupLauncher(
     /** A cold flow: collecting it starts the process, cancelling the collection kills its group. */
     fun launch(spec: LaunchSpec): Flow<ProcessEvent> =
         channelFlow {
+            val wrapped =
+                try {
+                    spec.sandbox?.let { (sandbox, profile) -> sandbox.wrap(SandboxCommand(spec.argv, spec.cwd, spec.environment), profile) }
+                } catch (e: RuntimeException) {
+                    send(ProcessEvent.SpawnFailed("the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message}"))
+                    return@channelFlow
+                }
             val builder =
-                ProcessBuilder(listOf("perl", "-MPOSIX=setsid", "-e", LAUNCHER) + spec.argv)
+                ProcessBuilder(listOf("perl", "-MPOSIX=setsid", "-e", LAUNCHER) + (wrapped?.argv ?: spec.argv))
                     .directory(spec.cwd.toFile())
             builder.environment().apply {
                 clear()
-                putAll(spec.environment)
+                putAll(wrapped?.environment ?: spec.environment)
             }
 
             // An already cancelled collection never spawns a process.
@@ -165,14 +196,26 @@ class ProcessGroupLauncher(
                 killTree(process, pgid, seen, problems)
                 cleanedUp = true
                 problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
+                val denials = wrapped?.let { denialsOf(it) }.orEmpty()
                 reported = true
-                send(ProcessEvent.Exited(exitCode))
+                send(ProcessEvent.Exited(exitCode, denials))
             } finally {
                 if (!cleanedUp) killTree(process, pgid, seen, problems)
                 // Cancelled before the problems were emitted: the collector is gone, so they go to the log.
                 if (!reported) problems.forEach(warn)
                 readers.cancel()
             }
+        }
+
+    /** What the sandbox denied the ended process; a sandbox that cannot tell gives none and a `loop:` line through [warn]. */
+    private suspend fun denialsOf(wrapped: SandboxedCommand): List<SandboxDenial> =
+        try {
+            runInterruptible(Dispatchers.IO) { wrapped.denials() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            warn("loop: the sandbox could not hand back its denials: ${e.message}")
+            emptyList()
         }
 
     private suspend fun writeStdin(
