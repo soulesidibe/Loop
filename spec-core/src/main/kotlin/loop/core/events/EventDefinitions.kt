@@ -31,6 +31,10 @@ object EventDefinitions {
             RateLimit,
             // m5-08: a call the runner's generated policy denied, with its deny list id.
             PolicyDenied,
+            // m5-18: an operation the sandbox denied a process, with the process kind.
+            SandboxDenied,
+            // m5-18: the sandbox's denials of a process are not all known.
+            SandboxDenialsIncomplete,
             // Spend.
             Usage,
             TokenCapReached,

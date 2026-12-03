@@ -6,12 +6,15 @@ import loop.api.DeliveryExecutor
 import loop.api.ProjectId
 import loop.api.RiskReviewer
 import loop.api.RunnerCapabilities
+import loop.api.SandboxProvider
 import loop.api.SecretRedactor
 import loop.api.TrackerAdapter
 import loop.api.TrackerContext
 import loop.api.TrackerError
 import loop.api.isBasicEnvName
 import loop.core.resources.ResourceCheck
+import loop.core.sandbox.SandboxCheck
+import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainReference
 import loop.core.secrets.KeychainSecrets
 import loop.core.trackers.TrackerEntry
@@ -126,6 +129,14 @@ class Host(
     }
 
     /**
+     * The sandbox plugins of this host (m5-18), found like [runnerPlugins]: none on the classpath until the Seatbelt
+     * provider of m5-38, then the JARs'. A `sandbox.kind` none serves fails preflight with `invalid_config`.
+     */
+    val sandboxPlugins: Result<SandboxPlugins> by lazy {
+        pluginFolder.fold(onSuccess = { SandboxPlugins.discover(it) }, onFailure = { Result.failure(it) })
+    }
+
+    /**
      * The [WorkflowLoader] every command uses: this env and home, [trackerPlugins], [runnerPlugins] and
      * [resourcePlugins]. Plugins that could not be found fail every load with the reason, resource plugins only when
      * `resources:` declares a resource. With [deferSecrets] (bl-70), an unset secret is named in
@@ -147,6 +158,12 @@ class Host(
             resources =
                 resourcePlugins.fold({ it }, { error ->
                     ResourceCheck { _ ->
+                        Result.failure(IllegalStateException(error.sentence()))
+                    }
+                }),
+            sandboxes =
+                sandboxPlugins.fold({ it }, { error ->
+                    SandboxCheck { _ ->
                         Result.failure(IllegalStateException(error.sentence()))
                     }
                 }),
@@ -229,6 +246,7 @@ fun workflowLoader(
     deferSecrets: Boolean = false,
     resources: ResourceCheck = ResourcePlugins.classpath,
     keychain: KeychainSecrets = KeychainSecrets(env = env),
+    sandboxes: SandboxCheck = SandboxPlugins.classpath,
 ): WorkflowLoader =
     WorkflowLoader(
         env = env,
@@ -238,7 +256,58 @@ fun workflowLoader(
         deferSecrets = deferSecrets,
         resourceCheck = resources,
         keychain = keychain,
+        sandboxCheck = sandboxes,
     )
+
+/**
+ * The sandbox plugins of a host (m5-18, PLAN 11.2 layer 2): every [SandboxProvider] found with `ServiceLoader` on
+ * `loop.api.SandboxProvider`, like the resource plugins, first on the classpath, then in each JAR of the plugin folder,
+ * each serving one `sandbox.kind`. As the [SandboxCheck] of the loader, it tells whether a provider serves a kind.
+ */
+class SandboxPlugins private constructor(
+    private val found: List<PluginFolder.Found<SandboxProvider>>,
+) : SandboxCheck {
+    /** The kinds served, classpath first in `ServiceLoader` order, then the JARs' by file name. */
+    val kinds: List<String> = found.map { it.provider.kind }
+
+    /** The provider serving [kind], or null when none does. */
+    fun provider(kind: String): SandboxProvider? = found.firstOrNull { it.provider.kind == kind }?.provider
+
+    override fun serves(kind: String): Result<Boolean> = Result.success(provider(kind) != null)
+
+    companion object {
+        /** The registry of [found], or a failure naming a provider of a blank kind or of `none`, or both providers of one kind. */
+        fun of(found: List<PluginFolder.Found<SandboxProvider>>): Result<SandboxPlugins> {
+            val owners = mutableMapOf<String, PluginFolder.Found<SandboxProvider>>()
+            for (entry in found) {
+                val kind = entry.provider.kind
+                if (kind.isBlank() || kind == SandboxConfig.NONE) {
+                    return Result.failure(IllegalStateException("the sandbox plugin ${entry.describe()} serves the kind \"$kind\""))
+                }
+                owners[kind]?.let {
+                    return Result.failure(
+                        IllegalStateException(
+                            "two sandbox plugins serve the sandbox kind \"$kind\": ${it.describe()} and ${entry.describe()}",
+                        ),
+                    )
+                }
+                owners[kind] = entry
+            }
+            return Result.success(SandboxPlugins(found))
+        }
+
+        /** The providers of the classpath, then those of each JAR of [folder]. A JAR or a provider that cannot load fails, naming it. */
+        fun discover(folder: PluginFolder): Result<SandboxPlugins> =
+            runCatching { folder.providers(SandboxProvider::class.java, "sandbox plugins") }
+                .fold(onSuccess = ::of, onFailure = { Result.failure(it) })
+
+        /** The classpath's providers only, for a loader built without a host (tests, the startup redactor). */
+        val classpath: SandboxPlugins by lazy { discover(PluginFolder.CLASSPATH_ONLY).getOrThrow() }
+
+        private fun PluginFolder.Found<SandboxProvider>.describe(): String =
+            "${provider.javaClass.name} from ${PluginFolder.describe(source)}"
+    }
+}
 
 /**
  * The tracker named by `tracker.kind` (m3-05): the provider of [plugins] whose kind matches builds it from the

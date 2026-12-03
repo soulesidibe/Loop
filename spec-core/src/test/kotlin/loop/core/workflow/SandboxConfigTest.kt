@@ -1,0 +1,160 @@
+package loop.core.workflow
+
+import kotlinx.coroutines.runBlocking
+import loop.core.sandbox.SandboxCheck
+import loop.core.sandbox.SandboxConfig
+import loop.core.secrets.KeychainSecrets
+import loop.core.template.TemplateEngine
+import java.nio.file.Path
+import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+
+/**
+ * m5-18: the `sandbox:` keys of `WORKFLOW.md`. `kind` selects a sandbox provider registered by kind, `none` is the
+ * explicit way out, and `writable`, `read_only`, `read_home` and `deny_read` list paths the agent's profile reads. A
+ * kind no provider serves fails preflight with `invalid_config` naming it.
+ */
+class SandboxConfigTest {
+    private val folder: Path = createTempDirectory("loop-sandbox-config").toRealPath()
+    private val home: Path = createTempDirectory("loop-sandbox-home").toRealPath()
+
+    /** Serves `seatbelt` only, as the host will once m5-38 registers its provider. */
+    private val seatbelt = SandboxCheck { kind -> Result.success(kind == "seatbelt") }
+
+    private fun write(extra: String): Path =
+        folder.resolve("WORKFLOW.md").also {
+            it.writeText(
+                """
+                |---
+                |tracker:
+                |  kind: files
+                |runner:
+                |  kind: command
+                |runners:
+                |  command:
+                |    command: ./agent.sh
+                |$extra
+                |---
+                |Work on {{ issue.identifier }}
+                """.trimMargin(),
+            )
+        }
+
+    private fun loader(check: SandboxCheck = seatbelt): WorkflowLoader {
+        val env = mapOf("HOME" to home.toString())
+        return WorkflowLoader(env = env, home = home, sandboxCheck = check, keychain = KeychainSecrets(env = env))
+    }
+
+    private fun load(
+        extra: String,
+        check: SandboxCheck = seatbelt,
+    ): WorkflowFile = loader(check).load(write(extra)).getOrThrow()
+
+    private fun preflight(
+        extra: String,
+        check: SandboxCheck = seatbelt,
+    ): PreflightResult = runBlocking { Preflight(loader(check), write(extra), TemplateEngine()) { null }.check() }
+
+    @Test
+    fun `the sandbox keys parse, a tilde path under the home folder and a relative one under the workflow's folder`() {
+        val workflow =
+            load(
+                """
+                |sandbox:
+                |  kind: seatbelt
+                |  writable: [~/.gradle, ~/Library/Caches/org.swift.swiftpm]
+                |  read_only: [~/.gradle/init.d, ~/.gradle/gradle.properties]
+                |  read_home: [~/.m2, ~/Library/Developer]
+                |  deny_read: [secrets, /opt/company/keys]
+                """.trimMargin(),
+            )
+
+        assertEquals(
+            SandboxConfig(
+                kind = "seatbelt",
+                writable = listOf(home.resolve(".gradle"), home.resolve("Library/Caches/org.swift.swiftpm")),
+                readOnly = listOf(home.resolve(".gradle/init.d"), home.resolve(".gradle/gradle.properties")),
+                readHome = listOf(home.resolve(".m2"), home.resolve("Library/Developer")),
+                denyRead = listOf(folder.resolve("secrets"), Path.of("/opt/company/keys")),
+            ),
+            workflow.config.sandbox,
+        )
+    }
+
+    @Test
+    fun `kind none is accepted with no provider at all, and a workflow without the block has none`() {
+        val none = load("sandbox:\n  kind: none", check = SandboxCheck.NONE)
+
+        assertEquals(SandboxConfig(kind = SandboxConfig.NONE), none.config.sandbox)
+        assertEquals(true, none.config.sandbox?.none)
+        assertNull(load("").config.sandbox, "no sandbox block, which m5-20 refuses")
+    }
+
+    @Test
+    fun `a kind no provider serves fails preflight with invalid_config naming the kind`() {
+        val result = preflight("sandbox:\n  kind: seatbelt", check = SandboxCheck.NONE)
+
+        assertIs<PreflightResult.Failed>(result, result.toString())
+        assertEquals("invalid_config", result.code)
+        assertContains(result.message, "sandbox.kind is seatbelt")
+        assertContains(result.message, "no sandbox plugin serves")
+    }
+
+    @Test
+    fun `a missing kind, an unknown key and a path that is not a list fail with invalid_config naming the key`() {
+        listOf(
+            "sandbox:\n  writable: [~/.gradle]" to "sandbox.kind is required",
+            "sandbox:\n  kind: seatbelt\n  writeable: [~/.gradle]" to "sandbox.writeable is not a key of sandbox",
+            "sandbox:\n  kind: seatbelt\n  read_home: ~/.m2" to "sandbox.read_home must be a list of paths",
+            "sandbox: seatbelt" to "sandbox must be a map",
+        ).forEach { (extra, message) ->
+            val result = preflight(extra)
+            assertIs<PreflightResult.Failed>(result, extra)
+            assertEquals("invalid_config", result.code, extra)
+            assertContains(result.message, message)
+        }
+    }
+
+    @Test
+    fun `Loop's keychain file inside a folder the sandbox block opens fails preflight with invalid_config`() {
+        val result = preflight("sandbox:\n  kind: seatbelt\n  read_home: [~/Library]")
+
+        assertIs<PreflightResult.Failed>(result, result.toString())
+        assertEquals("invalid_config", result.code)
+        assertContains(result.message, "Loop's keychain file ${home.resolve("Library/Keychains/loop.keychain-db")}")
+        assertContains(result.message, "sandbox.read_home")
+        assertIs<PreflightResult.Ok>(preflight("sandbox:\n  kind: none\n  read_home: [~/Library]"), "kind none opens nothing")
+    }
+
+    @Test
+    fun `a sandbox path with a variable or another user's home folder fails with invalid_config, never read as relative`() {
+        listOf(
+            "sandbox:\n  kind: seatbelt\n  writable: [\$HOME/.gradle]" to "sandbox.writable holds \$HOME/.gradle",
+            "sandbox:\n  kind: seatbelt\n  read_home: [\"\${HOME}/.m2\"]" to "sandbox.read_home holds \${HOME}/.m2",
+            "sandbox:\n  kind: seatbelt\n  deny_read: [~alice/keys]" to "sandbox.deny_read holds ~alice/keys",
+        ).forEach { (extra, message) ->
+            val result = preflight(extra)
+            assertIs<PreflightResult.Failed>(result, extra)
+            assertEquals("invalid_config", result.code, extra)
+            assertContains(result.message, message)
+        }
+    }
+
+    @Test
+    fun `Loop's keychain file inside the workspace root fails preflight under a sandbox, not at the attempt`() {
+        val extra = "workspace:\n  root: ~/Library/Keychains\nsandbox:\n  kind: seatbelt"
+
+        val result = preflight(extra)
+
+        assertIs<PreflightResult.Failed>(result, result.toString())
+        assertEquals("invalid_config", result.code)
+        assertContains(result.message, "workspace.root")
+        assertContains(result.message, "Loop's keychain file")
+        assertIs<PreflightResult.Ok>(preflight("workspace:\n  root: ~/Library/Keychains\nsandbox:\n  kind: none"))
+    }
+}
