@@ -78,9 +78,11 @@ sealed interface ProcessEvent {
 
     /**
      * The process exited with [exitCode] and its group is cleaned up; always the last event. [denials] are what the
-     * sandbox denied the process, in order (m5-18), always empty without a sandbox. [incomplete] says when they are not
-     * all known, null when they are: a runner reports it as `RunnerEvent.SandboxDenialsIncomplete`, so the audit never
-     * reads a lost denial as none.
+     * sandbox denied the process, in order (m5-18), always empty without a sandbox. [incomplete] says when the launcher
+     * or sandbox detected a gap (denials past the cap, a missing or failed marker, an unreadable log, or a timeout),
+     * null when none was detected; a runner reports it as `RunnerEvent.SandboxDenialsIncomplete`. For a log backed
+     * provider such as Seatbelt, a null [incomplete] still means a best effort lower bound, not proof that nothing was
+     * missed under load.
      */
     data class Exited(
         val exitCode: Int,

@@ -359,6 +359,32 @@ class SeatbeltSandboxTest {
         assertEquals(LogShowRead(emptyList(), emptySet(), 0), LogShowRead.parse(recorded("complete").asSequence(), "loop-other"))
     }
 
+    /** A `log` that cycles through [reads] on each call, or exits 1 when an entry is `"fail"`. */
+    private fun scriptedLog(vararg reads: String): Path {
+        val copies =
+            reads.mapIndexed { index, name ->
+                if (name == "fail") {
+                    null
+                } else {
+                    dir.resolve("scripted-$index.ndjson").also { it.writeText(recorded(name).joinToString("\n")) }
+                }
+            }
+        val cases =
+            copies.mapIndexed { index, copy ->
+                val action = if (copy == null) "echo log failed >&2; exit 1" else "cat '$copy'"
+                "  $index) $action ;;\n"
+            }
+        return dir.resolve("scripted-log").also {
+            it.writeText(
+                "#!/bin/sh\n" +
+                    "n=$(cat '${dir.resolve("calls")}' 2>/dev/null || echo 0); n=$((n + 1)); echo \$n > '${dir.resolve("calls")}'\n" +
+                    "i=\$(( (n - 1) % ${reads.size} ))\n" +
+                    "case \$i in\n${cases.joinToString("")}esac\n",
+            )
+            it.toFile().setExecutable(true)
+        }
+    }
+
     @Test
     fun `doubled log show lines with the same timestamp, thread id and message are skipped`() {
         val doubled = recorded("complete").flatMap { line -> listOf(line, line) }
@@ -393,8 +419,18 @@ class SeatbeltSandboxTest {
         )
         val start = ZonedDateTime.parse(args[2], DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ssZ")).toInstant()
         assertTrue(start <= opened.minusSeconds(5) && start > opened.minusSeconds(8), "read from $start, opened at $opened")
-        assertEquals(2, calls(), "initial read plus one agreeing settle read")
+        assertEquals(1, calls())
         assertEquals(2, markCount(), "a start marker and an end marker")
+    }
+
+    @Test
+    fun `a small read below the burst threshold skips the settle and makes a single log call`() {
+        val log = UnifiedLog(logCommand = recordedLog("complete"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(1, calls())
     }
 
     @Test
@@ -407,6 +443,7 @@ class SeatbeltSandboxTest {
                 settlePause = 200.milliseconds,
                 settleMaxPause = 400.milliseconds,
                 settleTimeout = 5.seconds,
+                settleMinDenials = 1,
             )
 
         val denials = log.open(recordedTag, marker()).finish()
@@ -426,12 +463,73 @@ class SeatbeltSandboxTest {
                 settlePause = 200.milliseconds,
                 settleMaxPause = 400.milliseconds,
                 settleTimeout = 5.seconds,
+                settleMinDenials = 1,
             )
 
         val denials = log.open(recordedTag, marker()).finish()
 
         assertEquals(recordedDenials, denials)
         assertEquals(3, calls())
+    }
+
+    @Test
+    fun `when a settle re-read returns fewer denials than an earlier read, the longer read is kept`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("complete", "partial-with-markers", "partial-with-markers"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settlePause = 150.milliseconds,
+                settleMaxPause = 300.milliseconds,
+                settleTimeout = 5.seconds,
+                settleMinDenials = 1,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(3, calls())
+    }
+
+    @Test
+    fun `when settle re-reads never agree, settling stops at its cap and returns the longest read`() {
+        val log =
+            UnifiedLog(
+                logCommand = scriptedLog("partial-with-markers", "complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settlePause = 150.milliseconds,
+                settleMaxPause = 200.milliseconds,
+                settleTimeout = 1.seconds,
+                settleMinDenials = 1,
+            )
+        val started = System.nanoTime()
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertEquals(recordedDenials, denials)
+        assertTrue(calls() >= 3, "expected multiple settle reads before cap, got ${calls()}")
+        assertTrue(took < 3_000, "settle ran $took ms past its 1s cap")
+    }
+
+    @Test
+    fun `when a settle re-read fails, the earlier read is returned without failing`() {
+        val log =
+            UnifiedLog(
+                logCommand = scriptedLog("complete", "fail"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settlePause = 150.milliseconds,
+                settleMaxPause = 300.milliseconds,
+                settleTimeout = 5.seconds,
+                settleMinDenials = 1,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(2, calls())
     }
 
     @Test
@@ -450,8 +548,8 @@ class SeatbeltSandboxTest {
 
         val took = (System.nanoTime() - started) / 1_000_000
         assertEquals(recordedDenials, denials)
-        assertEquals(4, calls(), "three reads until both markers show plus one agreeing settle read")
-        assertTrue(took in 2_400..12_000, "pauses of 0.5s, 1s and 1s settle took $took ms in all")
+        assertEquals(3, calls())
+        assertTrue(took in 1_400..10_000, "two pauses, half a second then a second, took $took ms in all")
         assertEquals(2, markCount(), "the end is marked once")
     }
 
@@ -492,7 +590,7 @@ class SeatbeltSandboxTest {
         val denials = log.open(recordedTag, marker()).finish()
 
         assertEquals(recordedDenials, denials)
-        assertEquals(3, calls(), "two reads until both markers show plus one agreeing settle read")
+        assertEquals(2, calls())
     }
 
     @Test
