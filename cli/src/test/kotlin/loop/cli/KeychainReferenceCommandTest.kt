@@ -55,7 +55,13 @@ class KeychainReferenceCommandTest {
 
     private val securityCalls: Path by lazy { root.resolve("security-calls.log") }
 
-    /** The fake `security`: it logs its arguments and answers the item [service] with [value], any other as missing. */
+    /** Loop-161: an item whose value reads like a variable reference, ` $OTHER_VARIABLE` with a leading space. */
+    private val dollarService = "loop-m513-dollar"
+
+    /**
+     * The fake `security`: it logs its arguments and answers the item [service] with [value], [dollarService] with
+     * ` $OTHER_VARIABLE`, any other as missing.
+     */
     private val security: Path by lazy {
         root.resolve("fake-security").also { script ->
             script.writeText(
@@ -63,6 +69,7 @@ class KeychainReferenceCommandTest {
                 |#!/bin/sh
                 |echo "$*" >> "$securityCalls"
                 |if [ "${'$'}3" = "$service" ]; then printf '%s\n' "$value"; exit 0; fi
+                |if [ "${'$'}3" = "$dollarService" ]; then printf '%s\n' ' ${'$'}$OTHER_VARIABLE'; exit 0; fi
                 |echo "security: The specified item could not be found in the keychain." >&2
                 |exit 44
                 |
@@ -290,6 +297,31 @@ class KeychainReferenceCommandTest {
     }
 
     @Test
+    fun `a keychain value that starts with a dollar is refused, never read as another variable`() {
+        githubProject(token = "keychain:$dollarService")
+        val other = "m513-other-variable-value-7Hq2"
+
+        val result =
+            fixture.inProcess(
+                "approve",
+                "26",
+                "--workflow",
+                fixture.workflow.toString(),
+                env = mapOf(OTHER_VARIABLE to other),
+                keychain = keychain,
+            )
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "tracker.provider.token: the Keychain item $dollarService starts with \$, which Loop does not read as a variable",
+        )
+        assertFalse("not set" in result.stderr, result.toString())
+        assertEquals(emptyList(), requests.toList())
+        assertFalse(other in result.stdout || other in result.stderr, result.toString())
+    }
+
+    @Test
     fun `loop status never runs security, a read only command needs no secret`() {
         githubProject()
 
@@ -441,7 +473,8 @@ class KeychainReferenceCommandTest {
     /**
      * Polls [condition] for up to 60 seconds while [running] writes the store. A read of the store can meet the
      * run's write (SQLITE_BUSY) or a store whose tables are not created yet, so a [SQLException] counts as not yet
-     * and the poll goes on; when the wait runs out, the failure names the last one.
+     * and the poll goes on; when the wait runs out, the failure names the last one, and a store error of its own last
+     * read of the events is named in the message too.
      */
     private fun awaitCondition(
         what: String,
@@ -461,8 +494,14 @@ class KeychainReferenceCommandTest {
         running.process.descendants().forEach { it.destroyForcibly() }
         running.process.destroyForcibly()
         val result = running.await(30)
-        val events = if (fixture.storeFile.exists()) fixture.query("SELECT kind, data FROM events ORDER BY seq") else emptyList()
-        fail("$what never happened, last store error: ${lastError?.message}\n$result\n${events.joinToString("\n")}")
+        // Loop-161: a store error here is reported in the message, so it never replaces the condition that failed.
+        val events =
+            try {
+                if (fixture.storeFile.exists()) fixture.query("SELECT kind, data FROM events ORDER BY seq").joinToString("\n") else ""
+            } catch (e: SQLException) {
+                "the events could not be read: ${e.message}"
+            }
+        fail("$what never happened, last store error: ${lastError?.message}\n$result\n$events")
     }
 
     /** The value is in no output of [result] and no file under the loop home, the store, the log file and the attempt files included. */
@@ -482,6 +521,9 @@ class KeychainReferenceCommandTest {
     private companion object {
         /** A loopback address nothing listens on, so the base fetch of a pull request delivery never leaves the machine. */
         const val DEAD_API_URL = "http://127.0.0.1:9/api"
+
+        /** Loop-161: the variable the value of the item `loop-m513-dollar` names, set in the test's environment. */
+        const val OTHER_VARIABLE = "LOOP_M513_OTHER"
     }
 
     private fun decompressed(file: Path): ByteArray =

@@ -34,6 +34,11 @@ internal class KeychainRefs(
             keychain.read(service).getOrElse { error ->
                 throw WorkflowError.KeychainSecret(keyPath, error as? KeychainError ?: KeychainError(service, "could not be read"))
             }
+        // Loop-161: a plugin reads a `$NAME` value, trimmed, as a variable to look up, so it would use another variable
+        // as the token, or fail naming one. The value stays in the host's reader, so the redactor still learns it.
+        if (value.trimStart().startsWith("$")) {
+            throw WorkflowError.KeychainSecret(keyPath, KeychainError(service, "starts with \$, which Loop does not read as a variable"))
+        }
         read[service] = value
         return value
     }

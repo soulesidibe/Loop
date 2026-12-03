@@ -82,6 +82,24 @@ class RedactorTest {
     }
 
     @Test
+    fun `a value with a leading or trailing space is also redacted in its trimmed form`() {
+        // Loop-161: a tracker trims its token before use, so an echo of the token holds the trimmed value.
+        val redactor = SecretRedactor()
+        redactor.learn(mapOf("keychain:loop-token" to " m161-padded-value\t"))
+
+        assertEquals("used [redacted:keychain:loop-token] here", redactor.redact("used m161-padded-value here"))
+        assertEquals("read [redacted:keychain:loop-token]", redactor.redact("read  m161-padded-value\t"))
+    }
+
+    @Test
+    fun `a trimmed form under 4 characters is not learned`() {
+        val redactor = SecretRedactor()
+        redactor.learn(mapOf("PADDED" to "  abc  "))
+
+        assertEquals("abc and [redacted:PADDED]", redactor.redact("abc and   abc  "))
+    }
+
+    @Test
     fun `a value with a quote or a backslash is also redacted in its json escaped form`() {
         val redactor = SecretRedactor()
         redactor.learn(mapOf("LOOP_TRACKER_TOKEN" to """ab"cd\ef"""))
