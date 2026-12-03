@@ -77,6 +77,8 @@ class SharedGitHubHoldTest {
             |    repo: acme/widgets
             |    token: ${'$'}GITHUB_TOKEN
             |  required_labels: [ready-for-agent]
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: command
             |runners:

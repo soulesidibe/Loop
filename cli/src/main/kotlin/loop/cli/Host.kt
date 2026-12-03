@@ -81,6 +81,8 @@ class Host(
      * fake `security`.
      */
     val keychain: KeychainSecrets = KeychainSecrets(env = env),
+    /** m5-20: the `os.name` of this machine, which tells whether `sandbox.kind: seatbelt` can run; tests fake it. */
+    val osName: String = System.getProperty("os.name").orEmpty(),
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the

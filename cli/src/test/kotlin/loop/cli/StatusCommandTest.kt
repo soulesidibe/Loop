@@ -213,6 +213,7 @@ class StatusCommandTest {
                 listOf(
                     "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
                     "Run ${LoopFixture.RUN_ID.take(8)}  pid $pid",
+                    SANDBOX_NONE,
                     "",
                     "running   t-1  attempt 2  a2000000  started=10:02:03 turns=1 tokens=1200",
                     "retrying  t-2  attempt 1  b1000000  kind=error retry=1 due=10:05:00 error=\"agent exited with code 1\"",
@@ -336,6 +337,7 @@ class StatusCommandTest {
             listOf(
                 "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
                 "No run in progress.",
+                SANDBOX_NONE,
                 "",
                 "waiting   t-6  attempt 1  f1000000  reason=verify since=2026-11-11T10:06:00Z",
                 "parked    t-3  attempt 1  c1000000  reason=max_attempts state=todo since=2026-11-11T09:30:00Z",
@@ -373,7 +375,7 @@ class StatusCommandTest {
                     "running   t-1  attempt 2  a2000000  started=10:02:03 turns=1 tokens=1200",
                     "retrying  t-2  attempt 1  b1000000  kind=error retry=1 due=10:05:00 error=\"agent exited with code 1\"",
                 ),
-                lines.drop(3).take(3),
+                lines.drop(4).take(3),
             )
         } finally {
             lock.release()
@@ -397,7 +399,7 @@ class StatusCommandTest {
                     "draining  run  still=t-1  begins at the next poll, loop stop stops it at once",
                     "running   t-1  attempt 1  a2000000  started=10:02:03 turns=0",
                 ),
-                lines.drop(3),
+                lines.drop(4),
             )
         } finally {
             lock.release()
@@ -427,7 +429,7 @@ class StatusCommandTest {
                 result.stdout
                     .trimEnd()
                     .lines()
-                    .drop(3),
+                    .drop(4),
             )
         } finally {
             lock.release()
@@ -468,7 +470,7 @@ class StatusCommandTest {
                 result.stdout
                     .trimEnd()
                     .lines()
-                    .drop(3),
+                    .drop(4),
             )
         } finally {
             lock.release()
@@ -501,7 +503,7 @@ class StatusCommandTest {
             result.stdout
                 .trimEnd()
                 .lines()
-                .drop(3),
+                .drop(4),
         )
     }
 
@@ -514,6 +516,7 @@ class StatusCommandTest {
             listOf(
                 "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
                 "No run in progress.",
+                SANDBOX_NONE,
                 "",
                 "Nothing running, retrying, waiting or parked.",
             ),
@@ -980,7 +983,7 @@ class StatusCommandTest {
                 result.stdout
                     .trimEnd()
                     .lines()
-                    .drop(3),
+                    .drop(4),
             )
         } finally {
             lock.release()
@@ -1043,7 +1046,7 @@ class StatusCommandTest {
                 result.stdout
                     .trimEnd()
                     .lines()
-                    .drop(3),
+                    .drop(4),
             )
         } finally {
             lock.release()
@@ -1072,7 +1075,7 @@ class StatusCommandTest {
                 result.stdout
                     .trimEnd()
                     .lines()
-                    .drop(3),
+                    .drop(4),
             )
         } finally {
             lock.release()
@@ -1102,7 +1105,7 @@ class StatusCommandTest {
                 result.stdout
                     .trimEnd()
                     .lines()
-                    .drop(3),
+                    .drop(4),
             )
         } finally {
             lock.release()
@@ -1203,6 +1206,7 @@ class StatusCommandTest {
             listOf(
                 "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
                 "No run in progress.",
+                SANDBOX_NONE,
                 "Machine slots 1 of 2 in use",
                 "Machine day spend 1200 tokens, 0.5 usd of 10",
                 "",
@@ -1236,6 +1240,29 @@ class StatusCommandTest {
 
         assertEquals(0, result.exitCode, result.toString())
         assertTrue(result.stdout.lines().none { it.startsWith("Machine") }, result.toString())
+    }
+
+    @Test
+    fun `m5-20 status prints the sandbox line, its kind, with a warning for none and for a workflow without the block`() {
+        fun sandboxLines(): List<String> {
+            val result = fixture.inProcess("status", fixture.workflow.toString())
+            assertEquals(0, result.exitCode, result.toString())
+            return result.stdout.lines().filter { it.startsWith("Sandbox") }
+        }
+
+        assertEquals(listOf(SANDBOX_NONE), sandboxLines())
+
+        fixture.writeWorkflow(git = "clone", sandbox = "seatbelt")
+        assertEquals(listOf("Sandbox kind=seatbelt"), sandboxLines())
+
+        fixture.writeWorkflow(sandbox = null)
+        assertEquals(
+            listOf(
+                "Sandbox kind=unset  warning: loop run refuses a workflow with no sandbox: block, " +
+                    "add sandbox: { kind: seatbelt } or sandbox: { kind: none }",
+            ),
+            sandboxLines(),
+        )
     }
 
     @Test
@@ -1278,6 +1305,9 @@ class StatusCommandTest {
     }
 
     private companion object {
+        /** m5-20: the sandbox line of the fixture's workflow, `kind: none`. */
+        const val SANDBOX_NONE = "Sandbox kind=none  warning: the workers run unsandboxed, with all of your access"
+
         const val OLD_RUN = "0ld00000-0000-4000-8000-000000000000"
         const val A1 = "a1000000-0000-4000-8000-000000000000"
         const val A2 = "a2000000-0000-4000-8000-000000000000"

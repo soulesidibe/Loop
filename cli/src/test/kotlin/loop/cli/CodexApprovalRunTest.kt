@@ -112,6 +112,8 @@ class CodexApprovalRunTest {
             |  required_labels: [ready-for-agent]
             |workspace:
             |  root: ./workspaces
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: codex-app-server
             |runners:

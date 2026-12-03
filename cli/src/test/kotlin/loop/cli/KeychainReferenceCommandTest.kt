@@ -249,6 +249,8 @@ class KeychainReferenceCommandTest {
                 "  required_labels: [ready-for-agent]\n" +
                 "workspace:\n" +
                 "  root: ./workspaces\n" +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +

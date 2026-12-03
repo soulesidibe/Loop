@@ -30,6 +30,8 @@ class TrackerConcurrencyConfigTest {
                 |  - id: side
                 |    kind: files
                 |    provider: { dir: ./side-issues }
+                |sandbox:
+                |  kind: none
                 |runner:
                 |  kind: command
                 |runners:
@@ -129,6 +131,8 @@ class TrackerConcurrencyConfigTest {
             |---
             |tracker:
             |  kind: files
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: command
             |runners:
