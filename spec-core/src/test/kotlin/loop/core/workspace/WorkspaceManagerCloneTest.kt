@@ -10,6 +10,9 @@ import kotlinx.coroutines.withTimeout
 import loop.core.verify.LazyFetchTrap
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.HooksConfig
+import loop.core.workflow.WorkflowFile
+import loop.core.workflow.WorkflowLoader
+import loop.core.workflow.WorkspaceGitMode
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
@@ -21,6 +24,8 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -138,7 +143,10 @@ class WorkspaceManagerCloneTest {
         val error = runBlocking { manager.prepare(key, emptyMap(), clone = CloneStart(first)) }.exceptionOrNull()
 
         val clone = assertIs<WorkspaceError.Clone>(error)
-        assertContains(clone.message!!, "is not a clone of the project")
+        assertContains(clone.message!!, "not a clone of the project")
+        // m5-17: the reason names the path, the message does not name it again.
+        assertTrue(clone.message!!.startsWith("cannot prepare workspace t-1: not a clone of the project, "), clone.message)
+        assertEquals(1, clone.message!!.windowed(folder.toString().length).count { it == folder.toString() }, clone.message)
         assertTrue(folder.resolve(".git").exists(), "a folder Loop did not create now is never deleted")
         assertEquals(emptyList(), sawGit)
     }
@@ -275,5 +283,93 @@ class WorkspaceManagerCloneTest {
         val workspace = runBlocking { plain.prepare(key, emptyMap(), clone = CloneStart(first)) }.getOrThrow()
 
         assertFalse(workspace.path.resolve(".git").exists())
+    }
+
+    /** m5-17: a WORKFLOW.md in the project, with `workspace.git: [git]` or no such key, loaded as `loop run` does. */
+    private fun workflow(
+        git: String?,
+        hooks: String = "",
+    ): WorkflowFile {
+        val text =
+            "---\n" +
+                "tracker:\n  kind: files\n  active_states: [todo]\n" +
+                "workspace:\n  root: ${root}\n" + (git?.let { "  git: $it\n" } ?: "") +
+                hooks +
+                "runner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
+                "---\nWork on {{ issue.identifier }}\n"
+        val file = project.resolve("WORKFLOW.md").also { it.writeText(text) }
+        return WorkflowLoader(env = emptyMap()).load(file).getOrThrow()
+    }
+
+    @Test
+    fun `m5-17 a workflow with no workspace git on the git repository gets clone workspaces`() {
+        val workflow = workflow(git = null)
+        assertEquals(WorkspaceGitMode.Clone, workflow.workspaceGit)
+        val clones = assertNotNull(WorkspaceClones.of(workflow, hostEnv), "the clone steps of the default")
+        val manager = WorkspaceManager(Workspaces(workflow.workspaceRoot), workflow.config.hooks, runner, clones)
+
+        val workspace = runBlocking { manager.prepare(key, emptyMap(), clone = CloneStart(first, CloneBase("main", first))) }.getOrThrow()
+
+        assertTrue(Files.isDirectory(workspace.path.resolve(".git")), "a clone has its own .git folder")
+        assertIs<CloneState.Clone>(clones.state(workspace.path))
+        assertEquals(first, git("rev-parse", "refs/loop/workspace/t-1"), "the keep ref of a clone")
+    }
+
+    @Test
+    fun `m5-17 a worktree in clone mode fails the reuse with the mode and the fix within the first 200 characters`() {
+        Files.createDirectories(root)
+        val worktree = root.resolve("t-1")
+        git("worktree", "add", "-q", "-b", "loop/t-1", worktree.toString())
+
+        val error = runBlocking { manager.prepare(key, emptyMap(), clone = CloneStart(first)) }.exceptionOrNull()
+
+        val message = assertIs<WorkspaceError.Clone>(error).message!!
+        assertEquals(
+            "cannot prepare workspace t-1: not a clone of the project, a worktree of workspace.git: hooks; write " +
+                "workspace.git: hooks until it is delivered, or in the project run git worktree remove --force $worktree, then " +
+                "Loop makes a clone; its .git is a file",
+            message,
+        )
+        assertContains(message.take(200), "or in the project run git worktree remove --force ")
+        assertTrue(worktree.resolve(".git").exists(), "the worktree is kept")
+    }
+
+    @Test
+    fun `m5-17 an after_create that fails in clone mode names workspace git hooks for hooks that make a worktree`() {
+        val hooks = "hooks:\n  after_create: git -C \"$(dirname \"\$LOOP_WORKFLOW\")\" worktree add -q -b loop/t-1 \"\$PWD\"\n"
+        val workflow = workflow(git = null, hooks = hooks)
+        val clones = assertNotNull(WorkspaceClones.of(workflow, hostEnv))
+        val shell = ShellHookRunner(host = hostEnv)
+        val manager = WorkspaceManager(Workspaces(workflow.workspaceRoot), workflow.config.hooks, shell, clones)
+
+        val error =
+            runBlocking { manager.prepare(key, hookEnv(workflow.path, "t-1", "t-1", key), clone = CloneStart(first)) }.exceptionOrNull()
+
+        val message = assertIs<WorkspaceError.Hook>(error).message!!
+        assertTrue(
+            message.startsWith(
+                "cannot prepare workspace t-1 in clone mode, where after_create runs in the clone Loop made; hooks that make a " +
+                    "git worktree need workspace.git: hooks: ",
+            ),
+            message,
+        )
+        assertFalse(root.resolve("t-1").exists(), "the clone is removed")
+    }
+
+    @Test
+    fun `m5-17 git hooks on the git repository still gets a worktree, made by the hooks`() {
+        val hooks = "hooks:\n  after_create: git -C \"$(dirname \"\$LOOP_WORKFLOW\")\" worktree add -q -b loop/t-1 \"\$PWD\"\n"
+        val workflow = workflow(git = "hooks", hooks = hooks)
+        assertEquals(WorkspaceGitMode.Hooks, workflow.workspaceGit)
+        assertNull(WorkspaceClones.of(workflow, hostEnv), "no clone step in hooks mode")
+        val shell = ShellHookRunner(host = hostEnv)
+        val manager = WorkspaceManager(Workspaces(workflow.workspaceRoot), workflow.config.hooks, shell, null)
+
+        val workspace =
+            runBlocking { manager.prepare(key, hookEnv(workflow.path, "t-1", "t-1", key), clone = CloneStart(first)) }.getOrThrow()
+
+        assertTrue(Files.isRegularFile(workspace.path.resolve(".git")), "a worktree has a .git file")
+        assertEquals(first, git("rev-parse", "HEAD", dir = workspace.path))
+        assertEquals("", git("for-each-ref", "refs/loop/workspace/"), "no keep ref outside clone mode")
     }
 }

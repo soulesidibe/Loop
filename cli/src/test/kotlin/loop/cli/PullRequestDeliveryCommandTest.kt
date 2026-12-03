@@ -69,6 +69,10 @@ class PullRequestDeliveryCommandTest {
     @Volatile
     private var beforeFind: () -> Unit = {}
 
+    /** m5-17: the answer to a merge while set, such as GitHub's "Head branch was modified", which keeps the merge waiting. */
+    @Volatile
+    private var mergeRefusal: Pair<Int, String>? = null
+
     /** The bare repository behind `/acme/widgets.git` of the server, created by [setUp]. */
     private val bare: Path get() = root.resolve("remote.git")
 
@@ -133,6 +137,7 @@ class PullRequestDeliveryCommandTest {
                 200 to """{"ref":"refs/heads/main","object":{"sha":"$sha","type":"commit"}}"""
             }
             method == "PUT" && path.startsWith("$pulls/") && path.endsWith("/merge") -> {
+                mergeRefusal?.let { return it }
                 val number = path.removeSuffix("/merge").substringAfterLast('/')
                 val (head, pull) =
                     open.entries.single {
@@ -242,7 +247,7 @@ class PullRequestDeliveryCommandTest {
         val repo =
             if (clone) {
                 fixture.workflow.writeText(
-                    fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"),
+                    fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"),
                 )
                 TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
             } else {
@@ -286,6 +291,119 @@ class PullRequestDeliveryCommandTest {
     private fun patches(): List<JsonObject> = writes.filter { it.first.startsWith("PATCH ") }.map { it.second }
 
     private fun JsonObject.text(key: String): String = getValue(key).jsonPrimitive.content
+
+    @Test
+    fun `m5-17 a verified worktree waiting for approval when the default turns to clone is refused naming the mode and the fix`() {
+        val repo = setUp("human")
+        runOnce()
+        assertEquals("todo", fixture.stateOf("t-1"), "it waits for approval")
+        val verified = repo.git("rev-parse", "loop/t-1")
+        assertTrue(
+            fixture
+                .workspace("t-1")
+                .resolve(".git")
+                .toFile()
+                .isFile,
+            "a worktree, made in hooks mode",
+        )
+
+        // The upgrade: the workflow had no workspace.git, so the new default, clone on a git repository, takes over.
+        val hooksLine = "  git: hooks\n"
+        val withHooks = fixture.workflow.readText()
+        fixture.workflow.writeText(withHooks.replace(hooksLine, ""))
+        approve()
+        runOnce()
+
+        assertEquals(null, remoteBranch(repo), "nothing is pushed from a worktree in clone mode")
+        assertEquals(emptyList(), posts())
+        val reason = events("delivery_failed").single()
+        val worktree = fixture.workspace("t-1").toRealPath()
+        assertContains(
+            reason,
+            "the workspace t-1, nothing was pushed: not a clone of the project, a worktree of workspace.git: hooks; " +
+                "write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force $worktree, " +
+                "then Loop makes a clone",
+        )
+        // The human log line carries the mode and the fix, where a cut once left "is not a ." (m5-17).
+        assertContains(fixture.humanLog.readText(), "write workspace.git: hooks until it is delivered")
+
+        // The fix the message names: hooks again, then the waiting workspace is delivered in the mode it was made in.
+        fixture.workflow.writeText(withHooks)
+        approve()
+        runOnce()
+
+        assertEquals(verified, remoteBranch(repo))
+        assertEquals(1, posts().size)
+        assertEquals("review", fixture.stateOf("t-1"))
+    }
+
+    @Test
+    fun `m5-17 a verified worktree waiting for approval, removed by git worktree remove after the switch, is delivered from its branch`() {
+        val repo = setUp("human")
+        runOnce()
+        val verified = repo.git("rev-parse", "loop/t-1")
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", ""))
+        approve()
+        runOnce()
+        assertEquals(null, remoteBranch(repo), "refused in clone mode")
+
+        // The other fix the refusal names: the worktree removed in the project, its branch kept at the verified commit.
+        repo.git("worktree", "remove", "--force", fixture.workspace("t-1").toString())
+        approve()
+        runOnce()
+
+        assertEquals(verified, remoteBranch(repo))
+        assertEquals(1, posts().size)
+        assertEquals("review", fixture.stateOf("t-1"))
+    }
+
+    @Test
+    fun `m5-17 a worktree waiting for its merge when the default turns to clone is refused, then merged in hooks mode`() {
+        val repo = setUp("human", merge = true)
+        runOnce()
+        advanceRemoteMain(repo)
+        // GitHub's refusal of a head just pushed keeps the merge waiting for the next tick, the merge check passed.
+        mergeRefusal = 409 to """{"message":"Head branch was modified. Review and try the merge again."}"""
+        approve()
+        runOnce()
+        assertEquals("merge", fixture.query("SELECT reason FROM waiting_issues").single()["reason"])
+        val mergedHead = repo.git("rev-parse", "loop/t-1")
+        assertTrue(
+            fixture
+                .workspace("t-1")
+                .resolve(".git")
+                .toFile()
+                .isFile,
+            "a worktree, made in hooks mode",
+        )
+
+        // The upgrade while the merge waits: no workspace.git, so clone, the new default on a git repository.
+        val withHooks = fixture.workflow.readText()
+        fixture.workflow.writeText(withHooks.replace("  git: hooks\n", ""))
+        mergeRefusal = null
+        runOnce()
+
+        assertEquals("approval", fixture.query("SELECT reason FROM waiting_issues").single()["reason"], "it waits for a new approval")
+        val worktree = fixture.workspace("t-1").toRealPath()
+        val reason = events("delivery_failed").single()
+        assertContains(reason, "\"step\":\"push\"")
+        assertContains(
+            reason,
+            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or in the project run git " +
+                "worktree remove --force $worktree, then Loop makes a clone",
+        )
+        assertEquals("todo", fixture.stateOf("t-1"))
+
+        // The fix the message names: hooks again, approved, and the waiting worktree is merged in the mode it was made in.
+        fixture.workflow.writeText(withHooks)
+        approve()
+        runOnce()
+
+        assertEquals("done", fixture.stateOf("t-1"))
+        assertEquals(mergedHead, remoteBranch(repo), "the merged head of the check, pushed from the worktree")
+        assertContains(events("pull_request_merged").single(), "\"sha\":\"$mergedHead\"")
+        assertEquals(emptyList(), fixture.query("SELECT 1 FROM waiting_issues"))
+    }
 
     @Test
     fun `under human, once approved, the verified commit is pushed, one pull request opened, its URL commented, the issue moved`() {

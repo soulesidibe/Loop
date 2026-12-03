@@ -1269,7 +1269,7 @@ internal class Merges(
                 .redact(reason)
                 .lineSequence()
                 .first()
-                .take(REASON_MAX)
+                .take(REFUSAL_MAX)
         recordWaitEvent(wait, DeliveryFailed, mapOf(Delivery.STEP to step, Delivery.REASON to redacted))
         log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, waitContext(wait), reason = "cannot merge, $step: $redacted")
         val (text, commentReason) =
@@ -1456,6 +1456,12 @@ internal class Merges(
         /** The author of the comments Loop writes itself. */
         private const val LOOP_AUTHOR = "loop"
         private const val REASON_MAX = 200
+
+        /**
+         * m5-17: the `delivery_failed` reason of a merge refused for good, as long as the pull request delivery's, so a
+         * refused import of a worktree in clone mode keeps the mode and the fix it names.
+         */
+        private const val REFUSAL_MAX = 500
 
         /** The fingerprint shown when the workspace fingerprint could not be taken. */
         private const val UNKNOWN_FINGERPRINT = "unknown"

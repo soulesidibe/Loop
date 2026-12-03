@@ -392,7 +392,7 @@ class KeychainReferenceCommandTest {
 
     /** `workspace.git: clone` in a git repository with an `origin` remote, which a pull request delivery's preflight needs. */
     private fun cloneMode() {
-        fixture.workflow.writeText(fixture.workflow.readText().replace("  root: ./workspaces\n", "  root: ./workspaces\n  git: clone\n"))
+        fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         repo.git("remote", "add", "origin", root.resolve("remote.git").toString())
     }
