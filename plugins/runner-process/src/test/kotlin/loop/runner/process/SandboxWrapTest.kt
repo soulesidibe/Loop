@@ -72,7 +72,8 @@ class SandboxWrapTest {
     @Test
     fun `with a sandbox, the wrapped command starts and the sandbox's denials come back when the process ends`() {
         val marker = workspace.resolve("ended")
-        val denials = listOf(SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519"), SandboxDenial("process-exec", "/opt/homebrew/bin/gh"))
+        val denials =
+            listOf(SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519"), SandboxDenial("process-exec", "/opt/homebrew/bin/gh"))
         val sandbox = RecordingSandbox(denials, marker)
         val profile = SandboxProfile(writable = listOf(SandboxPath(workspace.toString())))
         val argv = listOf("sh", "-c", "echo \"inside \$WRAPPED\"; touch ended")

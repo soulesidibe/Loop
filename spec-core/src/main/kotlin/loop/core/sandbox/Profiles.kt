@@ -96,7 +96,11 @@ object Profiles {
         host: HostPaths,
     ): Result<SandboxProfile> {
         val opened =
-            listOf("sandbox.writable" to sandbox.writable, "sandbox.read_only" to sandbox.readOnly, "sandbox.read_home" to sandbox.readHome) +
+            listOf(
+                "sandbox.writable" to sandbox.writable,
+                "sandbox.read_only" to sandbox.readOnly,
+                "sandbox.read_home" to sandbox.readHome,
+            ) +
                 listOf("the workspace" to listOf(attempt.workspace), "the runner's state folders" to needs.stateFolders)
         keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
 
@@ -181,7 +185,11 @@ object Profiles {
     ): String? =
         keychainRefusal(
             keychain,
-            listOf("sandbox.writable" to sandbox.writable, "sandbox.read_only" to sandbox.readOnly, "sandbox.read_home" to sandbox.readHome),
+            listOf(
+                "sandbox.writable" to sandbox.writable,
+                "sandbox.read_only" to sandbox.readOnly,
+                "sandbox.read_home" to sandbox.readHome,
+            ),
         )
 
     /**
@@ -214,7 +222,11 @@ object Profiles {
         deny: DenyList,
         host: HostPaths,
     ): List<SandboxPath> {
-        val pathFolders = host.agentPath.split(":").filter { it.isNotBlank() }.map { Path.of(it) }
+        val pathFolders =
+            host.agentPath
+                .split(":")
+                .filter { it.isNotBlank() }
+                .map { Path.of(it) }
         val listed = deny.entries.flatMap { it.executables }.map { Path.of(it) }
         val gh = pathFolders.map { it.resolve("gh") }.filter { Files.exists(it) } + GH_INSTALL_PATHS.map { Path.of(it) }
         val helperFolders = (pathFolders + host.gitExecPath).filter { it.isDirectory() }

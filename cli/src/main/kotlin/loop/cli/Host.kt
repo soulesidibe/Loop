@@ -286,7 +286,9 @@ class SandboxPlugins private constructor(
                 }
                 owners[kind]?.let {
                     return Result.failure(
-                        IllegalStateException("two sandbox plugins serve the sandbox kind \"$kind\": ${it.describe()} and ${entry.describe()}"),
+                        IllegalStateException(
+                            "two sandbox plugins serve the sandbox kind \"$kind\": ${it.describe()} and ${entry.describe()}",
+                        ),
                     )
                 }
                 owners[kind] = entry
