@@ -27,6 +27,9 @@ workspace:
   root: ./workspaces
   # bl-28: each workspace is a clone of the project, so an agent cannot move the operator's refs. See docs/adr/0002.
   git: clone
+# m5-20: workers run unsandboxed until Loop's workflow switches to Seatbelt (m5-25). Without this block preflight refuses the workflow.
+sandbox:
+  kind: none
 hooks:
   after_create: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-after-create.sh"
   before_run: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-before-run.sh"
