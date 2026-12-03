@@ -502,10 +502,10 @@ class Verification(
     /**
      * The commit every `diff_policy` check of this verification is based on instead of `guards.base` (bl-32), and
      * every `changed_line_coverage` check instead of its `base` (bl-117):
-     * [diffBase] when the merge check gave one, else, when the kind delivers a pull request and a `diff_policy` is
-     * to run, the base fetched host side now through the delivery executor. The commit id is a value, never a ref
-     * read back from the repository, so an agent that moves `guards.base` or `refs/loop/base/<base>` cannot empty
-     * the diff, and base commits it merged never count as its diff. Null otherwise, and when the fetch fails,
+     * [diffBase] when the merge check gave one, else, when the kind delivers a pull request and a `diff_policy` or a
+     * `changed_line_coverage` is to run, the base fetched host side now through the delivery executor. The commit id is
+     * a value, never a ref read back from the repository, so an agent that moves `guards.base` or
+     * `refs/loop/base/<base>` cannot empty the diff, and base commits it merged never count as its diff. Null otherwise, and when the fetch fails,
      * which records `diff_base_unpinned` with the reason and keeps `guards.base`: the verdict is the checks' alone.
      */
     private suspend fun pinnedBase(): String? {
@@ -519,7 +519,8 @@ class Verification(
                 ?.delivery
                 ?.pullRequest
                 ?.base ?: return null
-        if ((checks + hidden).none { it is CheckConfig.DiffPolicy }) return null
+        // Loop-221: a changed_line_coverage with no diff_policy is pinned too, so it never diffs against another base.
+        if ((checks + hidden).none { it is CheckConfig.DiffPolicy || it is CheckConfig.ChangedLineCoverage }) return null
         return host.fetchBase(workflow).fold(
             onSuccess = { sha ->
                 record(BaseFetched, mapOf(Delivery.SHA to sha, Delivery.BASE to base))

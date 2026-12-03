@@ -210,3 +210,14 @@ object CandidateSkipped : EventDefinition("candidate_skipped") {
         facts: HumanFacts,
     ) = "skipped, ${words(data[REASON] ?: "")}"
 }
+
+/**
+ * Loop-221: an issue skipped for its base, `base_missing` or `base_unreadable`, that is no longer skipped this poll: it
+ * left the candidates or is dispatched. [REASON] is the skip that ended, and `loop status` drops the issue's skipped line.
+ */
+object CandidateSkipEnded : EventDefinition("candidate_skip_ended") {
+    const val REASON = "reason"
+
+    override val trace = TraceShow.ISSUE_LEVEL
+    override val sample = mapOf(REASON to "base_missing release/m5")
+}

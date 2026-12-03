@@ -1340,7 +1340,8 @@ class WorkflowLoader(
 
     /**
      * Loop-221: `pull_request.milestone_bases`, empty when absent. Present, a map from milestone title to branch name,
-     * each title and name trimmed, each name one [BranchName.isBase] takes, the rule of the delivery's fetch.
+     * each title and name trimmed, each name one [BranchName.isBase] takes, the rule of the delivery's fetch. Two titles
+     * the same once trimmed are refused, so no mapping silently wins over another.
      */
     private fun parseMilestoneBases(
         prefix: String,
@@ -1357,17 +1358,20 @@ class WorkflowLoader(
                 is YamlMap -> node
                 else -> throw WorkflowError.InvalidConfig("$name must be a map of milestone title to branch name")
             }
-        return map.entries.entries.associate { (key, value) ->
+        val bases = linkedMapOf<String, String>()
+        for ((key, value) in map.entries.entries) {
             val title = key.content.trim()
             if (title.isEmpty()) throw WorkflowError.InvalidConfig("$name must not hold a blank milestone title")
+            if (title in bases) throw WorkflowError.InvalidConfig("$name holds the milestone title $title twice once trimmed")
             val branch =
                 (value as? YamlScalar)?.content?.trim()
                     ?: throw WorkflowError.InvalidConfig(
                         "$name.$title must be a branch name, got ${if (value is YamlMap) "a map" else "a list"}",
                     )
             if (!BranchName.isBase(branch)) throw WorkflowError.InvalidConfig("$name.$title must be a branch name, got \"$branch\"")
-            title to branch
+            bases[title] = branch
         }
+        return bases
     }
 
     /**

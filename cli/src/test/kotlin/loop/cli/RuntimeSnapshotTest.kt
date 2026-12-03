@@ -102,6 +102,19 @@ class RuntimeSnapshotTest {
     }
 
     @Test
+    fun `Loop-221 a base skip row is dropped once the issue left the candidates`() {
+        val events =
+            listOf(
+                event("candidate_skipped", "a", data = mapOf("reason" to "base_missing release/m5")),
+                event("candidate_skipped", "b", data = mapOf("reason" to "base_missing release/m5")),
+                // The issue was closed: the live run no longer skips it.
+                event("candidate_skip_ended", "a", data = mapOf("reason" to "base_missing release/m5")),
+            )
+
+        assertEquals(listOf("B"), runtimeSnapshot(events, live, emptyList()).skipped.map { it.identifier })
+    }
+
+    @Test
     fun `an attempt left open by a dead run is not running`() {
         val events = listOf(event("attempt_started", "a", "a-1", run = old))
 

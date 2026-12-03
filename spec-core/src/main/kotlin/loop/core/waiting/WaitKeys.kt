@@ -30,7 +30,7 @@ object WaitKeys {
 
     /**
      * The data key of the issue's base branch (Loop-221), the one its attempt started from and its pull request targets,
-     * kept from the first dispatch through the verify, approval and merge waits. A wait of an older Loop has none and
+     * kept from the first dispatch through the verify, approval, ask and merge waits. A wait of an older Loop has none and
      * keeps the workflow's `delivery.pull_request.base`.
      */
     const val BASE: String = "base"
