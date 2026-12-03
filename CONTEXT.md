@@ -81,8 +81,12 @@ What Loop does before it merges an approved pull request, opt in per kind with `
 _Avoid_: Rebase check, pre merge CI
 
 **Base branch**:
-The branch an issue's work starts from, that its pull request targets, and that its merge check merges in and lands on. Every issue has exactly one. It is the repository's default branch unless the issue belongs to a milestone that has a release branch (decided 2026-12-01; today one base per workflow, `delivery.pull_request.base`, default `main`).
+The branch an issue's work starts from, that its pull request targets, and that its merge check merges in and lands on. Every issue has exactly one. It is the release branch its milestone maps to in `WORKFLOW.md`, or the workflow's default base branch when the issue has no milestone or one with no mapping. An issue whose mapped release branch does not exist is not dispatched (decided 2026-12-01; today one base per workflow, `delivery.pull_request.base`, default `main`).
 _Avoid_: Target branch, trunk, main (for this meaning)
+
+**Milestone**:
+A named group of issues that ships together, read from the tracker's own milestone field. A milestone can map to a release branch, which then becomes the base branch of each of its issues (decided 2026-12-01). Loop's ids such as `m5-12` name the milestone in their prefix, but Loop reads the field, not the id.
+_Avoid_: Epic, sprint
 
 **Release branch**:
 A long lived branch `release/<name>` where the issues of one milestone land, so the default branch only takes finished milestones and backlog fixes. Its issues have it as their base branch. It reaches the default branch in one pull request, after the milestone's exit review, and agents never push to it (decided 2026-12-01).
