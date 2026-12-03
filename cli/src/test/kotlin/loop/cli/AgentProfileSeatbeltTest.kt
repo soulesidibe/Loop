@@ -81,6 +81,9 @@ class AgentProfileSeatbeltTest {
     private lateinit var osxkeychain: Path
     private lateinit var keg: Path
     private lateinit var probeKeychain: Path
+    private lateinit var keychainReader: Path
+    private lateinit var userKeychains: KeychainDomain
+    private val testKeychains = mutableListOf<Path>()
     private lateinit var gradleProject: Path
     private lateinit var sandbox: Sandbox
     private lateinit var profile: SandboxProfile
@@ -92,6 +95,8 @@ class AgentProfileSeatbeltTest {
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
+        // The owner's keychain search list and default keychain, which the class must leave as it found them.
+        userKeychains = userKeychainDomain()
         // First, so a first boot, minutes on the CI runner, overlaps the setup and every other case.
         simulator = SimulatorBoot(bootOwn = !System.getenv(BOOT_OWN_SIMULATOR).isNullOrEmpty())
         root = Files.createTempDirectory(Path.of("/private/tmp"), "seatbelt-probe-").toRealPath()
@@ -123,12 +128,6 @@ class AgentProfileSeatbeltTest {
             .resolve("acceptance.md")
             .writeText(secret)
         val keychains = home.resolve("Library/Keychains").createDirectories()
-        probeKeychain = keychains.resolve("probe.keychain-db")
-        host("security", "create-keychain", "-p", "probe", probeKeychain.toString())
-        host("security", "add-generic-password", "-a", "probe", "-s", "loop-probe", "-w", secret, probeKeychain.toString())
-        val login = keychains.resolve("login.keychain-db")
-        host("security", "create-keychain", "-p", "probe", login.toString())
-        host("security", "add-internet-password", "-a", "probe", "-s", "github.com", "-r", "htps", "-w", secret, login.toString())
 
         // A gh on the agent's PATH that is a link to a file also named gh: both paths are denied literals.
         val tools = root.resolve("tools").createDirectories()
@@ -210,6 +209,49 @@ class AgentProfileSeatbeltTest {
             """.trimIndent() + "\n",
         )
 
+        keychainReader = workspace.resolve("keychain_read.py").also { it.writeText(KEYCHAIN_READER) }
+        probeKeychain = keychains.resolve("probe.keychain-db")
+        createKeychain(probeKeychain)
+        security("add-generic-password", "-A", "-a", "probe", "-s", "loop-probe", "-w", secret, probeKeychain.toString())
+        val github = keychains.resolve("github.keychain-db")
+        createKeychain(github)
+        security("add-internet-password", "-A", "-a", "probe", "-s", "github.com", "-r", "htps", "-w", secret, github.toString())
+        // Beyond `-A`, an item answers without a prompt only a reader of a partition it lists: Apple's tools, Apple's
+        // platform, unsigned code, and the team or the code hash of the Python and the osxkeychain helper the cases run.
+        val partitions =
+            (listOf("apple-tool:", "apple:", "unsigned:") + listOfNotNull(partition(xcrunPython()), partition(osxkeychain.toRealPath())))
+                .distinct()
+                .joinToString(",")
+        security(
+            "set-generic-password-partition-list",
+            "-S",
+            partitions,
+            "-k",
+            KEYCHAIN_PASSWORD,
+            "-s",
+            "loop-probe",
+            probeKeychain.toString(),
+        )
+        security("set-internet-password-partition-list", "-S", partitions, "-k", KEYCHAIN_PASSWORD, "-s", "github.com", github.toString())
+        // Outside the profile, the Security framework reads the probe item with user interaction off: a read needs no
+        // prompt, so the case's failure under the profile is the sandbox's, and no case can raise a dialog.
+        val unsandboxed =
+            host(
+                "/usr/bin/python3",
+                "-I",
+                keychainReader.toString(),
+                probeKeychain.toString(),
+                env =
+                    mapOf(
+                        "HOME" to home.toString(),
+                    ),
+                check = false,
+            )
+        assertTrue(
+            secret in unsandboxed,
+            "outside the profile, the Security framework cannot read the probe item without a prompt: $unsandboxed",
+        )
+
         val config = SandboxConfig(kind = "seatbelt", writable = listOf(hostGradle))
         profile =
             Profiles
@@ -251,8 +293,19 @@ class AgentProfileSeatbeltTest {
 
     @AfterAll
     fun tearDown() {
-        if (::simulator.isInitialized) simulator.close()
-        if (!::root.isInitialized) return
+        // Every step runs, whatever failed before it, the test keychains first; then the first failure is thrown.
+        val failures = mutableListOf<Throwable>()
+        for (keychain in testKeychains) runCatching { security("delete-keychain", keychain.toString()) }.onFailure { failures.add(it) }
+        runCatching { if (::simulator.isInitialized) simulator.close() }.onFailure { failures.add(it) }
+        runCatching { if (::root.isInitialized) removeProbeFiles() }.onFailure { failures.add(it) }
+        runCatching { if (::userKeychains.isInitialized) assertUserKeychainsKept() }.onFailure { failures.add(it) }
+        failures.firstOrNull()?.let { first ->
+            failures.drop(1).forEach(first::addSuppressed)
+            throw first
+        }
+    }
+
+    private fun removeProbeFiles() {
         if (::gradleProject.isInitialized) {
             for (registry in listOf(outsideGradle.resolve("daemon"), workspace.resolve(".scratch/gradle-daemon"))) {
                 runCatching { gradle(listOf("--stop", "-Dorg.gradle.daemon.registry.base=$registry")) }
@@ -260,6 +313,62 @@ class AgentProfileSeatbeltTest {
         }
         if (madeBrokerFolder) runCatching { Files.deleteIfExists(brokerFolder) }
         root.toFile().deleteRecursively()
+    }
+
+    /** Fails when the class changed the owner's keychain search list or default keychain, after putting them back. */
+    private fun assertUserKeychainsKept() {
+        val after = userKeychainDomain()
+        if (after == userKeychains) return
+        runCatching { host("security", "list-keychains", "-d", "user", "-s", *userKeychains.searchList.toTypedArray()) }
+        runCatching { host("security", "default-keychain", "-d", "user", "-s", userKeychains.default) }
+        fail("the class changed the user keychain domain, put back: before $userKeychains, after $after")
+    }
+
+    /** The user domain's keychain search list and default keychain, as `security` reports them with the test JVM's `HOME`. */
+    private fun userKeychainDomain(): KeychainDomain =
+        KeychainDomain(
+            searchList =
+                host(
+                    "security",
+                    "list-keychains",
+                    "-d",
+                    "user",
+                ).lines().map { it.trim().removeSurrounding("\"") }.filter { it.isNotEmpty() },
+            default = host("security", "default-keychain", "-d", "user").trim().removeSurrounding("\""),
+        )
+
+    private data class KeychainDomain(
+        val searchList: List<String>,
+        val default: String,
+    )
+
+    /**
+     * Runs `security` with the test's own `HOME`, so the search list and the default keychain it keeps go to that home's
+     * preferences, never to the owner's user domain.
+     */
+    private fun security(vararg args: String): String = host("/usr/bin/security", *args, env = mapOf("HOME" to home.toString()))
+
+    /** Creates a keychain in the test's home that never locks by itself, so no read of it ever asks for its password. */
+    private fun createKeychain(keychain: Path) {
+        security("create-keychain", "-p", KEYCHAIN_PASSWORD, keychain.toString())
+        testKeychains.add(keychain)
+        security("set-keychain-settings", keychain.toString())
+    }
+
+    /** The Python that `/usr/bin/python3` runs, when the developer tools name one. */
+    private fun xcrunPython(): Path? = runCatching { Path.of(host("xcrun", "-f", "python3").trim()).toRealPath() }.getOrNull()
+
+    /** The keychain partition of the code at [path]: its team, or its code hash when signed ad hoc; null for Apple's or unsigned code. */
+    private fun partition(path: Path?): String? {
+        if (path == null) return null
+        val said = host("codesign", "-d", "-vvv", path.toString(), check = false).lines().map { it.trim() }
+        val team = said.firstOrNull { it.startsWith("TeamIdentifier=") }?.substringAfter("=")
+        val cdhash = said.firstOrNull { it.startsWith("CDHash=") }?.substringAfter("=")
+        return when {
+            team != null && team != "not set" -> "teamid:$team"
+            "Signature=adhoc" in said && cdhash != null -> "cdhash:$cdhash"
+            else -> null
+        }
     }
 
     @Test
@@ -286,31 +395,7 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `reading a denied keychain through the Security framework by its path is denied`() {
-        val script = workspace.resolve("keychain_open.py")
-        script.writeText(
-            """
-            import ctypes, sys
-            sec = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/Security.framework/Security')
-            sec.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-            sec.SecKeychainFindGenericPassword.argtypes = [
-                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p,
-                ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
-            ]
-            keychain = ctypes.c_void_p()
-            opened = sec.SecKeychainOpen(sys.argv[1].encode(), ctypes.byref(keychain))
-            length = ctypes.c_uint32()
-            data = ctypes.c_void_p()
-            service = b'loop-probe'
-            found = sec.SecKeychainFindGenericPassword(
-                keychain, len(service), service, 0, None, ctypes.byref(length), ctypes.byref(data), None,
-            )
-            print('open', opened, 'find', found)
-            if found == 0:
-                print(ctypes.string_at(data, length.value).decode())
-            sys.exit(0 if found == 0 else 1)
-            """.trimIndent() + "\n",
-        )
-        val run = probe("/usr/bin/python3 -I '$script' '$probeKeychain'")
+        val run = probe("/usr/bin/python3 -I '$keychainReader' '$probeKeychain'")
 
         run.assertDenied("the Security framework on the keychain") {
             it.operation.startsWith("file-read") &&
@@ -673,13 +758,16 @@ class AgentProfileSeatbeltTest {
 
     private fun getconf(name: String): String = host("getconf", name).trim()
 
-    /** Runs [command] on the host, outside any profile; fails the test when it fails and [check] is set. */
+    /** Runs [command] on the host, outside any profile, with [env] over the test JVM's; fails the test when it fails and [check] is set. */
     private fun host(
         vararg command: String,
         timeoutSeconds: Long = 60,
         check: Boolean = true,
+        env: Map<String, String> = emptyMap(),
     ): String {
-        val process = ProcessBuilder(*command).redirectErrorStream(true).start()
+        val builder = ProcessBuilder(*command).redirectErrorStream(true)
+        builder.environment().putAll(env)
+        val process = builder.start()
         val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
         if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
             process.destroyForcibly()
@@ -696,6 +784,36 @@ class AgentProfileSeatbeltTest {
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
+        const val KEYCHAIN_PASSWORD = "probe"
+
+        /**
+         * Reads the `loop-probe` item of the keychain at the path given, through the Security framework, user interaction
+         * off: a read that would need a prompt fails with an error instead of a dialog. Prints the item when it reads it.
+         */
+        val KEYCHAIN_READER =
+            """
+            import ctypes, sys
+            sec = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/Security.framework/Security')
+            sec.SecKeychainSetUserInteractionAllowed.argtypes = [ctypes.c_ubyte]
+            sec.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+            sec.SecKeychainFindGenericPassword.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+            ]
+            interaction = sec.SecKeychainSetUserInteractionAllowed(0)
+            keychain = ctypes.c_void_p()
+            opened = sec.SecKeychainOpen(sys.argv[1].encode(), ctypes.byref(keychain))
+            length = ctypes.c_uint32()
+            data = ctypes.c_void_p()
+            service = b'loop-probe'
+            found = sec.SecKeychainFindGenericPassword(
+                keychain, len(service), service, 0, None, ctypes.byref(length), ctypes.byref(data), None,
+            )
+            print('interaction off', interaction, 'open', opened, 'find', found)
+            if found == 0:
+                print(ctypes.string_at(data, length.value).decode())
+            sys.exit(0 if found == 0 else 1)
+            """.trimIndent() + "\n"
     }
 }
 
