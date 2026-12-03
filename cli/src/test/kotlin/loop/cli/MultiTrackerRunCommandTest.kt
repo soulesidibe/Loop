@@ -219,8 +219,9 @@ class MultiTrackerRunCommandTest {
 
         assertEquals(0, result.exitCode, result.toString())
         val started = fixture.query("SELECT issue_id FROM events WHERE kind = 'attempt_started' ORDER BY seq").map { it["issue_id"] }
+        // A set: the three attempts start at once and each records attempt_started from its own coroutine, so their seq
+        // order is not the slot order. The slot order is checked through the skips, which the dispatch records in it.
         assertEquals(setOf("local:l-1", "gh:26", "gh:28"), started.toSet(), result.toString())
-        assertEquals("local:l-1", started.first(), "the first slot goes to the issue with a priority")
         val skipped = fixture.query("SELECT issue_id, data FROM events WHERE kind = 'candidate_skipped'")
         assertEquals(listOf("local:l-3"), skipped.map { it["issue_id"] }, "$skipped")
         assertTrue("no_available_slots" in skipped.single()["data"].orEmpty(), "$skipped")
@@ -246,6 +247,23 @@ class MultiTrackerRunCommandTest {
             val issueId = line.getValue("issue_id").jsonPrimitive.content
             assertEquals(issueId.substringBefore(':'), line.getValue("tracker").jsonPrimitive.content, "$line")
         }
+    }
+
+    @Test
+    fun `the first slot goes to the issue with a priority, and the candidates left without a slot are skipped in the spec's order`() {
+        writeAgent()
+        writeWorkflow(maxAgents = 1)
+        fileIssue("l-1", "ready-for-agent", priority = 1)
+        fileIssue("l-3", "ready-for-agent", priority = null)
+
+        val result = run()
+
+        assertEquals(0, result.exitCode, result.toString())
+        val started = fixture.query("SELECT issue_id FROM events WHERE kind = 'attempt_started'").map { it["issue_id"] }
+        assertEquals(listOf("local:l-1"), started, result.toString())
+        val skipped = fixture.query("SELECT issue_id, data FROM events WHERE kind = 'candidate_skipped' ORDER BY seq")
+        assertEquals(listOf("gh:26", "gh:28", "local:l-3"), skipped.map { it["issue_id"] }, "$skipped")
+        assertTrue(skipped.all { "no_available_slots" in it["data"].orEmpty() }, "$skipped")
     }
 
     @Test
