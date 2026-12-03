@@ -57,7 +57,9 @@ class GitHubRulesets(
      * The rules of [branch], never thrown but for cancellation: any failure is [BranchRules.Unreadable]. A 403, such
      * as a private repository on a plan with no rulesets, and a 404, a token with no access to the repository, say what
      * GitHub answered; so do an unreachable GitHub, a rate limit and an answer that is not a list of rules. A [branch]
-     * that is not a branch name Loop reads ([GitPush.isBaseName]) sends no request.
+     * that is not a branch name Loop reads ([GitPush.isBaseName]) sends no request. Since Loop-201 a request that cannot
+     * be sent, such as a token holding a line ending that no header accepts, is unreadable too, its reason never quoting
+     * the request.
      */
     suspend fun read(branch: String): BranchRules {
         if (!GitPush.isBaseName(branch)) {
@@ -77,6 +79,13 @@ class GitHubRulesets(
                 return BranchRules.Unreadable("GitHub's rate limit is exhausted" + (e.retryAt?.let { ", requests resume at $it" } ?: ""))
             } catch (e: TrackerError.Unavailable) {
                 return BranchRules.Unreadable("GitHub cannot be reached: ${e.message}")
+            } catch (e: IllegalArgumentException) {
+                // Loop-201: the JDK refuses a header value holding a line ending, such as a token read from a CRLF file.
+                // Its message quotes the header, the token included, so it is never shown.
+                return BranchRules.Unreadable(REFUSED_HEADER)
+            } catch (e: Exception) {
+                // Loop-201: any other failure is unreadable too, named by its class alone for the same reason.
+                return BranchRules.Unreadable("the request could not be sent, ${e.javaClass.simpleName}")
             }
         val rules =
             runCatching { GitHubClient.parse(response.body, url) }.getOrNull() as? JsonArray
@@ -93,5 +102,8 @@ class GitHubRulesets(
 
     private companion object {
         const val NOT_RULES = "GitHub answered with something that is not a list of rules"
+
+        const val REFUSED_HEADER =
+            "the request could not be sent, the token or another header holds a character a header refuses, such as a line ending"
     }
 }
