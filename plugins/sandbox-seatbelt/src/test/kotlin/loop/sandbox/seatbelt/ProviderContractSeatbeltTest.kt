@@ -14,6 +14,7 @@ import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.SandboxLaunch
 import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
@@ -31,8 +32,10 @@ import kotlin.time.Duration.Companion.seconds
  * m5-38: [SandboxProviderContract] against the Seatbelt provider under a real `sandbox-exec`, its denials read from the
  * unified log. The profile of each case keeps the workspace writable and adds a secret folder, so the denied probe
  * hands back a denied write and a denied read with their operation and their path. Skips with a reason off macOS and
- * inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set ([RealSeatbelt]).
+ * inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set ([RealSeatbelt]). A failure's message
+ * reaches the Gradle output ([FailuresOnConsole]).
  */
+@ExtendWith(FailuresOnConsole::class)
 class ProviderContractSeatbeltTest : SandboxProviderContract() {
     private val seen = CopyOnWriteArrayList<SandboxProfile>()
     private val outside: Path = Files.createTempDirectory("loop-contract-outside").toRealPath()

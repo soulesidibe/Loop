@@ -25,7 +25,7 @@ The render starts from `(allow default)`: writes are denied but under the writab
 
 ## Denials
 
-Every deny rule carries a random tag of its wrap. Seatbelt writes each denial to the unified log with that tag, and the provider reads them with `log stream`, started before the process and stopped after its end, between two marker denials that prove the stream saw the whole run. Each comes back through the seam as a `SandboxDenial`: the operation as Seatbelt names it (`file-read-data`, `process-exec*`, `mach-lookup`, `signal`) and its target, the path, the executable, the service or the process, empty for an operation with none. When the stream misses a marker, the denials are reported unknown, never as none.
+Every deny rule carries a random tag of its wrap. Seatbelt writes each denial to the unified log with that tag, and the provider reads them with `log stream`, started before the process and stopped after its end, between two marker denials that prove the stream saw the whole run. Each marker shows in about half a second on an idle Mac; the provider waits up to 30 seconds for it, for a machine a simulator boot keeps busy. Each comes back through the seam as a `SandboxDenial`: the operation as Seatbelt names it (`file-read-data`, `process-exec*`, `mach-lookup`, `signal`) and its target, the path, the executable, the service or the process, empty for an operation with none. When the stream misses a marker, the denials are reported unknown, never as none, and the message says how many marks were tried and how many lines `log stream` printed.
 
 ## Limits
 

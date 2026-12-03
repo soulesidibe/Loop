@@ -46,13 +46,15 @@ internal interface DenialReader {
  * read the whole store since the start, which took 9 seconds over 4 hours on macOS 27. Two markers bound the run: before
  * the start, a denial of the [marker] file tagged `<tag>:start`, repeated until the stream shows it, proves the stream
  * live; after the end, one tagged `<tag>:end` proves the stream caught up, since the log keeps the order of the kernel's
- * lines. A stream that shows neither in time fails, so a lost denial is never read as none.
+ * lines. A stream that shows neither in time fails, so a lost denial is never read as none. Each wait ends as soon as
+ * its marker shows, half a second on an idle Mac, and allows 30 seconds for a busy one: a slow log is the likely cause of
+ * the wrap that failed with a wait of 5 seconds on the x64 CI runner, just after the probe booted a simulator.
  */
 internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
     private val sandboxExec: Path = SeatbeltSandbox.SANDBOX_EXEC,
-    private val startTimeout: Duration = 5.seconds,
-    private val endTimeout: Duration = 8.seconds,
+    private val startTimeout: Duration = 30.seconds,
+    private val endTimeout: Duration = 30.seconds,
 ) : DenialLog {
     override fun open(
         tag: String,
@@ -90,6 +92,9 @@ internal class UnifiedLog(
         private val markers = HashSet<String>()
         private var overflow = 0
         private var ended = false
+        private var marks = 0
+
+        @Volatile private var lines = 0
 
         @Volatile private var stderr = ""
 
@@ -108,7 +113,10 @@ internal class UnifiedLog(
 
         private fun read(input: InputStream) {
             try {
-                input.bufferedReader().forEachLine { line -> message(line)?.let(::take) }
+                input.bufferedReader().forEachLine { line ->
+                    lines++
+                    message(line)?.let(::take)
+                }
             } catch (_: Exception) {
                 // The stream was closed: what it read is kept, and [await] reports the end.
             } finally {
@@ -147,6 +155,7 @@ internal class UnifiedLog(
                     if (ended) return false
                 }
                 mark(name)
+                marks++
                 lock.withLock {
                     val wait = minOf(RETRY.inWholeNanoseconds, deadline - System.nanoTime())
                     if (name !in markers && !ended && wait > 0) changed.awaitNanos(wait)
@@ -192,10 +201,14 @@ internal class UnifiedLog(
             live -= process
         }
 
-        /** What the stream said on stderr, for a failure message; empty when it said nothing. */
+        /**
+         * For a failure message: how many marks were tried, how many lines the stream printed, a header line included,
+         * and what it said on stderr or its exit, if any.
+         */
         fun problem(): String {
             val said = stderr.ifEmpty { if (!process.isAlive) "log exited with ${process.exitValue()}" else "" }
-            return if (said.isEmpty()) "" else ": $said"
+            val counted = ", after $marks marks, log stream printed $lines line${if (lines == 1) "" else "s"}"
+            return if (said.isEmpty()) counted else "$counted: $said"
         }
     }
 

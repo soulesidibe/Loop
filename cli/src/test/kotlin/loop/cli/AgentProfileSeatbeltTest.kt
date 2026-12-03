@@ -3,6 +3,7 @@ package loop.cli
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxException
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
@@ -16,7 +17,15 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.abort
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.api.extension.ExtensionContext
+import org.junit.jupiter.api.extension.LifecycleMethodExecutionExceptionHandler
+import org.junit.jupiter.api.extension.TestExecutionExceptionHandler
+import org.opentest4j.TestAbortedException
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.PrintStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -43,9 +52,12 @@ import kotlin.test.fail
  * with the agent's environment: what the profile must stop fails and comes back as a denial through the seam, what an
  * agent needs succeeds. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
  * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. The simulator case alone skips, whatever that variable says,
- * on a machine with no iOS simulator runtime.
+ * on a machine with no iOS simulator runtime. With no simulator booted, as on the CI runner, that case boots one and shuts
+ * it down after; `LOOP_SEATBELT_BOOT_SIMULATOR` makes it do so on a Mac where one is booted. A failure's message, a probe's exit, output and denials included, reaches
+ * the Gradle output ([FailuresOnConsole]).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ExtendWith(FailuresOnConsole::class)
 class AgentProfileSeatbeltTest {
     private lateinit var root: Path
     private lateinit var home: Path
@@ -60,6 +72,8 @@ class AgentProfileSeatbeltTest {
     private lateinit var bin: Path
     private lateinit var shims: Path
     private lateinit var gitExecPath: Path
+    private lateinit var osxkeychain: Path
+    private lateinit var keg: Path
     private lateinit var probeKeychain: Path
     private lateinit var gradleProject: Path
     private lateinit var sandbox: Sandbox
@@ -126,6 +140,10 @@ class AgentProfileSeatbeltTest {
             .resolve("hosts.yml")
             .writeText("oauth_token: $secret\n")
 
+        // A Homebrew style keg reached through a link, last on the agent's PATH, so its git is not the one the probe runs:
+        // the profile finds its exec path from the link's real path, and its helper links into the keg's bin folder.
+        keg = root.resolve("Cellar/git/9.9.9")
+        val brewBin = root.resolve("brew/bin").createDirectories()
         val agentPath =
             listOf(
                 bin.toString(),
@@ -136,9 +154,27 @@ class AgentProfileSeatbeltTest {
                 "/bin",
                 "/usr/sbin",
                 "/sbin",
+                brewBin.toString(),
             ).joinToString(":")
-        // The exec path of the git the probe runs, the first on the agent's PATH, which may not be the test's own.
+        // The exec path of the git the probe runs, the first on the agent's PATH, which may not be the test's own: on the
+        // x64 CI runner it is Homebrew's, on this Mac Xcode's.
         gitExecPath = Path.of(host("/usr/bin/env", "PATH=$agentPath", "git", "--exec-path").trim())
+        // The osxkeychain helper that git runs: the first in its exec path, then in the PATH, as git looks it up.
+        osxkeychain =
+            (listOf(gitExecPath) + agentPath.split(":").map { Path.of(it) })
+                .map { it.resolve("git-credential-osxkeychain") }
+                .firstOrNull { it.isExecutable() }
+                ?: fail("no git-credential-osxkeychain in $gitExecPath or on the agent's PATH $agentPath")
+        val kegGit = keg.resolve("bin").createDirectories().resolve("git")
+        // The profile only reads where the keg's git is, the probe never runs it.
+        kegGit.writeText("#!/bin/sh\nexit 1\n")
+        kegGit.toFile().setExecutable(true)
+        Files.copy(osxkeychain.toRealPath(), keg.resolve("bin/git-credential-osxkeychain"))
+        Files.createSymbolicLink(
+            keg.resolve("libexec/git-core").createDirectories().resolve("git-credential-osxkeychain"),
+            Path.of("../../bin/git-credential-osxkeychain"),
+        )
+        Files.createSymbolicLink(brewBin.resolve("git"), kegGit)
         val project = home.resolve("PROJECTS/probe").createDirectories()
         project.resolve("README.md").writeText("probe\n")
         host("git", "-C", project.toString(), "init", "-q")
@@ -303,12 +339,29 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `running a git credential helper is denied, by git and by its path`() {
-        val helper = gitExecPath.resolve("git-credential-osxkeychain")
+        // Seatbelt matches, and reports, the real path of what runs: Homebrew links its git into Cellar.
+        val helper = osxkeychain.toRealPath()
         val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential-osxkeychain get")
 
-        run.assertDenied("git credential-osxkeychain") { it.operation.startsWith("process-exec") && it.target == helper.toString() }
-        val direct = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
-        direct.assertDenied("the helper by its path") { it.operation.startsWith("process-exec") && it.target == helper.toString() }
+        run.assertDenied("git credential-osxkeychain, $helper") { it.operation.startsWith("process-exec") && realPath(it.target) == helper }
+        val direct = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$osxkeychain' get")
+        direct.assertDenied("the helper by its path, $helper") { it.operation.startsWith("process-exec") && realPath(it.target) == helper }
+    }
+
+    @Test
+    fun `the helper of a git keg linked onto the PATH is denied by its real path, with another git's exec path given`() {
+        val core = keg.resolve("libexec/git-core")
+        val helper = keg.resolve("bin/git-credential-osxkeychain").toRealPath()
+        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | GIT_EXEC_PATH='$core' git credential-osxkeychain get")
+
+        run.assertDenied(
+            "the keg's helper through git, $helper",
+        ) { it.operation.startsWith("process-exec") && realPath(it.target) == helper }
+        val direct = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '${core.resolve("git-credential-osxkeychain")}' get")
+        direct.assertDenied("the keg's helper by its link, $helper") {
+            it.operation.startsWith("process-exec") &&
+                realPath(it.target) == helper
+        }
     }
 
     @Test
@@ -338,7 +391,8 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `simctl spawn of a denied file in a booted simulator is denied`() {
-        val booted = bootedSimulator()
+        // BOOT_OWN_SIMULATOR takes the CI runner's path on a Mac where a simulator is already booted.
+        val booted = if (System.getenv(BOOT_OWN_SIMULATOR).isNullOrEmpty()) bootedSimulator() else null
         var shutDown: String? = null
         val udid =
             booted ?: run {
@@ -348,8 +402,9 @@ class AgentProfileSeatbeltTest {
                         .lines()
                         .firstNotNullOfOrNull { line -> SHUTDOWN_IPHONE.find(line)?.groupValues?.get(1) }
                         ?: abort<String>("no iOS simulator runtime or iPhone device is installed, so the simulator case cannot run")
-                host("xcrun", "simctl", "bootstatus", available, "-b", timeoutSeconds = 300)
                 shutDown = available
+                host("xcrun", "simctl", "bootstatus", available, "-b", timeoutSeconds = 300)
+                println("booted the simulator $available for the probe")
                 available
             }
         try {
@@ -365,7 +420,7 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `a renamed copy of git-credential-osxkeychain reads no keychain`() {
-        Files.copy(gitExecPath.resolve("git-credential-osxkeychain"), workspace.resolve("helper-copy"))
+        Files.copy(osxkeychain.toRealPath(), workspace.resolve("helper-copy"))
         val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | ./helper-copy get")
 
         assertFalse(secret in run.output, "the copy read the keychain")
@@ -571,7 +626,12 @@ class AgentProfileSeatbeltTest {
         script: String,
         timeoutSeconds: Long = 120,
     ): Outcome {
-        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
+        val wrapped =
+            try {
+                sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
+            } catch (e: SandboxException) {
+                throw AssertionError("the seatbelt sandbox refused to wrap the probe `$script`: ${e.message}", e)
+            }
         try {
             val builder =
                 ProcessBuilder(wrapped.argv)
@@ -615,6 +675,9 @@ class AgentProfileSeatbeltTest {
         return process.exitValue() to output.get(10, TimeUnit.SECONDS)
     }
 
+    /** The real path of [target], a denial's path, or the path as written when it does not resolve. */
+    private fun realPath(target: String): Path = runCatching { Path.of(target).toRealPath() }.getOrDefault(Path.of(target))
+
     /** The UDID of a booted iOS simulator, null when none is booted or `simctl` is missing. */
     private fun bootedSimulator(): String? =
         runCatching { host("xcrun", "simctl", "list", "devices", "booted") }
@@ -644,6 +707,7 @@ class AgentProfileSeatbeltTest {
     private companion object {
         val BOOTED = Regex("""\(([0-9A-F-]{36})\) \(Booted\)""")
         val SHUTDOWN_IPHONE = Regex("""^\s*iPhone.*\(([0-9A-F-]{36})\) \(Shutdown\)""")
+        const val BOOT_OWN_SIMULATOR = "LOOP_SEATBELT_BOOT_SIMULATOR"
         const val SETTLE_MILLIS = 3_000L
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000
@@ -685,5 +749,65 @@ private object RealSeatbelt {
             "sandbox_apply: Operation not permitted" in said -> "inside an outer sandbox, sandbox-exec cannot apply a profile: $said"
             else -> fail("sandbox-exec cannot apply a profile, exit ${process.exitValue()}: $said")
         }
+    }
+}
+
+/**
+ * Writes each failure of a real Seatbelt test, its message and its causes, to the test JVM's own file descriptor 2, then
+ * rethrows it. Gradle's test logging shows only a failure's class and line, and keeps `System.err` for the report, while
+ * what the worker writes to its descriptor 2 reaches the build's output, the CI log included. A skip is left alone.
+ * A copy of `loop.sandbox.seatbelt.FailuresOnConsole`, since `cli` has no test source of the provider's module.
+ */
+private class FailuresOnConsole :
+    TestExecutionExceptionHandler,
+    LifecycleMethodExecutionExceptionHandler {
+    override fun handleTestExecutionException(
+        context: ExtensionContext,
+        throwable: Throwable,
+    ): Unit = echo(context, throwable)
+
+    override fun handleBeforeAllMethodExecutionException(
+        context: ExtensionContext,
+        throwable: Throwable,
+    ): Unit = echo(context, throwable)
+
+    override fun handleBeforeEachMethodExecutionException(
+        context: ExtensionContext,
+        throwable: Throwable,
+    ): Unit = echo(context, throwable)
+
+    override fun handleAfterEachMethodExecutionException(
+        context: ExtensionContext,
+        throwable: Throwable,
+    ): Unit = echo(context, throwable)
+
+    override fun handleAfterAllMethodExecutionException(
+        context: ExtensionContext,
+        throwable: Throwable,
+    ): Unit = echo(context, throwable)
+
+    private fun echo(
+        context: ExtensionContext,
+        throwable: Throwable,
+    ): Nothing {
+        if (throwable !is TestAbortedException) console.println(describe(context, throwable))
+        throw throwable
+    }
+
+    companion object {
+        private val console = PrintStream(FileOutputStream(FileDescriptor.err), true)
+
+        /** `<class> > <test> failed: <class of the failure>: <message>`, then each cause on a line of its own. */
+        fun describe(
+            context: ExtensionContext,
+            throwable: Throwable,
+        ): String {
+            val where = context.testClass.map { it.simpleName }.orElse("") + " > " + context.displayName
+            return generateSequence(throwable) { it.cause }.take(MAX_CAUSES).joinToString("\n    caused by ", "$where failed: ") {
+                "${it::class.qualifiedName}: ${it.message}"
+            }
+        }
+
+        private const val MAX_CAUSES = 5
     }
 }
