@@ -1,0 +1,323 @@
+package loop.cli
+
+import loop.api.AttemptContext
+import loop.api.IncompleteDenialsException
+import loop.api.ProjectId
+import loop.api.Redactor
+import loop.api.RecordedEvent
+import loop.api.RiskReview
+import loop.api.RiskReviewRequest
+import loop.api.RiskReviewer
+import loop.api.RunId
+import loop.api.RunnerProcess
+import loop.api.RunnerSandbox
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
+import loop.core.broker.BrokerEnv
+import loop.core.events.EventDefinition
+import loop.core.events.SandboxDenialsIncomplete
+import loop.core.events.SandboxDenied
+import loop.core.sandbox.AttemptPaths
+import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPaths
+import loop.core.sandbox.Profiles
+import loop.core.sandbox.SandboxConfig
+import loop.core.workflow.WorkflowFile
+import loop.runner.claudecode.AgentHomeSecurity
+import loop.runner.claudecode.ClaudeAgentHome
+import loop.runner.claudecode.ClaudeCodeSettings
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.isDirectory
+import kotlin.time.Clock
+
+/**
+ * The host side of a runner's sandbox (m5-19): every profile is built in the core ([Profiles]) from the workflow's
+ * `sandbox:` block [config], its deny list [deny], the attempt's paths and the [host]'s, and the processes are wrapped by
+ * [sandbox], the provider's. What an agent needs of `LOOP_HOME` is excepted from its deny: the attempt's tool config
+ * snapshot, which `loop tool mcp` reads, and the install of the `loop` launcher ([launcherHome]) when it sits there.
+ */
+class HostRunnerSandbox(
+    override val sandbox: Sandbox,
+    private val config: SandboxConfig,
+    private val deny: DenyList,
+    override val loopHome: Path,
+    private val workspaceRoot: Path,
+    private val host: HostPaths,
+    private val launcherHome: Path? = null,
+) : RunnerSandbox {
+    override fun environment(
+        ctx: AttemptContext,
+        env: Map<String, String>,
+        temp: Path,
+    ): Map<String, String> = Profiles.environment(config, env, ctx.workspace, temp)
+
+    override fun agent(
+        ctx: AttemptContext,
+        process: RunnerProcess,
+    ): SandboxProfile {
+        val snapshot = ctx.env[TOOL_CONFIG]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+        val needs = listOfNotNull(snapshot, launcherHome?.takeIf { it.startsWith(loopHome) })
+        return Profiles
+            .agent(
+                config,
+                deny,
+                process.needs,
+                AttemptPaths(
+                    workspace = ctx.workspace,
+                    workspaceRoot = workspaceRoot,
+                    temp = process.temp,
+                    loopHome = loopHome,
+                    loopHomeNeeds = needs,
+                    brokerSocket = ctx.env[BrokerEnv.SOCKET]?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
+                    sharedObjects = sharedObjects(ctx.workspace),
+                    runnerFiles = process.files,
+                ),
+                host,
+            ).getOrThrow()
+    }
+
+    override fun reviewer(
+        workspace: Path,
+        process: RunnerProcess,
+    ): SandboxProfile =
+        Profiles
+            .reviewer(
+                config,
+                deny,
+                process.needs,
+                AttemptPaths(
+                    workspace = workspace,
+                    workspaceRoot = workspaceRoot,
+                    temp = process.temp,
+                    loopHome = loopHome,
+                    sharedObjects = sharedObjects(workspace),
+                    runnerFiles = process.files,
+                ),
+                host,
+            ).getOrThrow()
+
+    private companion object {
+        const val TOOL_CONFIG = "LOOP_TOOL_CONFIG"
+
+        /**
+         * The object folders a `clone --shared` [workspace] borrows through its `objects/info/alternates`, each made
+         * absolute against the workspace's object folder; none for another workspace.
+         */
+        fun sharedObjects(workspace: Path): List<Path> {
+            val objects = workspace.resolve(".git").resolve("objects")
+            val alternates = objects.resolve("info").resolve("alternates")
+            if (!Files.isRegularFile(alternates)) return emptyList()
+            return runCatching { Files.readAllLines(alternates) }
+                .getOrDefault(emptyList())
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .map { objects.resolve(it).normalize() }
+                .filter { it.isDirectory() }
+        }
+    }
+}
+
+/**
+ * The paths of this machine a profile reads (m5-19), for the host [env] and the agent's added env [agentEnv]: the home
+ * folder, `DARWIN_USER_TEMP_DIR` and `DARWIN_USER_CACHE_DIR` from `getconf`, Loop's own [keychainFile], the agent's
+ * `PATH`, git's exec path and every Gradle user home a profile can read, `~/.gradle` and a `GRADLE_USER_HOME` of either
+ * env. Fails when `getconf` does not name the user folders, off macOS for example.
+ */
+fun hostPaths(
+    env: Map<String, String>,
+    home: Path,
+    keychainFile: Path,
+    agentEnv: Map<String, String> = emptyMap(),
+): Result<HostPaths> =
+    runCatching {
+        val agentPath = agentEnv[PATH]?.takeIf { it.isNotBlank() } ?: env[PATH].orEmpty()
+        val gradleHomes =
+            (listOf(home.resolve(".gradle")) + listOfNotNull(env[GRADLE_USER_HOME], agentEnv[GRADLE_USER_HOME]).map { Path.of(it) })
+                .map { it.toAbsolutePath().normalize() }
+                .distinct()
+        HostPaths(
+            home = home,
+            userTemp = Path.of(command(listOf("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"), env)),
+            userCache = Path.of(command(listOf("/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"), env)),
+            keychainFile = keychainFile,
+            agentPath = agentPath,
+            gitExecPath = runCatching { listOf(Path.of(command(listOf("/usr/bin/env", "PATH=$agentPath", "git", "--exec-path"), env))) }.getOrDefault(emptyList()),
+            gradleUserHomes = gradleHomes,
+        )
+    }
+
+/**
+ * The sandbox of the runner and the reviewer of [workflow] (m5-19): null when it has no `sandbox:` block or its kind is
+ * `none`, else a [HostRunnerSandbox] over the provider of [host] that serves the kind. Fails naming why it cannot be built.
+ */
+fun runnerSandboxFor(
+    workflow: WorkflowFile,
+    host: Host,
+): Result<RunnerSandbox?> =
+    runCatching {
+        val config = workflow.config.sandbox?.takeUnless { it.none } ?: return Result.success(null)
+        val provider =
+            host.sandboxPlugins.getOrThrow().provider(config.kind)
+                ?: throw IllegalStateException("no sandbox plugin serves the sandbox kind ${config.kind}")
+        val paths = hostPaths(host.rawEnv, host.home, host.keychain.file, workflow.config.agent.env).getOrThrow()
+        HostRunnerSandbox(
+            sandbox = provider.create(),
+            config = config,
+            deny = workflow.config.deny,
+            loopHome = host.loopHome,
+            workspaceRoot = workflow.workspaceRoot,
+            host = paths,
+            launcherHome = host.launcher().getOrNull()?.let { runCatching { it.toRealPath() }.getOrDefault(it).parent?.parent },
+        )
+    }
+
+/**
+ * A [RunnerSandbox] whose sandbox keeps what it denied each process it wrapped, by the process's working folder, for a
+ * reviewer, whose denials have no event stream (m5-19): [ReviewerDenials] takes them once the review ended.
+ */
+class RecordingRunnerSandbox(
+    private val delegate: RunnerSandbox,
+) : RunnerSandbox by delegate {
+    private val kept = ConcurrentHashMap<Path, MutableList<Result<List<SandboxDenial>>>>()
+
+    override val sandbox: Sandbox =
+        object : Sandbox {
+            override val kind: String get() = delegate.sandbox.kind
+
+            override fun wrap(
+                command: SandboxCommand,
+                profile: SandboxProfile,
+            ): SandboxedCommand {
+                val wrapped = delegate.sandbox.wrap(command, profile)
+                return object : SandboxedCommand by wrapped {
+                    override fun denials(): List<SandboxDenial> {
+                        val read = runCatching { wrapped.denials() }
+                        kept.computeIfAbsent(key(command.cwd)) { mutableListOf() }.add(read)
+                        return read.getOrThrow()
+                    }
+                }
+            }
+        }
+
+    /** What the processes wrapped in [workspace] were denied since the last take, each process's read in order. */
+    fun take(workspace: Path): List<Result<List<SandboxDenial>>> = kept.remove(key(workspace)).orEmpty().toList()
+
+    private fun key(folder: Path): Path = runCatching { folder.toRealPath() }.getOrDefault(folder.toAbsolutePath().normalize())
+}
+
+/**
+ * The merge risk [reviewer] whose sandbox denials are recorded where its process starts (m5-19): once a review ended,
+ * each denial its process read through [sandbox] is a `sandbox_denied` event of the kind `reviewer`, an incomplete read a
+ * `sandbox_denials_incomplete`, of the attempt the request names, recorded as [record] says. The review's answer stands
+ * whatever the record gives.
+ */
+class ReviewerDenials(
+    private val reviewer: RiskReviewer,
+    private val sandbox: RecordingRunnerSandbox,
+    private val record: Record,
+) : RiskReviewer {
+    /**
+     * How the events are recorded: of the project [projectId] and the run [runId], at the [clock]'s time, the target and
+     * the reason redacted by [redactor], through [sink], which reports its own failures.
+     */
+    class Record(
+        val projectId: ProjectId,
+        val runId: RunId?,
+        val redactor: Redactor,
+        val clock: Clock,
+        val sink: suspend (RecordedEvent) -> Unit,
+    )
+
+    override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
+        try {
+            return reviewer.review(request)
+        } finally {
+            val redactor = record.redactor
+            for (read in sandbox.take(request.workspace)) {
+                val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
+                denials.forEach { denial ->
+                    record.sink(
+                        event(
+                            SandboxDenied,
+                            request,
+                            SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.REVIEWER),
+                        ),
+                    )
+                }
+                read.exceptionOrNull()?.let { error ->
+                    val reason = redactor.redact(error.message ?: error::class.simpleName.orEmpty())
+                    record.sink(event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, reason, SandboxDenied.REVIEWER)))
+                }
+            }
+        }
+    }
+
+    private fun event(
+        definition: EventDefinition,
+        request: RiskReviewRequest,
+        data: Map<String, String>,
+    ): RecordedEvent =
+        definition.event(
+            ts = record.clock.now(),
+            projectId = record.projectId,
+            data = data,
+            runId = record.runId,
+            issueId = request.issueId,
+            issueIdentifier = request.issueIdentifier,
+            attemptId = request.attemptId,
+        )
+}
+
+/**
+ * The start refusal of Claude Code in the sandbox (m5-19): with `runner.kind: claude-code` and a `sandbox:` kind other
+ * than `none`, `loop run` refuses to start while Claude Code's agent home under [loopHome] has no keychain, or its
+ * keychain holds no login item. The keychain is unlocked with its empty password first, then the item is looked up by
+ * its attributes ([ClaudeAgentHome.hasLogin]), never its value and never through `claude auth status`, which loads the
+ * home's config. [security] runs `/usr/bin/security` with the agent home's `HOME`. The sentence names the sign in
+ * command; null when Claude Code can start.
+ */
+fun claudeCodeLoginRefusal(
+    workflow: WorkflowFile,
+    loopHome: Path,
+    hostEnv: Map<String, String>,
+    security: ClaudeAgentHome.SecurityCommand = AgentHomeSecurity(ClaudeAgentHome.of(loopHome), hostEnv),
+): String? {
+    if (workflow.runner.kind != ClaudeCodeSettings.KIND) return null
+    if (workflow.config.sandbox?.takeUnless { it.none } == null) return null
+    val home = ClaudeAgentHome.of(loopHome)
+    val signIn = "run `${ClaudeAgentHome.SIGN_IN_COMMAND}` and sign in"
+    if (!Files.exists(home.keychain)) return "Claude Code has no agent keychain at ${home.keychain} to run in the sandbox: $signIn"
+    home.unlock(security).exceptionOrNull()?.let { return "the agent keychain ${home.keychain} cannot be unlocked (${it.sentence()}): $signIn" }
+    return home.hasLogin(security).fold(
+        onSuccess = { found -> if (found) null else "Claude Code is not signed in in its agent keychain ${home.keychain}: $signIn" },
+        onFailure = { "cannot read the agent keychain ${home.keychain} (${it.sentence()}): $signIn" },
+    )
+}
+
+/** The first line [argv] printed, trimmed; fails when it exits non zero, prints nothing or runs past 10 seconds. */
+private fun command(
+    argv: List<String>,
+    env: Map<String, String>,
+): String {
+    val builder = ProcessBuilder(argv).redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD)
+    builder.environment().clear()
+    listOf(PATH, "HOME", "USER", "LOGNAME").forEach { name -> env[name]?.let { builder.environment()[name] = it } }
+    val process = builder.redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start()
+    if (!process.waitFor(COMMAND_SECONDS, TimeUnit.SECONDS)) {
+        process.destroyForcibly()
+        throw IllegalStateException("${argv.joinToString(" ")} did not end within $COMMAND_SECONDS seconds")
+    }
+    val line = process.inputStream.bufferedReader().readText().lineSequence().firstOrNull()?.trim().orEmpty()
+    check(process.exitValue() == 0 && line.isNotEmpty()) { "${argv.joinToString(" ")} failed, exit ${process.exitValue()}" }
+    return line
+}
+
+private const val PATH = "PATH"
+private const val GRADLE_USER_HOME = "GRADLE_USER_HOME"
+private const val COMMAND_SECONDS = 10L

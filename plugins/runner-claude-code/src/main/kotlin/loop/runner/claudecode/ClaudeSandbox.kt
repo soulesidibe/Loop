@@ -82,7 +82,7 @@ internal class ClaudeSandbox(
 
     companion object {
         /** The command that makes the agent home and its keychain and signs Claude Code in there (m5-19). */
-        const val SIGN_IN_COMMAND = "loop sign-in claude-code"
+        const val SIGN_IN_COMMAND = ClaudeAgentHome.SIGN_IN_COMMAND
 
         const val CLAUDE_CODE_TMPDIR = "CLAUDE_CODE_TMPDIR"
         const val AUTO_MEMORY_OFF = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"

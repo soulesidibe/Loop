@@ -996,7 +996,7 @@ class AgentProfileSeatbeltTest {
  * has no test source of the provider's module. Skips the calling test with a reason off macOS and inside an outer
  * sandbox (`sandbox_apply: Operation not permitted`), and fails it instead when `LOOP_SEATBELT_REQUIRED` is set.
  */
-private object RealSeatbelt {
+internal object RealSeatbelt {
     const val REQUIRED = "LOOP_SEATBELT_REQUIRED"
     private val SANDBOX_EXEC = Path.of("/usr/bin/sandbox-exec")
 
@@ -1034,7 +1034,7 @@ private object RealSeatbelt {
  * what the worker writes to its descriptor 2 reaches the build's output, the CI log included. A skip is left alone.
  * A copy of `loop.sandbox.seatbelt.FailuresOnConsole`, since `cli` has no test source of the provider's module.
  */
-private class FailuresOnConsole :
+internal class FailuresOnConsole :
     TestExecutionExceptionHandler,
     LifecycleMethodExecutionExceptionHandler {
     override fun handleTestExecutionException(
