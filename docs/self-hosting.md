@@ -18,6 +18,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Network loss](#network-loss)
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
    - [Loop mode on Loop's own backlog](#loop-mode-on-loops-own-backlog)
+   - [Release branches](#release-branches)
 5. [GitHub playground](#github-playground)
    - [Token](#token)
    - [A WORKFLOW.md for the playground](#a-workflowmd-for-the-playground)
@@ -340,6 +341,29 @@ An issue that needs an edit to a protected path names it as a human step in its 
 
 - **Before dispatch, for an edit the build needs:** a dependency or plugin in a build script, a module in `settings.gradle.kts`, a version in `gradle/`. Without it the agent's own work fails the build and can never be `verified`. The maintainer makes the edit on `main` before setting the issue to `ready-for-agent`, and triage names it while writing the brief. Example: bl-79 needed `testImplementation(project(":store"))` in `spec-core/build.gradle.kts`.
 - **After the merge, for an edit the build does not need:** a `WORKFLOW.md` template change, a `CONTEXT.md` term, an ADR, or deleting a test whose code became dead. `deleted_tests` refutes any test name that disappears, with no exception, so the agent keeps such a test and the code it covers, and the maintainer deletes both. The agent does the rest and lists the edit, with its exact proposed text, under `residual_human_steps` in its submitted result. The maintainer makes it on `main` after the merge, with any golden copy a test compares with, such as `spec-core/src/test/resources/prompt/own-template.md`.
+
+### Release branches
+
+Since [ADR 0004](adr/0004-milestones-land-on-release-branches-main-releases-on-push.md) (decided 2026-12-01) a milestone's issues land on its release branch, `release/m<n>`, and `main` takes backlog fixes and finished milestones only. The running Loop, its `WORKFLOW.md` in the main checkout and its installed build, follow `main`: a milestone's changes reach it only once the milestone lands.
+
+**Moving M5 to `release/m5`, once.** The per issue base branch has to reach the running Loop before M5 can use it, so M5 waits for it:
+
+1. Pause M5: set its open `ready-for-agent` issues to `deferred`, and let the attempts in flight finish.
+2. The per issue base branch issue, #221, is worked on `main` like any backlog issue. Once merged, it is released as `0.4.1` (after bl-160) and installed with `./gradlew installLoop` while no attempt runs.
+3. Switch the prompt's `refs/loop/base/main` to `refs/loop/base/{{ issue.base }}` in `WORKFLOW.md`, with its golden copy, only now that the installed build knows the variable (a variable the installed build does not know stops every dispatch).
+4. Create the GitHub milestone `M5`, and put every open M5 issue (title `m5-<nn>:`) in it.
+5. Cut `release/m5` from `main` and push it.
+6. Add `milestone_bases: { M5: release/m5 }` under `kinds.code.delivery.pull_request` in `WORKFLOW.md`.
+7. Resume M5: set the deferred issues back to `ready-for-agent`. Check with `loop status` that none is skipped as `base_missing`.
+
+**During the milestone.**
+
+- Backlog issues, with no milestone, keep landing on `main`, each push releasing a patch once approved.
+- Each push to `main` opens or updates a sync pull request into `release/m5` (#222). Merge it with a merge commit, and resolve a conflict by hand on a branch of your own.
+- A blocker resolves on tracker state only: an M5 issue blocked by a backlog fix waits for the next sync to have the fix in its base (#223 proposes a check of reachability).
+- An M5 issue Loop merges into `release/m5` is closed by Loop, not by GitHub's `Closes #n`, which acts on the default branch only. The GitHub milestone stays open.
+
+**Landing the milestone.** When the milestone's exit issue is done, open one pull request `release/m5 → main`, review it with the merge risk check and Fable, and merge it with a merge commit, never a squash. That push releases `0.5.0`. Close the GitHub milestone, remove its entry from `milestone_bases`, and keep the branch: the ruleset refuses its deletion.
 
 ## GitHub playground
 
