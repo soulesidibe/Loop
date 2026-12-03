@@ -33,6 +33,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -419,14 +420,30 @@ class SeatbeltSandboxTest {
     }
 
     @Test
-    fun `an end marker shown without the start marker means the read missed the start, so the denials are incomplete at once`() {
-        val log = UnifiedLog(logCommand = recordedLog("no-start"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
+    fun `a start marker that flushes after the end marker is retried until both markers show`() {
+        // Under concurrency, kernel buffers on different threads can flush the end marker before the start marker.
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-start", "complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(2, calls())
+    }
+
+    @Test
+    fun `an end marker shown without the start marker until the bound means the read missed the start`() {
+        val log = UnifiedLog(logCommand = recordedLog("no-start"), sandboxExec = countingMarker(marks()), readTimeout = 2.seconds)
 
         val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
 
         assertEquals(recordedDenials, failure.denials)
         assertTrue("not its start marker" in failure.message.orEmpty(), failure.message)
-        assertEquals(1, calls())
+        assertTrue(calls() >= 2, "expected retries before giving up, got ${calls()} calls")
     }
 
     @Test
@@ -442,6 +459,44 @@ class SeatbeltSandboxTest {
         assertTrue(took < 6_000, "the read took $took ms")
         assertEquals(emptyList(), failure.denials)
         assertTrue("did not end" in failure.message.orEmpty(), failure.message)
+    }
+
+    @Test
+    fun `an end marker that hangs fails fast at the marker bound and keeps the denials already in the log`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end"),
+                sandboxExec = slowMarker(),
+                readTimeout = 30.seconds,
+                markTimeout = 300.milliseconds,
+            )
+        val started = System.nanoTime()
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 5_000, "the failed marker waited $took ms instead of failing fast")
+        assertEquals(recordedDenials, failure.denials)
+        assertTrue("could not mark the end" in failure.message.orEmpty(), failure.message)
+        assertEquals(1, calls())
+    }
+
+    @Test
+    fun `an unrunnable log command fails at once instead of retrying until the read timeout`() {
+        val log =
+            UnifiedLog(
+                logCommand = dir.resolve("absent-log"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 30.seconds,
+            )
+        val started = System.nanoTime()
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 5_000, "the unrunnable log waited $took ms instead of failing fast")
+        assertEquals(emptyList(), failure.denials)
+        assertTrue("cannot run" in failure.message.orEmpty(), failure.message)
     }
 
     @Test
