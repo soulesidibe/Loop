@@ -3,6 +3,8 @@ package loop.core.secrets
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.time.Duration
+import kotlin.io.path.createFile
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -17,7 +19,8 @@ import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 /**
  * m5-13: a fake `security` stands in for `/usr/bin/security`, so these tests need no Keychain and run on Linux too. It
  * knows the items `loop-token` and `loop-empty`, answers any other with the exit code and message of a missing item,
- * and logs its arguments and its environment to files beside it.
+ * and logs its arguments and its environment to files beside it. #196: it answers only a read of Loop's own keychain
+ * file, an empty file here, named by its path as the last argument.
  */
 class KeychainSecretsTest {
     @TempDir
@@ -29,6 +32,8 @@ class KeychainSecretsTest {
 
     private val environments: Path by lazy { root.resolve("env.log") }
 
+    private val file: Path by lazy { root.resolve("loop.keychain-db").createFile() }
+
     private fun fakeSecurity(): Path {
         val script = root.resolve("security")
         script.writeText(
@@ -36,7 +41,7 @@ class KeychainSecretsTest {
             |#!/bin/sh
             |echo "$*" >> "$calls"
             |env >> "$environments"
-            |[ "${'$'}1" = find-generic-password ] && [ "${'$'}2" = -s ] && [ "${'$'}4" = -w ] || exit 2
+            |[ "${'$'}1" = find-generic-password ] && [ "${'$'}2" = -s ] && [ "${'$'}4" = -w ] && [ "${'$'}5" = "$file" ] && [ ${'$'}# = 5 ] || exit 2
             |case "${'$'}3" in
             |  loop-token) printf '%s\n' "$value" ;;
             |  loop-empty) printf '\n' ;;
@@ -53,14 +58,49 @@ class KeychainSecretsTest {
     }
 
     private fun keychain(timeoutSeconds: Long = 30): KeychainSecrets =
-        KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), timeoutSeconds = timeoutSeconds)
+        KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), file = file, timeoutSeconds = timeoutSeconds)
 
     @Test
-    fun `a reference resolves to the value of the item, read with the service as the only variable argument`() {
+    fun `a reference resolves to the value of the item, read from Loop's keychain file given by its path as the last argument`() {
         val read = keychain().read("loop-token")
 
         assertEquals(value, read.getOrNull())
-        assertEquals(listOf("find-generic-password -s loop-token -w"), calls.readText().lines().filter { it.isNotBlank() })
+        assertEquals(listOf("find-generic-password -s loop-token -w $file"), calls.readText().lines().filter { it.isNotBlank() })
+    }
+
+    @Test
+    fun `a missing keychain file fails naming the path and no value, and runs no security`() {
+        val missing = root.resolve("no-such.keychain-db")
+
+        val error =
+            KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), file = missing)
+                .read("loop-token")
+                .exceptionOrNull()
+
+        assertIs<KeychainError>(error)
+        assertEquals("the Keychain item loop-token could not be read, Loop's keychain file $missing does not exist", error.message)
+        assertFalse(value in error.message.orEmpty())
+        assertFalse(calls.exists(), "security ran")
+    }
+
+    @Test
+    fun `the keychain file is loop keychain-db in the Keychains folder of HOME, unless LOOP_KEYCHAIN names another`() {
+        assertEquals(
+            root.resolve("Library/Keychains/loop.keychain-db"),
+            KeychainSecrets.fileOf(mapOf("HOME" to root.toString())),
+        )
+        assertEquals(
+            root.resolve("other.keychain-db"),
+            KeychainSecrets.fileOf(mapOf("HOME" to "/elsewhere", KeychainSecrets.FILE_ENV to root.resolve("x/../other.keychain-db").toString())),
+        )
+        assertEquals(
+            root.resolve("Library/Keychains/loop.keychain-db"),
+            KeychainSecrets.fileOf(mapOf("HOME" to root.toString(), KeychainSecrets.FILE_ENV to " ")),
+        )
+        assertEquals(
+            Path.of(System.getProperty("user.home"), "Library", "Keychains", "loop.keychain-db").toAbsolutePath().normalize(),
+            KeychainSecrets.fileOf(emptyMap()),
+        )
     }
 
     @Test
@@ -113,7 +153,7 @@ class KeychainSecretsTest {
 
     @Test
     fun `a security that cannot start fails naming the service`() {
-        val error = KeychainSecrets(security = root.resolve("no-such-security")).read("loop-token").exceptionOrNull()
+        val error = KeychainSecrets(security = root.resolve("no-such-security"), file = file).read("loop-token").exceptionOrNull()
 
         assertIs<KeychainError>(error)
         assertTrue(error.message.orEmpty().startsWith("the Keychain item loop-token could not be read, "), error.message)
@@ -160,6 +200,7 @@ class KeychainSecretsTest {
         KeychainSecrets(
             security = fakeSecurity(),
             env = mapOf("HOME" to root.toString(), "LOOP_PR_TOKEN" to "ghp_hostSecret0123456789", "PATH" to "/usr/bin:/bin"),
+            file = file,
         ).read("loop-token")
 
         val seen = environments.readText()

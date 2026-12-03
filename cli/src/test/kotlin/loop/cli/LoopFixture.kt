@@ -73,6 +73,12 @@ class LoopFixture(
 ) {
     val projectDir: Path = root.resolve("project").createDirectories()
     val homeDir: Path = root.resolve("home").createDirectories()
+
+    /** #196: Loop's own keychain file at its default path under [homeDir], empty: a test's fake `security` answers for it. */
+    val keychainFile: Path =
+        homeDir.resolve("Library/Keychains").createDirectories().resolve(KeychainSecrets.DEFAULT_FILE_NAME).also {
+            it.writeText("")
+        }
     val issuesDir: Path = projectDir.resolve(".loop/issues").createDirectories()
     val workflow: Path = projectDir.resolve("WORKFLOW.md")
     val agentScript: Path = root.resolve("bin").createDirectories().resolve("agent.sh")

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
 import kotlin.io.path.readLines
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -126,7 +127,7 @@ class MainFallbackTest {
         security.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
         val workflow = root.resolve("WORKFLOW.md")
         workflow.writeText("---\ntracker:\n  kind: files\n  provider:\n    token: keychain:loop-m513-token\n---\nbody\n")
-        val keychain = KeychainSecrets(security = security, env = emptyMap())
+        val keychain = KeychainSecrets(security = security, env = emptyMap(), file = root.resolve("loop.keychain-db").createFile())
         val outcome = Outcome()
 
         runMain(
