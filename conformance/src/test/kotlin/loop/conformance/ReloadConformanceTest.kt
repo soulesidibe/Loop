@@ -73,6 +73,7 @@ class ReloadConformanceTest {
     private fun write(
         maxTurns: String,
         prompt: String = "Work on {{ issue.identifier }}",
+        git: String = "hooks",
     ) = file.writeText(
         """
         |---
@@ -83,6 +84,7 @@ class ReloadConformanceTest {
         |  required_labels: [ready-for-agent]
         |workspace:
         |  root: ./workspaces
+        |  git: $git
         |runner:
         |  kind: command
         |runners:
@@ -245,5 +247,24 @@ class ReloadConformanceTest {
             assertEquals(listOf("3"), turnLimits())
             assertEquals(listOf(good), versions())
             assertTrue(events.none { it.kind == "config_reloaded" })
+        }
+
+    @Test
+    fun `m5-17 a reload may change workspace git either way, both values written`() =
+        runBlocking {
+            write(maxTurns = "3", git = "clone")
+            val orchestrator = orchestrator()
+
+            write(maxTurns = "3", git = "hooks")
+            orchestrator.tick()
+            write(maxTurns = "3", git = "clone")
+            current = issue("m1-02")
+            orchestrator.tick()
+
+            assertTrue(events.none { it.kind == "config_reload_failed" }, events.joinToString("\n"))
+            val diffs = events.filter { it.kind == "config_reloaded" }.map { it.data.getValue("diff") }
+            assertEquals(2, diffs.size, events.joinToString("\n"))
+            assertTrue("-  git: clone\n+  git: hooks\n" in diffs[0], diffs[0])
+            assertTrue("-  git: hooks\n+  git: clone\n" in diffs[1], diffs[1])
         }
 }
