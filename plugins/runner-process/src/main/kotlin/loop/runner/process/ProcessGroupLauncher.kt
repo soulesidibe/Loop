@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import loop.api.IncompleteDenialsException
 import loop.api.RunnerEvent.Output.Stream
 import loop.api.Sandbox
 import loop.api.SandboxCommand
@@ -32,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -76,9 +78,11 @@ sealed interface ProcessEvent {
 
     /**
      * The process exited with [exitCode] and its group is cleaned up; always the last event. [denials] are what the
-     * sandbox denied the process, in order (m5-18), always empty without a sandbox. [incomplete] says when they are not
-     * all known, null when they are: a runner reports it as `RunnerEvent.SandboxDenialsIncomplete`, so the audit never
-     * reads a lost denial as none.
+     * sandbox denied the process, in order (m5-18), always empty without a sandbox. [incomplete] says when the launcher
+     * or sandbox detected a gap (denials past the cap, a missing or failed marker, an unreadable log, or a timeout),
+     * null when none was detected; a runner reports it as `RunnerEvent.SandboxDenialsIncomplete`. For a log backed
+     * provider such as Seatbelt, a null [incomplete] still means a best effort lower bound, not proof that nothing was
+     * missed under load.
      */
     data class Exited(
         val exitCode: Int,
@@ -89,7 +93,8 @@ sealed interface ProcessEvent {
 
 /**
  * The sandbox's denials of a process are not all known (m5-18): [dropped] denials past the launcher's cap were left out,
- * or null when the sandbox could not hand them back at all, failing or not answering in time. [reason] says which.
+ * or null when how many are missing is unknown: the sandbox could not hand them back at all, failing or not answering in
+ * time, or handed back only those it read (m5-38). [reason] says which.
  */
 data class IncompleteDenials(
     val dropped: Int?,
@@ -131,7 +136,8 @@ data class IncompleteDenials(
  * cap, the rest are counted, and a sandbox that fails or does not answer in time leaves them unknown: either way
  * [ProcessEvent.Exited.incomplete] says so, after a `loop:` line on stderr. A sandbox that cannot apply its profile fails
  * the start with [ProcessEvent.SpawnFailed] naming its kind. Any failure of the sandbox is caught, an `Error` included,
- * but a cancellation. A cancelled collection emits nothing more, so its denials are not asked for.
+ * but a cancellation. A cancelled collection emits nothing more, so its denials are not asked for. Whatever happens after
+ * the wrap, a failed start and a cancellation included, the launcher then calls [SandboxedCommand.release] (m5-38).
  *
  * Containers: Loop needs an init that reaps orphans (`docker run --init`, tini), otherwise
  * zombie members keep the group probe true until [gracePeriod] ends.
@@ -161,72 +167,84 @@ class ProcessGroupLauncher(
                     send(ProcessEvent.SpawnFailed("the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message}"))
                     return@channelFlow
                 }
-            val builder =
-                ProcessBuilder(listOf("perl", "-MPOSIX=setsid", "-e", LAUNCHER) + (wrapped?.argv ?: spec.argv))
-                    .directory(spec.cwd.toFile())
-            builder.environment().apply {
-                clear()
-                putAll(wrapped?.environment ?: spec.environment)
-            }
-
-            // An already cancelled collection never spawns a process.
-            ensureActive()
-            // A quick blocking call on the collector's dispatcher, so nothing suspends between the
-            // start and the try that stops the group. The next cancellable point is inside that try.
-            val process =
-                try {
-                    start(builder)
-                } catch (e: IOException) {
-                    send(ProcessEvent.SpawnFailed("loop requires perl on PATH: ${e.message}"))
-                    return@channelFlow
-                }
-            // The launcher execs the command in place after setsid, so the session and group ids are the pid.
-            val pgid = process.pid()
-
-            // Readers live outside the flow's scope: a blocking read on a pipe held by an
-            // orphaned process cannot be interrupted, so the flow must be able to stop waiting.
-            val readers = CoroutineScope(Dispatchers.IO + Job())
-            val seen: MutableSet<ProcessHandle> = ConcurrentHashMap.newKeySet()
-            // Unbounded so the readers never wait on a slow collector; closed when the flow stops reading.
-            val lines = Channel<ProcessEvent.Line>(Channel.UNLIMITED)
-            val dropped = AtomicInteger()
-            // Problems met while killing the group, in order and without repeats.
-            val problems = LinkedHashSet<String>()
-            var cleanedUp = false
-            var reported = false
+            // The sandbox may hold a reader of the process's denials: freed whatever happens from here (m5-38).
             try {
-                send(ProcessEvent.Started(pgid))
-                val forwarder = launch { for (line in lines) send(line) }
-                readers.launch { writeStdin(process, spec.stdin, spec.stdinLines) }
-                val stdout = readers.launch { drain(process.inputStream, Stream.Stdout, lines, dropped) }
-                val stderr = readers.launch { drain(process.errorStream, Stream.Stderr, lines, dropped) }
-                readers.launch { trackDescendants(process, seen) }
-                val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
-                // Background work left by the process ends with it. Signalled before the drain so
-                // the pipes it holds close and the drain rarely needs its timeout.
-                val term = signalGroup(pgid, SIGTERM)
-                if (term is GroupSignalResult.Failed) problems += cannotSignal(pgid, term)
-                // The drain timeout starts once the process has exited.
-                val drained = withTimeoutOrNull(drainTimeout) { joinAll(stdout, stderr) } != null
-                lines.close()
-                forwarder.join()
-                if (!drained) {
-                    val message = "loop: output drain timed out after $drainTimeout, ${dropped.get()} lines dropped so far"
-                    send(ProcessEvent.Line(Stream.Stderr, message))
+                val builder =
+                    ProcessBuilder(listOf("perl", "-MPOSIX=setsid", "-e", LAUNCHER) + (wrapped?.argv ?: spec.argv))
+                        .directory(spec.cwd.toFile())
+                builder.environment().apply {
+                    clear()
+                    putAll(wrapped?.environment ?: spec.environment)
                 }
-                // Killed before the exit is reported, so what went wrong still reaches the collector.
-                killTree(process, pgid, seen, problems)
-                cleanedUp = true
-                problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
-                val handed = if (wrapped != null && spec.sandbox != null) denialsOf(spec.sandbox.sandbox.kind, wrapped, readers) else null
-                handed?.incomplete?.let { send(ProcessEvent.Line(Stream.Stderr, "loop: ${it.reason}")) }
-                reported = true
-                send(ProcessEvent.Exited(exitCode, handed?.denials.orEmpty(), handed?.incomplete))
+
+                // An already cancelled collection never spawns a process.
+                ensureActive()
+                // A quick blocking call on the collector's dispatcher, so nothing suspends between the
+                // start and the try that stops the group. The next cancellable point is inside that try.
+                val process =
+                    try {
+                        start(builder)
+                    } catch (e: IOException) {
+                        send(ProcessEvent.SpawnFailed("loop requires perl on PATH: ${e.message}"))
+                        return@channelFlow
+                    }
+                // The launcher execs the command in place after setsid, so the session and group ids are the pid.
+                val pgid = process.pid()
+
+                // Readers live outside the flow's scope: a blocking read on a pipe held by an
+                // orphaned process cannot be interrupted, so the flow must be able to stop waiting.
+                val readers = CoroutineScope(Dispatchers.IO + Job())
+                val seen: MutableSet<ProcessHandle> = ConcurrentHashMap.newKeySet()
+                // Unbounded so the readers never wait on a slow collector; closed when the flow stops reading.
+                val lines = Channel<ProcessEvent.Line>(Channel.UNLIMITED)
+                val dropped = AtomicInteger()
+                // Problems met while killing the group, in order and without repeats.
+                val problems = LinkedHashSet<String>()
+                var cleanedUp = false
+                var reported = false
+                try {
+                    send(ProcessEvent.Started(pgid))
+                    val forwarder = launch { for (line in lines) send(line) }
+                    readers.launch { writeStdin(process, spec.stdin, spec.stdinLines) }
+                    val stdout = readers.launch { drain(process.inputStream, Stream.Stdout, lines, dropped) }
+                    val stderr = readers.launch { drain(process.errorStream, Stream.Stderr, lines, dropped) }
+                    readers.launch { trackDescendants(process, seen) }
+                    val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
+                    // Background work left by the process ends with it. Signalled before the drain so
+                    // the pipes it holds close and the drain rarely needs its timeout.
+                    val term = signalGroup(pgid, SIGTERM)
+                    if (term is GroupSignalResult.Failed) problems += cannotSignal(pgid, term)
+                    // The drain timeout starts once the process has exited.
+                    val drained = withTimeoutOrNull(drainTimeout) { joinAll(stdout, stderr) } != null
+                    lines.close()
+                    forwarder.join()
+                    if (!drained) {
+                        val message = "loop: output drain timed out after $drainTimeout, ${dropped.get()} lines dropped so far"
+                        send(ProcessEvent.Line(Stream.Stderr, message))
+                    }
+                    // Killed before the exit is reported, so what went wrong still reaches the collector.
+                    killTree(process, pgid, seen, problems)
+                    cleanedUp = true
+                    problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
+                    val handed =
+                        if (wrapped != null &&
+                            spec.sandbox != null
+                        ) {
+                            denialsOf(spec.sandbox.sandbox.kind, wrapped, readers)
+                        } else {
+                            null
+                        }
+                    handed?.incomplete?.let { send(ProcessEvent.Line(Stream.Stderr, "loop: ${it.reason}")) }
+                    reported = true
+                    send(ProcessEvent.Exited(exitCode, handed?.denials.orEmpty(), handed?.incomplete))
+                } finally {
+                    if (!cleanedUp) killTree(process, pgid, seen, problems)
+                    // Cancelled before the problems were emitted: the collector is gone, so they go to the log.
+                    if (!reported) problems.forEach(warn)
+                    readers.cancel()
+                }
             } finally {
-                if (!cleanedUp) killTree(process, pgid, seen, problems)
-                // Cancelled before the problems were emitted: the collector is gone, so they go to the log.
-                if (!reported) problems.forEach(warn)
-                readers.cancel()
+                wrapped?.let { runCatching { it.release() } }
             }
         }
 
@@ -254,6 +272,11 @@ class ProcessGroupLauncher(
         val denials =
             result.getOrElse { e ->
                 if (e is CancellationException) throw e
+                if (e is IncompleteDenialsException) {
+                    // Those it read are kept, the cap still applies, and how many are missing is unknown.
+                    val reason = "the $kind sandbox read only some of its denials: ${e.message}"
+                    return Handed(e.denials.take(maxDenials), IncompleteDenials(null, reason))
+                }
                 return Handed(emptyList(), IncompleteDenials(null, "the $kind sandbox could not hand back its denials: ${e.message ?: e}"))
             }
         if (denials.size <= maxDenials) return Handed(denials, null)
@@ -416,8 +439,12 @@ class ProcessGroupLauncher(
         /** The most denials kept for one process by default; the audit names a process with more as incomplete. */
         const val MAX_DENIALS: Int = 1000
 
-        /** The longest wait for a sandbox's denials by default; a provider that reads a log may take a few seconds. */
-        val DENIALS_TIMEOUT: Duration = 10.seconds
+        /**
+         * The longest wait for a sandbox's denials by default, a guard against a provider that ignores the interrupt: above
+         * the Seatbelt provider's own bound, 2 minutes of reads of the unified log of a loaded machine (m5-38), so the provider
+         * decides when its denials are unknown.
+         */
+        val DENIALS_TIMEOUT: Duration = 4.minutes
 
         private const val POLL_MS = 100L
         private const val SNAPSHOT_MS = 200L

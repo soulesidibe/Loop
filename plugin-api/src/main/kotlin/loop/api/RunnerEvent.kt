@@ -173,10 +173,11 @@ public sealed interface RunnerEvent {
     ) : RunnerEvent
 
     /**
-     * The sandbox denials of the runner's process are not all known (m5-18), written `sandbox_denials_incomplete` with
-     * the process kind `agent`, so the audit (m5-27) never reads a missing denial as none: [dropped] denials past the
-     * launcher's cap were not reported, or null when the sandbox could not hand them back at all, in time or without a
-     * failure. [reason] says which, and Loop redacts it. [turnId] is the turn the process ran last.
+     * A detected gap in the sandbox denials of the runner's process (m5-18), written `sandbox_denials_incomplete` with
+     * the process kind `agent`: [dropped] denials past the launcher's cap were not reported, or null when the sandbox
+     * detected an incomplete read (a missing or failed marker, an unreadable log, a timeout, or another failure).
+     * [reason] says which, and Loop redacts it. Absence of this event does not prove a log backed provider saw every
+     * kernel denial under load (m5-27). [turnId] is the turn the process ran last.
      */
     public data class SandboxDenialsIncomplete(
         public val sessionId: SessionId,
