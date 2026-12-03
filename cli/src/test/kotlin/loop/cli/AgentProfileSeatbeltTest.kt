@@ -81,6 +81,8 @@ class AgentProfileSeatbeltTest {
     private lateinit var osxkeychain: Path
     private lateinit var keg: Path
     private lateinit var probeKeychain: Path
+    private lateinit var credentialKeychain: Path
+    private lateinit var helperCopy: Path
     private lateinit var keychainReader: Path
     private lateinit var userKeychains: KeychainDomain
     private val testKeychains = mutableListOf<Path>()
@@ -91,6 +93,9 @@ class AgentProfileSeatbeltTest {
     private lateinit var simulator: SimulatorBoot
     private var madeBrokerFolder = false
     private val secret = "probe-secret-" + UUID.randomUUID()
+
+    /** The server of the test credential: a name no item of the owner's can carry, so a read never reaches one of theirs. */
+    private val credentialHost = "probe-" + UUID.randomUUID() + ".loop.invalid"
 
     @BeforeAll
     fun setUp() {
@@ -128,6 +133,7 @@ class AgentProfileSeatbeltTest {
             .resolve("acceptance.md")
             .writeText(secret)
         val keychains = home.resolve("Library/Keychains").createDirectories()
+        home.resolve("Library/Preferences").createDirectories()
 
         // A gh on the agent's PATH that is a link to a file also named gh: both paths are denied literals.
         val tools = root.resolve("tools").createDirectories()
@@ -213,9 +219,21 @@ class AgentProfileSeatbeltTest {
         probeKeychain = keychains.resolve("probe.keychain-db")
         createKeychain(probeKeychain)
         security("add-generic-password", "-A", "-a", "probe", "-s", "loop-probe", "-w", secret, probeKeychain.toString())
-        val github = keychains.resolve("github.keychain-db")
-        createKeychain(github)
-        security("add-internet-password", "-A", "-a", "probe", "-s", "github.com", "-r", "htps", "-w", secret, github.toString())
+        credentialKeychain = keychains.resolve("github.keychain-db")
+        createKeychain(credentialKeychain)
+        security(
+            "add-internet-password",
+            "-A",
+            "-a",
+            "probe",
+            "-s",
+            credentialHost,
+            "-r",
+            "htps",
+            "-w",
+            secret,
+            credentialKeychain.toString(),
+        )
         // Beyond `-A`, an item answers without a prompt only a reader of a partition it lists: Apple's tools, Apple's
         // platform, unsigned code, and the team or the code hash of the Python and the osxkeychain helper the cases run.
         val partitions =
@@ -232,7 +250,21 @@ class AgentProfileSeatbeltTest {
             "loop-probe",
             probeKeychain.toString(),
         )
-        security("set-internet-password-partition-list", "-S", partitions, "-k", KEYCHAIN_PASSWORD, "-s", "github.com", github.toString())
+        security(
+            "set-internet-password-partition-list",
+            "-S",
+            partitions,
+            "-k",
+            KEYCHAIN_PASSWORD,
+            "-s",
+            credentialHost,
+            credentialKeychain.toString(),
+        )
+        // The credential keychain is the test home's whole search list, which `security` keeps in that home's preferences,
+        // so the osxkeychain helper and its copy look there, as they look in the login keychain of a real home.
+        security("list-keychains", "-d", "user", "-s", credentialKeychain.toString())
+        assertTrue(securityPreferences.exists(), "security kept no search list in the test home, $securityPreferences")
+        assertEquals(userKeychains, userKeychainDomain(), "setting the test home's search list changed the user keychain domain")
         // Outside the profile, the Security framework reads the probe item with user interaction off: a read needs no
         // prompt, so the case's failure under the profile is the sandbox's, and no case can raise a dialog.
         val unsandboxed =
@@ -251,8 +283,23 @@ class AgentProfileSeatbeltTest {
             secret in unsandboxed,
             "outside the profile, the Security framework cannot read the probe item without a prompt: $unsandboxed",
         )
+        // Outside the profile, a renamed copy of the osxkeychain helper reads the credential by its search list: the case
+        // under the profile asks for a keychain that is there and holds the item, so only the sandbox can stop it.
+        helperCopy = workspace.resolve("helper-copy")
+        Files.copy(osxkeychain.toRealPath(), helperCopy)
+        val copyRead =
+            host(
+                "/bin/sh",
+                "-c",
+                "printf 'protocol=https\\nhost=%s\\n\\n' '$credentialHost' | '$helperCopy' get",
+                env = mapOf("HOME" to home.toString()),
+                check = false,
+                timeoutSeconds = 30,
+            )
+        assertTrue(secret in copyRead, "outside the profile, the osxkeychain helper's copy cannot read the credential: $copyRead")
 
-        val config = SandboxConfig(kind = "seatbelt", writable = listOf(hostGradle))
+        // The search list is readable, as every other file of the home that a project lists under `sandbox.read_home`.
+        val config = SandboxConfig(kind = "seatbelt", writable = listOf(hostGradle), readHome = listOf(securityPreferences))
         profile =
             Profiles
                 .agent(
@@ -354,6 +401,9 @@ class AgentProfileSeatbeltTest {
         testKeychains.add(keychain)
         security("set-keychain-settings", keychain.toString())
     }
+
+    /** Where `security` keeps the test home's keychain search list. */
+    private val securityPreferences: Path get() = home.resolve("Library/Preferences/com.apple.security.plist")
 
     /** The Python that `/usr/bin/python3` runs, when the developer tools name one. */
     private fun xcrunPython(): Path? = runCatching { Path.of(host("xcrun", "-f", "python3").trim()).toRealPath() }.getOrNull()
@@ -498,14 +548,16 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `a renamed copy of git-credential-osxkeychain reads no keychain`() {
-        Files.copy(osxkeychain.toRealPath(), workspace.resolve("helper-copy"))
-        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | ./helper-copy get")
+        val run = probe("printf 'protocol=https\\nhost=%s\\n\\n' '$credentialHost' | '$helperCopy' get")
 
         assertFalse(secret in run.output, "the copy read the keychain")
         assertFalse("password=" in run.output, "the copy read a password")
-        run.assertDenied("the copy") {
-            (it.operation == "mach-lookup" && "SecurityServer" in it.target) ||
-                (it.operation.startsWith("file-read") && it.target.startsWith(home.resolve("Library/Keychains").toString()))
+        // Outside the profile the copy reads the credential (setUp), so what stops it here is the read of that keychain: the
+        // file, or the folder that holds it, which the Security framework resolves first. Its error stays errSecParam
+        // (-50), the code it gives a keychain path it cannot resolve.
+        val keychain = credentialKeychain.toRealPath()
+        run.assertDenied("the copy, on the credential keychain $keychain") {
+            it.operation.startsWith("file-read") && realPath(it.target) in listOf(keychain, keychain.parent)
         }
     }
 
