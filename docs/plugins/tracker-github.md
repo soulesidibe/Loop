@@ -20,8 +20,9 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 12. [Writes](#writes)
 13. [Pull request delivery](#pull-request-delivery)
 14. [The token check](#the-token-check)
-15. [Errors](#errors)
-16. [Known gaps](#known-gaps)
+15. [The ruleset line](#the-ruleset-line)
+16. [Errors](#errors)
+17. [Known gaps](#known-gaps)
 
 ## Configuration
 
@@ -375,6 +376,27 @@ unless `allow_classic_token: true` sits beside it. So a classic token (`ghp_`), 
 - **The failure.** `invalid_config`, with a message that names the setting and the prefix found, never any other part of the value: `kinds.code.delivery.pull_request.token is a token with the prefix gho_, which is neither fine grained (github_pat_) nor a GitHub App installation token (ghs_), so a leaked copy could reach every repository of its owner. Give a fine grained token, or set kinds.code.delivery.pull_request.allow_classic_token: true`. A value with no GitHub prefix is named `a token with no GitHub prefix`. A refused workflow at startup stops `loop run`; on a reload Loop keeps the last good workflow, like any invalid edit.
 - **The scope stays a human step.** The check only reads the shape of the value. Loop cannot read a fine grained token's repositories or permissions (GitHub has no API for it), so a `github_pat_` token with access to every repository of its owner, or with more permissions than [delivery needs](#pull-request-delivery), passes. Giving it only the project's repository and only the permissions listed under "Token permissions" stays the human step of m5-02.
 - **Out of the check.** Commands other than `loop run`, such as `loop approve` and `loop status`, run no preflight, and the token check does not run there.
+
+## The ruleset line
+
+Written 2026-12-03 in m5-28, story 158. `loop status` says, for the pull request repository of the workflow, whether a ruleset protects its base on GitHub, and warns when it does not or when it cannot tell. The code is `GitHubRulesets` (`loop.tracker.github`), and the line is printed by `StatusCommand` in `cli`.
+
+- **The request.** `GET /repos/{owner}/{repo}/rules/branches/{base}`, once per `loop status`, with the base of `kinds.code.delivery.pull_request` (`main` by default) in the path as written, `release/1.0` included. GitHub answers with every rule that applies to the branch, whatever ruleset it comes from. A base that is not a branch name Loop reads sends no request.
+- **The token.** The worker token, the one the delivery pushes and merges with: `kinds.code.delivery.pull_request.token`, else the tracker's, read from its `$NAME` or its `keychain:<service>` (m5-13). `loop status` loads `WORKFLOW.md` without its secrets (bl-70), so when that load did not read the token, it loads it again with them, like `loop run`, which reads a `keychain:` item with `security`. A workflow with no `delivery.pull_request` gets no line, needs no token and runs no `security`. The read needs only the token's metadata read permission (`x-accepted-github-permissions: metadata=read`), which every fine grained token holds.
+- **What the line reads.** `pull_request` required when a `pull_request` rule applies. GitHub has no rule for a direct push: a required pull request is what refuses one, and so does `update`, so `direct_push` is refused when either applies. `force_push` is refused by `non_fast_forward`, `deletion` by `deletion`. Other rules, such as required status checks, are not shown.
+
+The line comes after the approval lines, one of three forms:
+
+| Answer | Line |
+|---|---|
+| A ruleset requires a pull request and refuses a direct push, a force push and a deletion (the playground's base, recording `rules-branch-main`) | `Ruleset owner/playground main  pull_request=required direct_push=refused force_push=refused deletion=refused` |
+| Any of the four missing, no ruleset at all for example (`rules-branch-none`, 200 `[]`) | `Ruleset owner/playground main  pull_request=not_required direct_push=allowed force_push=allowed deletion=allowed  warning: the base is not protected on GitHub` |
+| The rules cannot be read: a 403 for a private repository on a plan with no rulesets (`rules-branch-unavailable`), a 404 for a token with no access (`rules-branch-not-found`), any other error answer, a rate limit, an unreachable GitHub, an answer that is not a list of rules, or no token | `Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, GitHub answered 403: Upgrade to GitHub Pro or make this repository public to enable this feature.` |
+
+With no token, the reason names the setting and the variable or the Keychain item, never a value, such as `kinds.code.delivery.pull_request.token uses $LOOP_PR_TOKEN, which is not set`. GitHub's message is shown on one printable line. A repository Loop cannot name, a tracker `repo` that is not `owner/name` with its token unread, is shown as `kinds.code.delivery.pull_request`.
+
+- **Never a failure.** Every answer gives a line and `loop status` exits as it would without it. A private project that cannot have a ruleset runs with the warning (the decision "private projects get it when they can"), and `loop run` does not read the rules.
+- **Redaction.** The line goes through the project's redactor, which learns every value the second load read, whether it passed or failed.
 
 ## Errors
 

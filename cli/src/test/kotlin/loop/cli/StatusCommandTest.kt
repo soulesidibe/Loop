@@ -528,29 +528,30 @@ class StatusCommandTest {
     }
 
     /** m5-28: a loopback GitHub that answers the rules of `owner/playground`'s `main` with [rules], 404 for anything else. */
-    private val githubServer = lazy {
-        HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
-            createContext("/api/") { exchange ->
-                val path = exchange.requestURI.rawPath
-                requests += "${exchange.requestMethod} $path"
-                val name = if (path == "/api/repos/owner/playground/rules/branches/main") rules else "rules-branch-not-found"
-                val status =
-                    recorded
-                        .resolve("$name.headers")
-                        .readText()
-                        .lines()
-                        .first { it.startsWith("status:") }
-                        .substringAfter(':')
-                        .trim()
-                        .toInt()
-                val bytes = recorded.resolve("$name.json").readText().toByteArray()
-                exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
-                exchange.sendResponseHeaders(status, bytes.size.toLong())
-                exchange.responseBody.use { it.write(bytes) }
+    private val githubServer =
+        lazy {
+            HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+                createContext("/api/") { exchange ->
+                    val path = exchange.requestURI.rawPath
+                    requests += "${exchange.requestMethod} $path"
+                    val name = if (path == "/api/repos/owner/playground/rules/branches/main") rules else "rules-branch-not-found"
+                    val status =
+                        recorded
+                            .resolve("$name.headers")
+                            .readText()
+                            .lines()
+                            .first { it.startsWith("status:") }
+                            .substringAfter(':')
+                            .trim()
+                            .toInt()
+                    val bytes = recorded.resolve("$name.json").readText().toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                    exchange.sendResponseHeaders(status, bytes.size.toLong())
+                    exchange.responseBody.use { it.write(bytes) }
+                }
+                start()
             }
-            start()
         }
-    }
 
     private val github: HttpServer by githubServer
 

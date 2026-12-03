@@ -317,7 +317,8 @@ class StatusCommand(
         if (workflow.deferredSecrets.isEmpty()) return Result.failure(IllegalStateException(NO_READER))
         val loaded =
             try {
-                host.workflowLoader().load(workflow.path)
+                // The line never fails the command, so a load that throws is a reason like one that fails.
+                runCatching { host.workflowLoader().load(workflow.path) }.getOrElse { Result.failure(it) }
             } finally {
                 project.redactor.learn(keychainSecrets(host.keychain))
             }
