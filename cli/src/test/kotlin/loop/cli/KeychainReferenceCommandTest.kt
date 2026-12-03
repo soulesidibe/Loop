@@ -71,6 +71,9 @@ class KeychainReferenceCommandTest {
         }
     }
 
+    /** #196: the arguments of a read of [service], from Loop's keychain file at its default path under the fixture's home. */
+    private val securityCall: String by lazy { "find-generic-password -s $service -w ${fixture.keychainFile}" }
+
     private val keychain: KeychainSecrets by lazy { KeychainSecrets(security = security, env = emptyMap(), file = fixture.keychainFile) }
 
     @Test
@@ -127,7 +130,7 @@ class KeychainReferenceCommandTest {
         // The verified result waits for approval, so the check ran.
         assertContains(result.stderr, "n-1 needs you, approval_waiting")
         assertEquals(
-            listOf("find-generic-password -s $service -w ${fixture.keychainFile}"),
+            listOf(securityCall),
             securityCalls
                 .readText()
                 .lines()
@@ -267,7 +270,7 @@ class KeychainReferenceCommandTest {
         )
         assertFalse("Keychain" in result.stderr, result.toString())
         assertFalse(value in result.stdout || value in result.stderr, "the value leaked\n$result")
-        assertEquals(listOf("find-generic-password -s $service -w ${fixture.keychainFile}"), securityCalls.readText().lines().filter { it.isNotBlank() })
+        assertEquals(listOf(securityCall), securityCalls.readText().lines().filter { it.isNotBlank() })
     }
 
     @Test
@@ -307,7 +310,7 @@ class KeychainReferenceCommandTest {
         assertEquals(1, result.exitCode, result.toString())
         assertContains(result.stderr, "tracker.provider.repo must be owner/name, got \"keychain:loop-m513-repo\"")
         // The token, a declared secret, is read; repo is not.
-        assertEquals(listOf("find-generic-password -s $service -w ${fixture.keychainFile}"), securityCalls.readText().lines().filter { it.isNotBlank() })
+        assertEquals(listOf(securityCall), securityCalls.readText().lines().filter { it.isNotBlank() })
     }
 
     @Test
