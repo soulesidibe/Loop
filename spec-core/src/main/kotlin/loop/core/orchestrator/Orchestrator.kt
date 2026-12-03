@@ -115,6 +115,7 @@ import loop.core.events.RunnerHoldLifted
 import loop.core.events.RunnerHoldStarted
 import loop.core.events.RunnerOutput
 import loop.core.events.RunnerOutputRecordFailed
+import loop.core.events.SandboxDenied
 import loop.core.events.SessionRotated
 import loop.core.events.SessionStopFailed
 import loop.core.events.StopGraceExpired
@@ -4236,6 +4237,12 @@ class Orchestrator(
                 // m5-08: one per denial, with the runner and the deny list id it matched, the command redacted.
                 is RunnerEvent.PolicyDenied ->
                     record(PolicyDenied, data = PolicyDenied.data(workflow.runner.kind, event.id, redactor.redact(event.command)))
+                // m5-18: one per denial the sandbox handed back for the runner's process, the target redacted.
+                is RunnerEvent.SandboxDenied ->
+                    record(
+                        SandboxDenied,
+                        data = SandboxDenied.data(redactor.redact(event.operation), redactor.redact(event.target), SandboxDenied.AGENT),
+                    )
                 // m4-03: counted at the turn's end, against agent.max_wake_turns instead of agent.max_turns.
                 is RunnerEvent.WakeTurn -> turn.wake = true
                 // m4-04: reported only by a stop, which StopUsage reads.
