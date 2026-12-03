@@ -15,6 +15,8 @@ import loop.api.RiskReview
 import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
+import loop.api.RunnerSandbox
+import loop.api.SandboxCommand
 import loop.runner.process.DeniedCommands
 import loop.runner.process.agentEnvironment
 import java.io.ByteArrayOutputStream
@@ -35,15 +37,32 @@ import kotlin.io.path.writeText
  * the JSON line Claude Code prints, with its tokens, read like the runner's (bl-71), and `total_cost_usd`. A run past
  * the timeout is stopped, with what it started, and is a [RiskReviewError.Timeout]; a cancelled review stops it too; a
  * run that cannot start, exits in error or prints no result is a [RiskReviewError.Crashed].
+ *
+ * Sandbox (m5-19): given a [RunnerSandbox], the reviewer runs in Claude Code's agent home, its config rewritten and its
+ * keychain unlocked first, wrapped by the sandbox in the read only reviewer profile: no writable path but its own
+ * temporary folder, beside its settings, and the agent home's keychain folder and `.claude.json`. Once it ended, the
+ * sandbox's denials are read through the seam, where the host records them as `sandbox_denied` events of the kind
+ * `reviewer`, since a [RiskReviewer] has no event stream.
  */
-class ClaudeCodeRiskReviewer(
+class ClaudeCodeRiskReviewer internal constructor(
     private val command: String,
-    private val hostEnv: Map<String, String> = System.getenv(),
-    private val allowedEnvNames: Set<String> = emptySet(),
-    private val holdoutDir: Path? = null,
-    private val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    private val hostEnv: Map<String, String>,
+    private val allowedEnvNames: Set<String>,
+    private val holdoutDir: Path?,
+    private val denyList: List<DenyEntry>,
+    private val sandbox: ClaudeSandbox?,
 ) : RiskReviewer {
+    constructor(
+        command: String,
+        hostEnv: Map<String, String> = System.getenv(),
+        allowedEnvNames: Set<String> = emptySet(),
+        holdoutDir: Path? = null,
+        denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        runnerSandbox: RunnerSandbox? = null,
+    ) : this(command, hostEnv, allowedEnvNames, holdoutDir, denyList, runnerSandbox?.let { ClaudeSandbox(it, hostEnv) })
+
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
+        sandbox?.prepare()?.let { return Result.failure(RiskReviewError.Crashed(it)) }
         val settingsDir = createTempDirectory(SETTINGS_DIR_PREFIX)
         try {
             val settings = settingsDir.resolve("settings.json")
@@ -54,24 +73,41 @@ class ClaudeCodeRiskReviewer(
                 listOf(command, "-p", "--output-format", "json", "--model", request.model, "--permission-mode", "plan") +
                     listOf("--allowedTools", READ_TOOLS, "--disallowedTools", WRITE_TOOLS, "--settings", settings.toString()) +
                     listOf("--setting-sources", "user", "--strict-mcp-config", "--mcp-config", mcp.toString(), "--disable-slash-commands")
-            val process =
+            val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
+            val base = agentEnvironment(allowed = allowed, host = hostEnv) + ISOLATION_ENV
+            val wrapped =
                 try {
-                    ProcessBuilder(argv)
-                        .directory(request.workspace.toFile())
-                        .apply {
-                            environment().clear()
-                            val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
-                            environment().putAll(agentEnvironment(allowed = allowed, host = hostEnv))
-                            environment().putAll(ISOLATION_ENV)
-                        }.start()
+                    sandbox?.let { box ->
+                        val temp = box.temp(settingsDir)
+                        val launch = box.reviewer(request.workspace, temp, listOf(settings, mcp))
+                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, box.environment(null, base, temp)), launch.profile)
+                    }
                 } catch (e: Exception) {
-                    return Result.failure(RiskReviewError.Crashed("cannot start $command: ${e.message}", e))
+                    return Result.failure(RiskReviewError.Crashed("the sandbox cannot wrap $command: ${e.message}", e))
                 }
             try {
-                return answer(process, request)
+                val process =
+                    try {
+                        ProcessBuilder(wrapped?.argv ?: argv)
+                            .directory(request.workspace.toFile())
+                            .apply {
+                                environment().clear()
+                                environment().putAll(wrapped?.environment ?: base)
+                            }.start()
+                    } catch (e: Exception) {
+                        return Result.failure(RiskReviewError.Crashed("cannot start $command: ${e.message}", e))
+                    }
+                try {
+                    val answer = answer(process, request)
+                    // m5-19: once it ended, the sandbox's denials go through the seam, where the host records them.
+                    if (wrapped != null && !process.isAlive) withContext(Dispatchers.IO) { runCatching { wrapped.denials() } }
+                    return answer
+                } finally {
+                    // A timeout, a cancellation or an error: nothing the reviewer started outlives the review.
+                    if (process.isAlive) stop(process)
+                }
             } finally {
-                // A timeout, a cancellation or an error: nothing the reviewer started outlives the review.
-                if (process.isAlive) stop(process)
+                wrapped?.release()
             }
         } finally {
             settingsDir.toFile().deleteRecursively()
