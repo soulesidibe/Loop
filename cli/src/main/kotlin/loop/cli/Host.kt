@@ -371,8 +371,7 @@ fun pullRequestRulesets(
     workflow: WorkflowFile,
     env: Map<String, String>,
     gitHub: GitHubClients = GitHubClients(),
-): GitHubRulesets? =
-    DeliverySettings.of(workflow, env)?.let { GitHubRulesets(gitHub.client(it.apiUrl, it.token), it.owner, it.name) }
+): GitHubRulesets? = DeliverySettings.of(workflow, env)?.let { GitHubRulesets(gitHub.client(it.apiUrl, it.token), it.owner, it.name) }
 
 /** What a pull request delivery is built from (m3-15): equal settings share one executor. [toString] hides the token. */
 private class DeliverySettings(
