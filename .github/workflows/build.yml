@@ -40,7 +40,7 @@ jobs:
   # m5-03 / m5-38: the real Seatbelt tests, which skip on the Linux jobs. Only the modules with real Seatbelt tests
   # run here, without building the cli distribution or CDS archive, to keep the per push run inside 3 to 7 minutes.
   # The cold iOS simulator boot case (5 to 11 minutes on x64) and the two Gradle probe cases are excluded per push
-  # (owner approved option B after the settle re-read pushed option A to 8m34s) and run in seatbelt-simulator.yml.
+  # (fallback option B allowed by the owner when option A exceeded 7 minutes at 8m34s) and run in seatbelt-simulator.yml.
   #
   # The runner is x64 on purpose. On macos-26 (arm64, the same pool as macos-latest and macos-15) the job got no runner
   # in 5 of 24 pushes on 2026-12-02: GitHub gave up after 15 minutes with "The job was not acquired by Runner of type

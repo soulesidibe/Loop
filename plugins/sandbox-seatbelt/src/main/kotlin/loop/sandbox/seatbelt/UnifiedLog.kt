@@ -65,10 +65,13 @@ internal interface DenialReader {
  * times out within [markTimeout], [DenialReader.finish] fails fast with [IncompleteDenialsException] and whatever a
  * single read finds. Otherwise the store is read again, each pause twice the last from half a second up to 8 seconds,
  * until both markers show within [readTimeout] (2 minutes by default). Once both markers show, a bounded settle re-read
- * pauses [settlePause] (1 second, doubling up to [settleMaxPause]) until two reads in a row return the same denials,
- * for at most [settleTimeout] (10 seconds) and within [readTimeout], then returns the last read. Detected incomplete
- * reads (a missing or failed marker, an unrunnable `log`, or denials past the cap) throw [IncompleteDenialsException]
- * with the denials read so far.
+ * runs only on a burst of at least [settleMinDenials] denials (16 by default, a heuristic measured on one arm64 Mac
+ * where every small read was complete on the first read and every short first read came from a burst of 30 or more).
+ * When it runs, it pauses [settlePause] (1 second, doubling up to [settleMaxPause]) until two reads in a row return the
+ * same denials, for at most [settleTimeout] (10 seconds) and within [readTimeout], keeping the read with the most
+ * denials (so a shorter or failed re-read never drops earlier denials). Detected incomplete reads (a missing or failed
+ * marker, an unrunnable `log`, or denials past the cap) throw [IncompleteDenialsException] with the denials read so
+ * far.
  */
 internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
@@ -78,6 +81,7 @@ internal class UnifiedLog(
     private val settlePause: Duration = SETTLE_PAUSE,
     private val settleMaxPause: Duration = SETTLE_MAX_PAUSE,
     private val settleTimeout: Duration = SETTLE_TIMEOUT,
+    private val settleMinDenials: Int = SETTLE_MIN_DENIALS,
 ) : DenialLog {
     override fun open(
         tag: String,
@@ -159,7 +163,8 @@ internal class UnifiedLog(
                         last = result.read
                         problem = ""
                         if (START in result.read.markers && END in result.read.markers) {
-                            return complete(settle(result.read, deadline))
+                            val burst = result.read.denials.size + result.read.overflow >= settleMinDenials
+                            return complete(if (burst) settle(result.read, deadline) else result.read)
                         }
                     }
                     is Shown.Failed -> problem = result.why
@@ -191,31 +196,40 @@ internal class UnifiedLog(
         }
 
         /**
-         * Bounded settle after both markers appear: pauses [settlePause], doubling up to [settleMaxPause], and re-reads
-         * until two reads in a row return the same denials, for at most [settleTimeout] and within [readDeadline].
+         * Bounded settle after both markers appear on a burst: pauses [settlePause], doubling up to [settleMaxPause],
+         * and re-reads until two reads in a row return the same denials, staying strictly within [settleTimeout] and
+         * [readDeadline]. Always returns the read with the most denials seen; if a re-read fails or is unrunnable,
+         * stops settling and returns the best read already obtained rather than discarding it.
          */
         private fun settle(
             first: LogShowRead,
             readDeadline: Long,
         ): LogShowRead {
             val settleDeadline = minOf(readDeadline, System.nanoTime() + settleTimeout.inWholeNanoseconds)
+            val callReserve = minOf(MIN_CALL.inWholeNanoseconds, (settleTimeout / 2).inWholeNanoseconds).coerceAtLeast(1L)
             var previous = first
+            var best = first
             var pause = settlePause
             while (true) {
-                val wait = minOf(pause.inWholeNanoseconds, settleDeadline - System.nanoTime())
-                if (wait <= 0) return previous
-                TimeUnit.NANOSECONDS.sleep(wait)
-                val left = (settleDeadline - System.nanoTime()).coerceAtLeast(MIN_CALL.inWholeNanoseconds)
+                val remainingBeforeSleep = settleDeadline - System.nanoTime()
+                val maxWait = remainingBeforeSleep - callReserve
+                if (maxWait <= 0) return best
+                TimeUnit.NANOSECONDS.sleep(minOf(pause.inWholeNanoseconds, maxWait))
+                val left = settleDeadline - System.nanoTime()
+                if (left <= 0) return best
                 when (val next = show(minOf(left, MAX_CALL.inWholeNanoseconds))) {
                     is Shown.Read -> {
-                        if (next.read.denials == previous.denials) return next.read
+                        if (next.read.total() >= best.total()) best = next.read
+                        if (next.read.denials == previous.denials) return best
                         previous = next.read
                     }
-                    is Shown.Failed, is Shown.Unrunnable -> return previous
+                    is Shown.Failed, is Shown.Unrunnable -> return best
                 }
                 pause = minOf(pause * 2, settleMaxPause)
             }
         }
+
+        private fun LogShowRead.total(): Int = denials.size + overflow
 
         private fun complete(read: LogShowRead): List<SandboxDenial> {
             if (read.overflow > 0) {
@@ -320,6 +334,9 @@ internal class UnifiedLog(
 
         /** Longest total settle window after both markers appear. */
         val SETTLE_TIMEOUT: Duration = 10.seconds
+
+        /** Minimum denial count on the first complete marker read that triggers the settle re-read (heuristic). */
+        const val SETTLE_MIN_DENIALS: Int = 16
 
         /** The longest one `log show` may run: a read once took over 100 seconds on macOS 27, over hours of log. */
         val MAX_CALL: Duration = 60.seconds

@@ -925,10 +925,12 @@ class AgentProfileSeatbeltTest {
         const val GRADLE_PROBE_LOCK = "agent-profile-gradle-probe"
 
         /**
-         * Extra margin before checking that a denied `open` or `launchctl submit` created no marker file: `probe()` has
-         * already waited for process exit and the unified log settle read (over 2 seconds) after Seatbelt denied the call.
+         * Extra margin before checking that a denied `open` or `launchctl submit` created no marker file. Small probes
+         * do not run the burst settle, so `probe()` waits for process exit plus one `log show` read (about 0.8 seconds
+         * on arm64 and 1.5 seconds on x64 CI); 2 seconds here keeps about 3 seconds total after exit while overlapping
+         * with the other concurrent cases.
          */
-        const val SETTLE_MILLIS = 1_000L
+        const val SETTLE_MILLIS = 2_000L
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
