@@ -6,6 +6,8 @@ import loop.core.approvals.ApprovalsConfig
 import loop.core.reactions.ReactionsConfig
 import loop.core.sandbox.DenyList
 import java.math.BigDecimal
+import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * The typed front matter sections of `WORKFLOW.md`, each with the spec's
@@ -144,15 +146,26 @@ data class KindDeliverable(
 }
 
 /**
- * bl-28: `workspace.git`. [Hooks], the default and never written, leaves the workspace folder to the hooks, today a git
- * worktree that shares the project's refs and config. [Clone] makes each new workspace a `git clone --shared` of the
- * project with its own refs, config, hooks and info, see `docs/workspaces.md`.
+ * bl-28: `workspace.git`. [Hooks] leaves the workspace folder to the hooks, today a git worktree that shares the
+ * project's refs and config. [Clone] makes each new workspace a `git clone --shared` of the project with its own refs,
+ * config, hooks and info, see `docs/workspaces.md`. m5-17: both are written values, and [defaultFor] gives the mode of
+ * a workflow that writes none.
  */
 enum class WorkspaceGitMode(
     val wire: String,
 ) {
     Hooks("hooks"),
     Clone("clone"),
+    ;
+
+    companion object {
+        /**
+         * m5-17: the mode of a workflow in [folder] with no `workspace.git`: [Clone] when [folder] is a git repository,
+         * a `.git` folder or file right in it (`git clone` of a path needs the repository there, never above it),
+         * [Hooks] otherwise, so a kind on a project that is not one runs as before. No git runs to tell.
+         */
+        fun defaultFor(folder: Path): WorkspaceGitMode = if (Files.exists(folder.resolve(".git"))) Clone else Hooks
+    }
 }
 
 /**

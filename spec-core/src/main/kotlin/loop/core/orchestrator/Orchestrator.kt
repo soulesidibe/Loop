@@ -1611,9 +1611,15 @@ class Orchestrator(
         previous: WorkflowFile,
         reloaded: WorkflowFile,
     ) {
+        // m5-17: the workspace.git in effect when the reload changed it, since a workflow that writes none takes it from its folder.
+        val mode =
+            reloaded.workspaceGit
+                .takeIf { it != previous.workspaceGit }
+                ?.let { mapOf(ConfigReloaded.WORKSPACE_GIT to it.wire) }
+                .orEmpty()
         val data =
             mapOf(ConfigReloaded.CONFIG_VERSION to reloaded.sourceHash, ConfigReloaded.PREVIOUS_VERSION to previous.sourceHash) +
-                diffData(previous, reloaded.sourceText, reloaded.sourceHash)
+                mode + diffData(previous, reloaded.sourceText, reloaded.sourceHash)
         val event = ConfigReloaded.event(ts = clock.now(), projectId = projectId, runId = runId, data = data)
         log.guardSink(sinkName, pollContext) { sink.record(event).getOrThrow() }
         log.log(
@@ -1621,7 +1627,9 @@ class Orchestrator(
             WORKFLOW_RELOAD,
             LogOutcome.COMPLETED,
             pollContext,
-            fields = mapOf(CONFIG_VERSION to reloaded.sourceHash.take(SHORT_ID), "previous_version" to previous.sourceHash.take(SHORT_ID)),
+            fields =
+                mapOf(CONFIG_VERSION to reloaded.sourceHash.take(SHORT_ID), "previous_version" to previous.sourceHash.take(SHORT_ID)) +
+                    mode,
         )
         reloadWarnings(previous, reloaded).forEach { warning ->
             log.log(LogLevel.WARN, WORKFLOW_RELOAD, LogOutcome.COMPLETED, pollContext, reason = warning)

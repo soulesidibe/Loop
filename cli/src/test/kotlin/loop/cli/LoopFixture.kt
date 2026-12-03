@@ -99,11 +99,16 @@ class LoopFixture(
      * (for example `retries:` with `  max_attempts: 1`), and [prompt] as its template.
      * The file is replaced atomically (bl-186): a running `loop run` polls it, and a plain write truncates it
      * first, so a poll in between would read a torn text and record it as an edit of its own.
+     *
+     * m5-17: [git] is the `workspace.git` line, written right after `root`, `hooks` unless a test asks otherwise, so the
+     * tests keep the mode they were written for now that `clone` is the default on a git repository. Null writes no
+     * line, for a test of the default itself.
      */
     fun writeWorkflow(
         activeStates: List<String> = listOf("todo"),
         extra: String = "",
         prompt: String = "Work on {{ issue.identifier }}: {{ issue.title }}\n",
+        git: String? = "hooks",
     ) {
         val extraLines = if (extra.isEmpty()) "" else extra.trimEnd() + "\n"
         val text =
@@ -114,6 +119,7 @@ class LoopFixture(
                 "  required_labels: [ready-for-agent]\n" +
                 "workspace:\n" +
                 "  root: ./workspaces\n" +
+                (git?.let { "  git: $it\n" } ?: "") +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +

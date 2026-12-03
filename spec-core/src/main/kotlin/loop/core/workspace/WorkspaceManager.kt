@@ -77,7 +77,10 @@ class WorkspaceManager(
         if (result == null || result.ok) return Result.success(workspace)
         // Partial cleanup (spec-decisions row 183): the next attempt runs after_create again
         // instead of reusing a half populated folder. A reused workspace is never removed here.
-        val message = "cannot prepare workspace ${key.value}: ${result.reason}"
+        // m5-17: in clone mode, which a workflow on a git repository gets with no workspace.git, the hint comes first, for
+        // hooks written for a worktree that `git worktree add` into the clone's folder.
+        val mode = if (clones != null) CLONE_HOOK_HINT else ""
+        val message = "cannot prepare workspace ${key.value}$mode: ${result.reason}"
         val cleanup = dropClone(key, folder = true).joinToString("") { "; the partial workspace was not removed: ${it.message}" }
         return Result.failure(WorkspaceError.Hook(message + cleanup, result))
     }
@@ -127,8 +130,9 @@ class WorkspaceManager(
                             clones.reuse(workspace.path, workspace.key, cancellation)
                             false
                         }
-                        is CloneState.Foreign ->
-                            throw IOException("the workspace ${workspace.path} is not a clone of the project, ${state.reason}")
+                        // m5-17: short, and the reason names the path once, after the mode and the fix, so the human log
+                        // and the key value log, which cut a reason at 200 characters, keep the fix.
+                        is CloneState.Foreign -> throw IOException("not a clone of the project, ${state.reason}")
                     }
                 clone.baseRef?.let { clones.writeBase(workspace.path, workspace.key, it.name, it.sha, cancellation) }
                 made
@@ -236,6 +240,10 @@ class WorkspaceManager(
     }
 
     private companion object {
+        /** m5-17: what a failed `after_create` says in clone mode, before the hook's own reason. */
+        const val CLONE_HOOK_HINT =
+            " in clone mode, where after_create runs in the clone Loop made; hooks that make a git worktree need workspace.git: hooks"
+
         /** A new daemon thread for each clone step, so a step left behind holds no shared thread. */
         val CLONE_STEPS = Executor { task -> Thread(task, "loop-workspace-clone").apply { isDaemon = true }.start() }
     }

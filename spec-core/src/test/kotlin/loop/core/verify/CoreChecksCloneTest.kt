@@ -255,7 +255,8 @@ class CoreChecksCloneTest {
         file.dotGit.writeText("gitdir: ${file.project.resolve(".git")}\n")
         assertEquals(file.project.resolve(".git").toString(), file.asChecksToday("rev-parse", "--absolute-git-dir").out)
         proof("gitdir file live", "the core checks' git in the clone found the project's repository")
-        val fileReasons = file.assertBothRefuse(file.dotGit.toString())
+        // m5-17: a `.git` file is named by the workspace path, in the fix the reason gives.
+        val fileReasons = file.assertBothRefuse("git worktree remove --force ${file.dotGit.parent}, ")
         assertEquals(before, file.snapshot())
         proof("gitdir file guarded", fileReasons)
 

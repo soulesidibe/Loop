@@ -4,6 +4,7 @@ import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.api.ResourceDeclaration
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -142,15 +143,38 @@ class WorkflowFileTest {
 
     @Test
     fun `bl-28 workspace git is hooks when absent and clone when written`() {
+        // m5-17: absent means hooks here because the test folder is not a git repository.
         assertEquals(WorkspaceGitMode.Hooks, load(minimal).workspaceGit)
         assertEquals(WorkspaceGitMode.Clone, load(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: clone")).workspaceGit)
+        assertEquals(WorkspaceGitMode.Hooks, load(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: hooks")).workspaceGit)
+    }
+
+    @Test
+    fun `m5-17 workspace git is clone when absent on a git repository, a git folder or a git file, and hooks when written`() {
+        val dotGit = folder.resolve(".git")
+        Files.createDirectories(dotGit)
+        assertEquals(WorkspaceGitMode.Clone, load(minimal).workspaceGit)
+        assertEquals(WorkspaceGitMode.Hooks, load(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: hooks")).workspaceGit)
+        Files.delete(dotGit)
+        // A linked worktree of a repository has a .git file.
+        dotGit.writeText("gitdir: /elsewhere/.git/worktrees/project\n")
+        assertEquals(WorkspaceGitMode.Clone, load(minimal).workspaceGit)
+    }
+
+    @Test
+    fun `m5-17 a workflow in a subfolder of a git repository keeps hooks when absent, the folder itself is no repository`() {
+        Files.createDirectories(folder.resolve(".git"))
+        val sub = Files.createDirectories(folder.resolve("sub"))
+        val workflow = sub.resolve("WORKFLOW.md").also { it.writeText(minimal) }
+
+        assertEquals(WorkspaceGitMode.Hooks, loader.load(workflow).getOrThrow().workspaceGit)
     }
 
     @Test
     fun `bl-28 a workspace git other than clone is refused`() {
         val error = loadError(minimal.replace("root: ./workspaces", "root: ./workspaces\n  git: worktree"))
 
-        assertEquals("workspace.git must be clone, got \"worktree\"", assertIs<WorkflowError.InvalidConfig>(error).message)
+        assertEquals("workspace.git must be clone or hooks, got \"worktree\"", assertIs<WorkflowError.InvalidConfig>(error).message)
     }
 
     @Test
