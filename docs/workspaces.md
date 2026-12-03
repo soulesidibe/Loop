@@ -52,6 +52,18 @@ With pull request delivery, Loop merges on GitHub and the local `main` falls beh
 - **A failed fetch** (offline, a rate limit, a refused token) never holds the Attempt. Loop records `base_fetch_failed` and logs a warning, visible in `loop log`, `loop trace` and the run log, then the hooks get the last fetched `refs/loop/base/<base>` as `LOOP_BASE_REF`. With no earlier fetch, `LOOP_BASE_REF` is unset and the scripts fall back to `main`.
 - **Without pull request delivery** Loop fetches nothing and sets no `LOOP_BASE_REF`: new branches start from the local `main`, and the operator pulls after each merge.
 
+### The base of each issue
+
+Since Loop-221 ([ADR 0004](adr/0004-milestones-land-on-release-branches-main-releases-on-push.md)) the base is per issue. `delivery.pull_request.milestone_bases` maps a tracker milestone's title to a release branch, `milestone_bases: { M5: release/m5 }`. An issue in a mapped milestone has that branch as its base; an issue with no milestone, or in one the map does not name, has `delivery.pull_request.base`. The files tracker reads the milestone from the `milestone` front matter field, the GitHub tracker from the issue's native milestone.
+
+- **Everything above reads the issue's base.** The fetch before each Attempt writes `refs/loop/base/release/m5` and passes its tip as `LOOP_BASE_REF`, so the branch starts from the release branch. The session brief diffs against it, the pull request targets it, and the merge check merges `refs/loop/base/release/m5` (its commit reads `merge release/m5 at <sha> for the merge check`) and lands on it.
+- **The prompt names it** with `{{ issue.base }}`: `git merge-base --is-ancestor refs/loop/base/{{ issue.base }} HEAD`, else `git merge refs/loop/base/{{ issue.base }}`. A template that uses the variable needs a build that knows it: an older one stops every dispatch on an unknown variable.
+- **A missing release branch holds the issue.** Before dispatch Loop checks that a mapped branch exists on the remote. When it does not, the issue is not dispatched: `candidate_skipped` records `base_missing release/m5` and `loop status` shows a `skipped` line until the branch exists. Loop never works a mapped milestone from the default base in its place.
+- **The base is kept.** It is read at the first dispatch and kept with the claim and in every wait of the issue. When the issue later resolves to another base, its milestone moved or remapped, and it holds an open pull request against the kept one, Loop parks it with `base_changed <old> <new>` and changes nothing on GitHub: retarget or close the pull request, then `loop resume` the issue. With no open pull request it moves to the new base.
+- **No `verify.guards.base` beside the map.** A workflow that sets both is refused at load: one guards base would diff a release branch issue against `main`.
+
+Details in [The per issue base branch](spec-decisions.md#the-per-issue-base-branch-extension-loop-221).
+
 Loop's own `WORKFLOW.md` and the pilot app's use the plain hooks above, and Loop's prompt syncs with `refs/loop/base/main`. Before bl-59 both worked around the stale `main` with `scripts/hooks/fetch-base.sh` and `LOOP_BASE_REF=origin/main` in each hook. That fetch read the repository config an agent can write, unlike Loop's own fetch, which is why it went.
 
 ## Scripts

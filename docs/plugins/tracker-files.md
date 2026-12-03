@@ -99,6 +99,7 @@ The first line must be `---`, and the front matter ends at the next line that is
 | `labels` | front matter `labels` | Lowercased. Absent or null gives an empty list. A value that is not a list of scalars makes the record malformed. |
 | `blocked_by` | front matter `blocked_by` | A list of Issue ids. Absent or null gives an empty list. A value that is not a list of scalars makes the record malformed. |
 | `area` | front matter `area` | A list of repository relative paths, or one path, normalized (m4-17, see [area lock](../spec-decisions.md#minimal-area-lock-extension-m4-17)). Absent, null or an empty list gives an empty list. A value that is not a list of scalars or a scalar, or an entry that is no repository relative path (blank, absolute, a `..` segment, a glob character, a backslash, a backtick, a control or format character, whitespace inside a segment, or the root `.`), or more than 64 entries, makes the record malformed. |
+| `milestone` | front matter `milestone` | Since Loop-221: the milestone title, trimmed. Absent, null, blank or not a scalar gives null. A title `delivery.pull_request.milestone_bases` maps gives the issue its base branch ([the per issue base branch](../spec-decisions.md#the-per-issue-base-branch-extension-loop-221)). |
 | `description` | the body after the front matter | Trimmed; an empty body is null. |
 | `created_at` | none | Always null, see below. |
 | `updated_at` | none | Not provided. |
