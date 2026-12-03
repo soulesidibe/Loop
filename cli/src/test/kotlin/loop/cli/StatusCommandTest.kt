@@ -17,6 +17,7 @@ import loop.api.SessionId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.resources.ResourceLocks
+import loop.core.secrets.KeychainSecrets
 import loop.store.MachineSlot
 import loop.store.SqliteEventStore
 import org.junit.jupiter.api.AfterEach
@@ -24,8 +25,11 @@ import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
+import kotlin.io.path.exists
 import kotlin.io.path.readText
+import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -527,24 +531,47 @@ class StatusCommandTest {
         Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))
     }
 
-    /** m5-28: a loopback GitHub that answers the rules of `owner/playground`'s `main` with [rules], 404 for anything else. */
+    /** Loop-201: the base whose rules the loopback GitHub answers, `main` unless a test sets another. */
+    private var base = "main"
+
+    /** Loop-201: a status and body the loopback GitHub answers for [base] in place of the recording [rules]. */
+    private var answer: Pair<Int, String>? = null
+
+    /** Loop-201: every request the loopback GitHub got, its path and its `Authorization` header. */
+    private val authorizations: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+    /** m5-28: the status and body of the recording [name]. */
+    private fun recordedAnswer(name: String): Pair<Int, String> {
+        val status =
+            recorded
+                .resolve("$name.headers")
+                .readText()
+                .lines()
+                .first { it.startsWith("status:") }
+                .substringAfter(':')
+                .trim()
+                .toInt()
+        return status to recorded.resolve("$name.json").readText()
+    }
+
+    /**
+     * m5-28: a loopback GitHub that answers the rules of `owner/playground`'s [base] with [answer], else the recording
+     * [rules], and 404 for anything else.
+     */
     private val githubServer =
         lazy {
             HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
                 createContext("/api/") { exchange ->
                     val path = exchange.requestURI.rawPath
                     requests += "${exchange.requestMethod} $path"
-                    val name = if (path == "/api/repos/owner/playground/rules/branches/main") rules else "rules-branch-not-found"
-                    val status =
-                        recorded
-                            .resolve("$name.headers")
-                            .readText()
-                            .lines()
-                            .first { it.startsWith("status:") }
-                            .substringAfter(':')
-                            .trim()
-                            .toInt()
-                    val bytes = recorded.resolve("$name.json").readText().toByteArray()
+                    authorizations += "$path ${exchange.requestHeaders.getFirst("Authorization")}"
+                    val (status, body) =
+                        if (path == "/api/repos/owner/playground/rules/branches/$base") {
+                            answer ?: recordedAnswer(rules)
+                        } else {
+                            recordedAnswer("rules-branch-not-found")
+                        }
+                    val bytes = body.toByteArray()
                     exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
                     exchange.sendResponseHeaders(status, bytes.size.toLong())
                     exchange.responseBody.use { it.write(bytes) }
@@ -560,9 +587,13 @@ class StatusCommandTest {
         if (githubServer.isInitialized()) github.stop(0)
     }
 
-    /** m5-28: a workflow whose pull requests go to `owner/playground`, base `main`, with the token in `$PR_TOKEN_VAR`. */
-    private fun pullRequestWorkflow() {
-        val apiUrl = "http://${github.address.address.hostAddress}:${github.address.port}/api"
+    private val apiUrl: String get() = "http://${github.address.address.hostAddress}:${github.address.port}/api"
+
+    /**
+     * m5-28: a workflow whose pull requests go to `owner/playground`, base [pullRequestBase], with the token in
+     * `$PR_TOKEN_VAR`.
+     */
+    private fun pullRequestWorkflow(pullRequestBase: String = "main") {
         fixture.writeWorkflow(
             extra =
                 """
@@ -573,6 +604,7 @@ class StatusCommandTest {
                 |        repo: owner/playground
                 |        token: ${'$'}$PR_TOKEN_VAR
                 |        api_url: "$apiUrl"
+                |        base: $pullRequestBase
                 |    verify:
                 |      checks:
                 |        - { type: command, run: "true" }
@@ -643,6 +675,201 @@ class StatusCommandTest {
         )
         assertContains(result.stdout, "Nothing running, retrying, waiting or parked.")
         assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun `Loop-201 status prints no ruleset line and reads nothing without pull request delivery`() {
+        fixture.writeWorkflow()
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertFalse(result.stdout.lines().any { it.startsWith("Ruleset") }, result.toString())
+        assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun `Loop-201 status reads the rules of a release base, its slash kept in the path`() {
+        pullRequestWorkflow(pullRequestBase = "release/1.0")
+        base = "release/1.0"
+        rules = "rules-branch-release"
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground release/1.0  pull_request=required direct_push=refused force_push=allowed deletion=allowed  " +
+                "warning: the base is not protected on GitHub",
+            rulesetLine(result),
+        )
+        assertEquals(listOf("GET /api/repos/owner/playground/rules/branches/release/1.0"), requests.toList())
+    }
+
+    @Test
+    fun `Loop-201 a server error of GitHub gives the unknown line and status still succeeds`() {
+        pullRequestWorkflow()
+        answer = 502 to """{"message":"Server Error"}"""
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, GitHub answered 502: Server Error",
+            rulesetLine(result),
+        )
+    }
+
+    @Test
+    fun `Loop-201 a token with a trailing carriage return, a CRLF token file, gives the unknown line and status still succeeds`() {
+        pullRequestWorkflow()
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to "$PR_TOKEN\r"))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, " +
+                "the request could not be sent, the token or another header holds a character a header refuses, such as a line ending",
+            rulesetLine(result),
+        )
+        assertContains(result.stdout, "Nothing running, retrying, waiting or parked.")
+        assertFalse(PR_TOKEN in result.stdout || PR_TOKEN in result.stderr, "the token leaked\n$result")
+    }
+
+    private val securityCalls: Path by lazy { root.resolve("security-calls.log") }
+
+    /**
+     * Loop-201: a fake `security` that logs its arguments and answers [PR_SERVICE] with [WORKER_TOKEN] and
+     * [TRACKER_SERVICE] with [KEYCHAIN_TRACKER_TOKEN], any other item as missing.
+     */
+    private val keychain: KeychainSecrets by lazy {
+        val script = root.resolve("fake-security")
+        script.writeText(
+            """
+            |#!/bin/sh
+            |echo "${'$'}*" >> "$securityCalls"
+            |if [ "${'$'}3" = "$PR_SERVICE" ]; then printf '%s\n' "$WORKER_TOKEN"; exit 0; fi
+            |if [ "${'$'}3" = "$TRACKER_SERVICE" ]; then printf '%s\n' "$KEYCHAIN_TRACKER_TOKEN"; exit 0; fi
+            |echo "security: The specified item could not be found in the keychain." >&2
+            |exit 44
+            |
+            """.trimMargin(),
+        )
+        script.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        KeychainSecrets(security = script, env = emptyMap())
+    }
+
+    private fun securityRuns(): List<String> =
+        if (securityCalls.exists()) securityCalls.readText().lines().filter { it.isNotBlank() } else emptyList()
+
+    /**
+     * Loop-201: a github tracker of `owner/playground` with [trackerToken] on the loopback GitHub, whose code kind
+     * delivers through `pull_request` with [pullRequest], its lines indented under it.
+     */
+    private fun githubWorkflow(
+        trackerToken: String,
+        pullRequest: String,
+    ) {
+        fixture.workflow.writeText(
+            "---\n" +
+                "tracker:\n" +
+                "  kind: github\n" +
+                "  provider:\n" +
+                "    repo: owner/playground\n" +
+                "    token: $trackerToken\n" +
+                "    allow_classic_token: true\n" +
+                "    api_url: $apiUrl\n" +
+                "  required_labels: [ready-for-agent]\n" +
+                "workspace:\n" +
+                "  root: ./workspaces\n" +
+                "runner:\n" +
+                "  kind: command\n" +
+                "runners:\n" +
+                "  command:\n" +
+                "    command: \"${fixture.agentScript.toAbsolutePath()}\"\n" +
+                "kinds:\n" +
+                "  code:\n" +
+                "    delivery:\n" +
+                "      pull_request:\n" +
+                pullRequest.lines().filter { it.isNotBlank() }.joinToString("") { "        $it\n" } +
+                "    verify:\n" +
+                "      checks:\n" +
+                "        - { type: command, run: \"true\" }\n" +
+                "---\n" +
+                "Work on {{ issue.identifier }}\n",
+        )
+    }
+
+    @Test
+    fun `Loop-201 a pull request token that is not set is never stood in for by the tracker token`() {
+        githubWorkflow(
+            trackerToken = "${'$'}$TRACKER_TOKEN_VAR",
+            pullRequest = "repo: owner/playground\ntoken: ${'$'}$PR_TOKEN_VAR\napi_url: \"$apiUrl\"",
+        )
+
+        val result =
+            fixture.inProcess(
+                "status",
+                fixture.workflow.toString(),
+                env = mapOf(TRACKER_TOKEN_VAR to TRACKER_TOKEN, PR_TOKEN_VAR to null),
+                keychain = keychain,
+            )
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, " +
+                "kinds.code.delivery.pull_request.token uses \$$PR_TOKEN_VAR, which is not set",
+            rulesetLine(result),
+        )
+        assertFalse(authorizations.any { TRACKER_TOKEN in it }, "the tracker token was sent: $authorizations")
+        assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun `Loop-201 a keychain pull request token is read from the Keychain, never stood in for by the tracker token`() {
+        githubWorkflow(
+            trackerToken = "${'$'}$TRACKER_TOKEN_VAR",
+            pullRequest = "repo: owner/playground\ntoken: keychain:$PR_SERVICE\napi_url: \"$apiUrl\"",
+        )
+
+        val result =
+            fixture.inProcess(
+                "status",
+                fixture.workflow.toString(),
+                env = mapOf(TRACKER_TOKEN_VAR to TRACKER_TOKEN),
+                keychain = keychain,
+            )
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  pull_request=required direct_push=refused force_push=refused deletion=refused",
+            rulesetLine(result),
+        )
+        assertEquals(listOf("/api/repos/owner/playground/rules/branches/main Bearer $WORKER_TOKEN"), authorizations.toList())
+        assertEquals(listOf("find-generic-password -s $PR_SERVICE -w"), securityRuns())
+        assertFalse(WORKER_TOKEN in result.stdout || WORKER_TOKEN in result.stderr, "the token leaked\n$result")
+    }
+
+    @Test
+    fun `Loop-201 with the tracker token deferred the rules are read from the tracker's api_url, never api github com`() {
+        githubWorkflow(
+            trackerToken = "keychain:$TRACKER_SERVICE",
+            pullRequest = "repo: owner/playground\ntoken: ${'$'}$PR_TOKEN_VAR",
+        )
+
+        val result =
+            fixture.inProcess(
+                "status",
+                fixture.workflow.toString(),
+                env = mapOf(PR_TOKEN_VAR to PR_TOKEN),
+                keychain = keychain,
+            )
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  pull_request=required direct_push=refused force_push=refused deletion=refused",
+            rulesetLine(result),
+        )
+        assertEquals(listOf("/api/repos/owner/playground/rules/branches/main Bearer $PR_TOKEN"), authorizations.toList())
     }
 
     @Test
@@ -1066,6 +1293,12 @@ class StatusCommandTest {
         const val UNKNOWN = "openai/gpt-unknown-9"
         const val PR_TOKEN_VAR = "LOOP_M528_PR_TOKEN"
         const val PR_TOKEN = "github_pat_m528StatusToken0123456789abcdefghij"
+        const val TRACKER_TOKEN_VAR = "LOOP_201_TRACKER_TOKEN"
+        const val TRACKER_TOKEN = "github_pat_l201TrackerToken0123456789abcdefgh"
+        const val KEYCHAIN_TRACKER_TOKEN = "github_pat_l201KeychainTrackerToken0123456789ab"
+        const val WORKER_TOKEN = "github_pat_l201WorkerToken0123456789abcdefghij"
+        const val PR_SERVICE = "loop-201-pr-token"
+        const val TRACKER_SERVICE = "loop-201-tracker-token"
 
         /** m4-02: the line under a running session whose [model] has no window, null for a runner that named none. */
         fun noWindow(model: String?): String =

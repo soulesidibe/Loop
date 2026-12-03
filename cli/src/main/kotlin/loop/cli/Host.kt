@@ -365,7 +365,10 @@ private val OWNER_NAME = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 /**
  * m5-28: the reader of the rules that apply to the base of [workflow]'s pull request repository, with the worker token
  * the delivery pushes and merges with, resolved like [deliveryFor] does. Null when the delivery cannot be built from
- * [workflow], such as a token a load with deferred secrets did not read. Its request goes through [gitHub].
+ * [workflow], such as a token a load with deferred secrets did not read. Its request goes through [gitHub]. Loop-201:
+ * a load that deferred the pull request token or a tracker secret gives settings `loop run` never uses, the tracker's
+ * token in place of the unread one or GitHub's address in place of the tracker's, so `loop status` passes it only a
+ * workflow whose load deferred neither.
  */
 fun pullRequestRulesets(
     workflow: WorkflowFile,

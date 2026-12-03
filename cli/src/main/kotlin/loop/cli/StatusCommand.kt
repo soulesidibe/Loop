@@ -18,14 +18,18 @@ import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Waits
+import loop.core.workflow.DeferredSecret
 import loop.store.SqliteEventStore
 import loop.tracker.github.BranchRules
+import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubRulesets
+import loop.tracker.github.JdkGitHubTransport
 import java.io.IOException
 import java.math.BigDecimal
 import java.nio.file.Files
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -107,14 +111,14 @@ class StatusCommand(
                     )
                 }
             }
-        val rulesets = rulesetLines(project)
         echo("Project ${projectId.value}   ${workflow.path}")
         val draining = if (snapshot.drain != null) "  draining" else ""
         echo(live?.let { "Run ${id(it.runId)}  pid ${it.pid}$draining" } ?: "No run in progress.")
         machine.forEach { echo(redact(it)) }
         resources.forEach { echo(redact(it)) }
         approvals.forEach { echo(redact(it)) }
-        rulesets.forEach { echo(redact(it)) }
+        // Loop-201: the lines above are printed before the rules are read, a read that may wait on GitHub or the Keychain.
+        rulesetLines(project).forEach { echo(redact(it)) }
         echo("")
         // bl-39: one line while the runner hold of the live run stops every dispatch.
         snapshot.hold?.let { hold ->
@@ -281,15 +285,20 @@ class StatusCommand(
      * and what the rules that apply to the base on GitHub require and refuse, read with the worker token, with a warning
      * when a pull request is not required or a direct push, a force push or a deletion is not refused. Rules that cannot
      * be read, a token that may not read them or no token at all, give `protection=unknown` and a warning saying why.
-     * The command succeeds either way.
+     * The command succeeds either way, whatever the read throws (Loop-201).
      */
     private fun rulesetLines(project: OpenedProject): List<String> {
         val (repository, base) = pullRequestBase(project.workflow) ?: return emptyList()
         val rules =
-            rulesReader(project).fold(
-                onSuccess = { reader -> runBlocking { reader.read(base) } },
-                onFailure = { BranchRules.Unreadable(it.sentence()) },
-            )
+            try {
+                rulesReader(project).fold(
+                    onSuccess = { reader -> runBlocking { reader.read(base) } },
+                    onFailure = { BranchRules.Unreadable(it.sentence()) },
+                )
+            } catch (e: Exception) {
+                // Loop-201: named by its class alone, since a message of the request could quote the token.
+                BranchRules.Unreadable("the read failed, ${e.javaClass.simpleName}")
+            }
         val state =
             when (rules) {
                 is BranchRules.Read ->
@@ -309,11 +318,17 @@ class StatusCommand(
      * The reader of the base's rules with the worker token, or a failure saying why there is none. A read only load
      * defers its secrets (bl-70), so when the token was not read the workflow is loaded again requiring them, which
      * reads a `$NAME` from the environment and a `keychain:<service>` from the Keychain like `loop run` (m5-13). The
-     * redactor learns every value that load read, whether it passed or failed.
+     * redactor learns every value that load read, whether it passed or failed. Since Loop-201 the first load is used
+     * only when it deferred neither the pull request token nor a secret of the tracker: with either deferred, its
+     * settings would stand the tracker's token or GitHub's address in for what `loop run` reads. The read waits at most
+     * [RULES_TIMEOUT] for GitHub.
      */
     private fun rulesReader(project: OpenedProject): Result<GitHubRulesets> {
         val workflow = project.workflow
-        pullRequestRulesets(workflow, host.rawEnv)?.let { return Result.success(it) }
+        val clients = GitHubClients(JdkGitHubTransport(RULES_TIMEOUT))
+        if (workflow.deferredSecrets.none { shapesDelivery(it) }) {
+            pullRequestRulesets(workflow, host.rawEnv, clients)?.let { return Result.success(it) }
+        }
         if (workflow.deferredSecrets.isEmpty()) return Result.failure(IllegalStateException(NO_READER))
         val loaded =
             try {
@@ -324,9 +339,16 @@ class StatusCommand(
             }
         return loaded.mapCatching { full ->
             project.redactor.learn(secretValues(full, host.rawEnv))
-            pullRequestRulesets(full, host.rawEnv) ?: throw IllegalStateException(NO_READER)
+            pullRequestRulesets(full, host.rawEnv, clients) ?: throw IllegalStateException(NO_READER)
         }
     }
+
+    /**
+     * Loop-201: whether [secret] is one the pull request delivery is built from, its own token or a setting of the
+     * tracker, whose token, repository and address the delivery defaults to.
+     */
+    private fun shapesDelivery(secret: DeferredSecret): Boolean =
+        secret.keyPath == "$PULL_REQUEST_KEY.token" || secret.keyPath.startsWith(TRACKER_PROVIDER)
 
     private fun refused(refused: Boolean): String = if (refused) "refused" else "allowed"
 
@@ -445,6 +467,12 @@ class StatusCommand(
 
         /** m5-28: the reason of a delivery whose repository, token or push address does not resolve. */
         const val NO_READER = "no repository, token or push address resolves for $PULL_REQUEST_KEY"
+
+        /** Loop-201: the prefix of the primary tracker's settings, whose deferred secret drops them all. */
+        const val TRACKER_PROVIDER = "tracker.provider."
+
+        /** Loop-201: the longest the ruleset line waits for GitHub, shorter than the 30 seconds of `loop run`. */
+        val RULES_TIMEOUT = 10.seconds
 
         /** m4-02: the note of a running session whose [model] has no window, null for a runner that named none. */
         fun noWindow(model: String?): String =

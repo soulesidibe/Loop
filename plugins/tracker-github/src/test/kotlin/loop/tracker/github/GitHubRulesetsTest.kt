@@ -107,6 +107,23 @@ class GitHubRulesetsTest {
         }
 
     @Test
+    fun `Loop-201 a token a header refuses, a trailing carriage return or a line separator, is unknown and never thrown`() =
+        runTest {
+            listOf("$token\r", "$token\u2028").forEach { refused ->
+                // The JDK request builder refuses the header before any connection, so the closed port is never reached.
+                val client = GitHubClient(URI("http://127.0.0.1:9/api"), refused, JdkGitHubTransport(), clock)
+
+                val rules = assertIs<BranchRules.Unreadable>(GitHubRulesets(client, "owner", "playground").read("main"))
+
+                assertEquals(
+                    "the request could not be sent, the token or another header holds a character a header refuses, such as a line ending",
+                    rules.reason,
+                )
+                assertFalse(token in rules.reason)
+            }
+        }
+
+    @Test
     fun `a base that is not a branch name sends no request`() =
         runTest {
             val rules = assertIs<BranchRules.Unreadable>(rulesets().read("main..x"))
