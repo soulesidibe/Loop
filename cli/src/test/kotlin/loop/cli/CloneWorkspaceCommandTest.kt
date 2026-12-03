@@ -180,7 +180,14 @@ class CloneWorkspaceCommandTest {
         assertEquals(head, repo.git("rev-parse", "refs/tags/v1"))
         assertEquals("/tmp/x", repo.git("config", "--local", "core.hooksPath"), "the agent wrote the shared config")
         assertContains(fixture.projectDir.resolve(".git/info/exclude").readText(), "agent-was-here")
-        assertTrue(fixture.workspace("t-1").resolve(".git").toFile().isFile, "a worktree, its .git a file")
+        assertTrue(
+            fixture
+                .workspace("t-1")
+                .resolve(".git")
+                .toFile()
+                .isFile,
+            "a worktree, its .git a file",
+        )
     }
 
     @Test

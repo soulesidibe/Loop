@@ -339,6 +339,7 @@ class PullRequestDelivery(
 
         private const val MERGED = "merged"
         private const val LOOP_AUTHOR = "loop"
+
         /**
          * m5-17: room for a commit id, a workspace path and the fix a refusal names, such as the import of a worktree in
          * clone mode; at 200 the reason was cut before it said what the workspace should have been.
