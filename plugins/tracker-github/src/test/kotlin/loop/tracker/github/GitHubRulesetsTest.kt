@@ -1,0 +1,117 @@
+package loop.tracker.github
+
+import kotlinx.coroutines.test.runTest
+import java.net.URI
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+
+/**
+ * m5-28, story 158: the rules that apply to a base branch, read with `GET /repos/{owner}/{repo}/rules/branches/{branch}`
+ * on the playground recordings of m5-06: a protected base, an unprotected one and a read the token may not make.
+ */
+class GitHubRulesetsTest {
+    private val token = "github_pat_m528RulesToken0123456789abcdefghijk"
+    private val github = FakeGitHub()
+    private val clock = TestClock(Instant.parse("2026-12-02T12:00:00Z"))
+
+    private val rulesUrl = "${FakeGitHub.API}/repos/owner/playground/rules/branches"
+
+    private fun rulesets() = GitHubRulesets(GitHubClient(URI(FakeGitHub.API), token, github, clock), "owner", "playground")
+
+    @Test
+    fun `a base with the ruleset requires a pull request and refuses a direct push, a force push and a deletion`() =
+        runTest {
+            github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-main"))
+
+            val rules = assertIs<BranchRules.Read>(rulesets().read("main"))
+
+            assertTrue(rules.pullRequestRequired)
+            assertTrue(rules.directPushRefused)
+            assertTrue(rules.forcePushRefused)
+            assertTrue(rules.deletionRefused)
+            assertTrue(rules.protected)
+            assertEquals(listOf("$rulesUrl/main"), github.requests.map { it.url })
+            assertEquals("Bearer $token", github.requests.single().headers["Authorization"])
+        }
+
+    @Test
+    fun `a base with no ruleset is read and not protected`() =
+        runTest {
+            github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-none"))
+
+            val rules = assertIs<BranchRules.Read>(rulesets().read("main"))
+
+            assertFalse(rules.pullRequestRequired)
+            assertFalse(rules.directPushRefused)
+            assertFalse(rules.forcePushRefused)
+            assertFalse(rules.deletionRefused)
+            assertFalse(rules.protected)
+        }
+
+    @Test
+    fun `a release base keeps its slash in the path and holds the pull request rule alone`() =
+        runTest {
+            github.on("$rulesUrl/release/1.0", FakeGitHub.recorded("rules-branch-release"))
+
+            val rules = assertIs<BranchRules.Read>(rulesets().read("release/1.0"))
+
+            assertTrue(rules.pullRequestRequired)
+            assertTrue(rules.directPushRefused)
+            assertFalse(rules.forcePushRefused)
+            assertFalse(rules.deletionRefused)
+            assertFalse(rules.protected)
+        }
+
+    @Test
+    fun `a private repository on a free plan refuses the read, so protection is unknown`() =
+        runTest {
+            github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-unavailable"))
+
+            val rules = assertIs<BranchRules.Unreadable>(rulesets().read("main"))
+
+            assertEquals(
+                "GitHub answered 403: Upgrade to GitHub Pro or make this repository public to enable this feature.",
+                rules.reason,
+            )
+        }
+
+    @Test
+    fun `a token with no access to the repository reads a 404, so protection is unknown`() =
+        runTest {
+            github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-not-found"))
+
+            val rules = assertIs<BranchRules.Unreadable>(rulesets().read("main"))
+
+            assertEquals("GitHub answered 404: Not Found", rules.reason)
+        }
+
+    @Test
+    fun `an unreachable GitHub, a rate limit and an answer that is not a list of rules are unknown too`() =
+        runTest {
+            github.unreachable = true
+            assertContains(assertIs<BranchRules.Unreadable>(rulesets().read("main")).reason, "GitHub cannot be reached")
+
+            github.unreachable = false
+            github.on("$rulesUrl/main", FakeGitHub.recorded("rate-limited"))
+            assertContains(assertIs<BranchRules.Unreadable>(rulesets().read("main")).reason, "rate limit")
+
+            val fresh = FakeGitHub()
+            fresh.on("$rulesUrl/main", FakeGitHub.response(200, """{"type":"deletion"}"""))
+            val read = GitHubRulesets(GitHubClient(URI(FakeGitHub.API), token, fresh, clock), "owner", "playground").read("main")
+            assertEquals("GitHub answered with something that is not a list of rules", assertIs<BranchRules.Unreadable>(read).reason)
+        }
+
+    @Test
+    fun `a base that is not a branch name sends no request`() =
+        runTest {
+            val rules = assertIs<BranchRules.Unreadable>(rulesets().read("main..x"))
+
+            assertContains(rules.reason, "is not a branch name")
+            assertEquals(emptyList(), github.requests)
+        }
+}

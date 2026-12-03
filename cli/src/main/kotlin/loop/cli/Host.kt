@@ -35,6 +35,7 @@ import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
 import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubDelivery
+import loop.tracker.github.GitHubRulesets
 import loop.tracker.github.GitHubTokenShape
 import loop.tracker.github.GitHubTracker
 import loop.tracker.github.GitHubTrackerProvider
@@ -341,6 +342,36 @@ class DeliveryExecutors(
 
     override fun toString(): String = "DeliveryExecutors(${built.keys.joinToString()})"
 }
+
+/**
+ * m5-28: the pull request repository of [workflow] and its base, as `loop status` names them in its ruleset line, null
+ * with no `delivery.pull_request`. The repository is `repo`, else the github tracker's; null when neither is known, such
+ * as a tracker whose settings a load with deferred secrets dropped and whose `repo` is not written as `owner/name`.
+ */
+fun pullRequestBase(workflow: WorkflowFile): Pair<String?, String>? {
+    val pullRequest =
+        workflow.config.kinds
+            ?.code
+            ?.delivery
+            ?.pullRequest ?: return null
+    val github = workflow.trackerSettings as? GitHubTrackerSettings
+    val written = (workflow.config.trackerProvider["repo"] as? ConfigValue.Str)?.value?.trim()
+    val repo = pullRequest.repo ?: github?.let { "${it.owner}/${it.repo}" } ?: written?.takeIf { OWNER_NAME.matches(it) }
+    return repo to pullRequest.base
+}
+
+private val OWNER_NAME = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+/**
+ * m5-28: the reader of the rules that apply to the base of [workflow]'s pull request repository, with the worker token
+ * the delivery pushes and merges with, resolved like [deliveryFor] does. Null when the delivery cannot be built from
+ * [workflow], such as a token a load with deferred secrets did not read. Its request goes through [gitHub].
+ */
+fun pullRequestRulesets(
+    workflow: WorkflowFile,
+    env: Map<String, String>,
+    gitHub: GitHubClients = GitHubClients(),
+): GitHubRulesets? = DeliverySettings.of(workflow, env)?.let { GitHubRulesets(gitHub.client(it.apiUrl, it.token), it.owner, it.name) }
 
 /** What a pull request delivery is built from (m3-15): equal settings share one executor. [toString] hides the token. */
 private class DeliverySettings(

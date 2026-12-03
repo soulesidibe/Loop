@@ -1,5 +1,6 @@
 package loop.cli
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import loop.api.AttemptId
@@ -18,8 +19,13 @@ import loop.api.WaitingIssue
 import loop.core.resources.ResourceLocks
 import loop.store.MachineSlot
 import loop.store.SqliteEventStore
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.nio.file.Path
+import java.util.Collections
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -511,6 +517,134 @@ class StatusCommandTest {
         )
     }
 
+    /** m5-28: the recorded rules answer the loopback GitHub serves for the base, by its m5-06 name. */
+    private var rules = "rules-branch-main"
+
+    /** m5-28: every request the loopback GitHub got, its method and path. */
+    private val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+    private val recorded: Path by lazy {
+        Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))
+    }
+
+    /** m5-28: a loopback GitHub that answers the rules of `owner/playground`'s `main` with [rules], 404 for anything else. */
+    private val githubServer =
+        lazy {
+            HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+                createContext("/api/") { exchange ->
+                    val path = exchange.requestURI.rawPath
+                    requests += "${exchange.requestMethod} $path"
+                    val name = if (path == "/api/repos/owner/playground/rules/branches/main") rules else "rules-branch-not-found"
+                    val status =
+                        recorded
+                            .resolve("$name.headers")
+                            .readText()
+                            .lines()
+                            .first { it.startsWith("status:") }
+                            .substringAfter(':')
+                            .trim()
+                            .toInt()
+                    val bytes = recorded.resolve("$name.json").readText().toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                    exchange.sendResponseHeaders(status, bytes.size.toLong())
+                    exchange.responseBody.use { it.write(bytes) }
+                }
+                start()
+            }
+        }
+
+    private val github: HttpServer by githubServer
+
+    @AfterEach
+    fun stopGitHub() {
+        if (githubServer.isInitialized()) github.stop(0)
+    }
+
+    /** m5-28: a workflow whose pull requests go to `owner/playground`, base `main`, with the token in `$PR_TOKEN_VAR`. */
+    private fun pullRequestWorkflow() {
+        val apiUrl = "http://${github.address.address.hostAddress}:${github.address.port}/api"
+        fixture.writeWorkflow(
+            extra =
+                """
+                |kinds:
+                |  code:
+                |    delivery:
+                |      pull_request:
+                |        repo: owner/playground
+                |        token: ${'$'}$PR_TOKEN_VAR
+                |        api_url: "$apiUrl"
+                |    verify:
+                |      checks:
+                |        - { type: command, run: "true" }
+                """.trimMargin(),
+        )
+    }
+
+    private fun rulesetLine(result: LoopResult): String =
+        result.stdout.lines().singleOrNull { it.startsWith("Ruleset ") } ?: fail("no ruleset line\n$result")
+
+    @Test
+    fun `m5-28 status says a ruleset protects the base of the pull request repository`() {
+        pullRequestWorkflow()
+        rules = "rules-branch-main"
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  pull_request=required direct_push=refused force_push=refused deletion=refused",
+            rulesetLine(result),
+        )
+        assertEquals(listOf("GET /api/repos/owner/playground/rules/branches/main"), requests.toList())
+        assertFalse(PR_TOKEN in result.stdout || PR_TOKEN in result.stderr, "the token leaked\n$result")
+    }
+
+    @Test
+    fun `m5-28 status warns when no ruleset protects the base`() {
+        pullRequestWorkflow()
+        rules = "rules-branch-none"
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  pull_request=not_required direct_push=allowed force_push=allowed deletion=allowed  " +
+                "warning: the base is not protected on GitHub",
+            rulesetLine(result),
+        )
+    }
+
+    @Test
+    fun `m5-28 status warns that protection is unknown when the token may not read the rules, a private project on a free plan`() {
+        pullRequestWorkflow()
+        rules = "rules-branch-unavailable"
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, " +
+                "GitHub answered 403: Upgrade to GitHub Pro or make this repository public to enable this feature.",
+            rulesetLine(result),
+        )
+    }
+
+    @Test
+    fun `m5-28 with no token status says the rules could not be read and still succeeds`() {
+        pullRequestWorkflow()
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to null))
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, " +
+                "kinds.code.delivery.pull_request.token uses \$$PR_TOKEN_VAR, which is not set",
+            rulesetLine(result),
+        )
+        assertContains(result.stdout, "Nothing running, retrying, waiting or parked.")
+        assertEquals(emptyList(), requests.toList())
+    }
+
     @Test
     fun `a run file that cannot be read exits 3 and is left in place`() {
         val runFiles = RunFiles(fixture.loopHome, project)
@@ -930,6 +1064,8 @@ class StatusCommandTest {
         const val NO_OCCUPANCY =
             "the runner reports no context occupancy, so only the prompt limit and the turn cap (agent.max_turns) hold for this attempt"
         const val UNKNOWN = "openai/gpt-unknown-9"
+        const val PR_TOKEN_VAR = "LOOP_M528_PR_TOKEN"
+        const val PR_TOKEN = "github_pat_m528StatusToken0123456789abcdefghij"
 
         /** m4-02: the line under a running session whose [model] has no window, null for a runner that named none. */
         fun noWindow(model: String?): String =
