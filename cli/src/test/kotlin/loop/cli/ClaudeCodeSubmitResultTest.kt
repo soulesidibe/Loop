@@ -45,6 +45,8 @@ class ClaudeCodeSubmitResultTest {
             |  required_labels: [ready-for-agent]
             |workspace:
             |  root: ./workspaces
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: claude-code
             |runners:

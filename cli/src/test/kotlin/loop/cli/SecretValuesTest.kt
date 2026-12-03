@@ -31,6 +31,8 @@ class SecretValuesTest {
                 trackers +
                 "workspace:\n" +
                 "  root: \$LOOP_TEST_ROOT\n" +
+                "sandbox:\n" +
+                "  kind: none\n" +
                 "runner:\n" +
                 "  kind: command\n" +
                 "runners:\n" +

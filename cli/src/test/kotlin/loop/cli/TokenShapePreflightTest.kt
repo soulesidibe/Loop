@@ -48,6 +48,8 @@ class TokenShapePreflightTest {
                     "    token: \$GITHUB_TOKEN\n" +
                     (allow?.let { value -> "    allow_classic_token: $value\n" } ?: "") +
                     "  required_labels: [ready-for-agent]\n" +
+                    "sandbox:\n" +
+                    "  kind: none\n" +
                     "runner:\n" +
                     "  kind: command\n" +
                     "runners:\n" +
@@ -179,6 +181,8 @@ class TokenShapePreflightTest {
                         "      repo: owner/loop-playground\n" +
                         "      token: \$GITHUB_TOKEN\n" +
                         "    required_labels: [ready-for-agent]\n" +
+                        "sandbox:\n" +
+                        "  kind: none\n" +
                         "runner:\n" +
                         "  kind: command\n" +
                         "runners:\n" +

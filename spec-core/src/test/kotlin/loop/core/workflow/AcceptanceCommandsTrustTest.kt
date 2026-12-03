@@ -69,6 +69,8 @@ class AcceptanceCommandsTrustTest {
                     |---
                     |tracker:
                     |  kind: files
+                    |sandbox:
+                    |  kind: none
                     |runner:
                     |  kind: command
                     |runners:
@@ -105,7 +107,7 @@ class AcceptanceCommandsTrustTest {
         folder.resolve("WORKFLOW.md").also {
             it.writeText(
                 "---\ntracker:\n  kind: $kind\n  id: main\n$extra" +
-                    "runner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n$kinds" +
+                    "sandbox:\n  kind: none\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n$kinds" +
                     "---\nWork on {{ issue.identifier }}\n",
             )
         }

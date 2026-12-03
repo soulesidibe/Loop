@@ -58,6 +58,7 @@ import loop.core.verify.Holdouts
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
+import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
 import loop.core.workspace.ShellHookRunner
 import loop.core.workspace.WorkspaceClones
@@ -133,7 +134,13 @@ class RunCommand(
         val project =
             host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.WRITE, scope) { loader, path ->
                 preflight =
-                    Preflight(loader, path, templates, promptModel = { promptModel(it, host) }) {
+                    Preflight(
+                        loader,
+                        path,
+                        templates,
+                        promptModel = { promptModel(it, host) },
+                        sandbox = sandboxPreflight(holdoutDir),
+                    ) {
                         // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
                         // m5-17: and, in clone mode, a project folder that is no usable repository.
                         trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: Holdouts.problem(it, holdoutDir)
@@ -195,6 +202,23 @@ class RunCommand(
             runLock.release()
         }
     }
+
+    /**
+     * m5-20: the sandbox refusals of the preflight, with this machine's platform and the `sandbox` capability of the
+     * workflow's runner, which only the cli knows: it builds the runner as an attempt would, only under a sandbox kind.
+     * Unknown, so never refused here, when the runner plugins could not be found or the runner cannot be built: the
+     * startup then fails on that, naming it, rather than on a preflight error that hides it.
+     */
+    private fun sandboxPreflight(holdoutDir: Path): SandboxPreflight =
+        SandboxPreflight(osName = host.osName) { wf ->
+            host.runnerPlugins.getOrNull()?.let { plugins ->
+                runCatching {
+                    runnerFor(wf, plugins, hostEnv = host.rawEnv, allowedEnvNames = agentEnvAllowedNames(wf), holdoutDir = holdoutDir)
+                        .capabilities
+                        .sandbox
+                }.getOrNull()
+            }
+        }
 
     /**
      * The run itself, once it holds the run file of its project. A canceled run records the run

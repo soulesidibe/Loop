@@ -50,6 +50,8 @@ class ClaudeCodeTrackerToolsTest {
             |  required_labels: [ready-for-agent]
             |workspace:
             |  root: ./workspaces
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: claude-code
             |runners:
@@ -129,6 +131,8 @@ class ClaudeCodeTrackerToolsTest {
                     github.trackersYaml +
                     "workspace:\n" +
                     "  root: ./workspaces\n" +
+                    "sandbox:\n" +
+                    "  kind: none\n" +
                     "runner:\n" +
                     "  kind: claude-code\n" +
                     "runners:\n" +

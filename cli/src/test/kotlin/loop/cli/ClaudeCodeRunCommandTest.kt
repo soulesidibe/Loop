@@ -43,6 +43,8 @@ class ClaudeCodeRunCommandTest {
             |  required_labels: [ready-for-agent]
             |workspace:
             |  root: ./workspaces
+            |sandbox:
+            |  kind: none
             |runner:
             |  kind: claude-code
             |runners:
@@ -586,6 +588,8 @@ class ClaudeCodeRunCommandTest {
         |${provider?.let { "  provider:\n    $it" }.orEmpty()}
         |workspace:
         |  root: $workspaceRoot
+        |sandbox:
+        |  kind: none
         |runner:
         |  kind: claude-code
         |runners:
