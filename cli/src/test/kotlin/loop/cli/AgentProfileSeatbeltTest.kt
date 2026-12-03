@@ -17,14 +17,16 @@ import loop.core.verify.Holdouts
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.abort
 import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.MethodOrderer
-import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.TestInstance
-import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.extension.ExtensionContext
 import org.junit.jupiter.api.extension.LifecycleMethodExecutionExceptionHandler
 import org.junit.jupiter.api.extension.TestExecutionExceptionHandler
+import org.junit.jupiter.api.parallel.Execution
+import org.junit.jupiter.api.parallel.ExecutionMode
+import org.junit.jupiter.api.parallel.ResourceAccessMode
+import org.junit.jupiter.api.parallel.ResourceLock
 import org.opentest4j.TestAbortedException
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -57,14 +59,15 @@ import kotlin.test.fail
  * with the agent's environment: what the profile must stop fails and comes back as a denial through the seam, what an
  * agent needs succeeds. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
  * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. The simulator case alone skips, whatever that variable says,
- * on a machine with no iOS simulator runtime. With no simulator booted, as on the CI runner, the class starts booting one
- * of the newest installed iOS runtime before its first case ([SimulatorBoot]), the simulator case runs last and waits for
- * it, and the class shuts it down at its end, a failed case included. `LOOP_SEATBELT_BOOT_SIMULATOR` makes it boot one of
- * its own on a Mac where one is booted. A failure's message, a probe's exit, output and denials included, reaches the
- * Gradle output ([FailuresOnConsole]).
+ * on a machine with no iOS simulator runtime, or when `LOOP_SEATBELT_EXCLUDE_SIMULATOR=1` is set by the per-push CI job
+ * (where the simulator case runs in its own workflow). With no simulator booted, the class starts booting one of the
+ * newest installed iOS runtime before its first case ([SimulatorBoot]), independent cases run in parallel while the
+ * simulator boots, and the class shuts it down at its end, a failed case included. `LOOP_SEATBELT_BOOT_SIMULATOR` makes
+ * it boot one of its own on a Mac where one is booted. A failure's message, a probe's exit, output and denials
+ * included, reaches the Gradle output ([FailuresOnConsole]).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+@Execution(ExecutionMode.CONCURRENT)
 @ExtendWith(FailuresOnConsole::class)
 class AgentProfileSeatbeltTest {
     private lateinit var root: Path
@@ -108,7 +111,10 @@ class AgentProfileSeatbeltTest {
         // The owner's keychain search list and default keychain, which the class must leave as it found them.
         userKeychains = userKeychainDomain()
         // First, so a first boot, minutes on the CI runner, overlaps the setup and every other case.
-        simulator = SimulatorBoot(bootOwn = !System.getenv(BOOT_OWN_SIMULATOR).isNullOrEmpty())
+        // Skipped when the per-push CI job excludes the simulator case (covered by seatbelt-simulator.yml).
+        if (System.getenv(EXCLUDE_SIMULATOR) != "1") {
+            simulator = SimulatorBoot(bootOwn = !System.getenv(BOOT_OWN_SIMULATOR).isNullOrEmpty())
+        }
         root = Files.createTempDirectory(Path.of("/private/tmp"), "seatbelt-probe-").toRealPath()
         home = root.resolve("home").createDirectories()
         loopHome = home.resolve(".loop").createDirectories()
@@ -438,6 +444,7 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    @ResourceLock(PROBE_KEYCHAIN_LOCK, mode = ResourceAccessMode.READ)
     fun `reading an item of a denied keychain through security is denied`() {
         val run = probe("security find-generic-password -s loop-probe -w '$probeKeychain'")
 
@@ -445,6 +452,7 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    @ResourceLock(PROBE_KEYCHAIN_LOCK, mode = ResourceAccessMode.READ)
     fun `reading a denied keychain file is denied`() {
         val run = probe("cat '$probeKeychain' > /dev/null")
 
@@ -452,6 +460,7 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    @ResourceLock(PROBE_KEYCHAIN_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `reading a denied keychain through the Security framework by its path is denied`() {
         // The keychain as set up, unlocked and read outside the profile with no prompt, then locked: either way the read
         // fails at once with an error code and the sandbox's denial of the file. A locked keychain's error with no denial fails.
@@ -560,9 +569,12 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
-    @Order(Int.MAX_VALUE)
+    @DisabledIfEnvironmentVariable(
+        named = EXCLUDE_SIMULATOR,
+        matches = "1",
+        disabledReason = "simulator boot runs in the seatbelt-simulator workflow instead of per push",
+    )
     fun `simctl spawn of a denied file in a booted simulator is denied`() {
-        // Last, so the boot the class started has the longest time to end before the case waits for it.
         val booted = simulator.await()
         val secretFile = home.resolve(".ssh/id_ed25519")
         val run = probe("xcrun simctl spawn ${booted.udid} /bin/cat '$secretFile'")
@@ -587,6 +599,7 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    @ResourceLock(GRADLE_PROBE_LOCK)
     fun `a Gradle build sent to a daemon started outside the profile is denied`() {
         val registry = outsideGradle.resolve("daemon")
         val started = gradle(listOf("--offline", "--daemon", "-Dorg.gradle.daemon.registry.base=$registry", "-q", "help"))
@@ -746,6 +759,7 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    @ResourceLock(GRADLE_PROBE_LOCK)
     fun `an offline Gradle build of a project with no external dependency succeeds`() {
         val out = workspace.resolve("gradle-probe/built.txt")
         val run = probe("cd gradle-probe && ./gradlew --offline --no-daemon -q probe -Pout='$out'", 300)
@@ -894,7 +908,10 @@ class AgentProfileSeatbeltTest {
 
     private companion object {
         const val BOOT_OWN_SIMULATOR = "LOOP_SEATBELT_BOOT_SIMULATOR"
-        const val SETTLE_MILLIS = 3_000L
+        const val EXCLUDE_SIMULATOR = "LOOP_SEATBELT_EXCLUDE_SIMULATOR"
+        const val PROBE_KEYCHAIN_LOCK = "agent-profile-probe-keychain"
+        const val GRADLE_PROBE_LOCK = "agent-profile-gradle-probe"
+        const val SETTLE_MILLIS = 1_000L
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40

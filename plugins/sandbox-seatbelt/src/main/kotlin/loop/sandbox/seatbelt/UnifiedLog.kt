@@ -66,6 +66,7 @@ internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
     private val sandboxExec: Path = SeatbeltSandbox.SANDBOX_EXEC,
     private val readTimeout: Duration = READ_TIMEOUT,
+    private val markTimeout: Duration = MARK_TIMEOUT,
 ) : DenialLog {
     override fun open(
         tag: String,
@@ -87,12 +88,36 @@ internal class UnifiedLog(
         override fun finish(): List<SandboxDenial> {
             try {
                 // The start marker's own process first, so its line comes before the end's.
-                start?.let { if (!it.waitFor(MARK_SECONDS, TimeUnit.SECONDS)) it.destroyForcibly() }
-                mark(END)?.let { if (!it.waitFor(MARK_SECONDS, TimeUnit.SECONDS)) it.destroyForcibly() }
+                start?.let { waitForMarker(it) }
+                val endProblem = markAndWait(END)
+                if (endProblem != null) {
+                    val callNanos = minOf(readTimeout, MAX_CALL).inWholeNanoseconds.coerceAtLeast(MIN_CALL.inWholeNanoseconds)
+                    val denials =
+                        when (val single = show(callNanos)) {
+                            is Shown.Read -> single.read.denials
+                            is Shown.Failed, is Shown.Unrunnable -> emptyList()
+                        }
+                    throw IncompleteDenialsException(
+                        "could not mark the end of the process in the unified log: $endProblem",
+                        denials,
+                    )
+                }
                 return readUntilEnd()
             } finally {
                 close()
             }
+        }
+
+        private fun waitForMarker(process: Process): String? {
+            if (process.waitFor(markTimeout.inWholeMilliseconds.coerceAtLeast(1), TimeUnit.MILLISECONDS)) return null
+            process.destroyForcibly()
+            process.waitFor(1, TimeUnit.SECONDS)
+            return "marker did not end within $markTimeout"
+        }
+
+        private fun markAndWait(name: String): String? {
+            val process = mark(name) ?: return "cannot start $sandboxExec for marker $name"
+            return waitForMarker(process)
         }
 
         private fun readUntilEnd(): List<SandboxDenial> {
@@ -108,9 +133,17 @@ internal class UnifiedLog(
                     is Shown.Read -> {
                         last = result.read
                         problem = ""
-                        if (END in result.read.markers) return complete(result.read, reads)
+                        if (START in result.read.markers && END in result.read.markers) {
+                            return complete(result.read)
+                        }
                     }
                     is Shown.Failed -> problem = result.why
+                    is Shown.Unrunnable -> {
+                        throw IncompleteDenialsException(
+                            "could not read the unified log: ${result.why}",
+                            last?.denials.orEmpty(),
+                        )
+                    }
                 }
                 val wait = minOf(pause.inWholeNanoseconds, deadline - System.nanoTime())
                 if (wait <= 0) break
@@ -119,23 +152,20 @@ internal class UnifiedLog(
             }
             val read = last ?: LogShowRead(emptyList(), emptySet(), 0)
             val why = if (problem.isEmpty()) "" else ", the last one $problem"
+            if (END in read.markers && START !in read.markers) {
+                throw IncompleteDenialsException(
+                    "the unified log shows the end marker but not its start marker within $readTimeout, " +
+                        "after ${reads(reads)} of log show, so the read from ${format(opened - SLACK_JAVA)} missed the start$why",
+                    read.denials,
+                )
+            }
             throw IncompleteDenialsException(
                 "the unified log did not show its end marker within $readTimeout, after ${reads(reads)} of log show$why",
                 read.denials,
             )
         }
 
-        private fun complete(
-            read: LogShowRead,
-            reads: Int,
-        ): List<SandboxDenial> {
-            if (START !in read.markers) {
-                throw IncompleteDenialsException(
-                    "the unified log shows the end marker but not its start marker after ${reads(reads)} of log show, so the " +
-                        "read from ${format(opened - SLACK_JAVA)} began after the process started",
-                    read.denials,
-                )
-            }
+        private fun complete(read: LogShowRead): List<SandboxDenial> {
             if (read.overflow > 0) {
                 throw IncompleteDenialsException(
                     "Seatbelt denied the process ${read.denials.size + read.overflow} times, more than the ${read.denials.size} read",
@@ -166,7 +196,7 @@ internal class UnifiedLog(
                             .redirectError(err.toFile())
                             .start()
                     } catch (e: Exception) {
-                        return Shown.Failed("cannot run $logCommand show: ${e.message}")
+                        return Shown.Unrunnable("cannot run $logCommand show: ${e.message}")
                     }
                 try {
                     if (!process.waitFor(timeoutNanos, TimeUnit.NANOSECONDS)) {
@@ -217,11 +247,18 @@ internal class UnifiedLog(
         data class Failed(
             val why: String,
         ) : Shown
+
+        data class Unrunnable(
+            val why: String,
+        ) : Shown
     }
 
     companion object {
         /** How long [DenialReader.finish] reads the stored log for the end marker by default. */
         val READ_TIMEOUT: Duration = 2.minutes
+
+        /** How long a start or end marker process may take before being stopped. */
+        val MARK_TIMEOUT: Duration = 20.seconds
 
         /** The longest one `log show` may run: a read once took over 100 seconds on macOS 27, over hours of log. */
         val MAX_CALL: Duration = 60.seconds
@@ -236,7 +273,6 @@ internal class UnifiedLog(
         private const val START = "start"
         private const val END = "end"
         private const val MAX_SAID = 300
-        private const val MARK_SECONDS = 5L
 
         /** The form `log show --start` reads: local time with its offset, `2026-12-03 15:24:51+0000`. */
         private val TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ssZ")

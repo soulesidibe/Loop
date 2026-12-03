@@ -37,8 +37,9 @@ jobs:
 
       - run: ./gradlew build -x :cli:test
 
-  # m5-03: the real Seatbelt tests, which skip on the Linux jobs. Every test class whose name ends in SeatbeltTest runs
-  # here, in any module, with no edit of this file (the seatbeltTests property of the loop.kotlin-jvm convention).
+  # m5-03 / m5-38: the real Seatbelt tests, which skip on the Linux jobs. Only the modules with real Seatbelt tests
+  # run here, without building the cli distribution or CDS archive, to keep the per push run inside 3 to 7 minutes.
+  # The cold iOS simulator boot case (5 to 11 minutes on x64) is excluded per push and runs in seatbelt-simulator.yml.
   #
   # The runner is x64 on purpose. On macos-26 (arm64, the same pool as macos-latest and macos-15) the job got no runner
   # in 5 of 24 pushes on 2026-12-02: GitHub gave up after 15 minutes with "The job was not acquired by Runner of type
@@ -54,6 +55,8 @@ jobs:
     env:
       # A real Seatbelt test fails instead of skipping when this is set, so this job never passes on skipped tests.
       LOOP_SEATBELT_REQUIRED: "1"
+      # A cold iOS simulator boot on macos-26-intel takes 5 to 11 minutes; that case runs in seatbelt-simulator.yml.
+      LOOP_SEATBELT_EXCLUDE_SIMULATOR: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +77,7 @@ jobs:
       - name: sandbox-exec applies a profile
         run: sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
 
-      - run: ./gradlew test -PseatbeltTests
+      - run: ./gradlew :plugins:sandbox-seatbelt:test :cli:test -PseatbeltTests -x :cli:installDist -x :cli:generateTestCdsArchive
 
   cli-test:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
