@@ -239,7 +239,8 @@ class MoveToByTrackerConfigTest {
     fun `a move map is read on a single tracker workflow too, keyed by its primary id`() {
         val path = folder.resolve("WORKFLOW.md")
         path.writeText(
-            "---\ntracker:\n  kind: files\nsandbox:\n  kind: none\nrunner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
+            "---\ntracker:\n  kind: files\nsandbox:\n  kind: none\n" +
+                "runner:\n  kind: command\nrunners:\n  command:\n    command: ./agent.sh\n" +
                 "kinds:\n" + code("{ default: done }").trimIndent().prependIndent("  ") + "\n---\nPrompt\n",
         )
 

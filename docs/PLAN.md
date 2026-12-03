@@ -715,6 +715,7 @@ Each plugin has a profile (its config keys, defaults, secrets and limits), as th
 # Symphony keys
 polling: { interval_ms: 30000 }
 workspace: { root: ~/loop/workspaces/app }
+sandbox: { kind: none }                          # required since m5-20: seatbelt, or none to run unsandboxed
 hooks:
   after_create: |
     git clone --quiet git@github.com:owner/repo.git . && cp ~/loop/secrets/app/local.properties .

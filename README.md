@@ -71,6 +71,8 @@ tracker:
   required_labels: [ready-for-agent]
 workspace:
   root: ../my-project-workspaces
+sandbox:
+  kind: none
 agent:
   max_concurrent_agents: 1
   max_turns: 10
@@ -86,6 +88,8 @@ You are working on issue {{ issue.identifier }}: {{ issue.title }}.
 
 Do the work in the current directory, then move the issue to review with the `mcp__loop__move` tool.
 ```
+
+The `sandbox:` block is required: `loop run` refuses a workflow without one. `kind: none` runs the agents unsandboxed, with all of your access, and `loop status` warns about it. `kind: seatbelt` runs them in the macOS sandbox once their runner can run in it. See [the sandbox refusals](docs/spec-decisions.md#the-sandbox-refusals-of-preflight-and-the-loop-status-sandbox-line-extension-m5-20).
 
 Add an issue as `.loop/issues/demo-1-hello.md`:
 
