@@ -19,6 +19,8 @@ import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Waits
 import loop.store.SqliteEventStore
+import loop.tracker.github.BranchRules
+import loop.tracker.github.GitHubRulesets
 import java.io.IOException
 import java.math.BigDecimal
 import java.nio.file.Files
@@ -37,7 +39,8 @@ import kotlin.time.Instant
  * Since bl-172 a merge wait shows its place in the delivery queue, `queue=1` for the head, and since bl-175 one line says
  * when the live run keeps the delivery queue paused after a CI timeout. Since m4-50 one line per resource of the
  * workflow, and per resource an issue of the project holds or waits for, names its holder and its queue. Since m5-30 one
- * line per pending mid run approval request, with its id and the commands that answer it.
+ * line per pending mid run approval request, with its id and the commands that answer it. Since m5-28 one line per pull
+ * request repository says whether a ruleset protects its base on GitHub, and warns when it does not or cannot be read.
  */
 class StatusCommand(
     private val host: Host,
@@ -104,12 +107,14 @@ class StatusCommand(
                     )
                 }
             }
+        val rulesets = rulesetLines(project)
         echo("Project ${projectId.value}   ${workflow.path}")
         val draining = if (snapshot.drain != null) "  draining" else ""
         echo(live?.let { "Run ${id(it.runId)}  pid ${it.pid}$draining" } ?: "No run in progress.")
         machine.forEach { echo(redact(it)) }
         resources.forEach { echo(redact(it)) }
         approvals.forEach { echo(redact(it)) }
+        rulesets.forEach { echo(redact(it)) }
         echo("")
         // bl-39: one line while the runner hold of the live run stops every dispatch.
         snapshot.hold?.let { hold ->
@@ -271,6 +276,60 @@ class StatusCommand(
                 "or loop deny $issue --request ${request.id}  $reason"
         }
 
+    /**
+     * The ruleset line (m5-28, story 158), none without `delivery.pull_request`: the pull request repository, its base,
+     * and what the rules that apply to the base on GitHub require and refuse, read with the worker token, with a warning
+     * when a pull request is not required or a direct push, a force push or a deletion is not refused. Rules that cannot
+     * be read, a token that may not read them or no token at all, give `protection=unknown` and a warning saying why.
+     * The command succeeds either way.
+     */
+    private fun rulesetLines(project: OpenedProject): List<String> {
+        val (repository, base) = pullRequestBase(project.workflow) ?: return emptyList()
+        val rules =
+            rulesReader(project).fold(
+                onSuccess = { reader -> runBlocking { reader.read(base) } },
+                onFailure = { BranchRules.Unreadable(it.sentence()) },
+            )
+        val state =
+            when (rules) {
+                is BranchRules.Read ->
+                    details(
+                        "pull_request" to if (rules.pullRequestRequired) "required" else "not_required",
+                        "direct_push" to refused(rules.directPushRefused),
+                        "force_push" to refused(rules.forcePushRefused),
+                        "deletion" to refused(rules.deletionRefused),
+                    ) + if (rules.protected) "" else "  warning: the base is not protected on GitHub"
+                is BranchRules.Unreadable ->
+                    "protection=unknown  warning: the rules could not be read, ${PrintableText.oneLine(rules.reason)}"
+            }
+        return listOf("Ruleset ${repository ?: PULL_REQUEST_KEY} $base  $state")
+    }
+
+    /**
+     * The reader of the base's rules with the worker token, or a failure saying why there is none. A read only load
+     * defers its secrets (bl-70), so when the token was not read the workflow is loaded again requiring them, which
+     * reads a `$NAME` from the environment and a `keychain:<service>` from the Keychain like `loop run` (m5-13). The
+     * redactor learns every value that load read, whether it passed or failed.
+     */
+    private fun rulesReader(project: OpenedProject): Result<GitHubRulesets> {
+        val workflow = project.workflow
+        pullRequestRulesets(workflow, host.rawEnv)?.let { return Result.success(it) }
+        if (workflow.deferredSecrets.isEmpty()) return Result.failure(IllegalStateException(NO_READER))
+        val loaded =
+            try {
+                // The line never fails the command, so a load that throws is a reason like one that fails.
+                runCatching { host.workflowLoader().load(workflow.path) }.getOrElse { Result.failure(it) }
+            } finally {
+                project.redactor.learn(keychainSecrets(host.keychain))
+            }
+        return loaded.mapCatching { full ->
+            project.redactor.learn(secretValues(full, host.rawEnv))
+            pullRequestRulesets(full, host.rawEnv) ?: throw IllegalStateException(NO_READER)
+        }
+    }
+
+    private fun refused(refused: Boolean): String = if (refused) "refused" else "allowed"
+
     private fun of(limit: String?): String = limit?.let { " of $it" } ?: ""
 
     private fun dollars(value: Double): String = BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
@@ -380,6 +439,12 @@ class StatusCommand(
         const val NO_OCCUPANCY =
             "the runner reports no context occupancy, so only the prompt limit and the turn cap (agent.max_turns) hold for this attempt"
         const val NO_WINDOW = "none"
+
+        /** m5-28: the line's name for a pull request repository it cannot name. */
+        const val PULL_REQUEST_KEY = "kinds.code.delivery.pull_request"
+
+        /** m5-28: the reason of a delivery whose repository, token or push address does not resolve. */
+        const val NO_READER = "no repository, token or push address resolves for $PULL_REQUEST_KEY"
 
         /** m4-02: the note of a running session whose [model] has no window, null for a runner that named none. */
         fun noWindow(model: String?): String =
