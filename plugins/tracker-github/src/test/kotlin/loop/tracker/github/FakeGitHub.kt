@@ -168,6 +168,7 @@ class FakeGitHub : GitHubTransport {
             totalBlockedBy: Int? = 0,
             openBlockedBy: Int? = totalBlockedBy,
             stateReason: String? = null,
+            milestone: String? = null,
         ): JsonObject {
             val template = recordedJson("issue-26").jsonObject
             val labelObjects =
@@ -199,6 +200,12 @@ class FakeGitHub : GitHubTransport {
                         "created_at" to JsonPrimitive(createdAt),
                         "comments" to JsonPrimitive(comments),
                         "state_reason" to (stateReason?.let(::JsonPrimitive) ?: JsonNull),
+                        "milestone" to
+                            (
+                                milestone?.let {
+                                    JsonObject(mapOf("number" to JsonPrimitive(5), "title" to JsonPrimitive(it), "state" to JsonPrimitive("open")))
+                                } ?: JsonNull
+                            ),
                         "repository_url" to JsonPrimitive("$API/repos/$repo"),
                         "issue_dependencies_summary" to
                             JsonObject(

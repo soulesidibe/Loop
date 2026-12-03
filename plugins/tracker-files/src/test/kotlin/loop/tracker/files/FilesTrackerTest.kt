@@ -302,6 +302,22 @@ class FilesTrackerTest {
     }
 
     @Test
+    fun `Loop-221 the milestone front matter is the issue's milestone, trimmed, and none or a blank one is null`() =
+        runTest {
+            issueFile("ms-1", extra = "milestone: M5\n")
+            issueFile("ms-2", extra = "milestone: \"  M6 \"\n")
+            issueFile("ms-3", extra = "milestone:\n")
+            issueFile("ms-4")
+            val tracker = tracker()
+
+            assertEquals("M5", tracker.todo("ms-1").milestone)
+            assertEquals("M6", tracker.todo("ms-2").milestone)
+            assertEquals(null, tracker.todo("ms-3").milestone)
+            assertEquals(null, tracker.todo("ms-4").milestone)
+            assertEquals("M5", tracker.fetchIssuesByIds(listOf("ms-1")).getOrThrow().single().milestone)
+        }
+
+    @Test
     fun `m4-17 the area front matter is read normalized, a list or one path, and no area is empty`() =
         runTest {
             issueFile("a-1", extra = "area: [spec-core/, ./docs/agents, spec-core]\n")

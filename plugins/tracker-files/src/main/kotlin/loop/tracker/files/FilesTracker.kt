@@ -33,7 +33,8 @@ import kotlin.io.path.readText
 
 /**
  * The `files` tracker: one markdown file per issue in [issuesDir], with `id`, `title`,
- * `state`, `priority`, `labels`, `blocked_by` and the optional `area` (m4-17) in its front matter and the body as
+ * `state`, `priority`, `labels`, `blocked_by`, the optional `area` (m4-17) and the optional `milestone` (Loop-221) in
+ * its front matter and the body as
  * the description. A malformed file is skipped and passed to [onMalformed] when
  * fetching by states, and fails the call when fetching by ids.
  *
@@ -433,6 +434,7 @@ class FilesTracker(
 
         private const val LABELS = "labels"
         private const val AREA = "area"
+        private const val MILESTONE = "milestone"
         private val PLAIN_LABEL = Regex("""[A-Za-z0-9]([A-Za-z0-9 _./-]*[A-Za-z0-9_./-])?""")
         private val YAML_NULLS = setOf("null", "~")
 
@@ -474,6 +476,7 @@ class FilesTracker(
                     description = frontMatter.body.trim().ifEmpty { null },
                     createdAt = null,
                     area = map.area() ?: return null,
+                    milestone = map.text(MILESTONE),
                 )
             return Parsed(issue, rawLabels, map)
         }
