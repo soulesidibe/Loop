@@ -55,6 +55,8 @@ class WorkspaceDefaultNonGitTest {
         assertEquals("made by the hooks\n", workspace.resolve("marker.txt").readText(), "the hooks own the folder")
         assertTrue(workspace.resolve("hello.txt").exists(), "the agent ran in it")
         assertFalse(workspace.resolve(".git").exists(), "Loop made no clone")
+        val started = result.stderr.lines().single { "event=run outcome=started" in it }
+        assertTrue("workspace_git=hooks" in started, "the mode in effect: $started")
     }
 
     @Test
@@ -90,5 +92,7 @@ class WorkspaceDefaultNonGitTest {
         assertEquals(head, repo.git("rev-parse", "refs/heads/loop/t-1"), "the verified commit was imported into the project")
         assertTrue(repo.git("for-each-ref", "refs/loop/workspace/t-1").isNotEmpty(), "the keep ref of the clone")
         assertEquals(main, repo.git("rev-parse", "refs/heads/main"), "the project's main never moved")
+        val started = result.stderr.lines().single { "event=run outcome=started" in it }
+        assertTrue("workspace_git=clone" in started, "the mode in effect: $started")
     }
 }

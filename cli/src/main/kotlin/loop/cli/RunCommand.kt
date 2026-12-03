@@ -135,8 +135,10 @@ class RunCommand(
                 preflight =
                     Preflight(loader, path, templates, promptModel = { promptModel(it, host) }) {
                         // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
+                        // m5-17: and, in clone mode, a project folder that is no usable repository.
                         trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: Holdouts.problem(it, holdoutDir)
                             ?: deliveryProblem(it, host.rawEnv) ?: exporterProblem(it)
+                            ?: WorkspaceClones.projectProblem(it, host.rawEnv)
                     }
                 val checked = runBlocking { preflight.check() }
                 if (checked is PreflightResult.Ok) preflightWarnings = checked.warnings
@@ -553,8 +555,11 @@ class RunCommand(
                 "run",
                 LogOutcome.STARTED,
                 context,
-                // bl-210: and what the runner preflight read, such as the Claude Code version.
-                fields = mapOf("workflow" to workflow.path, "store" to project.storeFile, "once" to once) + runnerCheck.fields,
+                // bl-210: and what the runner preflight read, such as the Claude Code version. m5-17: and the workspace.git
+                // in effect, which a workflow that writes none takes from its folder.
+                fields =
+                    mapOf("workflow" to workflow.path, "store" to project.storeFile, "once" to once) + runnerCheck.fields +
+                        mapOf("workspace_git" to workflow.workspaceGit.wire),
             )
             humanLog.runStarted(workflow.path)
             // Set when the run is canceled, for the run end line.

@@ -158,8 +158,8 @@ class WorkspaceClonesTest {
         val worktree = root.resolve("wt")
         git("worktree", "add", "-q", "-b", "wt", worktree.toString())
         assertEquals(
-            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or run git worktree remove " +
-                "--force $worktree in the project, then Loop makes a clone; its .git is a file",
+            "a worktree of workspace.git: hooks; write workspace.git: hooks until it is delivered, or in the project run git " +
+                "worktree remove --force $worktree, then Loop makes a clone; its .git is a file",
             assertIs<CloneState.Foreign>(clones.state(worktree)).reason,
         )
 

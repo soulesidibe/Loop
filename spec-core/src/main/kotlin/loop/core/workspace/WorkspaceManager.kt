@@ -130,8 +130,9 @@ class WorkspaceManager(
                             clones.reuse(workspace.path, workspace.key, cancellation)
                             false
                         }
-                        // m5-17: the reason names the path, once, after the mode and the fix.
-                        is CloneState.Foreign -> throw IOException("the workspace is not a clone of the project, ${state.reason}")
+                        // m5-17: short, and the reason names the path once, after the mode and the fix, so the human log
+                        // and the key value log, which cut a reason at 200 characters, keep the fix.
+                        is CloneState.Foreign -> throw IOException("not a clone of the project, ${state.reason}")
                     }
                 clone.baseRef?.let { clones.writeBase(workspace.path, workspace.key, it.name, it.sha, cancellation) }
                 made
