@@ -1,13 +1,174 @@
 package loop.api
 
-/**
- * Wraps the start of a process in an OS sandbox under a profile the core builds, such as macOS Seatbelt. See PLAN
- * section 11, Permissions and sandbox. Empty until m5-18 gives it its members (m5-03).
- */
-public interface Sandbox
+import java.nio.file.Path
 
 /**
- * Provides a [Sandbox] of one kind, such as `seatbelt`, as a plugin found through `ServiceLoader` like
- * [ResourceProvider]. See PLAN section 12, Plugins. Empty until m5-18 gives it its members (m5-03).
+ * Wraps the start of a process in an OS sandbox, such as macOS Seatbelt, under a [SandboxProfile] the core builds
+ * (m5-18, PLAN 11.2 layer 2, story 149). The core owns the profile (`loop.core.sandbox.Profiles`): a sandbox only
+ * renders and applies it, so a container plugin reuses the same profile. Every runner process start goes through the
+ * shared start of `runner-process`, which calls [wrap] when the attempt has a sandbox; the process's children inherit it.
  */
-public interface SandboxProvider
+public interface Sandbox {
+    /** The kind of the provider that made it, `seatbelt` for example. */
+    public val kind: String
+
+    /**
+     * What to start in place of [command] so that it runs under [profile]: its argv and its environment, the working
+     * folder unchanged. One call serves one process. Once that process ended, [SandboxedCommand.denials] gives what the
+     * sandbox denied it. Throws [SandboxException] when the profile cannot be applied, which fails the start.
+     */
+    public fun wrap(
+        command: SandboxCommand,
+        profile: SandboxProfile,
+    ): SandboxedCommand
+}
+
+/**
+ * Provides a [Sandbox] of one [kind], such as `seatbelt`, as a plugin found through `ServiceLoader` like
+ * [ResourceProvider]: a module registers it with a `META-INF/services/loop.api.SandboxProvider` resource naming its
+ * provider class, which needs a public no argument constructor. `sandbox.kind` in `WORKFLOW.md` selects it; a kind no
+ * provider serves fails preflight with `invalid_config` naming the kind, and `none` needs no provider.
+ * `SandboxProviderContract` in the test fixtures is the behavior every provider must show.
+ */
+public interface SandboxProvider {
+    /** The `sandbox.kind` value it serves, never blank and never `none`. */
+    public val kind: String
+
+    /** A sandbox of [kind]; `loop run` makes one and wraps every process of its attempts with it. */
+    public fun create(): Sandbox
+}
+
+/** A command as a runner would start it unsandboxed: [argv] run in [cwd] with exactly [environment]. */
+public data class SandboxCommand(
+    public val argv: List<String>,
+    public val cwd: Path,
+    public val environment: Map<String, String>,
+)
+
+/** The command a [Sandbox] wrapped: what to start, and after its end what the sandbox denied it. */
+public interface SandboxedCommand {
+    /** The argv to start in the command's working folder. */
+    public val argv: List<String>
+
+    /** The environment to start it with, nothing inherited. */
+    public val environment: Map<String, String>
+
+    /**
+     * The denials the sandbox recorded for the process, in order, called once after the process ended and its group was
+     * cleaned up. Empty when nothing was denied. A provider that reads them from a log may block a short while.
+     */
+    public fun denials(): List<SandboxDenial>
+}
+
+/**
+ * One operation the sandbox denied a process: its [operation] as the provider names it, `file-read-data` or
+ * `process-exec` for example, and its [target], the path or the executable. The core records it as a `sandbox_denied`
+ * event with the target redacted, which the audit (m5-27) reads whatever the provider.
+ */
+public data class SandboxDenial(
+    public val operation: String,
+    public val target: String,
+)
+
+/**
+ * A path rule of a [SandboxProfile]: the real [path], symbolic links resolved (`/private/var`, not `/var`), since a
+ * sandbox matches resolved paths, and how it [match]es.
+ */
+public data class SandboxPath(
+    public val path: String,
+    public val match: Match = Match.Subpath,
+) {
+    /** How a [SandboxPath] matches the paths a process uses. */
+    public enum class Match {
+        /** The path itself only. */
+        Literal,
+
+        /** The path and everything under it. */
+        Subpath,
+
+        /** Every path whose text starts with the path's text, entries made later included: `/tmp/loop` covers `/tmp/loop-push-x`. */
+        Prefix,
+    }
+}
+
+/**
+ * The network rule of a [SandboxProfile]. [outbound] says where connections may go and [loopback] whether the build's
+ * own servers on the loopback interface are reachable, always true so far. [audited] is false while outbound connections
+ * are open: the audit then records network as not audited.
+ */
+public data class SandboxNetwork(
+    public val outbound: Outbound,
+    public val loopback: Boolean = true,
+) {
+    public val audited: Boolean get() = outbound != Outbound.Open
+
+    /** Where outbound connections may go. */
+    public enum class Outbound {
+        /** Anywhere, until the proxy of m5-33. */
+        Open,
+    }
+
+    public companion object {
+        /** The rule before the proxy (m5-33): outbound open, loopback allowed, not audited. */
+        public val BEFORE_PROXY: SandboxNetwork = SandboxNetwork(Outbound.Open, loopback = true)
+    }
+}
+
+/**
+ * What a sandboxed process may do (m5-18), built in the core and only rendered and applied by a [Sandbox]. Every path is
+ * a real path. The rules, in order of strength:
+ *
+ * - Reads are allowed but inside [closed] folders, the home folder, where only [writable], [readable], [readOnly] and
+ *   [exceptions] are readable (the middle read rule decided on 2026-11-28). Every folder of [metadata], the ancestors of
+ *   an allowed path, gives its metadata only, so `getcwd` and `realpath` work.
+ * - Writes are allowed only under [writable], never under [readOnly].
+ * - [denied] is unreadable and unwritable whatever allows it, but for the attempt's own [exceptions], which are readable
+ *   again, and writable again when also under [writable] and not under [readOnly] (the attempt's settings file).
+ * - [secrets] is unreadable and unwritable whatever any other rule says, the [exceptions] included.
+ * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
+ *   [machServices] can be looked up. Signals reach only processes of the same sandbox.
+ * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
+ * - [pseudoTerminal] makes `/dev/ptmx` and `/dev/ttys*` writable, for a runner that declares it needs one; the process
+ *   starts in a new session with no controlling terminal either way.
+ */
+public data class SandboxProfile(
+    public val writable: List<SandboxPath> = emptyList(),
+    public val readable: List<SandboxPath> = emptyList(),
+    public val readOnly: List<SandboxPath> = emptyList(),
+    public val closed: List<SandboxPath> = emptyList(),
+    public val denied: List<SandboxPath> = emptyList(),
+    public val exceptions: List<SandboxPath> = emptyList(),
+    public val secrets: List<SandboxPath> = emptyList(),
+    public val metadata: List<String> = emptyList(),
+    public val deniedExecutables: List<SandboxPath> = emptyList(),
+    public val deniedOperations: List<String> = emptyList(),
+    public val machServices: List<String> = emptyList(),
+    public val unixSockets: List<String> = emptyList(),
+    public val network: SandboxNetwork = SandboxNetwork.BEFORE_PROXY,
+    public val pseudoTerminal: Boolean = false,
+)
+
+/**
+ * What a runner's runtime needs inside the sandbox (m5-18), declared by the runner and read by the core when it builds
+ * the agent's profile: its [stateFolders], writable, the files of its [login], readable, whether its login reads the
+ * login keychain ([loginKeychain], readable and never writable), whether it needs a [pseudoTerminal], and the
+ * [machServices] it looks up. No runner declares any before its own sandbox slice (m5-19, m5-21, m5-22).
+ */
+public data class SandboxNeeds(
+    public val stateFolders: List<Path> = emptyList(),
+    public val login: List<Path> = emptyList(),
+    public val loginKeychain: Boolean = false,
+    public val pseudoTerminal: Boolean = false,
+    public val machServices: List<String> = emptyList(),
+) {
+    public companion object {
+        /** A runtime that needs nothing beyond the attempt's own paths. */
+        public val NONE: SandboxNeeds = SandboxNeeds()
+    }
+}
+
+/** A sandbox that cannot apply its profile; the message names the kind and why, never a secret value. */
+public class SandboxException(
+    message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)

@@ -5,6 +5,7 @@ import loop.api.ResourceDeclaration
 import loop.core.approvals.ApprovalsConfig
 import loop.core.reactions.ReactionsConfig
 import loop.core.sandbox.DenyList
+import loop.core.sandbox.SandboxConfig
 import java.math.BigDecimal
 import java.nio.file.Files
 import java.nio.file.Path
@@ -50,6 +51,8 @@ data class WorkflowConfig(
     val deny: DenyList = DenyList(),
     /** m5-30: the `approvals:` key, the commands an agent may ask a human to approve with `request_approval`. */
     val approvals: ApprovalsConfig = ApprovalsConfig(),
+    /** m5-18: the `sandbox:` key, the sandbox provider's kind and the paths of the agent's profile; null when absent. */
+    val sandbox: SandboxConfig? = null,
 ) {
     /**
      * The host names a hook keeps beside the basic ones (m5-12): `hooks.env_allow` less every name `WORKFLOW.md`
