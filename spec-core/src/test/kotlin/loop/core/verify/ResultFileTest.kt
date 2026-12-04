@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.core.workspace.WorkspaceHold
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -80,5 +81,46 @@ class ResultFileTest {
         file.createDirectories()
         assertFalse(ResultFile.discard(workspace), "a folder is left for take to report")
         assertTrue(file.exists())
+    }
+
+    @Test
+    fun `a loop folder that is a link is never followed, the result file in its target neither read nor deleted (m5-23)`() {
+        val target = createTempDirectory("loop-result-target").toRealPath()
+        target.resolve("result.json").writeText("{\"status\": \"done\"}\n")
+        workspace.resolve(".loop").createSymbolicLinkPointingTo(target)
+
+        assertEquals(".loop is a symlink", error(ResultFile.take(workspace)))
+        assertFalse(ResultFile.discard(workspace), "a linked loop folder is left for take to report")
+        assertEquals("{\"status\": \"done\"}\n", target.resolve("result.json").readText())
+    }
+
+    @Test
+    fun `under a sandbox the result file is taken and discarded from the workspace held aside, then the workspace is back (m5-23)`() {
+        file.parent.createDirectories()
+        file.writeText("{\"status\":\"done\"}")
+        val held = WorkspaceHold.heldPath(workspace)
+
+        val taken = ResultFile.take(workspace, hold = true)
+
+        assertEquals("{\"status\":\"done\"}", checkNotNull(taken).getOrThrow())
+        assertFalse(file.exists())
+        assertTrue(workspace.resolve(".loop").exists(), "the workspace is back where it was")
+        assertFalse(held.exists())
+
+        file.writeText("{}")
+        assertTrue(ResultFile.discard(workspace, hold = true))
+        assertFalse(file.exists())
+        assertFalse(held.exists())
+    }
+
+    @Test
+    fun `under a sandbox a workspace that is a link is a failure, nothing of its target read or deleted (m5-23)`() {
+        file.parent.createDirectories()
+        file.writeText("{}")
+        val link = workspace.resolveSibling("${workspace.fileName}-link").also { it.createSymbolicLinkPointingTo(workspace) }
+
+        assertTrue(runCatching { ResultFile.take(link, hold = true) }.isFailure)
+        assertTrue(runCatching { ResultFile.discard(link, hold = true) }.isFailure)
+        assertEquals("{}", file.readText())
     }
 }
