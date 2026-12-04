@@ -687,8 +687,16 @@ class ClaudeCodeRunner internal constructor(
                         }
                     emit(RunnerEvent.Output(Stream.Stderr, "${LOOP_PREFIX}warning: $warning"))
                 }
-                // m5-19: the agent home's config rewritten and its keychain unlocked before each start.
-                sandbox?.prepare()?.let { problem ->
+                // m5-19: the issue's own folder, its config and the agent home's rewritten and the keychain unlocked before each start.
+                val box = sandbox
+                val session =
+                    try {
+                        box?.issueSession(ctx)
+                    } catch (e: Exception) {
+                        end(listOf(RunnerEvent.TurnFailed(sessionId, turnId, null, "$SANDBOX_FAILED: ${e.message ?: e}")))
+                        return null
+                    }
+                session?.let { box?.prepare(it) }?.let { problem ->
                     end(
                         listOf(
                             RunnerEvent.TurnFailed(
@@ -722,11 +730,10 @@ class ClaudeCodeRunner internal constructor(
                         hostEnv,
                         resolveAddedEnv(addedEnv, ctx.workspace),
                     )
-                // m5-19: in the sandbox, the process gets its own temporary folder beside its settings and the agent home.
-                val temp = sandbox?.temp(dir)
+                // m5-19: in the sandbox, the process runs in the agent home with the issue's own config and temporary folders.
                 val launch =
                     try {
-                        temp?.let { sandbox.agent(ctx, it, listOfNotNull(settingsFile, mcpConfig)) }
+                        session?.let { box?.agent(ctx, it, listOfNotNull(settingsFile, mcpConfig)) }
                     } catch (e: Exception) {
                         failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, null, "$SANDBOX_FAILED: ${e.message ?: e}"))
                         return null
@@ -735,7 +742,7 @@ class ClaudeCodeRunner internal constructor(
                     LaunchSpec(
                         argv = argv(settingsFile, mcpConfig, resume),
                         cwd = ctx.workspace,
-                        environment = temp?.let { sandbox.environment(ctx, environment, it) } ?: environment,
+                        environment = session?.let { box?.environment(ctx, environment, it) } ?: environment,
                         stdinLines = stdin,
                         sandbox = launch,
                     )

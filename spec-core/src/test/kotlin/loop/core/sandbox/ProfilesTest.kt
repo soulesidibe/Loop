@@ -99,17 +99,31 @@ class ProfilesTest {
 
     private val agentHome: Path = loopHome.resolve("claude-code-home").createDirectories()
 
-    /** Claude Code's session state folders, writable in its agent profile. */
+    /**
+     * The folder of one issue's Claude Code sessions, its temporary folder in the profile, under the `loop` prefix of the
+     * user temporary folder: its config folder `config` (`CLAUDE_CONFIG_DIR`) and its `tmp`.
+     */
+    private val issueFolder: Path = userTemp.resolve("loop-claude-issue-1").createDirectories()
+    private val sessionConfig: Path = issueFolder.resolve("config")
+    private val otherIssue: Path = userTemp.resolve("loop-claude-issue-2").createDirectories()
+    private val claudeAttempt = attempt.copy(temp = issueFolder)
+
+    /** Claude Code's session state, written in the issue's config folder. */
     private val sessionState =
         listOf(
-            "projects",
-            "sessions",
-            "backups",
-            "shell-snapshots",
-            "todos",
-        ).map { agentHome.resolve(".claude/$it") }
+            "projects/-w/s-1.jsonl",
+            "sessions/x",
+            "backups/.claude.json.backup.1",
+            "shell-snapshots/snapshot-zsh-1.sh",
+            "session-env/s-1/hook-0.sh",
+            "todos/x",
+            ".claude.json",
+            ".claude.json.tmp.9140.014b21e0d2ae",
+            "history.jsonl",
+        ).map { sessionConfig.resolve(it) }
 
-    /** What Claude Code loads as config, instructions or code in its agent home, and Loop writes. */
+    /** What Claude Code loads as config, instructions or code, and Loop writes: in the agent home and the issue's config folder. */
+    private val configNames = listOf("settings.json", "CLAUDE.md", "agents", "skills", "commands", "plugins")
     private val unwritableInHome =
         listOf(
             "Library/Preferences/com.apple.security.plist",
@@ -119,20 +133,29 @@ class ProfilesTest {
             ".claude/skills/x/SKILL.md",
             ".claude/commands/x.md",
             ".claude/plugins/x.json",
-        ).map { agentHome.resolve(it) }
+        ).map { agentHome.resolve(it) } +
+            listOf("settings.json", "CLAUDE.md", "agents/x.md", "skills/x/SKILL.md", "commands/x.md", "plugins/x.json").map {
+                sessionConfig.resolve(it)
+            }
 
+    /** What Claude Code's runner declares (ClaudeAgentHome.needs): of the agent home only the keychain folder writable. */
     private val claudeNeeds =
         SandboxNeeds(
             home = agentHome,
-            stateFolders = listOf(agentHome.resolve("Library/Keychains")) + sessionState,
-            stateFiles = listOf(agentHome.resolve(".claude/.claude.json")),
+            stateFolders = listOf(agentHome.resolve("Library/Keychains")),
             config =
-                listOf("Library/Preferences", ".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills")
-                    .map { agentHome.resolve(it) } + listOf(".claude/commands", ".claude/plugins").map { agentHome.resolve(it) },
+                listOf(agentHome.resolve("Library/Preferences")) + configNames.map { agentHome.resolve(".claude/$it") } +
+                    configNames.map { sessionConfig.resolve(it) },
         )
 
-    private fun reviewer(needs: SandboxNeeds) =
-        Profiles.reviewer(sandbox, DenyList(), needs.copy(stateFolders = listOf(agentHome.resolve("Library/Keychains"))), attempt, host)
+    /** What the sign in declares (ClaudeAgentHome.signInNeeds): the keychain folder and the agent home's claude json. */
+    private val signInNeeds =
+        claudeNeeds.copy(
+            stateFiles = listOf(agentHome.resolve(".claude/.claude.json")),
+            config = listOf(agentHome.resolve("Library/Preferences")) + configNames.map { agentHome.resolve(".claude/$it") },
+        )
+
+    private fun reviewer(needs: SandboxNeeds) = Profiles.reviewer(sandbox, DenyList(), needs, claudeAttempt, host)
 
     /** Whether a process under [profile] reads [path], the rules applied in the order Seatbelt applies them, the last match winning. */
     private fun readable(
@@ -404,7 +427,7 @@ class ProfilesTest {
 
     @Test
     fun `Claude Code's agent profile reads its agent home and writes only its keychain folder, its claude json and its session state`() {
-        val profile = profile(needs = claudeNeeds)
+        val profile = Profiles.agent(sandbox, DenyList(), claudeNeeds, claudeAttempt, host).getOrThrow()
 
         assertTrue(readable(profile, agentHome.resolve(".claude/settings.json")), "the agent home is readable")
         assertTrue(readable(profile, agentHome.resolve("Library/Keychains/agent.keychain-db")), "the agent keychain is readable")
@@ -412,13 +435,20 @@ class ProfilesTest {
             listOf(
                 agentHome.resolve("Library/Keychains/agent.keychain-db"),
                 agentHome.resolve("Library/Keychains/.fl1234"),
-                agentHome.resolve(".claude/.claude.json"),
-                agentHome.resolve(".claude/.claude.json.tmp.9140.014b21e0d2ae"),
-            ) + sessionState.map { it.resolve("x") }
+                issueFolder.resolve("tmp/x"),
+            ) + sessionState
         written.forEach { assertTrue(writable(profile, it), "$it writable") }
         unwritableInHome.forEach { assertFalse(writable(profile, it), "$it is config, never writable") }
-        assertFalse(writable(profile, agentHome.resolve("other")), "nothing else of the agent home is writable")
-        assertFalse(writable(profile, agentHome.resolve(".claude/new-folder/x")), "nothing else of the config folder is writable")
+        listOf(
+            agentHome.resolve("other"),
+            agentHome.resolve(".claude/.claude.json"),
+            agentHome.resolve(".claude/projects/-w/s-1.jsonl"),
+            agentHome.resolve(".claude/shell-snapshots/snapshot-zsh-1.sh"),
+        ).forEach { assertFalse(writable(profile, it), "$it: of the shared agent home only the keychain folder is writable") }
+        listOf(otherIssue.resolve("config/shell-snapshots/snapshot-zsh-1.sh"), otherIssue.resolve("config/.claude.json")).forEach {
+            assertFalse(readable(profile, it), "another issue's $it")
+            assertFalse(writable(profile, it), "another issue's $it")
+        }
         assertFalse(readable(profile, loopHome.resolve("attempts/x/events.jsonl")), "the rest of LOOP_HOME stays denied")
     }
 
@@ -426,9 +456,9 @@ class ProfilesTest {
     fun `the reviewer's profile writes only its temporary folder, the keychain folder and the claude json`() {
         val profile = reviewer(claudeNeeds).getOrThrow()
 
-        assertTrue(writable(profile, attemptTemp.resolve("x")), "its temporary folder")
+        assertTrue(writable(profile, issueFolder.resolve("tmp/x")), "its temporary folder")
         assertTrue(writable(profile, agentHome.resolve("Library/Keychains/agent.keychain-db")), "the keychain folder")
-        assertTrue(writable(profile, agentHome.resolve(".claude/.claude.json.tmp.1.2")), "the claude json")
+        assertTrue(writable(profile, sessionConfig.resolve(".claude.json.tmp.1.2")), "its own claude json")
         assertTrue(readable(profile, workspace.resolve("src/Main.kt")), "the workspace is readable")
         assertTrue(readable(profile, agentHome.resolve(".claude/settings.json")), "the agent home is readable")
         listOf(
@@ -437,8 +467,11 @@ class ProfilesTest {
             home.resolve(".gradle/x"),
             userTemp.resolve("x"),
             userCache.resolve("x"),
+            agentHome.resolve(".claude/.claude.json"),
+            agentHome.resolve(".claude/projects/x"),
+            otherIssue.resolve("config/x"),
         ).forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
-        (unwritableInHome + sessionState.map { it.resolve("x") }).forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
+        unwritableInHome.forEach { assertFalse(writable(profile, it), "the reviewer writes $it") }
         assertTrue(profile.unixSockets.isEmpty(), "the reviewer reaches no broker")
         assertFalse(readable(profile, loopHome.resolve("attempts/x/tool-config.json")), "nothing of LOOP_HOME")
         assertTrue(readable(profile, settings), "its settings file")
@@ -450,7 +483,7 @@ class ProfilesTest {
     /** What the keychain setup of the agent home needs: the agent home writable whole. */
     private val setupNeeds = SandboxNeeds(home = agentHome, stateFolders = listOf(agentHome))
 
-    private fun signIn() = Profiles.agentHome(sandbox, DenyList(), claudeNeeds, loopHome, signInTemp, host)
+    private fun signIn() = Profiles.agentHome(sandbox, DenyList(), signInNeeds, loopHome, signInTemp, host)
 
     private fun setup() = Profiles.agentHome(sandbox, DenyList(), setupNeeds, loopHome, null, host)
 

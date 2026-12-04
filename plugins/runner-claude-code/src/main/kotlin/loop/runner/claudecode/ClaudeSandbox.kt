@@ -8,13 +8,26 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
 import kotlin.io.path.createDirectories
 
 /**
  * How Claude Code runs in the sandbox (m5-19): every process of a session or of the merge risk reviewer starts wrapped by
- * the host's [runnerSandbox], with `HOME` and `CLAUDE_CONFIG_DIR` set to its agent [home] in `LOOP_HOME`. Before each
- * start Loop rewrites the agent home's config ([ClaudeAgentHome.writeConfig]) and unlocks its keychain ([prepareHome]).
+ * the host's [runnerSandbox], with `HOME` set to its agent [home] in `LOOP_HOME` and a [Session] folder of its own: the
+ * issue's for a session ([issueSession]), the review's for the reviewer ([reviewSession]). Before each start Loop
+ * rewrites the agent home's config ([ClaudeAgentHome.writeConfig]) and the session's ([ClaudeAgentHome.prepareSession]),
+ * and unlocks the agent keychain ([prepareHome]).
+ *
+ * Why a folder per issue (the merge risk review of PR #218): Claude Code writes its session state in its config folder,
+ * and its Bash tool sources some of it (the shell snapshot, the env files of `session-env/`) before each command. In a
+ * config folder shared by every attempt, an agent could plant a command that runs in another attempt's Bash tool, with
+ * that attempt's workspace and broker token. The issue's folder sits in the temporary folder under the `loop` prefix,
+ * which every profile denies but the attempt's own temporary folder, so no other attempt reads or writes it. It is kept
+ * across the processes of the issue, since a later turn or attempt resumes its session (`--resume`, m4-46) from the
+ * transcripts there; the attempts of one issue never run at once.
  *
  * The tool homes (the question left open by the spec): Claude Code's Bash tool inherits its `HOME`, the agent home, so a
  * tool call's `~` is the agent home. Gradle and git still use the owner's: `GRADLE_USER_HOME` is the owner's `~/.gradle`
@@ -25,34 +38,68 @@ internal class ClaudeSandbox(
     private val runnerSandbox: RunnerSandbox,
     private val hostEnv: Map<String, String>,
     private val prepareHome: (ClaudeAgentHome) -> Result<Unit> = ::unlockHome,
+    /** Where the issues' folders go, the host's temporary folder. */
+    private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
 ) {
     val home: ClaudeAgentHome = ClaudeAgentHome.of(runnerSandbox.loopHome)
 
     /**
-     * Rewrites the agent home's config and unlocks its keychain; null when done, else why it could not, naming the sign
-     * in command when the keychain is missing.
+     * The folder of one session or review, writable in its profile as its temporary folder: its config folder [config],
+     * `CLAUDE_CONFIG_DIR`, and its temporary folder [temp], `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
      */
-    fun prepare(): String? {
-        runCatching { home.writeConfig() }.onFailure { return "could not rewrite the config of the agent home ${home.root}: ${it.message}" }
+    class Session(
+        val root: Path,
+    ) {
+        val config: Path = root.resolve(CONFIG)
+        val temp: Path = root.resolve(TEMP)
+    }
+
+    /**
+     * The folder of the issue of [ctx]: `loop-claude-issue-` and a hash of its project and issue in the host's temporary
+     * folder, mode 0700, made when missing. Throws when it is not a folder of its own, a link for example.
+     */
+    fun issueSession(ctx: AttemptContext): Session {
+        val key = "${ctx.projectId.value}\n${ctx.issue.id}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        return session(tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS)))
+    }
+
+    /** The folder of a review in its settings folder [settingsDir], gone with it. */
+    fun reviewSession(settingsDir: Path): Session = session(settingsDir.resolve(REVIEW))
+
+    private fun session(root: Path): Session {
+        check(!Files.isSymbolicLink(root)) { "the session folder $root is a link" }
+        root.createDirectories()
+        Files.setPosixFilePermissions(root, PosixFilePermissions.fromString(FOLDER_MODE))
+        return Session(root).also { it.temp.createDirectories() }
+    }
+
+    /**
+     * Rewrites the agent home's config and the config of [session], and unlocks the agent keychain; null when done, else
+     * why it could not, naming the sign in command when the keychain is missing.
+     */
+    fun prepare(session: Session): String? {
+        runCatching {
+            home.writeConfig()
+            home.prepareSession(session.config)
+        }.onFailure { return "could not rewrite the config of the agent home ${home.root}: ${it.message}" }
         return prepareHome(home).exceptionOrNull()?.let {
             "the agent keychain of ${home.root} cannot be unlocked, run `$SIGN_IN_COMMAND`: ${it.message}"
         }
     }
 
-    /** The per process temporary folder in the settings folder [settingsDir], made here: `TMPDIR` and `CLAUDE_CODE_TMPDIR`. */
-    fun temp(settingsDir: Path): Path = settingsDir.resolve(TEMP).createDirectories()
-
     /**
-     * The environment of a Claude Code process of [ctx], from the agent environment [base]: the agent home's `HOME` and
-     * `CLAUDE_CONFIG_DIR`, [temp] as `CLAUDE_CODE_TMPDIR` (without it the Bash tool fails before it starts), auto memory
-     * off, since `projects/<project>/memory` would be loaded as instructions by the next session, and the owner's Gradle
-     * and git homes, then what the host's sandbox adds ([RunnerSandbox.environment]), `TMPDIR` among it. [ctx] is null for
-     * the reviewer, whose environment the sandbox does not change further.
+     * The environment of a Claude Code process of [ctx], from the agent environment [base]: the agent home's `HOME`, the
+     * [session]'s config folder as `CLAUDE_CONFIG_DIR` and the login of the sign in ([ClaudeAgentHome.environment]), its
+     * temporary folder as `CLAUDE_CODE_TMPDIR` (without it the Bash tool fails before it starts), auto memory off, since
+     * `projects/<project>/memory` would be loaded as instructions by the next session, and the owner's Gradle and git
+     * homes, then what the host's sandbox adds ([RunnerSandbox.environment]), `TMPDIR` among it. [ctx] is null for the
+     * reviewer, whose environment the sandbox does not change further.
      */
     fun environment(
         ctx: AttemptContext?,
         base: Map<String, String>,
-        temp: Path,
+        session: Session,
     ): Map<String, String> {
         val owner = hostEnv[HOME_ENV]?.let { Path.of(it) }
         val tools =
@@ -60,26 +107,31 @@ internal class ClaudeSandbox(
                 owner?.let { GRADLE_USER_HOME to (base[GRADLE_USER_HOME] ?: it.resolve(".gradle").toString()) },
                 owner?.let { GIT_CONFIG_GLOBAL to (base[GIT_CONFIG_GLOBAL] ?: it.resolve(".gitconfig").toString()) },
             ).toMap()
+        val temp = session.temp.toString()
         val env =
-            base + tools + home.environment() +
-                mapOf(TMPDIR to temp.toString(), CLAUDE_CODE_TMPDIR to temp.toString(), AUTO_MEMORY_OFF to "1")
-        return ctx?.let { runnerSandbox.environment(it, env, temp) } ?: env
+            base + tools + home.environment(session.config) +
+                mapOf(TMPDIR to temp, CLAUDE_CODE_TMPDIR to temp, AUTO_MEMORY_OFF to "1")
+        return ctx?.let { runnerSandbox.environment(it, env, session.temp) } ?: env
     }
 
-    /** The agent's launch of one process of [ctx] in its [temp] folder, reading the generated [files]. Throws when the profile cannot be built. */
+    /** The agent's launch of one process of [ctx] in its [session], reading the generated [files]. Throws when the profile cannot be built. */
     fun agent(
         ctx: AttemptContext,
-        temp: Path,
-        files: List<Path>,
-    ): SandboxLaunch = SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.agent(ctx, RunnerProcess(temp, home.agentNeeds(), files)))
-
-    /** The reviewer's launch of one process in [workspace]. Throws when the profile cannot be built. */
-    fun reviewer(
-        workspace: Path,
-        temp: Path,
+        session: Session,
         files: List<Path>,
     ): SandboxLaunch =
-        SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.reviewer(workspace, RunnerProcess(temp, home.reviewerNeeds(), files)))
+        SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.agent(ctx, RunnerProcess(session.root, home.needs(session.config), files)))
+
+    /** The reviewer's launch of one process in [workspace] and its [session]. Throws when the profile cannot be built. */
+    fun reviewer(
+        workspace: Path,
+        session: Session,
+        files: List<Path>,
+    ): SandboxLaunch =
+        SandboxLaunch(
+            runnerSandbox.sandbox,
+            runnerSandbox.reviewer(workspace, RunnerProcess(session.root, home.needs(session.config), files)),
+        )
 
     companion object {
         /** The command that makes the agent home and its keychain and signs Claude Code in there (m5-19). */
@@ -92,6 +144,13 @@ internal class ClaudeSandbox(
         private const val HOME_ENV = "HOME"
         private const val TMPDIR = "TMPDIR"
         private const val TEMP = "tmp"
+        private const val CONFIG = "config"
+        private const val REVIEW = "session"
+        private const val FOLDER_MODE = "rwx------"
+        private const val ISSUE_DIGITS = 16
+
+        /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
+        const val ISSUE_PREFIX = "loop-claude-issue-"
 
         /** Unlocks the agent keychain of [home] with `security` and its empty password. */
         fun unlockHome(home: ClaudeAgentHome): Result<Unit> = home.unlock(AgentHomeSecurity(home))

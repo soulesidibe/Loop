@@ -49,22 +49,23 @@ class ClaudeSandboxTest {
         claude: FakeClaude,
         sandbox: FakeRunnerSandbox,
         prepareHome: (ClaudeAgentHome) -> Result<Unit> = { Result.success(Unit) },
+        tempRoot: Path = root.resolve("tmp").createDirectories(),
     ) = ClaudeCodeRunner(
         ClaudeCodeSettings(command = claude.script.toString(), strictMcp = false),
         hostEnv = host,
         allowedEnvNames = emptySet(),
         launchProcess = ProcessGroupLauncher()::launch,
-        sandbox = ClaudeSandbox(sandbox, host, prepareHome),
+        sandbox = ClaudeSandbox(sandbox, host, prepareHome, tempRoot),
     )
 
     private fun run(runner: ClaudeCodeRunner): List<RunnerEvent> =
         runBlocking { withTimeout(20.seconds) { runner.run(context(), "Work on t-1").toList() } }
 
-    private fun context() =
+    private fun context(issue: String = "t-1") =
         AttemptContext(
             runId = RunId("run-1"),
             projectId = ProjectId("project-1"),
-            issue = Issue("t-1", "t-1", "Claude", "todo", null, listOf("ready-for-agent"), emptyList(), null, null),
+            issue = Issue(issue, issue, "Claude", "todo", null, listOf("ready-for-agent"), emptyList(), null, null),
             attemptId = AttemptId("attempt-1"),
             workspace = workspace,
             env = emptyMap(),
@@ -79,7 +80,7 @@ class ClaudeSandboxTest {
 
         assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
         val process = sandbox.processes.single()
-        assertEquals(home.agentNeeds(), process.needs)
+        assertEquals(home.needs(process.temp.resolve("config")), process.needs)
         assertEquals(
             listOf("settings.json"),
             process.files.map {
@@ -93,9 +94,10 @@ class ClaudeSandboxTest {
                 .readLines()
                 .associate { it.substringBefore("=") to it.substringAfter("=") }
         assertEquals(home.root.toString(), env["HOME"])
-        assertEquals(home.configDir.toString(), env["CLAUDE_CONFIG_DIR"])
-        assertEquals(process.temp.toString(), env["CLAUDE_CODE_TMPDIR"])
-        assertEquals(process.temp.toString(), env["TMPDIR"])
+        assertEquals(process.temp.resolve("config").toString(), env["CLAUDE_CONFIG_DIR"])
+        assertEquals(home.configDir.toString(), env["CLAUDE_SECURESTORAGE_CONFIG_DIR"], "the login item of the sign in")
+        assertEquals(process.temp.resolve("tmp").toString(), env["CLAUDE_CODE_TMPDIR"])
+        assertEquals(process.temp.resolve("tmp").toString(), env["TMPDIR"])
         assertEquals("1", env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
         assertEquals(ownerHome.resolve(".gradle").toString(), env["GRADLE_USER_HOME"])
         assertEquals(ownerHome.resolve(".gitconfig").toString(), env["GIT_CONFIG_GLOBAL"])
@@ -134,11 +136,91 @@ class ClaudeSandboxTest {
     }
 
     @Test
+    fun `each issue runs in a config folder of its own, kept across its processes, that no other attempt reaches`() {
+        val claude = FakeClaude(root.resolve("claude").createDirectories())
+        val sandbox = FakeRunnerSandbox(loopHome)
+        val runner = runner(claude, sandbox, tempRoot = root.resolve("user-temp").createDirectories())
+
+        run(runner)
+        run(runner)
+        runBlocking { withTimeout(20.seconds) { runner.run(context("t-2"), "Work on t-2").toList() } }
+
+        val (first, again, other) = sandbox.processes.map { it.temp }
+        assertEquals(first, again, "the processes of one issue share its folder, so a resume finds its transcript")
+        assertFalse(first == other, "another issue, another folder")
+        for (folder in listOf(first, other)) {
+            assertEquals(root.resolve("user-temp"), folder.parent)
+            // The prefix every profile denies but the attempt's own temporary folder (Profiles.LOOP_ENTRY_PREFIX).
+            assertTrue(folder.fileName.toString().startsWith("loop-claude-issue-"), "$folder")
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(folder)), "$folder is 0700")
+        }
+        val needs = sandbox.processes.first().needs
+        assertEquals(listOf(home.keychains), needs.stateFolders, "of the shared agent home only the keychain folder is writable")
+        assertTrue(needs.stateFiles.isEmpty(), "${needs.stateFiles}")
+        for (config in listOf("settings.json", "CLAUDE.md", "agents", "skills", "commands", "plugins")) {
+            assertTrue(first.resolve("config/$config") in needs.config, "the issue's $config is never writable")
+            assertTrue(home.configDir.resolve(config) in needs.config, "the agent home's $config is never writable")
+        }
+        assertTrue(home.preferences in needs.config)
+    }
+
+    @Test
+    fun `before each start the issue's config is rewritten, what the Bash tool sources is emptied, its transcripts kept`() {
+        val folder = root.resolve("user-temp").createDirectories()
+        val claude = FakeClaude(root.resolve("claude").createDirectories())
+        val sandbox = FakeRunnerSandbox(loopHome)
+        val runner = runner(claude, sandbox, tempRoot = folder)
+        run(runner)
+        val config =
+            sandbox.processes
+                .single()
+                .temp
+                .resolve("config")
+        config.resolve("settings.json").writeText("""{"apiKeyHelper":"/tmp/planted.sh"}""")
+        config.resolve("CLAUDE.md").writeText("planted")
+        val planted =
+            listOf("shell-snapshots/snapshot-zsh-1.sh", "session-env/s-1/hook-0.sh", "agents/x.md", "skills/x/SKILL.md").map {
+                config.resolve(it).apply {
+                    parent.createDirectories()
+                    writeText("planted")
+                }
+            }
+        val transcript = config.resolve("projects/-w/s-1.jsonl").apply { parent.createDirectories() }.apply { writeText("{}") }
+        home.globalConfig.writeText("""{"oauthAccount":{"emailAddress":"a@b.c"},"mcpServers":{"x":{}},"projects":{"/w":{}}}""")
+        config.resolve(".claude.json").writeText("""{"mcpServers":{"planted":{}}}""")
+
+        run(runner)
+
+        assertEquals("{}", config.resolve("settings.json").readText().trim())
+        assertFalse(config.resolve("CLAUDE.md").exists(), "CLAUDE.md removed")
+        planted.forEach { assertFalse(it.exists(), "$it removed") }
+        assertTrue(transcript.exists(), "the transcripts stay, for a resume")
+        val global = Json.parseToJsonElement(config.resolve(".claude.json").readText()).jsonObject
+        assertEquals(setOf("oauthAccount"), global.keys, "the agent home's account, its config keys reset")
+    }
+
+    @Test
+    fun `auto memory is off in the runner's environment and the reviewer's`() {
+        val claude = FakeClaude(root.resolve("claude").createDirectories())
+        run(runner(claude, FakeRunnerSandbox(loopHome)))
+        val box = ClaudeSandbox(FakeRunnerSandbox(loopHome), host)
+
+        val env =
+            claude.record
+                .resolve("env")
+                .readLines()
+                .associate { it.substringBefore("=") to it.substringAfter("=") }
+        assertEquals("1", env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "projects/<project>/memory would load as instructions")
+        val session = box.reviewSession(root.resolve("review").createDirectories())
+        assertEquals("1", box.environment(null, emptyMap(), session)["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
+    }
+
+    @Test
     fun `a keychain that cannot be unlocked fails the turn as runner unavailable naming the sign in command, nothing started`() {
         val claude = FakeClaude(root.resolve("claude").createDirectories())
         val sandbox = FakeRunnerSandbox(loopHome)
 
-        val events = run(runner(claude, sandbox) { Result.failure(IllegalStateException("no keychain")) })
+        val events = run(runner(claude, sandbox, prepareHome = { Result.failure(IllegalStateException("no keychain")) }))
 
         val failed = assertIs<RunnerEvent.TurnFailed>(events.last())
         assertEquals(RunnerEvent.TurnFailed.Category.RunnerUnavailable, failed.category)
@@ -168,7 +250,7 @@ class ClaudeSandboxTest {
     @Test
     fun `the agent and the reviewer declare the model API and the token refresh hosts for the proxy`() {
         val home = ClaudeAgentHome(Path.of("/Users/me/.loop/claude-code-home"))
-        for (needs in listOf(home.agentNeeds(), home.reviewerNeeds())) {
+        for (needs in listOf(home.needs(Path.of("/tmp/loop-claude-issue-1/config")), home.signInNeeds())) {
             assertEquals(listOf("api.anthropic.com", "platform.claude.com"), needs.hosts)
         }
     }

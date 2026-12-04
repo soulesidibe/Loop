@@ -18,16 +18,17 @@ import kotlin.io.path.writeText
 /**
  * Claude Code's agent home (m5-19, the spec's open question 12, decided 2026-12-03): a folder of Loop's,
  * `<LOOP_HOME>/claude-code-home`, outside every workspace, that Claude Code runs with as its `HOME` under
- * `sandbox.kind: seatbelt`, its config folder `.claude` as `CLAUDE_CONFIG_DIR`. Claude Code 2.1.330 then keeps its
- * user settings in `.claude/settings.json`, its global config in `.claude/.claude.json` (beside the settings, not in
- * `HOME`, once `CLAUDE_CONFIG_DIR` is set) and its login in the default keychain of that `HOME`, the agent keychain
- * `Library/Keychains/agent.keychain-db`, as the item [service] of the account `$USER`.
+ * `sandbox.kind: seatbelt`. Its config folder `.claude` is the `CLAUDE_CONFIG_DIR` of the sign in, so the login lands in
+ * the default keychain of that `HOME`, the agent keychain `Library/Keychains/agent.keychain-db`, as the item [service] of
+ * the account `$USER`, and the sign in's `.claude/.claude.json` keeps the account's metadata.
  *
- * The home is shared by every attempt and the merge risk reviewer, so what Claude Code loads as config, instructions or
- * code there ([config]) is written by Loop only ([writeConfig]) and unwritable in every profile: a planted
- * `apiKeyHelper`, `SessionStart` hook or `otelHeadersHelper` would run in the next session. Writable in the agent's
- * profile ([agentNeeds]): the keychain folder, `.claude.json` and the session state no later session loads as config or
- * code ([SESSION_STATE]); in the reviewer's ([reviewerNeeds]), the keychain folder and `.claude.json` only.
+ * The home is shared by every attempt and the merge risk reviewer, so nothing a session writes lives there. Each issue's
+ * sessions, and each review, run with a config folder of their own as `CLAUDE_CONFIG_DIR` (see [ClaudeSandbox]), outside
+ * the agent home, and `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to [configDir], which alone names the login item in Claude
+ * Code 2.1.330, so they all use the login of the sign in. Before each start Loop rewrites what Claude Code loads there as
+ * config, instructions or code and empties what its Bash tool sources ([prepareSession]): a planted `apiKeyHelper`,
+ * `SessionStart` hook or shell snapshot would otherwise run in a later session. Of the agent home, every profile writes
+ * only the keychain folder ([needs]); its config, written by Loop ([writeConfig]), and its `Library/Preferences` never.
  *
  * The keychain holds only Claude Code's login, which the agent may read anyway, so its password is empty. Loop makes it
  * the default and only user keychain of that `HOME` ([createKeychain]) with `HOME` set to the agent home, through a
@@ -41,10 +42,10 @@ class ClaudeAgentHome(
     /** The agent home, absolute: the `HOME` Claude Code runs with. */
     val root: Path = root.toAbsolutePath().normalize()
 
-    /** Claude Code's config folder, `CLAUDE_CONFIG_DIR`. */
+    /** Claude Code's config folder of the sign in, `CLAUDE_CONFIG_DIR` there and `CLAUDE_SECURESTORAGE_CONFIG_DIR` of every session. */
     val configDir: Path = this.root.resolve(CONFIG_DIR)
 
-    /** Claude Code's global config, `.claude.json`, which it keeps in [configDir] once `CLAUDE_CONFIG_DIR` is set. */
+    /** The sign in's global config, `.claude.json`, which Claude Code keeps in [configDir] once `CLAUDE_CONFIG_DIR` is set. */
     val globalConfig: Path = configDir.resolve(GLOBAL_CONFIG)
 
     /** The user settings Loop writes, `settings.json`. */
@@ -69,27 +70,35 @@ class ClaudeAgentHome(
     /** What Claude Code loads as config, instructions or code in the agent home: written by Loop, never writable. */
     val config: List<Path> = listOf(preferences) + CONFIG.map(configDir::resolve)
 
-    /** The environment Claude Code runs with in its agent home: `HOME` and `CLAUDE_CONFIG_DIR`. */
-    fun environment(): Map<String, String> = mapOf(HOME to root.toString(), CONFIG_DIR_ENV to configDir.toString())
+    /**
+     * The environment of a session whose config folder is [sessionConfig]: `HOME` the agent home, `CLAUDE_CONFIG_DIR`
+     * [sessionConfig], and `CLAUDE_SECURESTORAGE_CONFIG_DIR` [configDir], so its login is the item [service] of the sign in.
+     */
+    fun environment(sessionConfig: Path): Map<String, String> =
+        mapOf(HOME to root.toString(), CONFIG_DIR_ENV to sessionConfig.toString(), SECURE_STORAGE_ENV to configDir.toString())
 
     /**
-     * What Claude Code needs in the agent's profile: its agent home readable, writable at the keychain folder, the
-     * session state folders ([SESSION_STATE]), `.claude.json` and `history.jsonl` (each by prefix, since Claude Code
-     * writes them through a temporary file beside them), its [config] never writable, and the mach services of
+     * What a session whose config folder is [sessionConfig] needs in the agent's or the reviewer's profile, which also
+     * writes the session's own folder, holding [sessionConfig], as its temporary folder: the agent home readable, of it
+     * only the keychain folder writable (`security` makes a lock file there, and a token refresh stores the new token),
+     * what Claude Code loads as config of the agent home and of [sessionConfig] never writable, and the mach services of
      * [MACH_SERVICES].
      */
-    fun agentNeeds(): SandboxNeeds =
+    fun needs(sessionConfig: Path): SandboxNeeds =
         SandboxNeeds(
             home = root,
-            stateFolders = listOf(keychains) + SESSION_STATE.map(configDir::resolve),
-            stateFiles = listOf(globalConfig, configDir.resolve(HISTORY)),
-            config = config,
+            stateFolders = listOf(keychains),
+            config = config + CONFIG.map(sessionConfig::resolve),
             machServices = MACH_SERVICES,
             hosts = HOSTS,
         )
 
-    /** What the reviewer needs: the agent home readable, writable only at the keychain folder and `.claude.json`. */
-    fun reviewerNeeds(): SandboxNeeds =
+    /**
+     * What the sign in needs, `claude auth login` with [configDir] as its `CLAUDE_CONFIG_DIR`: the agent home readable,
+     * writable at the keychain folder, where the login lands, and at `.claude.json` (by prefix, since Claude Code writes it
+     * through a temporary file beside it), where the account's metadata lands, its config never writable.
+     */
+    fun signInNeeds(): SandboxNeeds =
         SandboxNeeds(
             home = root,
             stateFolders = listOf(keychains),
@@ -124,6 +133,23 @@ class ClaudeAgentHome(
     }
 
     /**
+     * Prepares the config folder [sessionConfig] of a session before each start, mode 0700: Loop's `settings.json`, no
+     * `CLAUDE.md`, `agents/`, `skills/`, `commands/` and `plugins/` emptied, what the Bash tool sources (`shell-snapshots/`
+     * and `session-env/`) emptied, and `.claude.json` the sign in's ([globalConfig]) with its config keys reset, so the
+     * account's metadata is there. The transcripts of `projects/` stay, so a `--resume` finds its session.
+     */
+    fun prepareSession(sessionConfig: Path) {
+        ownFolder(sessionConfig)
+        replace(sessionConfig.resolve(SETTINGS), SETTINGS_JSON)
+        sessionConfig.resolve(CLAUDE_MD).deleteIfExists()
+        (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach { folder ->
+            folder.toFile().deleteRecursively()
+            ownFolder(folder)
+        }
+        replace(sessionConfig.resolve(GLOBAL_CONFIG), withoutConfigKeys(globalConfig).toString())
+    }
+
+    /**
      * Removes the config keys of `.claude.json`, `mcpServers` and the `projects` entries (which carry their own MCP
      * servers and trust), keeping the rest, the account's metadata among it. A file that is not a JSON object is
      * replaced by an empty one. Written through a temporary file and a rename, as Claude Code writes it, so a reader
@@ -132,10 +158,15 @@ class ClaudeAgentHome(
      */
     fun resetGlobalConfig() {
         if (!globalConfig.exists()) return
-        val read = runCatching { Json.parseToJsonElement(globalConfig.readText()) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
-        val kept = JsonObject(read.filterKeys { it !in RESET_KEYS })
-        if (kept != read) replace(globalConfig, kept.toString())
+        val kept = withoutConfigKeys(globalConfig)
+        if (kept != read(globalConfig)) replace(globalConfig, kept.toString())
     }
+
+    /** The JSON object of [file] without its config keys, empty when it is missing or not a JSON object. */
+    private fun withoutConfigKeys(file: Path): JsonObject = JsonObject(read(file).filterKeys { it !in RESET_KEYS })
+
+    private fun read(file: Path): JsonObject =
+        runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
 
     /**
      * Makes the agent keychain with its empty password, unless it exists, the default and only user keychain of the
@@ -262,30 +293,8 @@ class ClaudeAgentHome(
         const val CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
         const val SERVICE_PREFIX = "Claude Code-credentials-"
 
-        /**
-         * The session state Claude Code 2.1.330 writes in its config folder that no later session loads as config or
-         * code, writable in the agent's profile, checked one by one in m5-19: the transcripts of `projects/` (auto memory
-         * turned off, since `projects/<project>/memory` is loaded as instructions), `sessions/`, the `.claude.json` `backups/`,
-         * the Bash tool's `shell-snapshots/` and `session-env/`, `file-history/`, `todos/`, `tasks/`, `plans/`,
-         * `debug/`, `statsig/`, `telemetry/`, `usage-data/` and `paste-cache/`.
-         */
-        val SESSION_STATE: List<String> =
-            listOf(
-                "projects",
-                "sessions",
-                "backups",
-                "shell-snapshots",
-                "session-env",
-                "file-history",
-                "todos",
-                "tasks",
-                "plans",
-                "debug",
-                "statsig",
-                "telemetry",
-                "usage-data",
-                "paste-cache",
-            )
+        /** The environment variable that alone names the login item in Claude Code 2.1.330, see [environment]. */
+        const val SECURE_STORAGE_ENV = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 
         /**
          * The mach services Claude Code and its tool calls look up: the keychain (`security` reads the login through
@@ -311,7 +320,6 @@ class ClaudeAgentHome(
         private const val CONFIG_DIR = ".claude"
         private const val GLOBAL_CONFIG = ".claude.json"
         private const val SETTINGS = "settings.json"
-        private const val HISTORY = "history.jsonl"
         private const val CLAUDE_MD = "CLAUDE.md"
         private const val KEYCHAINS = "Library/Keychains"
         private const val KEYCHAIN = "agent.keychain-db"
@@ -330,8 +338,14 @@ class ClaudeAgentHome(
         /** The keys of `.claude.json` that configure a session: its MCP servers and the per project entries. */
         private val RESET_KEYS = setOf("mcpServers", "projects")
 
-        /** The folders of the config folder Claude Code loads, emptied by [writeConfig]. */
+        /** The folders of the config folder Claude Code loads, emptied by [writeConfig] and [prepareSession]. */
         private val EMPTIED = listOf("agents", "skills", "commands", "plugins")
+
+        /**
+         * What the Bash tool of Claude Code 2.1.330 sources before each command, in its config folder: the shell snapshot
+         * it makes at the start and the env files of its hooks, emptied by [prepareSession].
+         */
+        private val SOURCED = listOf("shell-snapshots", "session-env")
 
         /** What Claude Code loads as config, instructions or code in its config folder. */
         private val CONFIG =
