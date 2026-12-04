@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
@@ -270,5 +271,74 @@ class WorkspaceFingerprintTest {
         }
         assertEquals("uncommitted work\n", workspace.resolve("a.txt").readText())
         assertEquals("untracked work\n", workspace.resolve("untracked.txt").readText())
+    }
+
+    /**
+     * A fingerprinter whose git runs [swap] once its `ls-files --others` has ended: the restore has run `git restore` and
+     * listed the untracked files, and has not deleted them yet. A process that left the check's process group can do it then.
+     */
+    private fun swappingFingerprinter(swap: () -> Unit): WorkspaceFingerprinter {
+        var swapped = false
+        val start: (ProcessBuilder) -> Process = { builder ->
+            val process = builder.start()
+            if (!swapped && "ls-files" in builder.command() && "--others" in builder.command()) {
+                // The output is a few names, well under a pipe's buffer, so git ends without its output being read.
+                process.waitFor(30, TimeUnit.SECONDS)
+                swapped = true
+                swap()
+            }
+            process
+        }
+        return WorkspaceFingerprinter(WorkspaceGit(startProcess = start))
+    }
+
+    /** A throwaway repository with the work an operator would lose: an uncommitted change and the [untracked] files. */
+    private fun victim(vararg untracked: String): Path {
+        val victim = createTempDirectory("loop-fingerprint-victim").toRealPath()
+        ProcessBuilder("git", "init", "-q").directory(victim.toFile()).start().waitFor(30, TimeUnit.SECONDS)
+        victim.resolve("a.txt").writeText("uncommitted work\n")
+        untracked.forEach { victim.resolve(it).also { file -> file.parent.createDirectories() }.writeText("untracked work\n") }
+        return victim
+    }
+
+    @Test
+    fun `a workspace swapped for a link between the restore's git and its deletes is refused, the target's files survive (m5-23)`() {
+        repo()
+        workspace.resolve("untracked.txt").writeText("left by a check\n")
+        workspace.resolve("dir").createDirectories()
+        workspace.resolve("dir/new.txt").writeText("left by a check\n")
+        val victim = victim("untracked.txt", "dir/new.txt")
+        val moved = workspace.resolveSibling("${workspace.fileName}-moved")
+
+        val restored =
+            swappingFingerprinter {
+                Files.move(workspace, moved)
+                workspace.createSymbolicLinkPointingTo(victim)
+            }.restore(workspace)
+
+        assertTrue(restored.isFailure, "a restore that acted through the swapped link: $restored")
+        assertContains(restored.exceptionOrNull()?.message.orEmpty(), "is a link")
+        assertEquals("untracked work\n", victim.resolve("untracked.txt").readText())
+        assertEquals("untracked work\n", victim.resolve("dir/new.txt").readText())
+        assertEquals("uncommitted work\n", victim.resolve("a.txt").readText())
+    }
+
+    @Test
+    fun `a folder of the workspace swapped for a link before the restore's deletes is skipped, never followed (m5-23)`() {
+        repo()
+        workspace.resolve("dir").createDirectories()
+        workspace.resolve("dir/new.txt").writeText("left by a check\n")
+        workspace.resolve("untracked.txt").writeText("left by a check\n")
+        val victim = victim("new.txt")
+
+        val restored =
+            swappingFingerprinter {
+                Files.move(workspace.resolve("dir"), workspace.resolve("dir-moved"))
+                workspace.resolve("dir").createSymbolicLinkPointingTo(victim)
+            }.restore(workspace)
+
+        assertTrue(restored.isSuccess, "$restored")
+        assertEquals("untracked work\n", victim.resolve("new.txt").readText(), "the restore deleted through a link")
+        assertFalse(workspace.resolve("untracked.txt").exists(), "an untracked file outside the link is still deleted")
     }
 }

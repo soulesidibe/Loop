@@ -13,6 +13,9 @@ import java.nio.file.attribute.BasicFileAttributes
 object ResultFile {
     const val PATH = ".loop/result.json"
 
+    /** The folder of the result file in the workspace. */
+    private const val FOLDER = ".loop"
+
     /** The largest result file Loop reads; a result is a few hundred bytes. */
     const val MAX_BYTES = 1L shl 20
 
@@ -20,9 +23,11 @@ object ResultFile {
      * Takes the result file of [workspace]: null when there is none, else its text, or a failure whose message
      * says why it cannot be read (a symlink, not a regular file, larger than [MAX_BYTES]). The file is deleted in
      * every case it exists, never through a symlink; a failed delete is a failure too, so a file Loop cannot take
-     * once is never taken twice in silence.
+     * once is never taken twice in silence. A `.loop` folder that is a link is a failure too, nothing read or deleted
+     * through it (m5-23): a sandboxed process can make it a link to a folder of the owner's.
      */
     fun take(workspace: Path): Result<String>? {
+        if (linkedFolder(workspace)) return Result.failure(SubmittedResult.Invalid("$FOLDER is a symlink"))
         val file = workspace.resolve(PATH)
         val attributes =
             try {
@@ -48,9 +53,10 @@ object ResultFile {
     /**
      * Removes a result file left in [workspace] by an earlier turn, never through a symlink, without reading it:
      * true when one was removed, false when there is none or the path is a folder, which [take] reports as invalid.
-     * A failed delete throws.
+     * A failed delete throws. A `.loop` folder that is a link is left too, nothing deleted through it (m5-23).
      */
     fun discard(workspace: Path): Boolean {
+        if (linkedFolder(workspace)) return false
         val file = workspace.resolve(PATH)
         val attributes =
             try {
@@ -61,6 +67,9 @@ object ResultFile {
         if (attributes.isDirectory) return false
         return Files.deleteIfExists(file)
     }
+
+    /** Whether the `.loop` folder of [workspace] is a link, never followed. */
+    private fun linkedFolder(workspace: Path): Boolean = Files.isSymbolicLink(workspace.resolve(FOLDER))
 
     private fun readBounded(file: Path): String {
         val bytes =

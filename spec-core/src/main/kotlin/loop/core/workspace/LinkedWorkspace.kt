@@ -19,14 +19,26 @@ object LinkedWorkspace {
     fun reason(
         workspace: Path,
         root: Path? = null,
-    ): String? {
+    ): String? = resolve(workspace, root).exceptionOrNull()?.message
+
+    /**
+     * The real path of [workspace], resolved once, or a failure with the [reason] it cannot be used. A caller builds what
+     * it does from this value and never resolves the workspace again: a process that swaps the workspace for a link
+     * after the check would otherwise move every later read to the link's target.
+     */
+    fun resolve(
+        workspace: Path,
+        root: Path? = null,
+    ): Result<Path> {
         val absolute = workspace.toAbsolutePath().normalize()
-        if (Files.isSymbolicLink(absolute)) return refusal(absolute, runCatching { Files.readSymbolicLink(absolute) }.getOrNull())
+        if (Files.isSymbolicLink(absolute)) {
+            return Result.failure(IllegalArgumentException(refusal(absolute, runCatching { Files.readSymbolicLink(absolute) }.getOrNull())))
+        }
         val inside = root?.toAbsolutePath()?.normalize()?.takeIf { absolute.startsWith(it) && absolute != it }
-        val base = inside ?: absolute.parent ?: return null
+        val base = inside ?: absolute.parent ?: return Result.success(real(absolute))
         val expected = real(base).resolve(base.relativize(absolute))
         val actual = real(absolute)
-        return if (actual == expected) null else refusal(absolute, actual)
+        return if (actual == expected) Result.success(actual) else Result.failure(IllegalArgumentException(refusal(absolute, actual)))
     }
 
     private fun refusal(
