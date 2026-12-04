@@ -4,16 +4,24 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import loop.api.FakeRunnerSandbox
 import loop.api.LedgerTokens
 import loop.api.RiskReview
 import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
+import loop.api.RunnerSandbox
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
 import loop.runner.codex.protocol.CodexJson
 import loop.runner.codex.protocol.v2.TurnStatus
 import loop.runner.codex.schema.PinnedSchema
@@ -22,11 +30,13 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.readLines
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -237,6 +247,76 @@ class CodexRiskReviewerTest {
 
         assertEquals("CodexRiskReviewer(command=/opt/codex app-server)", reviewer.toString())
         assertNull(Regex("sk-secret").find(reviewer.toString()))
+    }
+
+    @Test
+    fun `m5-21 in the sandbox the reviewer runs in its read only profile, on an ephemeral full access thread, denials to the seam`() {
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                serverRequest(7, "item/commandExecution/requestApproval", commandApproval("touch notes.txt"))
+                awaitClient()
+                notification(agentMessage("msg-1", verdict, "final_answer"))
+                turnCompleted()
+            }
+        val denial = SandboxDenial("file-write-create", workspace.resolve("notes.txt").toString())
+        val read = mutableListOf<List<SandboxDenial>>()
+        val fake = FakeRunnerSandbox(dir.resolve("loop-home"), listOf(denial))
+        val sandbox =
+            object : RunnerSandbox by fake {
+                override val sandbox: Sandbox =
+                    object : Sandbox by fake.sandbox {
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                        ): SandboxedCommand {
+                            val wrapped = fake.sandbox.wrap(command, profile)
+                            return object : SandboxedCommand by wrapped {
+                                override fun denials(): List<SandboxDenial> = wrapped.denials().also { read += it }
+                            }
+                        }
+                    }
+            }
+        val host = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString())
+
+        val review =
+            CompletableFuture
+                .supplyAsync {
+                    runBlocking {
+                        CodexRiskReviewer(
+                            CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
+                            host,
+                            runnerSandbox = sandbox,
+                        ).review(RiskReviewRequest(workspace, "gpt-6.1-sol", "Review this pull request.", 30_000))
+                    }
+                }.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        assertEquals(verdict, review.getOrThrow().text)
+        val wrapped = fake.sandbox.wrapped.single()
+        assertEquals(workspace, wrapped.command.cwd)
+        val process = fake.processes.single()
+        assertEquals(CodexSandbox(sandbox, host).needs(agent = false), process.needs, "the reviewer's needs")
+        assertTrue(process.needs.stateFolders.isEmpty(), "no writable folder in the Codex home: ${process.needs}")
+        assertEquals(listOf(home.resolve(".codex/installation_id")), process.needs.stateFiles)
+        assertEquals(process.temp.resolve("sqlite").toString(), wrapped.command.environment[CodexSandbox.SQLITE_HOME])
+        assertEquals(process.temp.resolve("tmp").toString(), wrapped.command.environment["TMPDIR"])
+        assertFalse(process.temp.exists(), "its folder is gone with the review")
+        assertEquals(listOf(listOf(denial)), read, "the denials are read through the seam once the reviewer ended")
+        val params = received(server).single { it["method"]?.jsonPrimitive?.content == "thread/start" }.getValue("params").jsonObject
+        assertEquals("danger-full-access", params.getValue("sandbox").jsonPrimitive.content, "Codex's read-only fails nested")
+        assertEquals(true, params.getValue("ephemeral").jsonPrimitive.boolean, "no rollout in the shared Codex home")
+        assertEquals("untrusted", params.getValue("approvalPolicy").jsonPrimitive.content)
+        assertEquals(emptyList(), schema.problems("v2/ThreadStartParams", params))
+        val turn = received(server).single { it["method"]?.jsonPrimitive?.content == "turn/start" }.getValue("params").jsonObject
+        assertEquals(
+            "dangerFullAccess",
+            turn
+                .getValue("sandboxPolicy")
+                .jsonObject
+                .getValue("type")
+                .jsonPrimitive.content,
+        )
+        assertEquals(listOf(decision("decline")), answers(server, 7), "an approval is still declined")
     }
 
     @Test
