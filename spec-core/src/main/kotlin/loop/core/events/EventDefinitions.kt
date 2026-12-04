@@ -107,6 +107,7 @@ object EventDefinitions {
             IssueParked,
             IssueUnparked,
             CandidateSkipped,
+            CandidateSkipEnded,
             // m5-30: approvals in the middle of a run.
             ApprovalRequestedMidRun,
             ApprovalRequestAnswered,

@@ -200,6 +200,62 @@ class RiskReviewerWarningTest {
         assertNull(riskReviewerWarning(workflow(), mapOf("PATH" to "$bin")))
     }
 
+    /** Sets the workflow's `sandbox.kind` to [kind], the fixture's being `none`. */
+    private fun withSandbox(kind: String) {
+        fixture.workflow.writeText(fixture.workflow.readText().replace("sandbox:\n  kind: none\n", "sandbox:\n  kind: $kind\n"))
+    }
+
+    @Test
+    fun `m5-19 a Codex or Gemini reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
+        for (model in listOf("gpt-6.1-sol", "gemini-4-neon-high")) {
+            useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", model))
+            withSandbox("seatbelt")
+
+            assertEquals(
+                "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
+                    "would review outside it. Name a Claude model there, or set sandbox.kind to none",
+                reviewerSandboxRefusal(workflow()),
+            )
+            fixture.writeWorkflow()
+        }
+    }
+
+    @Test
+    fun `m5-19 no refusal for a Claude reviewer under a sandbox, for sandbox kind none, or with no reviewer that runs`() {
+        useCodex()
+        withSandbox("seatbelt")
+        assertNull(reviewerSandboxRefusal(workflow()), "a Claude reviewer runs in the sandbox")
+
+        fixture.writeWorkflow()
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
+        withSandbox("none")
+        assertNull(reviewerSandboxRefusal(workflow()), "sandbox kind none")
+
+        fixture.writeWorkflow()
+        useCodex(delivery = PULL_REQUEST.replace("POLICY", "human") + MERGE)
+        withSandbox("seatbelt")
+        assertNull(reviewerSandboxRefusal(workflow()), "no reviewer runs under policy human")
+    }
+
+    @Test
+    fun `m5-19 a reload that names a Codex reviewer under a sandbox warns that every result waits for loop approve`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val previous = workflow()
+        fixture.writeWorkflow()
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
+        withSandbox("seatbelt")
+        val reloaded = workflow()
+
+        assertContains(
+            reloadWarnings(previous, reloaded, emptyMap()),
+            "kinds.code.delivery.risk.reviewer is gpt-6.1-sol, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
+                "would review outside it. Name a Claude model there, or set sandbox.kind to none. Until loop run is " +
+                "restarted no merge risk reviewer runs, so every result waits for loop approve",
+        )
+        assertEquals(emptyList(), reloadWarnings(reloaded, reloaded, emptyMap()).filter { "risk.reviewer" in it })
+    }
+
     private companion object {
         const val PULL_REQUEST =
             "      policy: POLICY\n" +

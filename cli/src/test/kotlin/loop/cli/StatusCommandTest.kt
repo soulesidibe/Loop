@@ -437,6 +437,28 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `Loop-221 status shows an issue the live run skips because its release branch is missing`() {
+        fixture.seed(
+            event("candidate_skipped", "t-7", null, "2026-11-11T10:04:00Z", data = mapOf("reason" to "base_missing release/m5")),
+        )
+        val lock = holdRunFile()
+        try {
+            val result = fixture.inProcess("status", fixture.workflow.toString())
+
+            assertEquals(0, result.exitCode, result.toString())
+            assertEquals(
+                listOf("skipped   t-7  no attempt  reason=\"base_missing release/m5\" since=2026-11-11T10:04:00Z"),
+                result.stdout
+                    .trimEnd()
+                    .lines()
+                    .drop(4),
+            )
+        } finally {
+            lock.release()
+        }
+    }
+
+    @Test
     fun `bl-39 a runner hold of the live run prints one held line with its reason and next probe, above the issues`() {
         val reason = "turn_failed: Failed to authenticate. API Error: 403"
         fixture.seed(

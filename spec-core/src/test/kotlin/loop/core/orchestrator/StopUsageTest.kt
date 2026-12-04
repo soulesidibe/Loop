@@ -56,6 +56,7 @@ class StopUsageTest {
         val usages = mutableListOf<RunnerEvent.Usage>()
         val expired = mutableListOf<RunnerEvent.StopGraceExpired>()
         val failures = mutableListOf<String>()
+        val sandbox = mutableListOf<RunnerEvent>()
         val order = mutableListOf<String>()
 
         fun stopUsage() =
@@ -72,8 +73,25 @@ class StopUsageTest {
                     failures += it.message.orEmpty()
                     order += "failed"
                 },
+                sandbox = {
+                    sandbox += it
+                    order += "sandbox"
+                },
             )
     }
+
+    @Test
+    fun `a stop routes the sandbox's denials of the ended process, and a gap in them, before its failure`() =
+        runTest {
+            val denied = RunnerEvent.SandboxDenied(session, turn, "network-outbound", "/private/tmp/other.sock")
+            val incomplete = RunnerEvent.SandboxDenialsIncomplete(session, turn, null, "no end marker")
+            val seen = Seen()
+
+            seen.stopUsage().stop(session(listOf(denied, usage(10), incomplete), IllegalStateException("group left")))
+
+            assertEquals(listOf(denied, incomplete), seen.sandbox)
+            assertEquals(listOf("sandbox", "usage", "sandbox", "failed"), seen.order)
+        }
 
     @Test
     fun `a stop gives its usage and its grace expiry in the order the session read them, and no failure`() =
