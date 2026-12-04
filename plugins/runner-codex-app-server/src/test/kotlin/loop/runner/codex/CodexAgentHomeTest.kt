@@ -76,6 +76,42 @@ class CodexAgentHomeTest {
     }
 
     @Test
+    fun `the links a process put at the login or beside it are named and removed, never followed, other entries kept`() {
+        home.writeConfig()
+        val target = dir.resolve("owner/.codex").createDirectories()
+        target.resolve("auth.json").writeText("the owner's\n")
+        val planted = listOf("auth.json", "auth.json.lock", "auth.lock", ".auth-", ".auth-x1").map(home.root::resolve)
+        planted.forEach { Files.createSymbolicLink(it, target.resolve("auth.json")) }
+        home.root.resolve(".auth-file").writeText("a temporary login\n")
+        Files.createSymbolicLink(home.root.resolve("other"), target)
+
+        assertEquals(planted.sorted(), home.links())
+        assertFalse(home.hasLoginFile(), "a link is not a login file")
+
+        assertEquals(planted.sorted(), home.removeLinks())
+        assertEquals(emptyList(), home.links())
+        planted.forEach { assertFalse(Files.exists(it, java.nio.file.LinkOption.NOFOLLOW_LINKS), "$it is still there") }
+        assertEquals("the owner's\n", target.resolve("auth.json").readText(), "a link is removed, never its target")
+        assertTrue(home.root.resolve(".auth-file").exists() && Files.isSymbolicLink(home.root.resolve("other")))
+        home.login.writeText("{}\n")
+        assertTrue(home.hasLoginFile())
+    }
+
+    @Test
+    fun `a profile check names the link that opened more of the agent home`() {
+        home.writeConfig()
+        val needs = home.signInNeeds()
+        val link = home.root.resolve(".auth-")
+        Files.createSymbolicLink(link, dir.resolve("elsewhere").createDirectories())
+        val stray = loop.api.SandboxPath(dir.resolve("elsewhere").toRealPath().toString(), loop.api.SandboxPath.Match.Prefix)
+
+        val failure = assertFailsWith<IllegalStateException> { home.checkProfile(loop.api.SandboxProfile(writable = listOf(stray)), needs) }
+
+        assertContains(failure.message.orEmpty(), "$link is a link")
+        assertContains(failure.message.orEmpty(), "loop sign-in codex")
+    }
+
+    @Test
     fun `the sign in writes only the login, its locks and Codex's temporary file, and reads the agent home`() {
         val needs = home.signInNeeds()
 

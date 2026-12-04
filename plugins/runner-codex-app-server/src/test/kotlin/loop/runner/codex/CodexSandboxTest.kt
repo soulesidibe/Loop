@@ -144,6 +144,73 @@ class CodexSandboxTest {
     }
 
     @Test
+    fun `an issue's folder depends on LOOP_HOME, so two places running the same workflow never share one`() {
+        val other = CodexSandbox(FakeRunnerSandbox(dir.resolve("other-loop-home").createDirectories()), temp)
+
+        assertNotEquals(
+            sandbox().issueFolder(context("issue-1", "attempt-1")).root,
+            other.issueFolder(context("issue-1", "attempt-1")).root,
+        )
+    }
+
+    @Test
+    fun `Loop's own folder holds the workspace record and the temporary files of its writes, and is never writable`() {
+        val ctx = context("issue-1", "attempt-1")
+        val folder = sandbox().issueFolder(ctx)
+
+        sandbox().prepare(folder, reviewed = null, workspace = ctx.workspace)
+        sandbox().agent(ctx, folder)
+
+        assertEquals(folder.root.resolve("loop"), folder.loop)
+        assertEquals(folder.loop.resolve("workspace"), folder.workspace)
+        assertTrue(folder.loop in sandbox().needs(folder).config, "Loop's own folder is never writable")
+        assertEquals(listOf(folder.root, folder.home, folder.temp, folder.loop), folder.nodes)
+        assertEquals(folder.nodes, runnerSandbox.processes.last().files, "the folder nodes are the process's files, never writable")
+        assertEquals(
+            listOf("config.toml"),
+            Files.list(folder.home).use { it.map { p -> p.fileName.toString() }.toList() }.filter {
+                "config" in
+                    it
+            },
+        )
+        assertEquals(listOf("workspace"), Files.list(folder.loop).use { it.map { p -> p.fileName.toString() }.toList() })
+    }
+
+    @Test
+    fun `a profile built while the issue's folder was a link, or naming another issue's folder, is refused`() {
+        val ctx = context("issue-1", "attempt-1")
+        val folder = sandbox().issueFolder(ctx)
+        val other = sandbox().issueFolder(context("issue-2", "attempt-1"))
+        sandbox().prepare(folder, reviewed = null)
+        val naming =
+            object : RunnerSandbox by runnerSandbox {
+                override fun agent(
+                    ctx: AttemptContext,
+                    process: RunnerProcess,
+                ): SandboxProfile =
+                    SandboxProfile(exceptions = listOf(SandboxPath(other.root.toRealPath().toString(), SandboxPath.Match.Subpath)))
+            }
+        val named = assertFailsWith<IllegalStateException> { CodexSandbox(naming, temp).agent(ctx, folder) }
+        assertContains(named.message.orEmpty(), other.root.toRealPath().toString())
+
+        // A process swaps the folder for a link to another issue's while the profile is built.
+        val moved = folder.root.resolveSibling(folder.root.fileName.toString() + ".moved")
+        val swapping =
+            object : RunnerSandbox by runnerSandbox {
+                override fun agent(
+                    ctx: AttemptContext,
+                    process: RunnerProcess,
+                ): SandboxProfile {
+                    Files.move(folder.root, moved)
+                    Files.createSymbolicLink(folder.root, other.root)
+                    return SandboxProfile()
+                }
+            }
+        val swapped = assertFailsWith<IllegalStateException> { CodexSandbox(swapping, temp).agent(ctx, folder) }
+        assertContains(swapped.message.orEmpty(), "is a link")
+    }
+
+    @Test
     fun `an issue's folder that is a link is refused`() {
         val target = dir.resolve("elsewhere").createDirectories()
         val ctx = context("issue-1", "attempt-1")
