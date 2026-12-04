@@ -8,6 +8,7 @@ import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.api.SessionId
 import loop.api.TurnId
@@ -37,8 +38,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (`auth.json.lock`), a temporary file (`.auth-XXXXXX`) and a rename beside it, so the profile reads the agent home and
  * writes only those ([CodexAgentHome.refreshFiles]). No profile reads or writes the owner's own `~/.codex`.
  *
- * Nothing Loop does host side follows a link ([HostFolders]): an agent writes its issue's folder, so it can put a link
- * where a folder was, and the next start then refuses to run.
+ * The folders themselves, the issue's folder, its Codex home, its temporary folder and Loop's own folder there, cannot be
+ * renamed, deleted or replaced by any profile ([Folder.nodes]), though the agent writes what the first three hold: so no
+ * process left running by an earlier attempt can put a link where one was while Loop works there, and Loop keeps its
+ * own files, the workspace record and the temporary files of its writes, in a folder no profile writes ([Folder.loop]).
+ * Nothing Loop does host side follows a link ([HostFolders]), and once a profile is built Loop checks that it names
+ * this folder and no other ([checkFolder]).
  */
 class CodexSandbox(
     private val runnerSandbox: RunnerSandbox,
@@ -52,7 +57,8 @@ class CodexSandbox(
 
     /**
      * The folder of one session's issue or of one review, the process's temporary folder in its profile, writable: its
-     * Codex [home], `CODEX_HOME` and `CODEX_SQLITE_HOME`, and its temporary folder [temp], `TMPDIR`.
+     * Codex [home], `CODEX_HOME` and `CODEX_SQLITE_HOME`, and its temporary folder [temp], `TMPDIR`. Loop's own folder
+     * [loop] there is never writable.
      */
     class Folder(
         val root: Path,
@@ -60,18 +66,32 @@ class CodexSandbox(
         val home: Path = root.resolve(CODEX)
         val temp: Path = root.resolve(TEMP)
 
+        /**
+         * Loop's own folder, readable and never writable in any profile: the workspace record and the temporary files of
+         * Loop's writes in the Codex home, which no process can then replace with a link between a write and its rename.
+         */
+        val loop: Path = root.resolve(LOOP)
+
         /** Where Loop records the issue's workspace, so the folder goes once the workspace does ([CodexSandbox.issueFolder]). */
-        internal val workspace: Path = root.resolve(WORKSPACE)
+        internal val workspace: Path = loop.resolve(WORKSPACE)
+
+        /**
+         * The folders whose node no profile writes, given as the files of the process ([RunnerProcess.files], a literal
+         * read only rule each): none can be renamed, deleted, replaced by a link or have its mode changed, while what
+         * they hold keeps its own rules.
+         */
+        val nodes: List<Path> = listOf(root, home, temp, loop)
     }
 
     /**
-     * The folder of the issue of [ctx]: `loop-codex-issue-` and a hash of its project and issue in the host's temporary
+     * The folder of the issue of [ctx]: `loop-codex-issue-` and a hash of `LOOP_HOME`, its project and issue in the host's temporary
      * folder, mode 0700, made when missing and kept across the attempts of the issue, which never run at once, so a later
      * attempt resumes its thread. The first call also sweeps the issue folders whose workspace is gone ([sweep]). Throws
      * when the folder, its Codex home or its temporary folder is a link or not a folder.
      */
     fun issueFolder(ctx: AttemptContext): Folder {
-        val key = "${ctx.projectId.value}\n${ctx.issue.id}"
+        // LOOP_HOME too: two places running the same workflow each link the folder's login to their own agent login.
+        val key = "${runnerSandbox.loopHome.toAbsolutePath().normalize()}\n${ctx.projectId.value}\n${ctx.issue.id}"
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
         val root = tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS))
         if (swept.compareAndSet(false, true)) sweep(keep = root)
@@ -86,12 +106,14 @@ class CodexSandbox(
             HostFolders.own(it.root)
             HostFolders.own(it.home)
             HostFolders.own(it.temp)
+            HostFolders.own(it.loop)
         }
 
     /**
      * Deletes the issue folders of the temporary folder whose recorded workspace is gone, but [keep]: Loop removes an
      * issue's workspace once the issue is closed (its terminal cleanup), so its Codex home goes too. A folder with no
-     * record, or whose workspace is there, stays; nothing is followed through a link. Never throws: a folder another
+     * record, or whose workspace is there, stays; nothing is followed through a link. The record sits in Loop's own
+     * folder ([Folder.loop]), which no profile writes, so no agent points it elsewhere. Never throws: a folder another
      * run deletes at the same time, or one that cannot be read, is left for a later sweep.
      */
     fun sweep(keep: Path? = null): List<Path> {
@@ -100,7 +122,9 @@ class CodexSandbox(
         return entries.filter { root ->
             runCatching {
                 if (root == keep || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
-                val record = Folder(root).workspace
+                val folder = Folder(root)
+                if (!Files.isDirectory(folder.loop, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+                val record = folder.workspace
                 if (!Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
                 val workspace = Files.readString(record).trim().takeIf { it.isNotEmpty() } ?: return@runCatching false
                 if (Files.exists(Path.of(workspace), LinkOption.NOFOLLOW_LINKS)) return@runCatching false
@@ -125,7 +149,7 @@ class CodexSandbox(
         reviewed: Path?,
         workspace: Path? = null,
     ) {
-        listOf(folder.root, folder.home, folder.temp).forEach(HostFolders::check)
+        folder.nodes.forEach(HostFolders::check)
         agentHome.writeConfig()
         val untrusted =
             reviewed
@@ -134,21 +158,22 @@ class CodexSandbox(
                 .filterNotNull()
                 .distinct()
         val config = CONFIG_TOML + untrusted.joinToString("") { "\n[projects.${tomlString(it.toString())}]\ntrust_level = \"untrusted\"\n" }
-        HostFolders.replace(folder.home.resolve(CONFIG_FILE), config)
+        HostFolders.replace(folder.home.resolve(CONFIG_FILE), config, staging = folder.loop)
         CONFIG.filter { it != CONFIG_FILE }.forEach { HostFolders.delete(folder.home.resolve(it)) }
         val link = folder.home.resolve(AUTH)
         if (!Files.isSymbolicLink(link) || Files.readSymbolicLink(link) != agentHome.login) {
             HostFolders.delete(link)
             Files.createSymbolicLink(link, agentHome.login)
         }
-        workspace?.let { HostFolders.replace(folder.workspace, it.toAbsolutePath().normalize().toString() + "\n") }
+        workspace?.let { HostFolders.replace(folder.workspace, it.toAbsolutePath().normalize().toString() + "\n", staging = folder.loop) }
     }
 
     /**
      * What Codex in [folder] needs in the agent's or the reviewer's profile, which also writes [folder] as its temporary
      * folder: the agent home readable, the agent login among it, and of it writable only what a token refresh writes
      * ([CodexAgentHome.refreshFiles]); what Codex loads at start in the issue's home and in the agent home ([CONFIG])
-     * never writable; the mach services and the DNS socket its model API's connection needs, and the hosts it reaches.
+     * never writable, nor Loop's own folder [Folder.loop]; the mach services and the DNS socket its model API's connection
+     * needs, and the hosts it reaches.
      * The issue's link to the login is not declared: the core resolves every path to its real one; [prepare] remakes it
      * before each start.
      */
@@ -156,7 +181,7 @@ class CodexSandbox(
         SandboxNeeds(
             home = agentHome.root,
             stateFiles = agentHome.refreshFiles,
-            config = CONFIG.map(folder.home::resolve) + agentHome.config,
+            config = CONFIG.map(folder.home::resolve) + listOf(folder.loop) + agentHome.config,
             machServices = MACH_SERVICES,
             hosts = HOSTS,
             unixSockets = UNIX_SOCKETS.map { Path.of(it) },
@@ -177,31 +202,65 @@ class CodexSandbox(
         return ctx?.let { runnerSandbox.environment(it, env, folder.temp) } ?: env
     }
 
-    /** The agent's launch of a process of [ctx] in its issue's [folder]. Throws when the profile cannot be built. */
+    /**
+     * The agent's launch of a process of [ctx] in its issue's [folder], whose [Folder.nodes] no profile writes. Throws
+     * when the profile cannot be built, or names another folder ([checkFolder]) or more of the agent home than it needs.
+     */
     fun agent(
         ctx: AttemptContext,
         folder: Folder,
     ): SandboxLaunch {
+        folder.nodes.forEach(HostFolders::check)
         val needs = needs(folder)
         return SandboxLaunch(
             runnerSandbox.sandbox,
-            runnerSandbox.agent(ctx, RunnerProcess(folder.root, needs)).also {
+            runnerSandbox.agent(ctx, RunnerProcess(folder.root, needs, folder.nodes)).also {
                 agentHome.checkProfile(it, needs)
+                checkFolder(it, folder)
             },
         )
     }
 
-    /** The reviewer's launch of its app server in [workspace] and its [folder]. Throws when the profile cannot be built. */
+    /** The reviewer's launch of its app server in [workspace] and its [folder]. Throws like [agent]. */
     fun reviewer(
         workspace: Path,
         folder: Folder,
     ): SandboxLaunch {
+        folder.nodes.forEach(HostFolders::check)
         val needs = needs(folder)
         return SandboxLaunch(
             runnerSandbox.sandbox,
-            runnerSandbox.reviewer(workspace, RunnerProcess(folder.root, needs)).also { agentHome.checkProfile(it, needs) },
+            runnerSandbox.reviewer(workspace, RunnerProcess(folder.root, needs, folder.nodes)).also {
+                agentHome.checkProfile(it, needs)
+                checkFolder(it, folder)
+            },
         )
     }
+
+    /**
+     * Throws when [profile], built for [folder], may have opened another folder: the core builds each rule from a real
+     * path, so had the folder been a link to another, another issue's or the owner's `~/.codex`, the profile would open
+     * that one. After the build each of [Folder.nodes] must still be a folder and no link, the folder's real path its own
+     * name in the real temporary folder, and no rule of the profile may name another issue's or review's folder. With the
+     * nodes unwritable in every profile, no process can swap the folder back between the build and these checks.
+     */
+    internal fun checkFolder(
+        profile: SandboxProfile,
+        folder: Folder,
+    ) {
+        folder.nodes.forEach(HostFolders::check)
+        val realTemp = tempRoot.toRealPath()
+        val expected = realTemp.resolve(folder.root.fileName)
+        val real = folder.root.toRealPath()
+        check(real == expected) { "the Codex folder ${folder.root} is $real, not $expected, which Loop never follows" }
+        val others =
+            listOf(ISSUE_PREFIX, REVIEW_PREFIX).map { realTemp.resolve(it).toString() }.let { prefixes ->
+                profile.rules().filter { rule -> prefixes.any { rule.startsWith(it) } && !Path.of(rule).startsWith(expected) }
+            }
+        check(others.isEmpty()) { "the profile of ${folder.root} opens another Codex folder: ${others.distinct().joinToString(", ")}" }
+    }
+
+    private fun SandboxProfile.rules(): List<String> = (writable + readable + readOnly + exceptions + denied).map { it.path }
 
     companion object {
         const val CODEX_HOME = "CODEX_HOME"
@@ -212,6 +271,7 @@ class CodexSandbox(
         private const val CODEX = "codex"
         private const val TEMP = "tmp"
         private const val WORKSPACE = "workspace"
+        private const val LOOP = "loop"
         private const val ISSUE_DIGITS = 16
 
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */

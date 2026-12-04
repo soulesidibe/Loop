@@ -37,8 +37,9 @@ import kotlin.time.Duration.Companion.milliseconds
  *
  * Sandbox (m5-21): given a [RunnerSandbox], the app server runs wrapped by it in the read only reviewer profile, with no
  * writable path but a folder of the review's, gone with the review (a folder left behind is a `loop:` line on stderr):
- * its own Codex home, whose config marks the workspace untrusted, and its temporary folder. The owner's login is read in
- * place through a link, never copied. Codex's own `read-only` sandbox fails nested, so the thread runs on
+ * its own Codex home, whose config marks the workspace untrusted, and its temporary folder. The login is Codex's agent
+ * login in `LOOP_HOME` ([CodexAgentHome]), read through a link, never copied; the owner's own `~/.codex` is out of the
+ * profile. Codex's own `read-only` sandbox fails nested, so the thread runs on
  * `danger-full-access`, ephemeral, every approval still declined: the commands Codex holds as known safe run, and Loop's
  * profile keeps them from writing. The sandbox's denials are read through the seam, where the host records them as
  * `sandbox_denied` events of the kind `reviewer`, since a [RiskReviewer] has no event stream.

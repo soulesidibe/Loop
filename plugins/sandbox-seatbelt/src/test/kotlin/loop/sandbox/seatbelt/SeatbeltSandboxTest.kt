@@ -665,15 +665,14 @@ class SeatbeltSandboxTest {
                 logCommand = recordedLog("no-end"),
                 sandboxExec = slowEndMarker(),
                 readTimeout = 30.seconds,
-                // The start marker must still end within the bound on a loaded machine, the end marker sleeps 30 s.
-                markTimeout = 3.seconds,
+                markTimeout = 300.milliseconds,
             )
         val started = System.nanoTime()
 
         val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
 
         val took = (System.nanoTime() - started) / 1_000_000
-        assertTrue(took < 15_000, "the failed marker waited $took ms instead of failing fast")
+        assertTrue(took < 5_000, "the failed marker waited $took ms instead of failing fast")
         assertEquals(recordedDenials, failure.denials)
         assertTrue("could not mark the end" in failure.message.orEmpty(), failure.message)
         assertEquals(1, calls())

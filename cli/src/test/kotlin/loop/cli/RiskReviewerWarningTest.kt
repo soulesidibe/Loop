@@ -315,7 +315,24 @@ class RiskReviewerWarningTest {
         Files.createSymbolicLink(home.login, root.resolve("elsewhere.json").also { it.writeText("{}") })
 
         assertEquals(
-            "the Codex agent login ${home.login} is a link, which Loop never follows: run `loop sign-in codex` and sign in",
+            "the Codex agent home holds a link, which Loop never follows: ${home.login}; " +
+                "run `loop sign-in codex`, which removes it, and sign in",
+            codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)),
+        )
+    }
+
+    @Test
+    fun `m5-21 a link beside a real Codex agent login refuses the start, naming the link`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val home = CodexAgentHome.of(fixture.loopHome)
+        home.writeConfig()
+        home.login.writeText("{}")
+        val link = home.root.resolve(".auth-")
+        Files.createSymbolicLink(link, root.resolve("elsewhere").also { Files.createDirectories(it) })
+
+        assertEquals(
+            "the Codex agent home holds a link, which Loop never follows: $link; run `loop sign-in codex`, which removes it, and sign in",
             codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)),
         )
     }

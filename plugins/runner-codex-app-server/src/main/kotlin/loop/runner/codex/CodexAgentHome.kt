@@ -62,6 +62,27 @@ class CodexAgentHome(
     /** Whether the agent login is there, by its existence only: Loop never reads it. A link counts, and fails the start. */
     fun hasLogin(): Boolean = Files.exists(login, LinkOption.NOFOLLOW_LINKS)
 
+    /** Whether the agent login is a regular file, never followed through a link: what a sign in must leave. */
+    fun hasLoginFile(): Boolean = Files.isRegularFile(login, LinkOption.NOFOLLOW_LINKS)
+
+    /**
+     * The entries of the agent home a profile writes ([refreshFiles], the sign in's lock among them: names that start
+     * with `auth.json`, `auth.lock` or `.auth-`) that are links, sorted. A process can put a link there, and the core,
+     * which resolves each path to its real one, would then open the link's target; so a start refuses, naming them, and
+     * the sign in removes them ([removeLinks]). Empty when the agent home is missing.
+     */
+    fun links(): List<Path> {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+        return Files.newDirectoryStream(root).use { entries ->
+            entries
+                .filter { entry -> WRITTEN_PREFIXES.any { entry.fileName.toString().startsWith(it) } && Files.isSymbolicLink(entry) }
+                .sorted()
+        }
+    }
+
+    /** Deletes the [links] of the agent home, each link itself and never its target, and gives them. */
+    fun removeLinks(): List<Path> = links().onEach { Files.deleteIfExists(it) }
+
     /**
      * What `codex login` needs ([SIGN_IN_COMMAND]), with the agent home as its `CODEX_HOME`: the agent home readable, of it
      * writable only [refreshFiles] and the sign in's lock `auth.lock`, its [config] never; the mach services, the DNS
@@ -98,7 +119,10 @@ class CodexAgentHome(
                     declared
             }
         check(stray.isEmpty()) {
-            "the agent login $login is a link, which Loop never follows: ${stray.distinct().joinToString(", ")} would be open"
+            val links = runCatching { links() }.getOrDefault(emptyList())
+            val linked = if (links.isEmpty()) "an entry of the agent home ${this.root}" else links.joinToString(", ")
+            "$linked is a link, which Loop never follows: ${stray.distinct().joinToString(", ")} would be open; " +
+                "run `$SIGN_IN_COMMAND`, which removes it, and sign in"
         }
     }
 
@@ -141,6 +165,9 @@ class CodexAgentHome(
 
         /** The lock `codex login` 0.167 takes in its `CODEX_HOME`. */
         private const val SIGN_IN_LOCK = "auth.lock"
+
+        /** The names a profile writes in the agent home start with one of these ([refreshFiles] and [SIGN_IN_LOCK]). */
+        private val WRITTEN_PREFIXES = listOf(AUTH, SIGN_IN_LOCK, REFRESH_TEMP_PREFIX)
         private const val TMUTIL = "/usr/bin/tmutil"
         private const val TMUTIL_SECONDS = 30L
         private const val LINE_MAX = 300

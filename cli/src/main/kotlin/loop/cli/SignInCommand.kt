@@ -216,7 +216,8 @@ class SignInClaudeCodeCommand(
  * ([Profiles.agentHome]) with the sign in's needs ([CodexAgentHome.signInNeeds]): never more reach than an agent, the
  * home folder closed but the agent home and the files of [codex], `lsopen`, `appleevent-send` and `job-creation` refused,
  * so the owner opens the printed address by hand, and of the agent home only the login, its locks and Codex's temporary
- * file writable. Throws when the profile cannot be built.
+ * file writable. Throws when the profile cannot be built, or opens more than those because one of them is a link
+ * ([CodexAgentHome.checkProfile]).
  */
 fun codexSignIn(
     home: CodexAgentHome,
@@ -234,6 +235,8 @@ fun codexSignIn(
         Profiles
             .agentHome(SandboxConfig(SEATBELT, readHome = files), DenyList(), home.signInNeeds(), loopHome, temp, paths)
             .getOrElse { throw IllegalStateException("cannot build the profile of the sign in: ${it.sentence()}", it) }
+    // The core resolves each state file to its real path: a link an agent put at the login would open its target.
+    home.checkProfile(profile, home.signInNeeds())
     val env =
         CODEX_SIGN_IN_NAMES.mapNotNull { name -> hostEnv[name]?.let { name to it } }.toMap() +
             mapOf(CodexSandbox.CODEX_HOME to home.root.toString(), "TMPDIR" to temp.toString())
@@ -255,10 +258,12 @@ private val CODEX_SIGN_IN_NAMES = listOf("PATH", "HOME", "USER", "LOGNAME", "LAN
 
 /**
  * `loop sign-in codex` (m5-21, the owner's decision of 2026-12-04): makes Codex's agent home under `LOOP_HOME` when
- * missing, mode 0700, rewrites its `config.toml` first, the login kept in its file, excludes it from Time Machine, then
+ * missing, mode 0700, rewrites its `config.toml` first, the login kept in its file, removes the links a process put at
+ * the login or beside it ([CodexAgentHome.removeLinks]), excludes it from Time Machine, then
  * runs `codex login` there inside the Seatbelt sandbox ([codexSignIn]), never with more reach than an agent. The browser
  * sign in is the owner's: Codex listens on `localhost:1455` for the browser's answer, which the profile's loopback rule
- * allows; `--device-auth` signs in with a code instead. Loop reads nothing of the login. It refuses to run without the
+ * allows; `--device-auth` signs in with a code instead. Loop reads nothing of the login, and requires it a regular file
+ * after the sign in, never a link. It refuses to run without the
  * Seatbelt sandbox, off macOS for example, and exits with the code of `codex login`.
  */
 class SignInCodexCommand(
@@ -288,6 +293,10 @@ class SignInCodexCommand(
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
         runCatching { home.writeConfig() }.onFailure { fail("cannot write the config of the agent home ${home.root}: ${it.sentence()}") }
+        // A process of an agent or a reviewer can put a link at the login or the files beside it: removed, never followed.
+        runCatching { home.removeLinks() }
+            .onSuccess { removed -> removed.forEach { echo("Removed the link $it in the agent home, which Loop never follows.") } }
+            .onFailure { fail("cannot remove the links of the agent home ${home.root}: ${it.sentence()}") }
         host.excludeCodexHomeFromBackup(home).onFailure {
             fail("cannot exclude the agent home ${home.root} from Time Machine: ${it.sentence()}")
         }
@@ -303,7 +312,7 @@ class SignInCodexCommand(
                 echo(redact("$CODEX_SIGN_IN_PREFIX: codex login exited with $code."), err = true)
                 throw ProgramResult(code)
             }
-            if (!home.hasLogin()) fail("codex login ended, but the agent home ${home.root} holds no login")
+            if (!home.hasLoginFile()) fail("codex login ended, but the agent home ${home.root} holds no login file at ${home.login}")
             echo("Codex is signed in in ${home.login}.")
         } finally {
             // Never through a link: the sign in wrote the folder.

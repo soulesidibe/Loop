@@ -359,7 +359,8 @@ fun claudeCodeLoginRefusal(
  * The start refusal of Codex in the sandbox (m5-21, the owner's decision of 2026-12-04): with `runner.kind:
  * codex-app-server`, or a Codex merge risk reviewer that runs, and a `sandbox:` kind other than `none`, `loop run`
  * refuses to start while Codex's agent home under `LOOP_HOME` has no login, `auth.json`, checked by its existence only,
- * never read; or when it is a link, which Loop never follows. [runnerSandbox] is the workflow's ([runnerSandboxFor]).
+ * never read; or when an entry a profile writes there, the login, its locks or Codex's temporary login, is a link,
+ * which Loop never follows, each named ([CodexAgentHome.links]). [runnerSandbox] is the workflow's ([runnerSandboxFor]).
  * The sentence names the sign in command; null when Codex can start.
  */
 fun codexLoginRefusal(
@@ -371,7 +372,11 @@ fun codexLoginRefusal(
     if (workflow.runner.kind != CodexAppServerSettings.KIND && !reviewer) return null
     val home = CodexAgentHome.of(runnerSandbox.loopHome)
     val signIn = "run `${CodexAgentHome.SIGN_IN_COMMAND}` and sign in"
-    if (Files.isSymbolicLink(home.login)) return "the Codex agent login ${home.login} is a link, which Loop never follows: $signIn"
+    val links = home.links()
+    if (links.isNotEmpty()) {
+        return "the Codex agent home holds a link, which Loop never follows: ${links.joinToString(", ")}; " +
+            "run `${CodexAgentHome.SIGN_IN_COMMAND}`, which removes it, and sign in"
+    }
     if (!home.hasLogin()) return "Codex has no agent login at ${home.login} to run in the sandbox: $signIn"
     return null
 }

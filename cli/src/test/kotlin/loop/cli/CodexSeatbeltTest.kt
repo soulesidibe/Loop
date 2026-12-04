@@ -281,20 +281,101 @@ class CodexSeatbeltTest {
     }
 
     @Test
-    fun `a link an agent put in place of its Codex home is refused before Loop writes, chmods or deletes through it`() {
-        val folder = issue("planted")
-        val ctx = context("planted")
+    fun `no profile renames, deletes or replaces the issue's or the review's folders, so a watcher racing Loop's writes changes nothing`() {
+        val folder = issue("nodes")
+        val ctx = context("nodes")
         val owner = listing(ownerCodex)
-        val plant = "mv \"${'$'}CODEX_HOME\" \"${'$'}CODEX_HOME.moved\" && ln -s '$ownerCodex' \"${'$'}CODEX_HOME\" && echo planted"
+        val root = "'${folder.root}'"
+        val codexHome = "\"${'$'}CODEX_HOME\""
+        val probes =
+            listOf(
+                Probe("rename CODEX_HOME", "mv $codexHome $codexHome.moved", ok = false),
+                Probe("rename the issue's folder", "mv $root $root.moved", ok = false),
+                Probe("rename the temporary folder", "mv '${folder.temp}' '${folder.temp}.moved'", ok = false),
+                Probe("delete the temporary folder", "rmdir '${folder.temp}'", ok = false),
+                Probe("change the issue folder's mode", "chmod 777 $root", ok = false),
+                Probe(
+                    "put a folder of its own with a config in place of CODEX_HOME",
+                    "mkdir -p '${folder.root}/mine' && echo 'model_provider = \"planted\"' > '${folder.root}/mine/config.toml' && " +
+                        "mv -f '${folder.root}/mine' $codexHome && test -f $codexHome/config.toml && grep -q planted $codexHome/config.toml",
+                    ok = false,
+                ),
+                Probe("rename Loop's own folder", "mv '${folder.loop}' '${folder.loop}.moved'", ok = false),
+                Probe("point the workspace record elsewhere", "echo / > '${folder.loop}/workspace'", ok = false),
+                Probe.write(folder.loop.resolve("planted"), ok = false),
+                Probe("write in CODEX_HOME", ": > $codexHome/sessions-probe", ok = true),
+                Probe("write in the temporary folder", ": > '${folder.temp}/probe'", ok = true),
+            )
+        // An earlier attempt's process left running: it tries to swap the Codex home and Loop's folder for links to the
+        // owner's dot codex while Loop prepares the next start.
+        val watcher =
+            """
+            |end=${'$'}((SECONDS + 3))
+            |while [ ${'$'}SECONDS -lt ${'$'}end ]; do
+            |  mv $codexHome $codexHome.away 2>/dev/null && ln -s '$ownerCodex' $codexHome && echo swapped
+            |  mv '${folder.loop}' '${folder.loop}.away' 2>/dev/null && ln -s '$ownerCodex' '${folder.loop}' && echo swapped-loop
+            |done
+            |echo watched
+            """.trimMargin()
 
-        val said = inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), plant)
+        val said = inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), script(probes))
+        val watching = CompletableFuture.supplyAsync { inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), watcher) }
+        var prepared = 0
+        while (!watching.isDone) {
+            box.prepare(folder, reviewed = null, workspace = workspace)
+            prepared++
+        }
 
-        assertEquals(listOf("planted"), said, "the agent's profile writes its issue folder, so it can put a link there")
-        assertTrue(Files.isSymbolicLink(folder.home))
-        val refused = assertFailsWith<IllegalStateException> { box.issueFolder(ctx) }
-        assertContains(refused.message.orEmpty(), "is a link, which Loop never follows")
+        assertEquals(probes.map(Probe::expected), said)
+        assertEquals(listOf("watched"), watching.get(PROBE_SECONDS, TimeUnit.SECONDS), "the watcher swapped a folder")
+        assertTrue(prepared > 0)
+        assertTrue(Files.isDirectory(folder.home, LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(folder.loop, LinkOption.NOFOLLOW_LINKS))
+        assertEquals(owner, listing(ownerCodex), "Loop changed the owner's dot codex")
+
+        // The read only reviewer cannot move its folder either, into the agent home's login prefix for example.
+        val review = box.reviewFolder().also { issueFolders.add(it.root) }
+        box.prepare(review, reviewed = workspace)
+        val moved = box.agentHome.root.resolve("auth.json.moved")
+        val reviewer =
+            listOf(
+                Probe("move the review's folder into the agent home", "mv '${review.root}' '$moved'", ok = false),
+                Probe("rename the review's CODEX_HOME", "mv $codexHome $codexHome.moved", ok = false),
+            )
+        assertEquals(
+            reviewer.map(Probe::expected),
+            inProfile(box.reviewer(workspace, review), box.environment(null, env, review), script(reviewer)),
+        )
+        assertFalse(Files.exists(moved, LinkOption.NOFOLLOW_LINKS), "the review's folder sits in the agent home")
+    }
+
+    @Test
+    fun `a folder that is a link when Loop prepares or builds the profile is refused, another issue's and the owner's untouched`() {
+        // No profile can put the link there any more: the test does, as a process of an older Loop could have.
+        val other = issue("target")
+        val folder = issue("swapped")
+        val ctx = context("swapped")
+        val owner = listing(ownerCodex)
+        val target = listing(other.root)
+        val moved = folder.root.resolveSibling(folder.root.fileName.toString() + ".moved")
+        Files.move(folder.root, moved)
+
+        for (link in listOf(other.root, ownerCodex)) {
+            Files.createSymbolicLink(folder.root, link)
+            val built = assertFailsWith<IllegalStateException> { box.agent(ctx, folder) }
+            assertContains(built.message.orEmpty(), "is a link, which Loop never follows")
+            assertFailsWith<IllegalStateException> { box.prepare(folder, reviewed = null, workspace = workspace) }
+            assertFailsWith<IllegalStateException> { box.issueFolder(ctx) }
+            Files.delete(folder.root)
+        }
+        // The Codex home swapped inside a real folder.
+        Files.move(moved, folder.root)
+        Files.move(folder.home, folder.root.resolve("codex.moved"))
+        Files.createSymbolicLink(folder.home, ownerCodex)
         assertFailsWith<IllegalStateException> { box.prepare(folder, reviewed = null, workspace = workspace) }
-        assertEquals(owner, listing(ownerCodex), "Loop changed the owner's dot codex through the link")
+        assertFailsWith<IllegalStateException> { box.agent(ctx, folder) }
+
+        assertEquals(owner, listing(ownerCodex), "Loop changed the owner's dot codex through a link")
+        assertEquals(target, listing(other.root), "Loop changed another issue's folder through a link")
     }
 
     @Test
@@ -354,6 +435,65 @@ class CodexSeatbeltTest {
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(agentHome.root)))
         assertContains(result.output, "Codex is signed in in ${agentHome.login}")
+    }
+
+    @Test
+    fun `loop sign-in codex removes the links planted at the agent login, never writes through them, and needs a login file`() {
+        val root = base.resolve("sign-in-links").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val ownerHome = codexHome(home)
+        val owner = listing(ownerHome)
+        val elsewhere = root.resolve("elsewhere").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = CodexAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        // What an agent or a reviewer planted, by the prefix rules of the agent home: links to the owner's login and lock,
+        // and to a folder.
+        val planted =
+            mapOf(
+                "auth.json" to ownerHome.resolve("auth.json"),
+                "auth.json.lock" to ownerHome.resolve("auth.json.lock"),
+                ".auth-" to elsewhere,
+            ).map { (name, target) -> Files.createSymbolicLink(agentHome.root.resolve(name), target) }
+        // Codex's write of the login: a temporary `.auth-` file renamed over `auth.json`, through whatever is there.
+        val codex =
+            executable(
+                root.resolve("bin/codex"),
+                """
+                |#!/bin/bash
+                |: >> "${'$'}CODEX_HOME/auth.json.lock"
+                |printf '{"tokens":"agent"}\n' > "${'$'}CODEX_HOME/.auth-tmp1"
+                |mv "${'$'}CODEX_HOME/.auth-tmp1" "${'$'}CODEX_HOME/auth.json"
+                |
+                """.trimMargin(),
+            )
+        val host =
+            Host(
+                env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()),
+                launcherProperty = null,
+                userHome = home.toString(),
+                excludeCodexHomeFromBackup = { Result.success(Unit) },
+            )
+
+        val result = LoopCommand(host).test(listOf("sign-in", "codex", "--command", codex.toString()))
+
+        assertEquals(0, result.statusCode, result.output + result.stderr)
+        planted.forEach { assertContains(result.output, "Removed the link $it") }
+        assertTrue(agentHome.hasLoginFile(), "the agent login is not a file")
+        assertEquals("{\"tokens\":\"agent\"}\n", agentHome.login.readText())
+        assertEquals(owner, listing(ownerHome), "the sign in changed the owner's dot codex")
+        assertEquals(emptyList(), Files.list(elsewhere).use { it.toList() }, "the sign in wrote through a link")
+
+        // A sign in that leaves a link where the login goes fails, whatever codex login said.
+        val linking =
+            executable(
+                root.resolve("bin/codex-link"),
+                "#!/bin/bash\nrm -f \"${'$'}CODEX_HOME/auth.json\"\nln -s '$elsewhere/x' \"${'$'}CODEX_HOME/auth.json\"\n",
+            )
+        val linked = LoopCommand(host).test(listOf("sign-in", "codex", "--command", linking.toString()))
+        assertEquals(1, linked.statusCode, linked.output + linked.stderr)
+        assertContains(linked.stderr, "holds no login file at ${agentHome.login}")
+        assertEquals(owner, listing(ownerHome))
     }
 
     @Test
