@@ -128,15 +128,16 @@ internal class CodexSandbox(
      * What Codex in [folder] needs in the agent's or the reviewer's profile, which also writes [folder] as its temporary
      * folder: the owner's login readable in place, and of the owner's Codex home writable only what a token refresh writes
      * beside it (by prefix, `auth.json`, `auth.json.lock` and the temporary `.auth-XXXXXX`); what Codex loads at start in
-     * the issue's home ([CONFIG]) and the link to the login never writable; the mach services and the DNS socket its model
-     * API's connection needs, and the hosts it reaches.
+     * the issue's home ([CONFIG]) never writable; the mach services and the DNS socket its model API's connection needs,
+     * and the hosts it reaches. The link to the login is not declared: the core resolves every path to its real one, so
+     * it would make the owner's login unwritable and fail a token refresh; [prepare] remakes it before each start.
      */
     fun needs(folder: Folder): SandboxNeeds {
         val login = ownerLogin()
         return SandboxNeeds(
             login = listOf(login),
             stateFiles = listOf(login, login.resolveSibling(REFRESH_TEMP_PREFIX)),
-            config = (CONFIG + AUTH).map(folder.home::resolve),
+            config = CONFIG.map(folder.home::resolve),
             machServices = MACH_SERVICES,
             hosts = HOSTS,
             unixSockets = UNIX_SOCKETS.map { Path.of(it) },
