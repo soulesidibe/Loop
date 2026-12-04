@@ -26,8 +26,8 @@ class AttemptAudits(
     fun watching(sink: EventSink): EventSink = trail.watching(sink)
 
     /**
-     * [executor], the pull request delivery of [workflow], whose base fetch an audit never reads in the middle of: every
-     * executor the run fetches the base through comes from here ([AuditTrail.fetching]).
+     * [executor], the pull request delivery of [workflow], whose base fetches the audits know of ([AuditTrail.fetching]):
+     * the commit each wrote, and whether one is in flight. Every executor the run fetches the base through comes from here.
      */
     fun fetching(
         workflow: WorkflowFile,
