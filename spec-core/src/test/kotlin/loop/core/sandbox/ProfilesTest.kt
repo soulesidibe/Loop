@@ -134,7 +134,9 @@ class ProfilesTest {
         val secrets = profile().secrets
 
         listOf(".ssh", ".config/gh", ".aws", "secrets").forEach { assertContains(secrets, subpath(home.resolve(it)), it) }
-        listOf(".git-credentials", ".netrc", ".docker/config.json").forEach { assertContains(secrets, literal(home.resolve(it)), it) }
+        listOf(".git-credentials", ".config/git/credentials", ".netrc", ".docker/config.json").forEach {
+            assertContains(secrets, literal(home.resolve(it)), it)
+        }
         assertContains(secrets, literal(home.resolve("Library/Keychains/loop.keychain-db")))
         assertContains(secrets, subpath(loopHome.resolve("holdout")))
         assertContains(secrets, subpath(Path.of("/opt/company/keys")))
@@ -409,19 +411,91 @@ class ProfilesTest {
         folder: Path = project,
     ): SandboxProfile = Profiles.hook(config, DenyList(), paths, host, folder).getOrThrow()
 
+    /** Whether a process under [profile] may write [path]: a writable rule covers it and no read only rule does. */
+    private fun writes(
+        profile: SandboxProfile,
+        path: Path,
+    ): Boolean = covers(profile.writable, path) && !covers(profile.readOnly, path) && !covers(profile.secrets, path)
+
     @Test
     fun `m5-24 the hook profile holds the workspace and the project's git folder as writable and no other path of the project`() {
-        val writable = hookProfile().writable
+        val profile = hookProfile()
+        val writable = profile.writable
 
         assertContains(writable, subpath(hookWorkspace))
-        assertContains(writable, subpath(projectGit))
-        assertTrue(covers(writable, projectGit.resolve("refs/heads/loop/Loop-137")), "a ref Loop's hook scripts write")
-        val inProject = writable.filter { Path.of(it.path).startsWith(project) }.map { Path.of(it.path) }.toSet()
-        assertEquals(setOf(hookWorkspace, hookWorkspace.resolve(".scratch"), projectGit), inProject, "no other path of the project")
-        listOf("README.md", "WORKFLOW.md", "src/Main.kt", "workspaces/Loop-138/file", "scripts/hooks/after.sh").forEach {
-            assertFalse(covers(writable, project.resolve(it)), "$it is not writable")
+        listOf("refs", "logs", "objects", "worktrees").forEach { assertContains(writable, subpath(projectGit.resolve(it)), it) }
+        listOf("refs/heads/loop/Loop-137", "logs/refs/heads/loop/Loop-137", "packed-refs", "packed-refs.lock").forEach {
+            assertTrue(writes(profile, projectGit.resolve(it)), "$it, which Loop's hook scripts write")
         }
-        assertFalse(covers(writable, home.resolve("Documents")), "nothing else of the home folder is writable")
+        listOf("loop-worktree-hooks.lock/pid", "loop-worktree-hooks.lock.takeover/pid", "loop-worktree-hooks.lock.stale.42").forEach {
+            assertTrue(writes(profile, projectGit.resolve(it)), "$it, the lock of Loop's hook scripts")
+        }
+        val inProject = writable.filter { Path.of(it.path).startsWith(project) }.map { Path.of(it.path) }
+        assertTrue(
+            inProject.all { it == hookWorkspace || it == hookWorkspace.resolve(".scratch") || it.startsWith(projectGit) },
+            "no other path of the project: $inProject",
+        )
+        listOf("README.md", "WORKFLOW.md", "src/Main.kt", "workspaces/Loop-138/file", "scripts/hooks/after.sh").forEach {
+            assertFalse(writes(profile, project.resolve(it)), "$it is not writable")
+        }
+        assertFalse(writes(profile, home.resolve("Documents")), "nothing else of the home folder is writable")
+    }
+
+    @Test
+    fun `m5-24 the hook profile never writes what git runs or reads its orders from in the project's git folder`() {
+        val profile = hookProfile()
+
+        listOf("hooks/pre-commit", "hooks", "config", "config.lock", "config.worktree", "info/exclude", "info", "modules/sub/config")
+            .forEach { assertFalse(writes(profile, projectGit.resolve(it)), "$it is not writable") }
+        listOf("HEAD", "index", "description", "FETCH_HEAD").forEach {
+            assertFalse(writes(profile, projectGit.resolve(it)), "$it, which no hook script writes, is not writable")
+        }
+        listOf("hooks", "info", "modules").forEach { assertContains(profile.readOnly, subpath(projectGit.resolve(it)), it) }
+        listOf("config", "config.worktree").forEach { assertContains(profile.readOnly, literal(projectGit.resolve(it)), it) }
+    }
+
+    @Test
+    fun `m5-24 the hook profile never writes the records of another live worktree, only stale ones and its own`() {
+        val worktrees = projectGit.resolve("worktrees")
+        val operator = home.resolve("PROJECTS/app-feature").createDirectories()
+        operator.resolve(".git").writeText("gitdir: ${worktrees.resolve("app-feature")}\n")
+        record(worktrees.resolve("app-feature"), operator)
+        record(worktrees.resolve("gone"), home.resolve("PROJECTS/removed"))
+        hookWorkspace.resolve(".git").writeText("gitdir: ${worktrees.resolve("Loop-137")}\n")
+        record(worktrees.resolve("Loop-137"), hookWorkspace)
+        val profile = hookProfile()
+
+        listOf("config.worktree", "HEAD", "index", "locked", "info/sparse-checkout").forEach {
+            assertFalse(writes(profile, worktrees.resolve("app-feature/$it")), "the live worktree's $it is not writable")
+        }
+        assertFalse(writes(profile, worktrees.resolve("app-feature")), "nor can its record be moved aside")
+        assertFalse(writes(profile, worktrees), "nor the folder of the records")
+        assertTrue(writes(profile, worktrees.resolve("gone/gitdir")), "a stale record, which worktree prune removes")
+        assertTrue(writes(profile, worktrees.resolve("Loop-137/config.worktree")), "the hook's own workspace's record")
+        assertTrue(writes(profile, worktrees.resolve("Loop-138/HEAD")), "a record worktree add makes")
+    }
+
+    /** A worktree record [entry] of git, whose `gitdir` names the `.git` of the work tree [tree]. */
+    private fun record(
+        entry: Path,
+        tree: Path,
+    ) {
+        entry.createDirectories().resolve("gitdir").writeText("${tree.resolve(".git")}\n")
+        entry.resolve("commondir").writeText("../..\n")
+    }
+
+    @Test
+    fun `m5-24 the hook profile reads git's global config files, never its stored credentials, nor does any profile`() {
+        val profile = hookProfile()
+
+        listOf(".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes").forEach {
+            assertTrue(covers(profile.readable, home.resolve(it)), "$it, which git reads")
+        }
+        val credentials = home.resolve(".config/git/credentials")
+        assertFalse(covers(profile.readable, credentials), "git-credential-store's file is not readable")
+        assertContains(profile.secrets, literal(credentials))
+        val readsConfig = profile(config = sandbox.copy(readHome = listOf(home.resolve(".config"))))
+        assertContains(readsConfig.secrets, literal(credentials), "unreadable to the agent too, whatever read_home allows")
     }
 
     @Test
@@ -430,7 +504,7 @@ class ProfilesTest {
 
         assertContains(profile.readable, subpath(project), "the hook scripts Loop's workflow runs from the project")
         assertContains(profile.readable, literal(home.resolve(".gitconfig")), "git dies on a global config it cannot read")
-        assertContains(profile.readable, subpath(home.resolve(".config/git")))
+        assertContains(profile.readable, literal(home.resolve(".config/git/config")))
         assertFalse(covers(profile.readable, home.resolve(".profile")), "it may export what the hook environment strips")
         assertTrue(covers(profile.denied, hookRoot.resolve("Loop-138")), "another workspace inside the project stays denied")
         assertContains(profile.exceptions, subpath(hookWorkspace))
@@ -476,7 +550,23 @@ class ProfilesTest {
             setOf(workspace, workspace.resolve(".scratch")),
             writable.map { Path.of(it.path) }.filter { it.startsWith(plain) }.toSet(),
         )
-        assertContains(hookProfile(folder = linked).writable, subpath(common))
+        assertContains(hookProfile(folder = linked).writable, subpath(common.resolve("refs")))
+        assertFalse(writes(hookProfile(folder = linked), common.resolve("config")))
+        assertFalse(writes(hookProfile(folder = linked), own.resolve("config.worktree")), "the project's own worktree record")
+        assertFalse(writes(hookProfile(folder = linked), own.resolve("HEAD")))
+    }
+
+    @Test
+    fun `m5-24 a host command that hangs is given up after its bound, even with a child holding its output open`() {
+        val env = mapOf("PATH" to "/usr/bin:/bin")
+        val started = System.nanoTime()
+
+        // The trailing true keeps sh from running sleep in its own place, so a child of sh holds the pipe.
+        assertNull(HostPaths.output(listOf("sh", "-c", "echo partial; sleep 30; true"), env, seconds = 1))
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(tookMs < 5_000, "took $tookMs ms")
+        assertEquals("answer", HostPaths.output(listOf("sh", "-c", "echo answer"), env, seconds = 5))
+        assertNull(HostPaths.output(listOf("sh", "-c", "echo failed; exit 3"), env, seconds = 5))
     }
 
     @Test

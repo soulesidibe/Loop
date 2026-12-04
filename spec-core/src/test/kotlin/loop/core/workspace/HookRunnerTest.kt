@@ -597,6 +597,151 @@ class HookRunnerTest {
         assertContains(result.reason.orEmpty(), "the fake sandbox cannot wrap the hook")
     }
 
+    /**
+     * m5-24: a sandbox that records each command it wrapped, how often each was released and asked for its denials,
+     * starts the command unwrapped and hands back [denials].
+     */
+    private class RecordingSandbox(
+        private val denials: List<SandboxDenial> = emptyList(),
+    ) : Sandbox {
+        override val kind = "fake"
+        val environments = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+        val released =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+        val asked =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+
+        /** The `TMPDIR` of the last command wrapped. */
+        val temp: Path get() = Path.of(environments.last().getValue("TMPDIR"))
+
+        override fun wrap(
+            command: SandboxCommand,
+            profile: SandboxProfile,
+        ): SandboxedCommand {
+            environments += command.environment
+            return object : SandboxedCommand {
+                override val argv = command.argv
+                override val environment = command.environment
+
+                override fun denials(): List<SandboxDenial> = denials.also { asked.incrementAndGet() }
+
+                override fun release() {
+                    released.incrementAndGet()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `m5-24 a sandboxed hook that times out is stopped with its children, released, its temporary folder removed`() {
+        val denial = SandboxDenial("file-write-create", "/elsewhere")
+        val sandbox = RecordingSandbox(listOf(denial))
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val result =
+            runBlocking {
+                runner.run(HookName.AFTER_CREATE, "echo started; sleep 60 & echo \$! > child.pid; wait", workspace, env, 1_000)
+            }
+
+        assertTrue(result.timedOut, result.toString())
+        assertFalse(result.ok)
+        assertTrue("started" in result.output, result.output)
+        val child =
+            workspace
+                .resolve("child.pid")
+                .readText()
+                .trim()
+                .toLong()
+        assertTrue(gone(child), "child $child still alive")
+        assertEquals(listOf(denial), result.denials, "a timed out hook still hands back its denials")
+        assertEquals(1, sandbox.asked.get())
+        assertEquals(1, sandbox.released.get(), "the wrapped command is released once")
+        assertFalse(sandbox.temp.exists(), "the hook's temporary folder is removed")
+    }
+
+    @Test
+    fun `m5-24 a sandboxed hook stopped by a cancel asks for no denials, is released and its temporary folder removed`() {
+        val sandbox = RecordingSandbox(listOf(SandboxDenial("file-read-data", "/secret")))
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+        var partial: HookResult? = null
+        runBlocking {
+            val job =
+                launch {
+                    runner.run(
+                        HookName.BEFORE_RUN,
+                        "echo fetching; sleep 60 & echo \$! > child.pid; touch ready; wait",
+                        workspace,
+                        env,
+                        20_000,
+                    ) {
+                        partial = it
+                    }
+                }
+            val ready = workspace.resolve("ready")
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (!ready.exists() && System.nanoTime() < deadline) delay(20)
+            assertTrue(ready.exists(), "the hook started")
+            job.cancel()
+            job.join()
+        }
+
+        val result = assertNotNull(partial, "the runner handed a partial result")
+        assertTrue(result.stopped)
+        assertEquals(emptyList(), result.denials)
+        val child =
+            workspace
+                .resolve("child.pid")
+                .readText()
+                .trim()
+                .toLong()
+        assertTrue(gone(child), "child $child still alive")
+        assertEquals(0, sandbox.asked.get(), "a stopped hook asks for no denials")
+        assertEquals(1, sandbox.released.get(), "the wrapped command is released once")
+        assertFalse(sandbox.temp.exists(), "the hook's temporary folder is removed")
+    }
+
+    @Test
+    fun `m5-24 a cancel while a sandboxed hook starts still stops its group, releases it and removes its temporary folder`() {
+        val sandbox = RecordingSandbox()
+        var session: SessionProcess? = null
+        var thrown: Throwable? = null
+        try {
+            runBlocking {
+                launch {
+                    val self = coroutineContext.job
+                    val cancelling =
+                        ShellHookRunner(
+                            start = { command, cwd, env ->
+                                SessionProcess.start(command, cwd, env).also {
+                                    session = it
+                                    self.cancel()
+                                }
+                            },
+                            sandbox = hookSandbox(sandbox),
+                        )
+                    try {
+                        cancelling.run(HookName.AFTER_CREATE, "sleep 30", workspace, env, 20_000)
+                    } catch (e: CancellationException) {
+                        thrown = e
+                        throw e
+                    }
+                }
+            }
+            val started = assertNotNull(session, "the hook was started")
+            assertTrue(thrown is CancellationException, "run threw $thrown")
+            val pgid = started.process.pid()
+            assertTrue(gone(pgid), "hook process $pgid still alive")
+            assertTrue(groupGone(pgid), "process group $pgid still has members")
+            assertEquals(0, sandbox.asked.get(), "a cancelled hook asks for no denials")
+            assertEquals(1, sandbox.released.get(), "the wrapped command is released once")
+            assertFalse(sandbox.temp.exists(), "the hook's temporary folder is removed")
+        } finally {
+            session?.process?.pid()?.let { signalGroup(it, "KILL") }
+        }
+    }
+
     /** True once process group [pgid] has no member, polled up to 2 s. */
     private fun groupGone(pgid: Long): Boolean {
         val deadline = System.nanoTime() + 2_000_000_000L

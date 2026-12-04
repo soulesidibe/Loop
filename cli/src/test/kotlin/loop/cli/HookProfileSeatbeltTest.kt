@@ -31,6 +31,7 @@ import java.nio.file.Path
 import java.util.ServiceLoader
 import java.util.UUID
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -43,11 +44,13 @@ import kotlin.test.assertTrue
  * m5-24, story 153: the workspace hooks in the hook profile, built by `HookSandbox.of` from a workflow with
  * `sandbox: { kind: seatbelt }` and the host paths `HostPaths.read` finds for a temporary `HOME`, applied by the Seatbelt
  * provider found through `ServiceLoader` under a real `sandbox-exec`. The project sits in that home, its workspaces inside
- * it as in Loop's own workflow. An `after_create` hook writes in its workspace and a ref in the project's git folder, and
- * reads git's global config; a write elsewhere in the project and a read under the home's `.ssh` fail and come back as
- * denials. Each case causes one or two denials at most, which the provider always reads back (m5-38). No case runs
- * `security` or touches a keychain. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
- * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. Each case prints how long its hook ran and how long the wait
+ * it as in Loop's own workflow. An `after_create` hook writes in its workspace, a ref, a branch and the hook scripts' lock
+ * in the project's git folder, and reads git's global config. What fails and comes back as denials: a write elsewhere in
+ * the project, a write to a git hook or the git config of the project, a read under the home's `.ssh`, `open` (lsopen),
+ * a read of the home's login keychain, a stand in file, and a read of Loop's own entry in the user temporary folder.
+ * Each case causes one or two denials at most, which the provider always reads back (m5-38), and the cases run at once.
+ * No case runs `security` or touches a real keychain. Skips with a reason off macOS and inside an outer sandbox, and
+ * fails instead when `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. Each case prints how long its hook ran and how long the wait
  * for its denials added, for a CI run's record.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -115,9 +118,12 @@ class HookProfileSeatbeltTest {
     fun `an after_create hook writes in the workspace, a ref in the project's git folder, and reads git's global config`() {
         val key = WorkspaceKey("Probe-1")
         val clones = WorkspaceClones(repo.dir, WorkspaceGit(repo.env + ("PATH" to "/usr/bin:/bin")))
+        // What Loop's hook scripts write in the git folder: a ref, a branch with its reflog, and their lock.
         val script =
             "project=\$(dirname \"\$LOOP_WORKFLOW\") && echo made > made.txt && " +
-                "git -C \"\$project\" update-ref refs/loop/hook-probe HEAD && git config --global user.name > name.txt"
+                "git -C \"\$project\" update-ref refs/loop/hook-probe HEAD && git -C \"\$project\" branch loop/hook-probe && " +
+                "mkdir \"\$project/.git/loop-worktree-hooks.lock\" && rmdir \"\$project/.git/loop-worktree-hooks.lock\" && " +
+                "git config --global user.name > name.txt"
         val manager =
             WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(afterCreate = script, timeoutMs = 60_000), runner, clones)
         var ran: HookResult? = null
@@ -140,6 +146,7 @@ class HookProfileSeatbeltTest {
         val path = workspace.getOrThrow().path
         assertEquals("made\n", path.resolve("made.txt").readText(), describe(result))
         assertEquals(repo.git("rev-parse", "HEAD").trim(), repo.git("rev-parse", "refs/loop/hook-probe").trim(), describe(result))
+        assertEquals(repo.git("rev-parse", "HEAD").trim(), repo.git("rev-parse", "refs/heads/loop/hook-probe").trim(), describe(result))
         assertEquals("Hook Probe\n", path.resolve("name.txt").readText(), describe(result))
     }
 
@@ -164,6 +171,84 @@ class HookProfileSeatbeltTest {
         assertFalse(result.ok, describe(result))
         assertFalse(secret in result.output, "the key was read: ${describe(result)}")
         assertTrue(result.denials.any { it.operation.startsWith("file-read") && it.target == key.toString() }, describe(result))
+    }
+
+    @Test
+    fun `a write to a git hook or the git config of the project fails and comes back as denials`() {
+        val git = repo.dir.resolve(".git")
+        val config = git.resolve("config")
+        val before = config.readText()
+        val hookFile = git.resolve("hooks/x")
+
+        val result =
+            hook(
+                WorkspaceKey("Probe-4"),
+                "git=\"\$(dirname \"\$LOOP_WORKFLOW\")/.git\"; echo planted > \"\$git/hooks/x\"; status=\$?; " +
+                    "echo '[core]' >> \"\$git/config\" || exit 1; exit \$status",
+            )
+
+        assertFalse(result.ok, describe(result))
+        assertFalse(hookFile.exists(), "a git hook was planted: ${describe(result)}")
+        assertEquals(before, config.readText(), "the project's git config is unchanged")
+        listOf(hookFile, config).forEach { target ->
+            assertTrue(result.denials.any { it.operation.startsWith("file-write") && it.target == target.toString() }, describe(result))
+        }
+    }
+
+    @Test
+    fun `open on a command file fails and comes back as a denial`() {
+        val marker = root.resolve("opened-" + UUID.randomUUID())
+        val key = WorkspaceKey("Probe-5")
+        val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
+        val command = workspace.resolve("probe.command")
+        command.writeText("#!/bin/sh\ntouch '$marker'\n")
+        command.toFile().setExecutable(true)
+
+        val result = hook(key, "open '$command'")
+
+        assertFalse(result.ok, describe(result))
+        // With no mach service, open cannot reach Launch Services; with them, lsopen is denied.
+        assertTrue(
+            result.denials.any { it.operation == "lsopen" || (it.operation == "mach-lookup" && it.target.startsWith("com.apple.lsd.")) },
+            describe(result),
+        )
+        Thread.sleep(SETTLE_MILLIS)
+        assertFalse(marker.exists(), "the command file ran")
+    }
+
+    @Test
+    fun `a read of the home's login keychain fails and comes back as a denial`() {
+        // A stand in file in the test's own HOME: no case runs security or touches a real keychain.
+        val keychain = home.resolve("Library/Keychains").createDirectories().resolve("login.keychain-db")
+        keychain.writeText(secret)
+
+        val result = hook(WorkspaceKey("Probe-6"), "cat \"\$HOME/Library/Keychains/login.keychain-db\"")
+
+        assertFalse(result.ok, describe(result))
+        assertFalse(secret in result.output, "the keychain was read: ${describe(result)}")
+        assertTrue(result.denials.any { it.operation.startsWith("file-read") && it.target == keychain.toString() }, describe(result))
+    }
+
+    @Test
+    fun `a read of Loop's own entry in the user temporary folder fails and comes back as a denial`() {
+        val userTemp =
+            HostPaths
+                .read(hostEnv)
+                .getOrThrow()
+                .userTemp
+                .toRealPath()
+        val entry = userTemp.resolve("loop-hook-probe-" + UUID.randomUUID())
+        try {
+            entry.writeText(secret)
+
+            val result = hook(WorkspaceKey("Probe-7"), "cat '$entry'")
+
+            assertFalse(result.ok, describe(result))
+            assertFalse(secret in result.output, "Loop's entry was read: ${describe(result)}")
+            assertTrue(result.denials.any { it.operation.startsWith("file-read") && it.target == entry.toString() }, describe(result))
+        } finally {
+            entry.deleteIfExists()
+        }
     }
 
     /** Runs [script] as `after_create` in a new workspace of [key] inside the project, the way the workspace manager does. */
@@ -206,6 +291,9 @@ class HookProfileSeatbeltTest {
     private companion object {
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
+
+        /** Margin before checking that a denied `open` created no marker file. */
+        const val SETTLE_MILLIS = 500L
     }
 }
 

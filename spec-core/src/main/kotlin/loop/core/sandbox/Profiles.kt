@@ -10,7 +10,11 @@ import loop.core.verify.Holdouts
 import loop.core.workflow.WorkflowError
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
 
@@ -65,25 +69,40 @@ data class HostPaths(
             output(listOf("getconf", name), env)?.takeIf { it.startsWith("/") }
                 ?: throw IllegalStateException("getconf names no $name, which the sandbox needs on macOS")
 
-        /** The trimmed output of [command] run with [env], null when it cannot start, fails or takes past [READ_SECONDS]. */
-        private fun output(
+        /**
+         * The trimmed output of [command] run with [env], null when it cannot start, fails, or has not exited and closed
+         * its output within [seconds]. The output is read on a thread of its own, so a hung command, or a child of it
+         * that holds the output open, costs the bound and no more; the command and its children are then killed.
+         */
+        internal fun output(
             command: List<String>,
             env: Map<String, String>,
-        ): String? =
-            runCatching {
-                val builder = ProcessBuilder(command).redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD)
-                builder.environment().apply {
-                    clear()
-                    putAll(env.filterKeys { it == "PATH" || it == "HOME" })
-                }
-                val process = builder.start()
-                val text = process.inputStream.bufferedReader().readText()
-                if (!process.waitFor(READ_SECONDS, TimeUnit.SECONDS)) {
-                    process.destroyForcibly()
-                    return null
-                }
-                text.trim().takeIf { process.exitValue() == 0 }
-            }.getOrNull()
+            seconds: Long = READ_SECONDS,
+        ): String? {
+            val builder = ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD)
+            builder.environment().apply {
+                clear()
+                putAll(env.filterKeys { it == "PATH" || it == "HOME" })
+            }
+            val process = runCatching { builder.start() }.getOrNull() ?: return null
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+            val text = CompletableFuture<String>()
+            thread(isDaemon = true, name = "loop-host-paths") {
+                text.complete(runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault(""))
+            }
+            return try {
+                if (!process.waitFor(seconds, TimeUnit.SECONDS)) return null
+                val read = text.get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+                read.trim().takeIf { process.exitValue() == 0 }
+            } catch (_: TimeoutException) {
+                null
+            } catch (_: ExecutionException) {
+                null
+            } finally {
+                process.descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+            }
+        }
     }
 }
 
@@ -130,7 +149,7 @@ object Profiles {
 
     /** The secret folders and files of the home folder, unreadable whatever allows them. */
     private val SECRET_FOLDERS = listOf(".ssh", ".config/gh", ".aws")
-    private val SECRET_FILES = listOf(".git-credentials", ".netrc", ".docker/config.json")
+    private val SECRET_FILES = listOf(".git-credentials", ".config/git/credentials", ".netrc", ".docker/config.json")
 
     private const val KEYCHAINS = "Library/Keychains"
     private const val LOGIN_KEYCHAIN = "login.keychain-db"
@@ -143,8 +162,30 @@ object Profiles {
     private const val DOT_GIT = ".git"
     private const val GITDIR = "gitdir:"
     private const val COMMONDIR = "commondir"
-    private const val GIT_GLOBAL_CONFIG = ".gitconfig"
-    private const val GIT_CONFIG_FOLDER = ".config/git"
+
+    /** The files of git's global config under the home folder, which git reads; `.config/git/credentials` is a secret. */
+    private val GIT_GLOBAL_CONFIG = listOf(".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes")
+
+    /**
+     * What Loop's hook scripts write in the project's git folder (m5-24): the refs, their logs and the objects of the
+     * issue branch, the worktree records of `git worktree add` and `prune`, `packed-refs` when git packs or deletes a ref,
+     * and the lock of `scripts/hooks/worktree-lock.sh`, whose prefix covers its `.takeover` guard and a stale lock moved
+     * aside (`.stale.<pid>`).
+     */
+    private val GIT_WRITABLE_FOLDERS = listOf("refs", "logs", "objects", "worktrees")
+    private val GIT_WRITABLE_FILES = listOf("packed-refs", "packed-refs.lock")
+    private const val HOOK_LOCK = "loop-worktree-hooks.lock"
+
+    /**
+     * What git runs, or takes its orders from, in a git folder: never writable by a hook, whatever allows it, so a hook
+     * cannot plant a git hook, a `core.hooksPath`, a `core.fsmonitor` or an include that the operator's own git runs later
+     * outside any sandbox. Folders, then files.
+     */
+    private val GIT_ORDER_FOLDERS = listOf("hooks", "info", "modules")
+    private val GIT_ORDER_FILES = listOf("config", "config.worktree")
+    private const val WORKTREES = "worktrees"
+    private const val WORKTREE_GITDIR = "gitdir"
+    private const val WORKTREE_LOCKED = "locked"
 
     /** The characters `xargs` leaves alone in a word, besides letters and digits. */
     private const val GRADLE_SAFE = "-_./:=@+,%"
@@ -165,12 +206,14 @@ object Profiles {
     /**
      * The hook profile (m5-24, story 153), built from the agent's with no runner needs, for the workspace hooks
      * (`after_create`, `before_run`, `after_run`, `before_remove`) run in the [attempt]'s workspace of the [project], the
-     * folder of `WORKFLOW.md`. On top of the agent's rules: the project's git folder ([gitFolder]) writable, for the refs,
-     * worktree records and lock Loop's hook scripts write there, and readable with the rest of the project, which holds
-     * the scripts Loop's own workflow runs; git's global config (`~/.gitconfig`, `~/.config/git`) readable and never
-     * writable, since git stops on a global config it cannot read. Every other path of the project stays unwritable, the
-     * other workspaces in it denied, and `~/.profile`, which `sh -l` reads and may export what the hook environment strips,
-     * unreadable. Fails like [agent], and when Loop's keychain file sits inside the project.
+     * folder of `WORKFLOW.md`. On top of the agent's rules, in the project's git folder ([gitFolder]) only what Loop's hook
+     * scripts write is writable ([GIT_WRITABLE_FOLDERS], [GIT_WRITABLE_FILES], the lock), and never what git runs or takes
+     * its orders from ([GIT_ORDER_FOLDERS], [GIT_ORDER_FILES]), nor the records of a live worktree other than the
+     * workspace's own, the project's own when it is a linked worktree included ([liveRecords]). The project is readable,
+     * since it holds the scripts Loop's own workflow runs, and so are git's global config files, never writable, since git
+     * stops on a global config it cannot read. Every other path of the project stays unwritable, the other workspaces in
+     * it denied, and `~/.profile`, which `sh -l` reads and may export what the hook environment strips, unreadable. Fails
+     * like [agent], and when Loop's keychain file sits inside the project.
      */
     fun hook(
         sandbox: SandboxConfig,
@@ -179,17 +222,63 @@ object Profiles {
         host: HostPaths,
         project: Path,
     ): Result<SandboxProfile> {
-        val git = gitFolder(project)
+        val own = gitDir(project)
+        val git = own?.let(::commonDir)
         val extra =
             Extra(
                 opened = listOf("the project folder" to listOf(project)),
-                writable = listOfNotNull(git).map(::subpath),
+                writable =
+                    git
+                        ?.let { folder ->
+                            GIT_WRITABLE_FOLDERS.map { subpath(folder.resolve(it)) } +
+                                GIT_WRITABLE_FILES.map { literal(folder.resolve(it)) } +
+                                SandboxPath(real(folder.resolve(HOOK_LOCK)).toString(), Match.Prefix)
+                        }.orEmpty(),
                 readable =
-                    listOf(subpath(project)) + listOfNotNull(git).map(::subpath) +
-                        literal(host.home.resolve(GIT_GLOBAL_CONFIG)) + subpath(host.home.resolve(GIT_CONFIG_FOLDER)),
+                    listOf(subpath(project)) + listOfNotNull(git).map(::subpath) + GIT_GLOBAL_CONFIG.map { literal(host.home.resolve(it)) },
+                readOnly =
+                    git
+                        ?.let { folder ->
+                            GIT_ORDER_FOLDERS.map { subpath(folder.resolve(it)) } + GIT_ORDER_FILES.map { literal(folder.resolve(it)) } +
+                                liveRecords(folder, own.takeIf { it != folder }, attempt.workspace)
+                        }.orEmpty(),
                 process = "a hook",
             )
         return build(sandbox, deny, SandboxNeeds.NONE, attempt, host, extra)
+    }
+
+    /**
+     * The worktree records in the git folder [git] a hook never writes: the record of each live worktree, whose `gitdir`
+     * names a `.git` that exists or that is locked, but the [workspace]'s own, and the project's own record [project] when
+     * it is a linked worktree, with the folder of the records itself, so no record is moved aside and made again. A stale
+     * record stays writable, which `git worktree prune` removes, and so does a record `git worktree add` makes.
+     */
+    private fun liveRecords(
+        git: Path,
+        project: Path?,
+        workspace: Path,
+    ): List<SandboxPath> {
+        val records = git.resolve(WORKTREES)
+        val entries = runCatching { records.listDirectoryEntries().filter { it.isDirectory() } }.getOrDefault(emptyList())
+        val ownTree = real(workspace)
+        val live =
+            entries.filter { entry ->
+                val named =
+                    runCatching { Files.readAllLines(entry.resolve(WORKTREE_GITDIR)) }
+                        .getOrNull()
+                        ?.firstOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { entry.resolve(it).normalize() }
+                val tree = named?.parent
+                when {
+                    tree != null && real(tree) == ownTree -> false
+                    Files.exists(entry.resolve(WORKTREE_LOCKED)) -> true
+                    else -> named != null && Files.exists(named)
+                }
+            } + listOfNotNull(project?.takeIf { real(it).startsWith(real(records)) })
+        if (live.isEmpty()) return emptyList()
+        return listOf(literal(records)) + live.distinct().map(::subpath)
     }
 
     /**
@@ -197,7 +286,10 @@ object Profiles {
      * (a linked worktree), the common folder its `gitdir:` names, through that folder's `commondir` when it has one. Null
      * when the project has no `.git` or a file that names no folder.
      */
-    fun gitFolder(project: Path): Path? {
+    fun gitFolder(project: Path): Path? = gitDir(project)?.let(::commonDir)
+
+    /** The git folder of the [project] itself: `.git` when a folder, else the folder its `.git` file names; null for none. */
+    private fun gitDir(project: Path): Path? {
         val dotGit = project.resolve(DOT_GIT)
         if (dotGit.isDirectory()) return dotGit
         if (!Files.isRegularFile(dotGit)) return null
@@ -208,8 +300,11 @@ object Profiles {
                 ?.removePrefix(GITDIR)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: return null
-        val own = project.resolve(named).normalize()
-        if (!own.isDirectory()) return null
+        return project.resolve(named).normalize().takeIf { it.isDirectory() }
+    }
+
+    /** The common folder of the git folder [own]: the folder its `commondir` names, else [own] itself. */
+    private fun commonDir(own: Path): Path {
         val common =
             runCatching { Files.readAllLines(own.resolve(COMMONDIR)) }
                 .getOrNull()
@@ -219,11 +314,15 @@ object Profiles {
         return common?.let { own.resolve(it).normalize() }?.takeIf { it.isDirectory() } ?: own
     }
 
-    /** What a profile built from the agent's adds: paths it [opened] by name, [writable] and [readable] rules, the [process] named in a refusal. */
+    /**
+     * What a profile built from the agent's adds: paths it [opened] by name, [writable], [readable] and [readOnly] rules,
+     * the last never writable whatever allows them, and the [process] named in a refusal.
+     */
     private data class Extra(
         val opened: List<Pair<String, List<Path>>> = emptyList(),
         val writable: List<SandboxPath> = emptyList(),
         val readable: List<SandboxPath> = emptyList(),
+        val readOnly: List<SandboxPath> = emptyList(),
         val process: String = "the agent",
     )
 
@@ -257,7 +356,7 @@ object Profiles {
                 needs.login.map(::fileOrFolder) + listOfNotNull(loginKeychain).map(::literal) + extra.readable
         // The settings file carries the attempt's deny list: readable again as an exception, never writable, though the
         // user temporary folder it sits in is.
-        val readOnly = sandbox.readOnly.map(::subpath) + listOfNotNull(loginKeychain, attempt.settingsFile).map(::literal)
+        val readOnly = sandbox.readOnly.map(::subpath) + listOfNotNull(loginKeychain, attempt.settingsFile).map(::literal) + extra.readOnly
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         val exceptions =
             listOf(subpath(attempt.workspace), subpath(attempt.temp)) +
