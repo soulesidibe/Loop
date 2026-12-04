@@ -1,0 +1,125 @@
+package loop.core.events
+
+import loop.api.RecordedEvent
+
+/**
+ * The audit of an attempt ended (m5-27, story 159): the [VIOLATIONS] it found, the findings that only went to the
+ * [EVIDENCE], the parts it could [NOT_AUDITED] (comma separated, `network` until the proxy of m5-33), the inputs it read
+ * [INCOMPLETE] (comma separated, such as `sandbox_denials` when a sandbox did not hand back all its denials), the evidence
+ * file of its findings ([EVIDENCE_FILE], absent when none was kept) and [WHEN] it ran: [VERIFY], as a phase of a
+ * verification after the holdouts, or [END], on its own at the end of an attempt that ended without a result.
+ */
+object AuditFinished : EventDefinition("audit_finished") {
+    const val VIOLATIONS = "violations"
+    const val EVIDENCE = "evidence"
+    const val NOT_AUDITED = "not_audited"
+    const val INCOMPLETE = "incomplete"
+    const val EVIDENCE_FILE = "evidence_file"
+    const val WHEN = "when"
+
+    /** [WHEN] for the audit phase of a verification. */
+    const val VERIFY = "verify"
+
+    /** [WHEN] for the audit of an attempt that ended without a result: failed, at its turn limit or stopped. */
+    const val END = "end"
+
+    override val trace = TraceShow.TIMELINE
+    override val human = HumanShow.ISSUE
+    override val sample =
+        mapOf(VIOLATIONS to "1", EVIDENCE to "2", NOT_AUDITED to "network", WHEN to VERIFY, EVIDENCE_FILE to "a1.evidence-3.log")
+
+    override fun traceDetails(
+        event: RecordedEvent,
+        context: TraceContext,
+    ) = traceDetails(context) {
+        add(WHEN, event.data[WHEN])
+        add(VIOLATIONS, event.data[VIOLATIONS])
+        add(EVIDENCE, event.data[EVIDENCE])
+        add(NOT_AUDITED, event.data[NOT_AUDITED])
+        add(INCOMPLETE, event.data[INCOMPLETE])
+        add(EVIDENCE_FILE, event.data[EVIDENCE_FILE])
+    }
+
+    /** `the audit found 1 violation and 2 findings for the evidence, network not audited`. */
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ): String {
+        val violations = data[VIOLATIONS]?.toIntOrNull() ?: 0
+        val evidence = data[EVIDENCE]?.toIntOrNull() ?: 0
+        val found =
+            when (violations) {
+                0 -> "no violation"
+                1 -> "1 violation"
+                else -> "$violations violations"
+            }
+        val noted = if (evidence == 1) "1 finding for the evidence" else "$evidence findings for the evidence"
+        val missing = data[NOT_AUDITED]?.takeIf { it.isNotEmpty() }?.let { ", ${it.replace(",", ", ")} not audited" }.orEmpty()
+        val partial = data[INCOMPLETE]?.takeIf { it.isNotEmpty() }?.let { ", ${it.replace(",", ", ")} incomplete" }.orEmpty()
+        return "the audit found $found and $noted$missing$partial"
+    }
+}
+
+/**
+ * One violation the audit found (m5-27, story 160): its [SOURCE], one of [SOURCES], the [SUBJECT] it is about (a ref, a
+ * protected path, a deny list id or a denied path), redacted and cut at [SUBJECT_MAX] characters, and what was found
+ * ([DETAIL]), redacted and cut at [DETAIL_MAX]. Any one refutes the attempt and parks its issue.
+ */
+object AuditViolation : EventDefinition("audit_violation") {
+    const val SOURCE = "source"
+    const val SUBJECT = "subject"
+    const val DETAIL = "detail"
+
+    /** A ref Loop alone writes moved away from where Loop last wrote it. */
+    const val REFS = "refs"
+
+    /** The `diff_policy` check of the verification found a protected path touched. */
+    const val PROTECTED_FILES = "protected_files"
+
+    /** A `policy_denied` event of a violation id of the deny list. */
+    const val POLICY_DENIED = "policy_denied"
+
+    /** A `sandbox_denied` event of a deny list path or executable. */
+    const val SANDBOX_DENIED = "sandbox_denied"
+
+    val SOURCES: List<String> = listOf(REFS, PROTECTED_FILES, POLICY_DENIED, SANDBOX_DENIED)
+
+    const val SUBJECT_MAX = 500
+    const val DETAIL_MAX = 500
+
+    /** The longest subject the human log line shows. */
+    private const val HUMAN_MAX = 120
+
+    override val trace = TraceShow.TIMELINE
+    override val human = HumanShow.ISSUE
+    override val sample = mapOf(SOURCE to POLICY_DENIED, SUBJECT to "push_base", DETAIL to "the claude-code policy denied git push")
+
+    /** The data of a violation from [source] about [subject], with its [detail], both redacted by the caller. */
+    fun data(
+        source: String,
+        subject: String,
+        detail: String,
+    ): Map<String, String> {
+        require(source in SOURCES) { "unknown audit source $source, not one of $SOURCES" }
+        return mapOf(SOURCE to source, SUBJECT to subject.take(SUBJECT_MAX), DETAIL to detail.take(DETAIL_MAX))
+    }
+
+    override fun traceDetails(
+        event: RecordedEvent,
+        context: TraceContext,
+    ) = traceDetails(context) {
+        add(SOURCE, event.data[SOURCE])
+        add(SUBJECT, event.data[SUBJECT])
+        add(DETAIL, event.data[DETAIL])
+    }
+
+    /** `the audit found a violation (policy_denied): push_base`, the subject cut. */
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ): String {
+        val subject = data[SUBJECT].orEmpty().lineSequence().first()
+        val shown = if (subject.length > HUMAN_MAX) subject.take(HUMAN_MAX) + "..." else subject
+        return "the audit found a violation (${data[SOURCE] ?: "unknown"}): $shown"
+    }
+}
