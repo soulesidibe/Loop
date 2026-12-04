@@ -129,7 +129,10 @@ class MainFallbackTest {
         val value = "Kc7m513FallbackQ93xZ0vK2mN5"
         val calls = root.resolve("security-calls.log")
         val security = root.resolve("fake-security")
-        security.writeText("#!/bin/sh\necho \"${'$'}*\" >> \"$calls\"\nprintf '%s\\n' \"$value\"\n")
+        // Loop-207: Loop unlocks its keychain file with the empty password before each read.
+        security.writeText(
+            "#!/bin/sh\n[ \"${'$'}1\" = unlock-keychain ] && exit 0\necho \"${'$'}*\" >> \"$calls\"\nprintf '%s\\n' \"$value\"\n",
+        )
         security.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
         val workflow = root.resolve("WORKFLOW.md")
         workflow.writeText(
