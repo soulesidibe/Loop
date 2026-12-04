@@ -275,10 +275,25 @@ class DenyMatcher(
      * --show-token` as `gh auth token`. A ref narrowed entry needs an argument that names a branch under one of its
      * refs, `release/1.2`, `HEAD:release/1.2` or `refs/heads/release/1.2`. A git subcommand from a substitution or a
      * variable may be any one word subcommand.
+     *
+     * With the attempt's [probes] (Loop-234), a `token_read` [command] that [KeychainProbes.reads] proves is a single
+     * `security` read of a probe keychain is `token_read_probe` instead, evidence, when the list has that entry. A runner
+     * passes them only when it classifies at the request, with the command line as its shell reads it.
      */
     fun idOf(
         command: String,
         launcher: String? = null,
+        probes: KeychainProbes? = null,
+    ): String? {
+        val id = listedIdOf(command, launcher)
+        val probe = id == DenyEntry.TOKEN_READ && entries.any { it.id == DenyEntry.TOKEN_READ_PROBE } && probes?.reads(command) == true
+        return if (probe) DenyEntry.TOKEN_READ_PROBE else id
+    }
+
+    /** The id of the entry [command] matched, see [idOf], with no probe keychain read. */
+    private fun listedIdOf(
+        command: String,
+        launcher: String?,
     ): String? {
         val launcherPath = launcherPath(launcher)
         var best: Pair<DenyEntry, Rank>? = null
