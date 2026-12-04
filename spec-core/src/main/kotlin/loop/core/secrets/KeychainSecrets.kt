@@ -113,6 +113,19 @@ class KeychainSecrets(
         }
 
     /**
+     * Loop-207: whether [store] can write [file]: it exists, is a keychain and unlocks with the empty password. `loop
+     * keychain set` asks before it reads the value, so no one pastes a token only to learn the file is missing.
+     */
+    fun writable(): Result<Unit> =
+        runCatching {
+            securityRefusal()?.let { throw IllegalStateException(it) }
+            fileRefusal(file)?.let { throw IllegalStateException(it) }
+            if (missing()) throw IllegalStateException("${fileName()} does not exist, make it with loop keychain init")
+            fileProblem()?.let { throw IllegalStateException(it) }
+            unlockProblem()?.let { throw IllegalStateException(it) }
+        }
+
+    /**
      * Loop-207, `loop keychain set`: stores [value] as the item of [service] in [file], with `/usr/bin/security` on its
      * access list (`-T`), so a read never asks for access. The value goes to `security -i` on its standard input, so it
      * is in no argument of any process. Every item of [service] already in [file] is deleted first, so the file keeps one
@@ -134,11 +147,7 @@ class KeychainSecrets(
                 value.any { it.isISOControl() } ->
                     throw IllegalArgumentException("the value of $service holds a line break or another control character")
             }
-            securityRefusal()?.let { throw IllegalStateException(it) }
-            fileRefusal(file)?.let { throw IllegalStateException(it) }
-            if (missing()) throw IllegalStateException("${fileName()} does not exist, make it with loop keychain init")
-            fileProblem()?.let { throw IllegalStateException(it) }
-            unlockProblem()?.let { throw IllegalStateException(it) }
+            writable().getOrThrow()
             repeat(MAX_DELETES) {
                 val deleted = run(listOf("delete-generic-password", "-s", service, file.toString()))
                 if (deleted is SecurityRun.Exited && deleted.code == ITEM_NOT_FOUND) return@runCatching add(service, value)

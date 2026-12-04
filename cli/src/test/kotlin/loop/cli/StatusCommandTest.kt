@@ -749,6 +749,8 @@ class StatusCommandTest {
         script.writeText(
             """
             |#!/bin/sh
+            |# Loop-207: Loop unlocks its keychain file with the empty password before each read.
+            |[ "${'$'}1" = unlock-keychain ] && exit 0
             |echo "${'$'}*" >> "$securityCalls"
             |if [ "${'$'}3" = "$PR_SERVICE" ]; then printf '%s\n' "$WORKER_TOKEN"; exit 0; fi
             |if [ "${'$'}3" = "$TRACKER_SERVICE" ]; then printf '%s\n' "$KEYCHAIN_TRACKER_TOKEN"; exit 0; fi
