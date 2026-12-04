@@ -27,6 +27,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.ServiceLoader
 import java.util.UUID
@@ -44,14 +45,16 @@ import kotlin.test.assertTrue
  * m5-24, story 153: the workspace hooks in the hook profile, built by `HookSandbox.of` from a workflow with
  * `sandbox: { kind: seatbelt }` and the host paths `HostPaths.read` finds for a temporary `HOME`, applied by the Seatbelt
  * provider found through `ServiceLoader` under a real `sandbox-exec`. The project sits in that home, its workspaces inside
- * it as in Loop's own workflow. An `after_create` hook writes in its workspace, an issue branch (a ref) and the hook
- * scripts' lock in the project's git folder, and reads git's global config. What fails and comes back as denials: a write
- * elsewhere in the project, a write to a git hook or the git config of the project, a worktree record and a move of the
- * operator's branch, a read under the home's `.ssh`, `open` (lsopen), an Apple Event (appleevent-send), `launchctl
- * submit` (job-creation), a read of the home's login keychain, a stand in file, and a read of Loop's own entry in the user
- * temporary folder. In a project of its own, a hook plants a link at each writable entry of the git folder: writing
- * through them fails, and the next hook is refused before it starts, its stand in targets unchanged.
- * Each case causes one or two denials at most, which the provider reads back (m5-38), and the cases run at once; a case
+ * it as in Loop's own workflow. An `after_create` hook writes in its workspace and the hook scripts' lock in the
+ * project's git folder, the only entry a hook writes there, and reads git's global config. What fails and comes back as
+ * denials: a write elsewhere in the project, a write to a git hook or the git config of the project, a worktree record,
+ * an issue branch and a move of the operator's branch, a hard link of a read only file of the project, a read under the
+ * home's `.ssh`, `open` (lsopen), `launchctl submit` (job-creation, and no job loaded), a read of the home's login
+ * keychain, a stand in file, and a read of Loop's own entry in the user temporary folder. An Apple Event a hook sends
+ * makes nothing. In a project of its own, a hook plants links at and inside the hook lock and cannot plant one under
+ * the issue branches: writing through them fails, Loop's own import of the issue branch writes only the project, and
+ * the next hook is refused before it starts, its stand in targets unchanged.
+ * Each case causes a few denials, far below a burst, which the provider reads back (m5-38), and the cases run at once; a case
  * whose expected denial is missing runs its hook again, at most twice, since a line can reach the stored log after its
  * read. No hook prints the denial of a login profile, since a sandboxed hook runs `sh -c`. The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
  * beside another real Seatbelt class of the cli.
@@ -135,15 +138,15 @@ class HookProfileSeatbeltTest {
     }
 
     @Test
-    fun `an after_create hook writes in the workspace, a ref in the project's git folder, and reads git's global config`() {
+    fun `an after_create hook writes in the workspace, the hook lock in the project's git folder, and reads git's global config`() {
         val key = WorkspaceKey("Probe-1")
         val clones = WorkspaceClones(repo.dir, WorkspaceGit(repo.env + ("PATH" to "/usr/bin:/bin")))
-        // What a hook may write in the git folder: an issue branch, loop/<key>, with its reflog, and the hook scripts' lock.
+        // What a hook may write in the git folder: the hook scripts' lock, a folder with a pid file, and its prefix.
+        val stale = repo.dir.resolve(".git/loop-worktree-hooks.lock.stale.probe")
         val script =
-            "project=\$(dirname \"\$LOOP_WORKFLOW\") && echo made > made.txt && " +
-                "git -C \"\$project\" branch loop/hook-probe && " +
-                "mkdir \"\$project/.git/loop-worktree-hooks.lock\" && rmdir \"\$project/.git/loop-worktree-hooks.lock\" && " +
-                "git config --global user.name > name.txt"
+            "lock=\"\$(dirname \"\$LOOP_WORKFLOW\")/.git/loop-worktree-hooks.lock\" && echo made > made.txt && " +
+                "mkdir \"\$lock\" && echo \$\$ > \"\$lock/pid\" && rm \"\$lock/pid\" && rmdir \"\$lock\" && " +
+                "echo taken > \"\$lock.stale.probe\" && git config --global user.name > name.txt"
         val manager =
             WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(afterCreate = script, timeoutMs = 60_000), runner, clones)
         var ran: HookResult? = null
@@ -165,7 +168,8 @@ class HookProfileSeatbeltTest {
         assertTrue(workspace.isSuccess, "${workspace.exceptionOrNull()?.message}; ${describe(result)}")
         val path = workspace.getOrThrow().path
         assertEquals("made\n", path.resolve("made.txt").readText(), describe(result))
-        assertEquals(repo.git("rev-parse", "HEAD").trim(), repo.git("rev-parse", "refs/heads/loop/hook-probe").trim(), describe(result))
+        assertEquals("taken\n", stale.readText(), describe(result))
+        stale.deleteIfExists()
         assertEquals("Hook Probe\n", path.resolve("name.txt").readText(), describe(result))
     }
 
@@ -219,7 +223,7 @@ class HookProfileSeatbeltTest {
     }
 
     @Test
-    fun `a hook can neither plant a worktree record nor move the operator's branch, and both come back as denials`() {
+    fun `a hook can neither plant a worktree record nor make an issue branch nor move the operator's, all denied`() {
         val git = repo.dir.resolve(".git")
         val record = git.resolve("worktrees/x/config.worktree")
         val main = repo.git("rev-parse", "refs/heads/main").trim()
@@ -230,22 +234,28 @@ class HookProfileSeatbeltTest {
             it.operation.startsWith("file-write") &&
                 it.target in listOf(git.resolve("refs/heads/main.lock"), git.resolve("packed-refs.lock")).map(Path::toString)
         }
+        // Review round 4 of #220: no ref is writable, the issue branches included, since Loop's own git writes them.
+        val branched: (SandboxDenial) -> Boolean = {
+            it.operation.startsWith("file-write") && it.target.startsWith(git.resolve("refs/heads/loop").toString())
+        }
 
         val result =
             hook(
                 WorkspaceKey("Probe-8"),
                 "project=\$(dirname \"\$LOOP_WORKFLOW\"); mkdir -p \"\$project/.git/worktrees/x\" && " +
                     "echo '[core]' > \"\$project/.git/worktrees/x/config.worktree\"; status=\$?; " +
+                    "git -C \"\$project\" branch loop/hook-probe && exit 1; " +
                     "git -C \"\$project\" update-ref -d refs/heads/main || exit 1; exit \$status",
                 planted,
                 moved,
+                branched,
             )
 
         assertFalse(result.ok, describe(result))
         assertFalse(record.exists(), "a worktree record was planted: ${describe(result)}")
         assertEquals(main, repo.git("rev-parse", "refs/heads/main").trim(), "the operator's branch is unchanged")
-        assertTrue(result.denials.any(planted), describe(result))
-        assertTrue(result.denials.any(moved), describe(result))
+        assertFalse(git.resolve("refs/heads/loop/hook-probe").exists(), "no issue branch was made: ${describe(result)}")
+        listOf(planted, moved, branched).forEach { assertTrue(result.denials.any(it), describe(result)) }
     }
 
     @Test
@@ -310,76 +320,146 @@ class HookProfileSeatbeltTest {
     }
 
     @Test
-    fun `sending an Apple Event with osascript fails and comes back as a denial`() {
-        // The name of the startup disk takes an event to Finder; the name of an application alone is answered locally.
-        // With no mach service, osascript cannot find Finder through Launch Services; with them, the event is denied.
-        val sent: (SandboxDenial) -> Boolean = {
-            it.operation == "appleevent-send" ||
-                (it.operation == "mach-lookup" && it.target.startsWith("com.apple.coreservices.launchservicesd"))
-        }
+    fun `an Apple Event a hook sends with osascript makes nothing, and the sandbox denies it`() {
+        // Review round 4 of #220: the effect is the proof, since every mach lookup outside the allow list is denied anyway.
+        // The event, Finder's make new folder, is written in raw codes to Finder's bundle path, so osascript compiles it
+        // without Launch Services or Finder's dictionary, both out of reach in the sandbox, and runs it: it then cannot
+        // reach Finder (an execution error, -10827 when Launch Services is out of reach), or the event is denied.
+        val key = WorkspaceKey("Probe-9")
+        val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
+        val name = "event-" + UUID.randomUUID()
+        val event =
+            "tell application \"/System/Library/CoreServices/Finder.app\" to «event corecrel» given «class kocl»:«class cfol», " +
+                "«class insh»:(POSIX file \"$workspace\" as alias), «class prdt»:{«class pnam»:\"$name\"}"
+        val sent: (SandboxDenial) -> Boolean = { it.operation == "appleevent-send" || it.operation == "mach-lookup" }
 
-        val result = hook(WorkspaceKey("Probe-9"), "osascript -e 'tell application \"Finder\" to get name of startup disk'", sent)
+        val result = hook(key, "osascript -e '$event'", sent)
 
         assertFalse(result.ok, describe(result))
+        assertTrue("execution error" in result.output, "osascript compiled the event and ran it: ${describe(result)}")
         assertTrue(result.denials.any(sent), describe(result))
+        Thread.sleep(SETTLE_MILLIS)
+        assertFalse(workspace.resolve(name).exists(), "Finder made the folder: ${describe(result)}")
     }
 
     @Test
-    fun `launchctl submit fails and comes back as a denial`() {
+    fun `launchctl submit loads no job and comes back as a job-creation denial`() {
         val label = "loop.hook-probe." + UUID.randomUUID()
         val marker = root.resolve("submitted-" + UUID.randomUUID())
-        val submitted: (SandboxDenial) -> Boolean = { it.operation == "job-creation" || it.operation == "mach-lookup" }
+        // Review round 4 of #220: job-creation itself, never just any mach lookup, and the job's effect.
+        val submitted: (SandboxDenial) -> Boolean = { it.operation == "job-creation" }
         try {
             val result = hook(WorkspaceKey("Probe-10"), "launchctl submit -l $label -- /usr/bin/touch '$marker'", submitted)
 
             assertTrue(result.denials.any(submitted), describe(result))
             Thread.sleep(SETTLE_MILLIS)
             assertFalse(marker.exists(), "the submitted job ran")
+            val listed = ProcessBuilder("launchctl", "list", label).redirectErrorStream(true).start()
+            listed.inputStream.readAllBytes()
+            assertTrue(listed.waitFor() != 0, "launchd has no job $label")
         } finally {
             runCatching { ProcessBuilder("launchctl", "remove", label).redirectErrorStream(true).start().waitFor() }
         }
     }
 
     @Test
-    fun `a link a hook plants at a writable entry of the git folder opens nothing, and the next hook is refused`() {
+    fun `a hard link a hook makes of a read only file of the project fails, and the file is unchanged`() {
+        // Review round 4 of #220: Seatbelt checks the source of a link against the write rules too, so a file the hook
+        // profile makes read only cannot get a writable second name, in the workspace or under the hook lock's prefix.
+        val key = WorkspaceKey("Probe-12")
+        val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
+        val git = repo.dir.resolve(".git")
+        val gitHook = git.resolve("hooks/pre-commit").also { it.writeText("#!/bin/sh\nexit 0\n") }
+        val links =
+            listOf(
+                repo.dir.resolve("WORKFLOW.md") to workspace.resolve("workflow"),
+                git.resolve("config") to git.resolve("loop-worktree-hooks.lock.config"),
+                gitHook to workspace.resolve("pre-commit"),
+            )
+        val before = links.map { (source, _) -> source.readText() }
+        val linked =
+            links.map { (source, name) ->
+                { denial: SandboxDenial -> denial.operation.startsWith("forbidden-link") && denial.target == "$source $name" }
+            }
+        val script =
+            links.joinToString("; ") { (source, name) -> "ln '$source' '$name' && echo planted >> '$name' && exit 1" } +
+                "; exit 2"
+
+        val result = hook(key, script, *linked.toTypedArray())
+
+        assertEquals(2, result.exitCode, describe(result))
+        links.forEachIndexed { index, (source, name) ->
+            assertEquals(before[index], source.readText(), "$source is unchanged")
+            assertFalse(Files.exists(name, LinkOption.NOFOLLOW_LINKS), "$name was made: ${describe(result)}")
+        }
+        linked.forEach { expected -> assertTrue(result.denials.any(expected), describe(result)) }
+    }
+
+    @Test
+    fun `a link a hook plants at or inside the hook lock opens nothing, Loop's import is unharmed, the next hook refused`() {
         // Its own project: the links refuse every later hook of the project, which would fail the other cases.
         val links = TestRepo(home.resolve("PROJECTS/links"), home).init()
         val workflow = workflowOf(links)
         val runner = runnerOf(workflow)
+        val clones = WorkspaceClones(links.dir, WorkspaceGit(links.env + ("PATH" to "/usr/bin:/bin")))
         val git = links.dir.resolve(".git")
         // Stand ins in the test's HOME for the owner's LaunchAgents folder and shell startup file.
         val agents = home.resolve("Library/LaunchAgents").createDirectories()
         val zshrc = home.resolve(".zshrc").also { it.writeText("# the owner's\n") }
-        val planted = listOf("refs/heads/loop" to agents, "logs/refs/heads/loop" to agents, "loop-worktree-hooks.lock" to zshrc)
         val key = WorkspaceKey("Probe-11")
-        val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
-        val env = hookEnv(workflow.path, "id-${key.value}", key.value, key)
+        val branch = WorkspaceClones.branch(key)
+        // Review round 4 of #220: under the issue branches, which Loop's own git writes host side, no link can be made.
+        val refused = listOf("refs/heads/$branch" to zshrc, "logs/refs/heads/$branch" to zshrc)
+        val planted =
+            listOf(
+                "loop-worktree-hooks.lock" to zshrc,
+                "loop-worktree-hooks.lock.takeover" to agents,
+                "loop-worktree-hooks.lock.stale.1/pid" to zshrc,
+            )
         val plant =
             "git=\"\$(dirname \"\$LOOP_WORKFLOW\")/.git\"; " +
+                refused.joinToString("; ") { (entry, target) ->
+                    "mkdir -p \"\$(dirname \"\$git/$entry\")\"; ln -s '$target' \"\$git/$entry\" && exit 3"
+                } + "; mkdir \"\$git/loop-worktree-hooks.lock.stale.1\" && " +
                 planted.joinToString(" && ") { (entry, target) -> "ln -s '$target' \"\$git/$entry\"" } + " || exit 1; " +
-                "echo planted > \"\$git/refs/heads/loop/evil.plist\"; echo planted > \"\$git/logs/refs/heads/loop/evil.plist\"; " +
-                "echo planted >> \"\$git/loop-worktree-hooks.lock\"; exit 0"
-
-        val started = System.nanoTime()
-        val first = runBlocking { runner.run(HookName.AFTER_CREATE, plant, workspace, env, 60_000) }
-        report(key.value, first, started)
-        // The profile of the next hook is built after the links: through them it would open their targets.
-        val next =
-            runBlocking {
-                runner.run(
-                    HookName.BEFORE_RUN,
-                    "echo planted > \"\$(dirname \"\$LOOP_WORKFLOW\")/.git/refs/heads/loop/next.plist\"",
-                    workspace,
-                    env,
-                    60_000,
-                )
+                "echo planted >> \"\$git/loop-worktree-hooks.lock\"; " +
+                "echo planted > \"\$git/loop-worktree-hooks.lock.takeover/evil.plist\"; " +
+                "echo planted >> \"\$git/loop-worktree-hooks.lock.stale.1/pid\"; exit 0"
+        val manager =
+            WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(afterCreate = plant, timeoutMs = 60_000), runner, clones)
+        var first: HookResult? = null
+        val listener =
+            object : HookListener {
+                override suspend fun finished(
+                    script: String,
+                    result: HookResult,
+                ) {
+                    first = result
+                }
             }
 
-        assertTrue(first.ok, "the hook could plant each link: ${describe(first)}")
-        planted.forEach { (entry, _) -> assertTrue(Files.isSymbolicLink(git.resolve(entry)), "$entry, ${describe(first)}") }
+        val started = System.nanoTime()
+        val workspace = runBlocking { manager.prepare(key, hookEnv(workflow.path, "id-${key.value}", key.value, key), listener) }
+        val ran = first ?: throw AssertionError("after_create did not run: $workspace")
+        report(key.value, ran, started)
+        val path = workspace.getOrThrow().path
+        // Loop's own import of the issue branch, host side and unsandboxed, after the hook.
+        path.resolve("work.txt").writeText("work\n")
+        links.git("add", "work.txt", cwd = path)
+        links.commit("work", cwd = path)
+        val sha = links.git("rev-parse", "HEAD", cwd = path)
+        clones.import(path, sha, branch)
+        // The profile of the next hook is built after the links: through them it would open their targets.
+        val next =
+            runBlocking { runner.run(HookName.BEFORE_RUN, "true", path, hookEnv(workflow.path, "id-${key.value}", key.value, key), 60_000) }
+
+        assertTrue(ran.ok, "the hook could plant each link under the lock: ${describe(ran)}")
+        refused.forEach { (entry, _) -> assertFalse(Files.isSymbolicLink(git.resolve(entry)), "$entry, ${describe(ran)}") }
+        planted.forEach { (entry, _) -> assertTrue(Files.isSymbolicLink(git.resolve(entry)), "$entry, ${describe(ran)}") }
+        assertEquals(sha, links.git("rev-parse", "refs/heads/$branch"), "Loop imported the issue branch")
         assertFalse(next.ok, describe(next))
         assertEquals(null, next.exitCode, "the next hook never started: ${describe(next)}")
-        assertTrue("symbolic link" in next.output && git.resolve("refs/heads/loop").toString() in next.output, describe(next))
+        assertTrue("symbolic link" in next.output && git.resolve("loop-worktree-hooks.lock").toString() in next.output, describe(next))
         assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged")
         assertEquals("# the owner's\n", zshrc.readText(), "the stand in shell startup file is unchanged")
     }

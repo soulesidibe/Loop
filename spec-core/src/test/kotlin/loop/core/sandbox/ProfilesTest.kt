@@ -10,6 +10,7 @@ import loop.api.SandboxProfile
 import loop.core.workflow.WorkflowError
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -732,14 +733,17 @@ class ProfilesTest {
         val writable = profile.writable
 
         assertContains(writable, subpath(hookWorkspace))
-        listOf("refs/heads/loop", "logs/refs/heads/loop").forEach { assertContains(writable, subpath(projectGit.resolve(it)), it) }
-        listOf("refs/heads/loop/Loop-137", "refs/heads/loop/Loop-137.lock", "logs/refs/heads/loop/Loop-137").forEach {
-            assertTrue(writes(profile, projectGit.resolve(it)), "$it, the issue branch Loop's hook scripts make")
-        }
+        assertContains(writable, SandboxPath(projectGit.resolve("loop-worktree-hooks.lock").toString(), Match.Prefix))
         listOf("loop-worktree-hooks.lock/pid", "loop-worktree-hooks.lock.takeover/pid", "loop-worktree-hooks.lock.stale.42").forEach {
             assertTrue(writes(profile, projectGit.resolve(it)), "$it, the lock of Loop's hook scripts")
         }
+        // Review round 4 of #220: no ref, since Loop's own git writes there between hooks, outside any sandbox.
         listOf(
+            "refs/heads/loop/Loop-137",
+            "refs/heads/loop/Loop-137.lock",
+            "logs/refs/heads/loop/Loop-137",
+            "refs/heads/loop",
+            "logs/refs/heads/loop",
             "refs/heads/main",
             "refs/heads/feature/x",
             "refs/loop/base/main",
@@ -753,9 +757,10 @@ class ProfilesTest {
             "packed-refs.lock",
         ).forEach { assertFalse(writes(profile, projectGit.resolve(it)), "$it, which no hook script needs, is not writable") }
         val inProject = writable.filter { Path.of(it.path).startsWith(project) }.map { Path.of(it.path) }
-        assertTrue(
-            inProject.all { it == hookWorkspace || it == hookWorkspace.resolve(".scratch") || it.startsWith(projectGit) },
-            "no other path of the project: $inProject",
+        assertEquals(
+            setOf(hookWorkspace, hookWorkspace.resolve(".scratch"), projectGit.resolve("loop-worktree-hooks.lock")),
+            inProject.toSet(),
+            "no other path of the project",
         )
         listOf("README.md", "WORKFLOW.md", "src/Main.kt", "workspaces/Loop-138/file", "scripts/hooks/after.sh").forEach {
             assertFalse(writes(profile, project.resolve(it)), "$it is not writable")
@@ -870,7 +875,10 @@ class ProfilesTest {
             setOf(workspace, workspace.resolve(".scratch")),
             writable.map { Path.of(it.path) }.filter { it.startsWith(plain) }.toSet(),
         )
-        assertContains(hookProfile(folder = linked).writable, subpath(common.resolve("refs/heads/loop")))
+        assertContains(
+            hookProfile(folder = linked).writable,
+            SandboxPath(common.resolve("loop-worktree-hooks.lock").toString(), Match.Prefix),
+        )
         assertFalse(writes(hookProfile(folder = linked), common.resolve("config")))
         assertFalse(writes(hookProfile(folder = linked), own.resolve("config.worktree")), "the project's own worktree record")
         assertFalse(writes(hookProfile(folder = linked), own.resolve("HEAD")))
@@ -890,34 +898,54 @@ class ProfilesTest {
     }
 
     @Test
-    fun `m5-24 a link a hook planted at a writable entry of the git folder refuses the next hook's profile, naming it`() {
-        // Review round 3 of #220: a profile built through the link would make its target writable to the next hook.
+    fun `m5-24 a link a hook planted at or inside the hook lock refuses the next hook's profile, naming it`() {
+        // Review rounds 3 and 4 of #220: a profile built through the link would make its target writable to the next hook,
+        // and a link inside the lock folder sends the next writer of the lock's pid file to its target.
         val agents = home.resolve("Library/LaunchAgents").createDirectories()
         val zshrc = home.resolve(".zshrc").also { it.writeText("# the owner's\n") }
-        projectGit.resolve("refs/heads").createDirectories()
-        projectGit.resolve("logs/refs/heads").createDirectories()
+        val lock = projectGit.resolve("loop-worktree-hooks.lock")
         listOf(
-            "refs/heads/loop" to agents,
-            "logs/refs/heads/loop" to agents,
-            "loop-worktree-hooks.lock" to zshrc,
-            "loop-worktree-hooks.lock.takeover" to agents,
+            lock to zshrc,
+            projectGit.resolve("loop-worktree-hooks.lock.takeover") to agents,
+            lock.resolve("pid") to zshrc,
+            lock.resolve("deeper/pid") to zshrc,
         ).forEach { (entry, target) ->
-            val link = Files.createSymbolicLink(projectGit.resolve(entry), target)
+            entry.parent.createDirectories()
+            val link = Files.createSymbolicLink(entry, target)
             try {
                 val error = Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).exceptionOrNull()
-                assertIs<IllegalArgumentException>(error, entry)
-                assertContains(error.message.orEmpty(), link.toString(), message = entry)
-                assertContains(error.message.orEmpty(), "link", message = entry)
+                assertIs<IllegalArgumentException>(error, "$entry")
+                assertContains(error.message.orEmpty(), link.toString(), message = "$entry")
+                assertContains(error.message.orEmpty(), "link", message = "$entry")
             } finally {
                 Files.delete(link)
             }
         }
+        lock.resolve("deeper").toFile().deleteRecursively()
+        lock.createDirectories().resolve("pid").writeText("42\n")
         assertTrue(Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).isSuccess, "once the links are gone")
     }
 
     @Test
-    fun `m5-24 the git folder's writable rules are its real path and fixed names, never a link's target below it`() {
-        // A link the hook cannot plant, above the writable entries: the rules still name the git folder, not the target.
+    fun `m5-24 a git folder whose hook lock entries cannot be listed refuses the hook's profile`() {
+        // Review round 4 of #220: an unlisted folder could hide a planted link, so it is no reason to go on.
+        val lock = projectGit.resolve("loop-worktree-hooks.lock").createDirectories()
+        val locked = PosixFilePermissions.fromString("-wx------")
+        listOf(projectGit, lock).forEach { folder ->
+            Files.setPosixFilePermissions(folder, locked)
+            try {
+                val error = Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).exceptionOrNull()
+                assertIs<IllegalArgumentException>(error, "$folder")
+                assertContains(error.message.orEmpty(), "cannot list", message = "$folder")
+            } finally {
+                Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
+            }
+        }
+    }
+
+    @Test
+    fun `m5-24 the git folder's writable rule is its real path and the lock's fixed name, never a link's target`() {
+        // A link the hook cannot plant, the git folder's own refs: the rule still names the git folder, not a target.
         val outside = home.resolve("outside").createDirectories()
         outside.resolve("loop").createDirectories()
         Files.createSymbolicLink(projectGit.resolve("refs").createDirectories().resolve("heads"), outside)
@@ -925,9 +953,10 @@ class ProfilesTest {
 
         val profile = hookProfile()
 
-        assertContains(profile.writable, subpath(projectGit.resolve("refs/heads/loop")))
-        assertContains(profile.writable, subpath(projectGit.resolve("logs/refs/heads/loop")))
-        assertContains(profile.writable, SandboxPath(projectGit.resolve("loop-worktree-hooks.lock").toString(), Match.Prefix))
+        assertEquals(
+            listOf(SandboxPath(projectGit.resolve("loop-worktree-hooks.lock").toString(), Match.Prefix)),
+            profile.writable.filter { Path.of(it.path).startsWith(projectGit) },
+        )
         assertFalse(writes(profile, outside.resolve("loop/Loop-137")), "the target of a link is never a rule")
         assertFalse(writes(profile, outside.resolve("heads/loop/Loop-137")))
     }

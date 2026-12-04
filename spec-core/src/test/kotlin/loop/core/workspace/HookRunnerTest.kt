@@ -714,6 +714,33 @@ class HookRunnerTest {
         }
     }
 
+    @Test
+    fun `m5-24 what the sweep cannot delete is said on one loop line, the hook still runs`() {
+        // Review round 4 of #220: a sweep that fails is said, never silent.
+        val tempRoot = root.resolve("tmp").createDirectories()
+        val dead = ProcessBuilder("true").start().apply { waitFor() }.pid()
+        val stuck = tempRoot.resolve("loop-hook-p$dead-1").resolve("stuck").createDirectories()
+        stuck.resolve("file").writeText("left")
+        Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("r-x------"))
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val runner = ShellHookRunner(sandbox = hookSandbox(RecordingSandbox(), tempRoot = tempRoot), warn = { lines += it })
+
+        try {
+            val results = (1..2).map { runBlocking { runner.run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) } }
+
+            assertTrue(results.all { it.ok }, results.toString())
+            val line = lines.single()
+            assertTrue(line.startsWith("loop: "), line)
+            assertContains(line, tempRoot.toString())
+        } finally {
+            Files.walk(tempRoot).use { all ->
+                all.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.forEach {
+                    Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------"))
+                }
+            }
+        }
+    }
+
     /**
      * m5-24: a sandbox that records each command it wrapped, how often each was released and asked for its denials,
      * starts the command unwrapped and hands back [denials].
