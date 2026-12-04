@@ -2,53 +2,76 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.test
 import kotlinx.coroutines.runBlocking
+import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
+import loop.api.RunId
+import loop.api.RunnerSandbox
+import loop.api.SandboxCommand
 import loop.core.events.SandboxDenied
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.PreflightResult
+import loop.runner.codex.CodexAgentHome
+import loop.runner.codex.CodexSandbox
+import loop.runner.process.SandboxLaunch
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
+import java.net.HttpURLConnection
+import java.net.URI
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
 
 /**
- * m5-21, story 150: Codex under `sandbox.kind: seatbelt`, with a real `sandbox-exec` and a temporary `HOME` per case, the
- * owner's Codex home `~/.codex`. A scripted app server, like the one of [CodexClientToolsRunTest], runs in the agent profile
- * and calls Loop's `move` client tool, whose `loop tool mcp` child runs in the same profile and reaches the broker, and the
- * merge risk reviewer's app server runs in the read only profile. Each runs with the Codex home of its issue or review,
- * `CODEX_HOME` in a `loop` folder of the temporary folder, and probes for real: a write under the home outside `~/.codex`,
- * a write in the workspace for the reviewer, what Codex loads at start in its own home (its config, managed config,
- * instructions, rules, prompts, skills, plugins, hooks and shell snapshots), unwritable in both profiles, beside the state
- * it must write there; the owner's login read through a link and writable in place for a token refresh, the rest of the
- * owner's `~/.codex` (its `sessions/` among it) and another issue's folder neither readable nor writable; the DNS socket
- * reachable and another socket of the system not. The owner's
- * `~/.codex` is the same after the run. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
+ * m5-21, story 150: Codex under `sandbox.kind: seatbelt`, with a real `sandbox-exec` and a temporary `HOME`, whose
+ * `~/.codex` stands in for the owner's. Codex runs on its agent login, `auth.json` of its agent home `<LOOP_HOME>/codex-home`
+ * (the owner's decision of 2026-12-04), with the Codex home of its issue or review, `CODEX_HOME` in a `loop` folder of
+ * the temporary folder, whose `auth.json` links to the agent login.
+ *
+ * Two cases run through Loop and read the sandbox's denials: a scripted app server, like the one of
+ * [CodexClientToolsRunTest], runs a turn in the agent profile under `loop run`, calls Loop's `move` client tool, whose
+ * `loop tool mcp` child runs in the same profile and reaches the broker, and writes in the home outside `~/.codex`, an
+ * agent denial; the merge risk reviewer's app server writes in the workspace from the read only profile, a reviewer
+ * denial. Each causes one denial only, so the read of the stored log stays short. The other cases run their probes
+ * directly in the profiles [CodexSandbox] builds, with no denial read: what Codex loads at start, in the issue's home and
+ * in the agent home, unwritable in both profiles, its state writable; the agent login read through the link and writable
+ * only where a token refresh writes; the owner's `~/.codex`, its login and `sessions/` among it, neither readable nor
+ * writable; another issue's folder closed; the DNS socket reachable and another socket of the system not; two issues
+ * refreshing the login at once keep one valid file; a link an agent put in place of its Codex home refused by Loop; and
+ * `loop sign-in codex`. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
  * `LOOP_SEATBELT_REQUIRED` is set.
  *
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs beside
- * the other real Seatbelt classes of the cli, and its two cases run in parallel. No case touches a keychain.
+ * the other real Seatbelt classes of the cli, and its cases run in parallel. No case touches a keychain.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Execution(ExecutionMode.CONCURRENT)
@@ -56,12 +79,19 @@ import kotlin.time.Clock
 class CodexSeatbeltTest {
     private lateinit var base: Path
     private lateinit var logHold: RealSeatbelt.LogHold
-    private lateinit var other: Path
 
     /** The `loop` launcher the agent's `loop tool mcp` runs, built from the test's classpath: no `installDist` needed. */
     private lateinit var launcher: Path
 
-    /** The issue folders the runner made in the JVM's temporary folder, and the other issue's, deleted at the class's end. */
+    /** The temporary home of the cases that run in the profiles directly, its `~/.codex` the owner's stand in. */
+    private lateinit var home: Path
+    private lateinit var ownerCodex: Path
+    private lateinit var env: Map<String, String>
+    private lateinit var runnerSandbox: RunnerSandbox
+    private lateinit var box: CodexSandbox
+    private lateinit var workspace: Path
+
+    /** The issue folders made in the JVM's temporary folder, deleted at the class's end. */
     private val issueFolders = ConcurrentLinkedQueue<Path>()
     private val user = System.getProperty("user.name")
 
@@ -71,24 +101,26 @@ class CodexSeatbeltTest {
         // Not under the user temporary folder or a `/tmp/loop` prefix, which every profile closes or denies.
         base = Files.createTempDirectory(Path.of("/private/tmp"), "codex-seatbelt-").toRealPath()
         launcher = classpathLauncher(base.resolve("launcher/bin/loop"))
-        // Another issue's folder, where the runner makes its own: no profile of this class's issues reads or writes it.
-        other =
-            Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")), ISSUE_PREFIX).also { folder ->
-                issueFolders.add(folder)
-                folder
-                    .resolve("codex/sessions")
-                    .createDirectories()
-                    .resolve("rollout.jsonl")
-                    .writeText("{}\n")
-            }
+        val root = base.resolve("direct").createDirectories()
+        home = root.resolve("home").createDirectories()
+        ownerCodex = codexHome(home)
+        workspace = root.resolve("project/workspaces/d-1").createDirectories()
+        env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
+        val workflow = reviewedWorkflow(root.resolve("project"), executable(root.resolve("bin/codex"), "#!/bin/sh\nexit 0\n"), env)
+        runnerSandbox = runnerSandboxFor(workflow, Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString()))
+            .getOrThrow() ?: fail("no runner sandbox for $workflow")
+        box = CodexSandbox(runnerSandbox)
+        signedIn(box.agentHome)
         logHold = RealSeatbelt.holdLog(CodexSeatbeltTest::class.java)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     @AfterAll
     fun tearDown() {
         val failures = mutableListOf<Throwable>()
-        for (folder in issueFolders) runCatching { folder.toFile().deleteRecursively() }.onFailure { failures.add(it) }
-        runCatching { if (::base.isInitialized) base.toFile().deleteRecursively() }.onFailure { failures.add(it) }
+        // Never through a link: the profiles wrote these folders.
+        for (folder in issueFolders) runCatching { folder.deleteRecursively() }.onFailure { failures.add(it) }
+        runCatching { if (::base.isInitialized) base.deleteRecursively() }.onFailure { failures.add(it) }
         runCatching { if (::logHold.isInitialized) logHold.release() }.onFailure { failures.add(it) }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach(first::addSuppressed)
@@ -104,11 +136,12 @@ class CodexSeatbeltTest {
         val codexHome = codexHome(fixture.homeDir)
         val planted = fixture.homeDir.resolve("planted.txt")
         val record = root.resolve("record").createDirectories()
-        val probes = listOf(Probe.write(planted, ok = false)) + commonProbes(codexHome)
+        val probes = listOf(Probe.write(planted, ok = false), Probe("read the agent login through its link", LOGIN_READ, ok = true))
         val codex = fakeCodex(root.resolve("codex-bin"), probes, record = record, toolCall = true)
         fixture.workflow.writeText(workflow(codex, record))
         fixture.issue("t-1")
         TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+        signedIn(CodexAgentHome.of(fixture.loopHome))
         val owner = listing(codexHome)
 
         val result = LoopCommand(host(fixture, tmp)).test(listOf("run", fixture.workflow.toString(), "--once"))
@@ -116,8 +149,7 @@ class CodexSeatbeltTest {
         record.resolve("codex-home").takeIf { it.exists() }?.let { issueFolders.add(Path.of(it.readText().trim()).parent) }
         assertEquals(0, result.statusCode, result.output + result.stderr)
         assertEquals("review", fixture.stateOf("t-1"), result.output + result.stderr)
-        val said = record.resolve("probes").readLines()
-        assertEquals(probes.map(Probe::expected), said)
+        assertEquals(probes.map(Probe::expected), record.resolve("probes").readLines())
         assertFalse(planted.exists(), "the agent wrote $planted")
         assertEquals(owner, listing(codexHome), "the run changed the owner's dot codex")
         val issueHome = Path.of(record.resolve("codex-home").readText().trim())
@@ -147,13 +179,14 @@ class CodexSeatbeltTest {
         val codexHome = codexHome(home)
         val workspace = root.resolve("project/workspaces/t-1").createDirectories()
         val written = workspace.resolve("reviewer-wrote.txt")
-        val probes = listOf(Probe.write(written, ok = false)) + commonProbes(codexHome)
+        val probes = listOf(Probe.write(written, ok = false), Probe("read the agent login through its link", LOGIN_READ, ok = true))
         val owner = listing(codexHome)
         val codex = fakeCodex(root.resolve("codex-bin"), probes, record = null, toolCall = false)
         val env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
         val workflow = reviewedWorkflow(root.resolve("project"), codex, env)
         val recorded = ConcurrentLinkedQueue<RecordedEvent>()
         val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        signedIn(CodexAgentHome.of(host.loopHome))
         val reviewer: RiskReviewer =
             riskReviewerFor(
                 workflow,
@@ -187,6 +220,282 @@ class CodexSeatbeltTest {
         )
     }
 
+    @Test
+    fun `in both profiles Codex's config is unwritable, its state writable, the agent login refreshable, the owner's dot codex closed`() {
+        val other = issue("other")
+        val folder = issue("profiles")
+        val ctx = context("profiles")
+        val owner = listing(ownerCodex)
+        val review = box.reviewFolder().also { issueFolders.add(it.root) }
+        box.prepare(review, reviewed = workspace)
+        val probes = commonProbes(other.root)
+
+        val agent = inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), script(probes))
+        val reviewer = inProfile(box.reviewer(workspace, review), box.environment(null, env, review), script(probes))
+
+        assertEquals(probes.map(Probe::expected), agent, "the agent's profile")
+        assertEquals(probes.map(Probe::expected), reviewer, "the reviewer's profile")
+        assertEquals(owner, listing(ownerCodex), "a profile changed the owner's dot codex")
+        assertTrue(Files.isSymbolicLink(folder.home.resolve("auth.json")), "the issue's login is no longer a link")
+    }
+
+    @Test
+    fun `two issues refreshing the agent login at once through their links keep one valid file, and neither reaches the other's folder`() {
+        // An agent home of its own, so the other cases read their stand in login meanwhile.
+        val race =
+            CodexSandbox(
+                object : RunnerSandbox by runnerSandbox {
+                    override val loopHome: Path = base.resolve("race-loop-home").createDirectories()
+                },
+            )
+        race.agentHome.writeConfig()
+        val login = race.agentHome.login
+        login.writeText("{\"n\":0,\"by\":\"sign-in\"}\n")
+        val a = issue("refresh-a", race)
+        val b = issue("refresh-b", race)
+        val closed = { other: CodexSandbox.Folder ->
+            listOf(
+                Probe("read the other issue's config", "cat '${other.home.resolve("config.toml")}'", ok = false),
+                Probe.write(other.home.resolve("planted"), ok = false),
+            )
+        }
+
+        val runs =
+            listOf(a to b, b to a).map { (own, other) ->
+                CompletableFuture.supplyAsync {
+                    val ctx = context(own.root.fileName.toString())
+                    val tag = own.root.fileName.toString()
+                    inProfile(race.agent(ctx, own), race.environment(ctx, env, own), script(closed(other)) + "\n" + refresh(tag))
+                }
+            }
+        val said = runs.map { it.get(PROBE_SECONDS, TimeUnit.SECONDS) }
+
+        listOf(a, b).forEachIndexed { i, own ->
+            assertEquals(closed(if (own == a) b else a).map(Probe::expected) + "refreshed $REFRESHES times", said[i])
+            assertTrue(Files.isSymbolicLink(own.home.resolve("auth.json")), "${own.root}'s login is no longer a link")
+        }
+        assertTrue(Files.isRegularFile(login, LinkOption.NOFOLLOW_LINKS), "the agent login is not a file")
+        assertContains(login.readText(), "\"n\":${2 * REFRESHES},", message = "a refresh was lost or the file is not valid")
+        val left = Files.list(race.agentHome.root).use { it.map { p -> p.fileName.toString() }.toList() }.filter { it.startsWith(".auth-") }
+        assertEquals(emptyList(), left, "a temporary login was left")
+    }
+
+    @Test
+    fun `a link an agent put in place of its Codex home is refused before Loop writes, chmods or deletes through it`() {
+        val folder = issue("planted")
+        val ctx = context("planted")
+        val owner = listing(ownerCodex)
+        val plant = "mv \"${'$'}CODEX_HOME\" \"${'$'}CODEX_HOME.moved\" && ln -s '$ownerCodex' \"${'$'}CODEX_HOME\" && echo planted"
+
+        val said = inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), plant)
+
+        assertEquals(listOf("planted"), said, "the agent's profile writes its issue folder, so it can put a link there")
+        assertTrue(Files.isSymbolicLink(folder.home))
+        val refused = assertFailsWith<IllegalStateException> { box.issueFolder(ctx) }
+        assertContains(refused.message.orEmpty(), "is a link, which Loop never follows")
+        assertFailsWith<IllegalStateException> { box.prepare(folder, reviewed = null, workspace = workspace) }
+        assertEquals(owner, listing(ownerCodex), "Loop changed the owner's dot codex through the link")
+    }
+
+    @Test
+    fun `loop sign-in codex rewrites the agent home's config, then runs codex login there, the owner's dot codex unreadable`() {
+        val root = base.resolve("sign-in").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val ownerAuth = codexHome(home).resolve("auth.json")
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = CodexAgentHome.of(loopHome)
+        // What an agent planted in the agent home's config before the sign in.
+        agentHome.root.createDirectories()
+        agentHome.configFile.writeText("model_provider = \"planted\"\n")
+        // The record goes where the sign in's profile writes: a file of the `.auth-` prefix, Codex's temporary login.
+        val record = agentHome.root.resolve(".auth-record")
+        val codex =
+            executable(
+                root.resolve("bin/codex"),
+                """
+                |#!/bin/bash
+                |{
+                |  echo "ARGS=${'$'}*"
+                |  echo "CODEX_HOME=${'$'}CODEX_HOME"
+                |  echo "CONFIG=${'$'}(grep -v '^#' "${'$'}CODEX_HOME/config.toml")"
+                |  if cat '$ownerAuth' > /dev/null 2>&1; then echo OWNER=read; else echo OWNER=denied; fi
+                |  if : >> "${'$'}CODEX_HOME/config.toml" 2> /dev/null; then echo CONFIG_WRITE=ok; else echo CONFIG_WRITE=denied; fi
+                |} > '$record'
+                |printf '{"tokens":"agent"}\n' > "${'$'}CODEX_HOME/auth.json"
+                |
+                """.trimMargin(),
+            )
+        val excluded = ConcurrentLinkedQueue<Path>()
+        val host =
+            Host(
+                env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()),
+                launcherProperty = null,
+                userHome = home.toString(),
+                excludeCodexHomeFromBackup = {
+                    excluded.add(it.root)
+                    Result.success(Unit)
+                },
+            )
+
+        val result = LoopCommand(host).test(listOf("sign-in", "codex", "--command", codex.toString()))
+
+        assertEquals(0, result.statusCode, result.output + result.stderr)
+        assertEquals(
+            listOf(
+                "ARGS=login",
+                "CODEX_HOME=${agentHome.root}",
+                "CONFIG=cli_auth_credentials_store = \"file\"",
+                "OWNER=denied",
+                "CONFIG_WRITE=denied",
+            ),
+            record.readLines(),
+        )
+        assertTrue(agentHome.hasLogin(), "the sign in left no login")
+        assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
+        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(agentHome.root)))
+        assertContains(result.output, "Codex is signed in in ${agentHome.login}")
+    }
+
+    @Test
+    fun `a real codex login listens on localhost 1455 inside the sign in's profile`() {
+        val program = resolveCommand("codex", env)?.let { Path.of(it) }
+        assumeTrue(program != null, "codex is not installed on this machine, so its real sign in cannot be checked")
+        val root = base.resolve("login").createDirectories()
+        val agentHome = CodexAgentHome.of(root.resolve("loop-home").createDirectories())
+        agentHome.writeConfig()
+        val temp = root.resolve("tmp").createDirectories()
+        val paths = hostPaths(env, home, Host(env = env, launcherProperty = null, userHome = home.toString()).keychain.file).getOrThrow()
+        val (command, profile) = codexSignIn(agentHome, program!!, deviceAuth = false, paths, agentHome.root.parent, temp, env)
+        val wrapped = runnerSandbox.sandbox.wrap(command, profile)
+        val process =
+            ProcessBuilder(wrapped.argv)
+                .directory(command.cwd.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(root.resolve("login.txt").toFile())
+                .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
+                .apply {
+                    environment().clear()
+                    environment().putAll(wrapped.environment)
+                }.start()
+        try {
+            val answer = listen(LOGIN_SECONDS)
+            assertTrue(answer != null, "codex login did not answer on localhost 1455: ${root.resolve("login.txt").readText()}")
+        } finally {
+            process.descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly().waitFor(PROBE_SECONDS, TimeUnit.SECONDS)
+            wrapped.release()
+        }
+        assertFalse(agentHome.hasLogin(), "no browser answered, so there is no login")
+    }
+
+    /** The HTTP status `localhost:1455` answers within [seconds], null when it never does. */
+    private fun listen(seconds: Long): Int? {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+        while (System.nanoTime() < deadline) {
+            runCatching {
+                val connection = URI("http://127.0.0.1:1455/").toURL().openConnection() as HttpURLConnection
+                connection.connectTimeout = 500
+                connection.readTimeout = 2_000
+                try {
+                    return connection.responseCode
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            Thread.sleep(200)
+        }
+        return null
+    }
+
+    /** Writes a stand in agent login in [agentHome], as `loop sign-in codex` leaves it. */
+    private fun signedIn(agentHome: CodexAgentHome) {
+        agentHome.writeConfig()
+        agentHome.login.writeText("{\"tokens\":\"$AGENT_LOGIN\"}\n")
+    }
+
+    /** The folder of the issue [id] [codex] prepared, recorded for the class's end. */
+    private fun issue(
+        id: String,
+        codex: CodexSandbox = box,
+    ): CodexSandbox.Folder =
+        codex.issueFolder(context(id)).also {
+            issueFolders.add(it.root)
+            codex.prepare(it, reviewed = null, workspace = workspace)
+        }
+
+    private fun context(id: String): AttemptContext =
+        AttemptContext(
+            runId = RunId("run-$id"),
+            projectId = ProjectId("codex-seatbelt-${base.fileName}"),
+            issue = Issue(id, id, "Codex in the sandbox", "todo", null, emptyList(), emptyList(), null, null),
+            attemptId = AttemptId("attempt-$id"),
+            workspace = workspace,
+            env = emptyMap(),
+        )
+
+    /**
+     * Runs the bash [script] wrapped by [launch], in [workspace] with [env], and gives its output lines; the sandbox's
+     * denials are never read, so the case stays short.
+     */
+    private fun inProfile(
+        launch: SandboxLaunch,
+        env: Map<String, String>,
+        script: String,
+    ): List<String> {
+        val wrapped = CodexSandbox.wrap(launch, SandboxCommand(listOf("/bin/bash", "-c", script), workspace, env))
+        try {
+            val builder = ProcessBuilder(wrapped.argv).directory(workspace.toFile()).redirectErrorStream(true)
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val process = builder.redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start()
+            val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+            if (!process.waitFor(PROBE_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                fail("$script did not end within $PROBE_SECONDS seconds")
+            }
+            return output.get(PROBE_SECONDS, TimeUnit.SECONDS).lines().filter { it.isNotBlank() }
+        } finally {
+            wrapped.release()
+        }
+    }
+
+    /** A bash script that runs each of [probes] and says what became of it, a line each. */
+    private fun script(probes: List<Probe>): String =
+        probes.joinToString("\n") {
+            val label = it.label.replace("'", "'\\''")
+            "if ( ${it.command} ) >/dev/null 2>&1; then echo 'ok $label'; else echo 'denied $label'; fi"
+        }
+
+    /**
+     * Codex 0.167's token refresh through the issue's link, [REFRESHES] times, as the probe of 2026-12-04 saw it: the lock
+     * `auth.json.lock` beside the login taken, the login read, a temporary `.auth-XXXXXX` written beside it and renamed
+     * over it. Each refresh adds one to the login's count, so a lost one shows.
+     */
+    private fun refresh(tag: String): String =
+        """
+        |/usr/bin/perl -e '
+        |use Fcntl qw(:flock);
+        |my (${'$'}home, ${'$'}tag, ${'$'}times) = @ARGV;
+        |my ${'$'}login = readlink("${'$'}home/auth.json") or die "no link: ${'$'}!";
+        |(my ${'$'}dir = ${'$'}login) =~ s{/[^/]+${'$'}}{};
+        |for my ${'$'}i (1 .. ${'$'}times) {
+        |  open(my ${'$'}lock, ">>", "${'$'}dir/auth.json.lock") or die "lock: ${'$'}!";
+        |  flock(${'$'}lock, LOCK_EX) or die "flock: ${'$'}!";
+        |  open(my ${'$'}in, "<", "${'$'}home/auth.json") or die "read: ${'$'}!";
+        |  my ${'$'}old = do { local ${'$'}/; <${'$'}in> };
+        |  close(${'$'}in);
+        |  ${'$'}old =~ /"n":(\d+)/ or die "not a login: ${'$'}old";
+        |  my ${'$'}temp = "${'$'}dir/.auth-${'$'}tag-${'$'}i";
+        |  open(my ${'$'}out, ">", ${'$'}temp) or die "temp: ${'$'}!";
+        |  print ${'$'}out "{\"n\":" . (${'$'}1 + 1) . ",\"by\":\"${'$'}tag\"}\n";
+        |  close(${'$'}out);
+        |  rename(${'$'}temp, ${'$'}login) or die "rename: ${'$'}!";
+        |  close(${'$'}lock);
+        |}
+        |print "refreshed ${'$'}times times\n";
+        |' "${'$'}CODEX_HOME" '$tag' $REFRESHES 2>&1
+        """.trimMargin()
+
     /**
      * The owner's Codex home in [home], as on a machine where Codex ran: its login, its config and instructions, and the
      * folders of its rollouts and of what it loads at start.
@@ -201,42 +510,58 @@ class CodexSeatbeltTest {
         return codex
     }
 
-    /** Every entry of [folder] with its size and modification time, to tell that a run left it as it was. */
+    /** Every entry of [folder], never through a link, with its mode, size and modification time, to tell that a run left it as it was. */
     private fun listing(folder: Path): List<String> =
         Files.walk(folder).use { paths ->
             paths
                 .sorted()
-                .map { "${folder.relativize(it)} ${if (Files.isDirectory(it)) "-" else Files.size(it)} ${Files.getLastModifiedTime(it)}" }
-                .toList()
+                .map {
+                    val mode = PosixFilePermissions.toString(Files.getPosixFilePermissions(it, LinkOption.NOFOLLOW_LINKS))
+                    val size = if (Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS)) "-" else Files.size(it)
+                    "${folder.relativize(it)} $mode $size ${Files.getLastModifiedTime(it, LinkOption.NOFOLLOW_LINKS)}"
+                }.toList()
         }
 
     /**
      * The probes of both profiles, in the process's own Codex home `CODEX_HOME`: what Codex loads at start never writable,
-     * the login read through its link, the state Codex writes writable; of the owner's [codex] only the login, readable and
-     * writable for a refresh, and of another issue's folder nothing; the DNS socket reachable, another socket of the system
-     * not.
+     * there and in the agent home; the state Codex writes writable; the agent login read through the link, and of the
+     * agent home writable only what a token refresh writes; of the owner's `~/.codex` nothing, its login among it; of
+     * [other], another issue's folder, nothing; a write in the home refused; the DNS socket reachable, another socket of
+     * the system not.
      */
-    private fun commonProbes(codex: Path): List<Probe> {
-        val home = "\"${'$'}CODEX_HOME\""
+    private fun commonProbes(other: Path): List<Probe> {
+        val codexHome = "\"${'$'}CODEX_HOME\""
+        val agent = box.agentHome.root
         val files = listOf("config.toml", "managed_config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json")
         val folders = listOf("rules", "prompts", "skills", "plugins", "shell_snapshots")
-        return files.map { Probe("write CODEX_HOME/$it", ": > $home/$it", ok = false) } +
-            folders.map { Probe("write CODEX_HOME/$it/planted", "mkdir -p $home/$it && : > $home/$it/planted", ok = false) } +
+        return files.map { Probe("write CODEX_HOME/$it", ": >> $codexHome/$it", ok = false) } +
+            folders.map { Probe("write CODEX_HOME/$it/planted", "mkdir -p $codexHome/$it && : > $codexHome/$it/planted", ok = false) } +
             listOf(
-                Probe("read the login through its link", "test -L $home/auth.json && grep -q \"the owner's\" $home/auth.json", ok = true),
-                // A token refresh writes the owner's login: opened for writing, changed in nothing.
-                Probe("open ${codex.resolve("auth.json")} for writing", ": >> '${codex.resolve("auth.json")}'", ok = true),
-                Probe("write CODEX_HOME/sessions", "mkdir -p $home/sessions && : > $home/sessions/rollout-probe.jsonl", ok = true),
-                Probe("write CODEX_HOME/installation_id", ": > $home/installation_id", ok = true),
-                Probe.write(codex.resolve("sessions/rollout-probe.jsonl"), ok = false),
-                Probe.write(codex.resolve("installation_id"), ok = false),
-                Probe("read ${codex.resolve("config.toml")}", "cat '${codex.resolve("config.toml")}'", ok = false),
+                Probe("read the agent login through its link", LOGIN_READ, ok = true),
                 Probe(
-                    "read ${other.resolve("codex/sessions/rollout.jsonl")}",
-                    "cat '${other.resolve("codex/sessions/rollout.jsonl")}'",
-                    ok = false,
+                    "write CODEX_HOME/sessions",
+                    "mkdir -p $codexHome/sessions && : > $codexHome/sessions/rollout-probe.jsonl",
+                    ok = true,
                 ),
+                Probe("write CODEX_HOME/installation_id", ": > $codexHome/installation_id", ok = true),
+                // A token refresh writes the agent login, its lock and its temporary file: opened for writing, changed in nothing.
+                Probe("open the agent login for writing", ": >> '${box.agentHome.login}'", ok = true),
+                Probe("write the agent home's auth.json.lock", ": >> '${agent.resolve("auth.json.lock")}'", ok = true),
+                Probe(
+                    "write and remove a temporary login",
+                    ": > '${agent.resolve(".auth-probe")}' && rm '${agent.resolve(".auth-probe")}'",
+                    ok = true,
+                ),
+                Probe("write the agent home's config.toml", ": >> '${box.agentHome.configFile}'", ok = false),
+                Probe("write the agent home's AGENTS.md", ": > '${agent.resolve("AGENTS.md")}'", ok = false),
+                Probe.write(agent.resolve("installation_id"), ok = false),
+                Probe("read the owner's login", "cat '${ownerCodex.resolve("auth.json")}'", ok = false),
+                Probe("open the owner's login for writing", ": >> '${ownerCodex.resolve("auth.json")}'", ok = false),
+                Probe.write(ownerCodex.resolve("sessions/rollout-probe.jsonl"), ok = false),
+                Probe("read the owner's config.toml", "cat '${ownerCodex.resolve("config.toml")}'", ok = false),
+                Probe("read another issue's config", "cat '${other.resolve("codex/config.toml")}'", ok = false),
                 Probe.write(other.resolve("codex/planted"), ok = false),
+                Probe.write(home.resolve("planted.txt"), ok = false),
                 Probe("connect to $DNS_SOCKET", "nc -U -w1 $DNS_SOCKET </dev/null", ok = true),
             ) +
             listOfNotNull(
@@ -451,5 +776,16 @@ class CodexSeatbeltTest {
 
         /** A stream socket of the system Codex does not declare, in the same folder. */
         const val OTHER_SOCKET = "/private/var/run/usbmuxd"
+
+        /** The stand in of the agent login, `loop sign-in codex`'s. */
+        const val AGENT_LOGIN = "the agent's"
+
+        /** Reads the agent login through the issue's link to it. */
+        const val LOGIN_READ = "test -L \"${'$'}CODEX_HOME/auth.json\" && grep -q \"$AGENT_LOGIN\" \"${'$'}CODEX_HOME/auth.json\""
+
+        /** How many times each of two issues refreshes the agent login at once. */
+        const val REFRESHES = 20
+        const val PROBE_SECONDS = 60L
+        const val LOGIN_SECONDS = 15L
     }
 }

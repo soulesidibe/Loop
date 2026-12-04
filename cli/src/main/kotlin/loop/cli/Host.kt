@@ -36,6 +36,7 @@ import loop.runner.claudecode.ClaudeCodePreflight
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.claudecode.ClaudeCodeSettings
 import loop.runner.claudecode.PreflightResult
+import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
 import loop.tracker.github.GitHubClients
@@ -90,6 +91,8 @@ class Host(
      * addexclusion`, which took 11 seconds on an empty folder; tests fake it.
      */
     val excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
+    /** m5-21: the same for Codex's agent home, for `loop sign-in codex`; tests fake it. */
+    val excludeCodexHomeFromBackup: (CodexAgentHome) -> Result<Unit> = CodexAgentHome::excludeFromBackup,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -665,15 +668,25 @@ fun sandboxRefusal(
  */
 fun reviewerSandboxRefusal(workflow: WorkflowFile): String? {
     val sandbox = workflow.config.sandbox?.takeUnless { it.none } ?: return null
-    val delivery =
+    if (!riskReviewerRuns(workflow)) return null
+    val model =
         workflow.config.kinds
             ?.code
-            ?.delivery ?: return null
-    if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null) return null
-    val model = delivery.risk.reviewer ?: return null
+            ?.delivery
+            ?.risk
+            ?.reviewer ?: return null
     if (riskReviewerRuntime(workflow) != RiskReviewerRuntime.Gemini) return null
     return "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the ${sandbox.kind} sandbox yet, so it " +
         "would review outside it. Name a Claude model there, or set sandbox.kind to none"
+}
+
+/** Whether a merge risk reviewer of [workflow] runs: `policy: auto` with merge and a `risk.reviewer`. */
+fun riskReviewerRuns(workflow: WorkflowFile): Boolean {
+    val delivery =
+        workflow.config.kinds
+            ?.code
+            ?.delivery ?: return false
+    return delivery.policy == DeliveryPolicy.Auto && delivery.pullRequest?.merge != null && delivery.risk.reviewer != null
 }
 
 /**
