@@ -13,10 +13,11 @@ import java.nio.file.StandardCopyOption
  * A workspace held aside while Loop acts on it host side (m5-23). A process a check or the agent left running, one that
  * escaped its process group, can keep swapping a folder of the workspace for a link between two steps of Loop's, so a
  * check of the path and the act that follows it never see the same tree. Under a sandbox, Loop renames the workspace to
- * its held name beside it in the workspace root ([heldPath]), acts there, then renames it back. Every profile denies the
- * workspace root but the workspace's own path, and pins that path, so while the workspace is held no sandboxed process
- * reads or writes a file of it, and none makes a folder or a link at its path: the tree Loop acts on stays as it was
- * when the hold began. A link already in it is a link Loop sees, never a link that appears after the check.
+ * its held name beside it in the workspace root ([heldPath]), acts there, then renames it back. The agent's, the
+ * reviewer's, the check and the holdout profiles deny the workspace root but the workspace's own path, and pin that path,
+ * so while the workspace is held no sandboxed process reads or writes a file of it, and none makes a folder or a link at
+ * its path: the tree Loop acts on stays as it was when the hold began. A link already in it is a link Loop sees, never a
+ * link that appears after the check.
  *
  * Only under a sandbox kind other than `none`: with `none` nothing denies the held folder, and a process could make a
  * folder at the workspace's path while it is held, so the rename back would fail.
