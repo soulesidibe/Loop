@@ -9,8 +9,10 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.text.Normalizer
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -136,7 +138,7 @@ class ClaudeAgentHome(
         replace(settings, SETTINGS_JSON)
         configDir.resolve(CLAUDE_MD).deleteIfExists()
         EMPTIED.map(configDir::resolve).forEach { folder ->
-            folder.toFile().deleteRecursively()
+            emptyOut(folder)
             ownFolder(folder)
         }
         resetGlobalConfig()
@@ -153,7 +155,7 @@ class ClaudeAgentHome(
         replace(sessionConfig.resolve(SETTINGS), SETTINGS_JSON)
         sessionConfig.resolve(CLAUDE_MD).deleteIfExists()
         (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach { folder ->
-            folder.toFile().deleteRecursively()
+            emptyOut(folder)
             ownFolder(folder)
         }
         replace(sessionConfig.resolve(GLOBAL_CONFIG), withoutConfigKeys(globalConfig).toString())
@@ -234,6 +236,15 @@ class ClaudeAgentHome(
                 else -> throw IllegalStateException("security find-generic-password failed, exit ${result.exitCode}: ${result.firstLine()}")
             }
         }
+
+    /**
+     * Deletes [folder] and what it holds, a link as the link only: an agent can write these folders, and
+     * `File.deleteRecursively` follows a link, so a link to a folder of the home would make Loop delete its files.
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private fun emptyOut(folder: Path) {
+        folder.deleteRecursively()
+    }
 
     /** A folder of the agent home, made when missing, mode 0700. */
     private fun ownFolder(folder: Path) {

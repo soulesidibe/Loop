@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.FakeSandbox
@@ -13,6 +14,7 @@ import loop.api.RunId
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxPath.Match
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.api.SecretRedactor
@@ -31,6 +33,7 @@ import loop.core.orchestrator.issue
 import loop.core.sandbox.CheckSandbox
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
+import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.waiting.Wait
 import loop.core.workflow.AgentConfig
@@ -41,9 +44,14 @@ import loop.core.workflow.LiveTrackers
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -75,21 +83,22 @@ class CheckSandboxDeniedTest {
             agentPath = "/usr/bin:/bin",
         )
 
-    private fun runner(sandbox: Sandbox) =
-        CoreCheckRunner(
-            sandbox =
-                Result.success(
-                    CheckSandbox(
-                        sandbox = sandbox,
-                        config = SandboxConfig(kind = sandbox.kind),
-                        deny = DenyList(),
-                        loopHome = loopHome,
-                        workspaceRoot = workspaceRoot,
-                        host = hostPaths,
-                        tempRoot = root.resolve("T"),
-                    ),
-                ),
+    /** The project's object folder, which a `clone --shared` workspace borrows. */
+    private val projectObjects: Path = root.resolve("project/.git/objects").createDirectories()
+
+    private fun checkSandbox(sandbox: Sandbox) =
+        CheckSandbox(
+            sandbox = sandbox,
+            config = SandboxConfig(kind = sandbox.kind),
+            deny = DenyList(),
+            loopHome = loopHome,
+            workspaceRoot = workspaceRoot,
+            host = hostPaths,
+            tempRoot = hostPaths.userTemp,
+            projectObjects = projectObjects,
         )
+
+    private fun runner(sandbox: Sandbox) = CoreCheckRunner(sandbox = Result.success(checkSandbox(sandbox)))
 
     private class FakeHost(
         override val tracker: FakeTracker,
@@ -255,6 +264,57 @@ class CheckSandboxDeniedTest {
             assertTrue(result.couldNotRun.orEmpty().contains("the fake sandbox refuses"), result.toString())
             assertFalse(marker.toFile().exists(), "the check ran outside the sandbox")
         }
+
+    @Test
+    fun `a link a check leaves in its TMPDIR never makes Loop delete the link's target, and the folder goes`() =
+        // Real time: the check is a real process, whose timeout must not run on runTest's virtual clock.
+        runBlocking {
+            val victim = home.resolve("Documents/victim").createDirectories()
+            val file = victim.resolve("thesis.txt").also { it.writeText("keep me") }
+
+            val result =
+                runner(FakeSandbox()).run(
+                    CheckConfig.Command("ln -s '$victim' \"\$TMPDIR/l\" && test -f \"\$TMPDIR/l/thesis.txt\""),
+                    workspace,
+                    emptyMap(),
+                    CheckProcess.CHECK,
+                )
+
+            assertTrue(result.passed, result.toString())
+            assertTrue(file.exists(), "Loop deleted the target of the check's link")
+            assertEquals("keep me", file.readText())
+            assertEquals(emptyList(), hostPaths.userTemp.listDirectoryEntries(), "the check's temporary folder stayed")
+        }
+
+    @Test
+    fun `a check's temporary folder is named under Loop's prefix, so another check's profile denies it`() {
+        val checks = checkSandbox(FakeSandbox())
+        val mine = checks.newTemp()
+        val other = checks.newTemp()
+
+        assertTrue(mine.fileName.toString().startsWith(Profiles.LOOP_ENTRY_PREFIX), mine.toString())
+        val profile = checks.profile(CheckProcess.CHECK, workspace, mine)
+        val denied = profile.denied.filter { it.match == Match.Prefix }.map { it.path }
+        assertTrue(denied.any { other.toString().startsWith(it) }, "the other check's folder $other is not denied: $denied")
+        assertFalse(profile.exceptions.any { other.toString().startsWith(it.path) }, "the other check's folder is excepted")
+        assertTrue(profile.exceptions.any { it.path == mine.toString() }, "the check's own folder is not excepted")
+    }
+
+    @Test
+    fun `an alternates line naming another folder than the project's objects adds no readable path`() {
+        val info = workspace.resolve(".git/objects/info").createDirectories()
+        val link = root.resolve("objects-link").also { Files.createSymbolicLink(it, projectObjects) }
+        info.resolve("alternates").writeText("$projectObjects\n$home\n../../../../home\n$link\n$root\n")
+
+        assertEquals(listOf(projectObjects), CheckSandbox.sharedObjects(workspace, projectObjects))
+        assertEquals(emptyList(), CheckSandbox.sharedObjects(workspace, null), "no project objects, nothing shared")
+
+        val profile = checkSandbox(FakeSandbox()).profile(CheckProcess.CHECK, workspace, hostPaths.userTemp.resolve("loop-check-1"))
+        assertTrue(profile.readable.any { it.path == projectObjects.toString() }, "the project's objects are not readable")
+        listOf(home, root).forEach { folder ->
+            assertFalse(profile.readable.any { it.path == folder.toString() }, "$folder is readable through the alternates")
+        }
+    }
 
     /** Whether a process under [profile] reads the holdout folder: it is an exception, and not a secret. */
     private fun readsHoldouts(profile: SandboxProfile): Boolean {

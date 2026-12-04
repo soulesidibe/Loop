@@ -184,12 +184,16 @@ class ProfilesTest {
     }
 
     @Test
-    fun `the workspace, its scratch folder, the attempt's temporary folder, the runner's state folder and sandbox writable are writable`() {
-        val writable = profile().writable
+    fun `the workspace, a real scratch folder in it, the attempt's temporary folder, the state folder and sandbox writable are writable`() {
+        workspace.resolve(".scratch").createDirectories()
+        val profile = profile()
+        val writable = profile.writable
 
-        listOf(workspace, workspace.resolve(".scratch"), attemptTemp, state, home.resolve(".gradle"), userTemp, userCache).forEach {
+        listOf(workspace, attemptTemp, state, home.resolve(".gradle"), userTemp, userCache).forEach {
             assertContains(writable, subpath(it), "$it writable")
         }
+        assertTrue(writable(profile, workspace.resolve(".scratch/gradle-daemon/x")), "the workspace's own scratch folder is writable")
+        assertFalse(writable.any { it.path.endsWith("/.scratch") }, "the scratch folder needs no rule of its own")
         listOf("/dev/null", "/dev/zero", "/dev/dtracehelper").forEach { assertContains(writable, SandboxPath(it, Match.Literal)) }
         assertContains(writable, SandboxPath("/dev/fd", Match.Subpath))
         assertFalse(covers(writable, home.resolve("Documents")), "nothing else of the home folder is writable")
@@ -372,6 +376,48 @@ class ProfilesTest {
             assertIs<IllegalArgumentException>(refused, named)
             assertContains(refused.message.orEmpty(), named)
         }
+    }
+
+    /** The agent's, the reviewer's, the check's and the holdout check's profile of [paths], or why each was refused. */
+    private fun fourProfiles(paths: AttemptPaths): Map<String, Result<SandboxProfile>> =
+        mapOf(
+            "agent" to Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, paths, host),
+            "reviewer" to Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, paths, host),
+            "check" to Profiles.check(sandbox, DenyList(), paths, host),
+            "holdout" to Profiles.holdout(sandbox, DenyList(), paths, host),
+        )
+
+    @Test
+    fun `a scratch folder that links out of the workspace opens nothing of its target, write or read`() {
+        val documents = home.resolve("Documents").createDirectories()
+        Files.createSymbolicLink(workspace.resolve(".scratch"), home)
+
+        val writers = fourProfiles(attempt).filterKeys { it != "reviewer" }
+        writers.forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            listOf(home.resolve(".zshrc"), documents.resolve("x"), home.resolve(".gradle/init.d/evil.gradle")).forEach {
+                assertFalse(writable(profile, it), "the $name profile writes $it through the scratch link")
+            }
+            assertFalse(readable(profile, home.resolve(".zshrc")), "the $name profile reads the home folder through the scratch link")
+            assertFalse(covers(profile.writable + profile.readable, home), "the $name profile names the link's target")
+        }
+    }
+
+    @Test
+    fun `a workspace that is a link is refused in the four profiles, to a folder outside the root or to another workspace`() {
+        val documents = home.resolve("Documents").createDirectories()
+        val other = workspaceRoot.resolve("Loop-132").createDirectories()
+        val toDocuments = Files.createSymbolicLink(workspaceRoot.resolve("Loop-133"), documents)
+        val toOther = Files.createSymbolicLink(workspaceRoot.resolve("Loop-134"), other)
+
+        for (link in listOf(toDocuments, toOther)) {
+            fourProfiles(attempt.copy(workspace = link)).forEach { (name, built) ->
+                val refused = built.exceptionOrNull()
+                assertIs<IllegalArgumentException>(refused, "the $name profile of the workspace $link")
+                assertContains(refused.message.orEmpty(), "is a link")
+            }
+        }
+        fourProfiles(attempt).forEach { (name, built) -> assertTrue(built.isSuccess, "the $name profile of a real workspace: $built") }
     }
 
     @Test

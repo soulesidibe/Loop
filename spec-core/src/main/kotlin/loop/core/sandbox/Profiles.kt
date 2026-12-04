@@ -207,8 +207,8 @@ object Profiles {
     }
 
     /**
-     * The profile of a visible check (m5-23, story 153): the agent's writable paths, its workspace and the workspace's
-     * `.scratch/`, `sandbox.writable`, the check's own temporary folder ([AttemptPaths.temp]) and the user temporary and
+     * The profile of a visible check (m5-23, story 153): the agent's writable paths, its workspace (a real `.scratch/` in
+     * it included, never the target of a `.scratch` link), `sandbox.writable`, the check's own temporary folder ([AttemptPaths.temp]) and the user temporary and
      * cache folders, plus the paths a resource [granted] the check, writable. Nothing of a runner: no state folder, no
      * login, no agent home, no generated file and no broker socket. The rest is the agent's: `gh` and the git credential
      * helpers denied, `~/Library/Keychains` denied, the login keychain included, the [DENIED_OPERATIONS] refused, Loop's
@@ -275,11 +275,14 @@ object Profiles {
                     "the holdout folder" to holdouts,
                 )
         keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
+        linkedWorkspace(attempt)?.let { return Result.failure(IllegalArgumentException(it)) }
         widening(attempt, host, holdouts)?.let { return Result.failure(IllegalArgumentException(it)) }
         homeRefusal(needs, attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
 
         val home = host.home
-        val owned = if (writes) listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH)) + sandbox.writable + granted else emptyList()
+        // The workspace's subpath covers a real `.scratch/` in it. Never a rule of its own: a `.scratch` the agent or a
+        // check made a link would get its target's real path, the home folder for example, writable in the next profile.
+        val owned = if (writes) listOf(attempt.workspace) + sandbox.writable + granted else emptyList()
         val shared = if (writes) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
         // A check's `sh` opens the terminal device as it starts, bash and zsh both. The check runs in a session of its own
         // (SessionProcess), with no controlling terminal, so the open reaches none: allowed, never a denial of each check.
@@ -368,6 +371,22 @@ object Profiles {
             real(attempt.workspaceRoot) to Match.Subpath,
             real(host.home.resolve(KEYCHAINS)) to Match.Subpath,
         ) + host.gradleUserHomes.map { real(it.resolve(GRADLE_DAEMON)) to Match.Subpath }
+
+    /**
+     * Why the [attempt]'s workspace cannot be the profile's: it, or a folder between it and the workspace root, is a
+     * link, so its real path differs from the one resolved through the real workspace root alone. A check can swap its
+     * workspace for a link, to the home folder or to another workspace, and every rule of the next profile would follow
+     * it. A workspace outside the root is checked against its parent folder. Null when the workspace is a real folder.
+     */
+    private fun linkedWorkspace(attempt: AttemptPaths): String? {
+        val workspace = attempt.workspace.toAbsolutePath().normalize()
+        val root = attempt.workspaceRoot.toAbsolutePath().normalize()
+        val base = (if (workspace.startsWith(root) && workspace != root) root else workspace.parent) ?: return null
+        val expected = real(base).resolve(base.relativize(workspace))
+        val actual = real(workspace)
+        if (actual == expected) return null
+        return "the workspace $workspace is a link, or sits in one, to $actual; remove it so Loop makes the workspace again"
+    }
 
     /**
      * Why the [attempt]'s own paths cannot be the profile's exceptions: one of them, its workspace, its temporary folder

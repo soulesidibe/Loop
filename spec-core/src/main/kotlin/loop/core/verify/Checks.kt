@@ -12,6 +12,8 @@ import loop.core.workflow.CheckConfig
 import java.nio.file.Path
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 
 /**
  * What one check run did (m2-03). [exitCode] is null when the check timed out, could not start
@@ -182,6 +184,7 @@ class CoreCheckRunner(
      * Runs the command [check] wrapped by the [built] sandbox under the profile of [process], then reads its denials. The
      * temporary folder is removed and the wrapped command released whatever happens, a cancellation included.
      */
+    @OptIn(ExperimentalPathApi::class)
     private suspend fun sandboxed(
         built: Result<CheckSandbox>,
         check: CheckConfig.Command,
@@ -215,7 +218,9 @@ class CoreCheckRunner(
                 runCatching { wrapped.release() }
             }
         } finally {
-            runCatching { temp.toFile().deleteRecursively() }
+            // Never File.deleteRecursively, which follows links: a check that linked a folder of the home from its TMPDIR
+            // would make Loop, outside the sandbox, delete the folder's files.
+            runCatching { temp.deleteRecursively() }
         }
     }
 
