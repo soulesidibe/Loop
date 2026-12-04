@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -295,10 +296,15 @@ class CodexRiskReviewerTest {
         val wrapped = fake.sandbox.wrapped.single()
         assertEquals(workspace, wrapped.command.cwd)
         val process = fake.processes.single()
-        assertEquals(CodexSandbox(sandbox, host).needs(agent = false), process.needs, "the reviewer's needs")
-        assertTrue(process.needs.stateFolders.isEmpty(), "no writable folder in the Codex home: ${process.needs}")
-        assertEquals(listOf(home.resolve(".codex/installation_id")), process.needs.stateFiles)
-        assertEquals(process.temp.resolve("sqlite").toString(), wrapped.command.environment[CodexSandbox.SQLITE_HOME])
+        assertEquals(CodexSandbox(sandbox, host).needs(CodexSandbox.Folder(process.temp)), process.needs, "the reviewer's needs")
+        assertTrue(process.needs.stateFolders.isEmpty(), "no writable folder of the owner's Codex home: ${process.needs}")
+        assertTrue(process.temp.resolve("codex/config.toml") in process.needs.config, "${process.needs}")
+        assertEquals(
+            process.temp.resolve("codex").toString(),
+            wrapped.command.environment[CodexSandbox.CODEX_HOME],
+            "the review's own home",
+        )
+        assertEquals(process.temp.resolve("codex").toString(), wrapped.command.environment[CodexSandbox.SQLITE_HOME])
         assertEquals(process.temp.resolve("tmp").toString(), wrapped.command.environment["TMPDIR"])
         assertFalse(process.temp.exists(), "its folder is gone with the review")
         assertEquals(listOf(listOf(denial)), read, "the denials are read through the seam once the reviewer ended")
@@ -306,6 +312,17 @@ class CodexRiskReviewerTest {
         assertEquals("danger-full-access", params.getValue("sandbox").jsonPrimitive.content, "Codex's read-only fails nested")
         assertEquals(true, params.getValue("ephemeral").jsonPrimitive.boolean, "no rollout in the shared Codex home")
         assertEquals("untrusted", params.getValue("approvalPolicy").jsonPrimitive.content)
+        val config = params.getValue("config").jsonObject
+        assertEquals(0, config.getValue("project_doc_max_bytes").jsonPrimitive.int, "no AGENTS.md of the workspace is loaded")
+        assertEquals(
+            false,
+            config
+                .getValue("skills")
+                .jsonObject
+                .getValue("include_instructions")
+                .jsonPrimitive.boolean,
+            "no skill of the workspace is loaded",
+        )
         assertEquals(emptyList(), schema.problems("v2/ThreadStartParams", params))
         val turn = received(server).single { it["method"]?.jsonPrimitive?.content == "turn/start" }.getValue("params").jsonObject
         assertEquals(
@@ -317,6 +334,40 @@ class CodexRiskReviewerTest {
                 .jsonPrimitive.content,
         )
         assertEquals(listOf(decision("decline")), answers(server, 7), "an approval is still declined")
+    }
+
+    @Test
+    fun `m5-21 a review folder that cannot be deleted is said on stderr, never swallowed`() {
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                // The review's folder, the parent of its TMPDIR, can no longer lose its entries.
+                shell("chmod 500 \"${'$'}TMPDIR/..\"")
+                notification(agentMessage("msg-1", verdict, "final_answer"))
+                turnCompleted()
+            }
+        val fake = FakeRunnerSandbox(dir.resolve("loop-home"))
+        val warnings = mutableListOf<String>()
+        val host = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString())
+
+        val review =
+            runBlocking {
+                CodexRiskReviewer(
+                    CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
+                    host,
+                    runnerSandbox = fake,
+                    warn = { warnings += it },
+                ).review(RiskReviewRequest(workspace, "gpt-6.1-sol", "Review this pull request.", 30_000))
+            }
+
+        val folder = fake.processes.single().temp
+        try {
+            assertEquals(verdict, review.getOrThrow().text, "the review still answers")
+            assertEquals(listOf("loop: could not delete the codex review folder $folder"), warnings)
+        } finally {
+            folder.toFile().setWritable(true, true)
+            folder.toFile().deleteRecursively()
+        }
     }
 
     @Test
