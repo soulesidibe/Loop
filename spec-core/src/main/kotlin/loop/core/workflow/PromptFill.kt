@@ -14,6 +14,8 @@ data class PromptContent(
     val sessionBrief: String?,
     val contextSources: String? = null,
     val answer: String? = null,
+    /** `issue.base` (Loop-221), never cut: it counts in the template slot. */
+    val base: String? = null,
 )
 
 /**
@@ -98,6 +100,7 @@ object PromptFill {
                         retryKind,
                         of.contextSources,
                         content.answer,
+                        content.base,
                     ),
                 ).getOrNull()
 

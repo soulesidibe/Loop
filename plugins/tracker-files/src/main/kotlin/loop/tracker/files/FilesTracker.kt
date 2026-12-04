@@ -33,7 +33,8 @@ import kotlin.io.path.readText
 
 /**
  * The `files` tracker: one markdown file per issue in [issuesDir], with `id`, `title`,
- * `state`, `priority`, `labels`, `blocked_by` and the optional `area` (m4-17) in its front matter and the body as
+ * `state`, `priority`, `labels`, `blocked_by`, the optional `area` (m4-17) and the optional `milestone` (Loop-221) in
+ * its front matter and the body as
  * the description. A malformed file is skipped and passed to [onMalformed] when
  * fetching by states, and fails the call when fetching by ids.
  *
@@ -433,6 +434,10 @@ class FilesTracker(
 
         private const val LABELS = "labels"
         private const val AREA = "area"
+        private const val MILESTONE = "milestone"
+
+        /** What [milestone] gives for an issue with no milestone, which the issue holds as null. */
+        private const val NO_MILESTONE = ""
         private val PLAIN_LABEL = Regex("""[A-Za-z0-9]([A-Za-z0-9 _./-]*[A-Za-z0-9_./-])?""")
         private val YAML_NULLS = setOf("null", "~")
 
@@ -474,6 +479,7 @@ class FilesTracker(
                     description = frontMatter.body.trim().ifEmpty { null },
                     createdAt = null,
                     area = map.area() ?: return null,
+                    milestone = (map.milestone() ?: return null).ifEmpty { null },
                 )
             return Parsed(issue, rawLabels, map)
         }
@@ -488,6 +494,17 @@ class FilesTracker(
             when (val node = get<YamlNode>(AREA)) {
                 is YamlScalar -> IssueArea.parse(listOf(node.content))
                 else -> IssueArea.parse(textList(AREA) ?: return null)
+            }
+
+        /**
+         * The `milestone` entry (Loop-221), trimmed: [NO_MILESTONE] when absent or blank, null when malformed, anything
+         * but a scalar, so a written milestone is never read as none and the issue never takes the default base for it.
+         */
+        private fun YamlMap.milestone(): String? =
+            when (val node = get<YamlNode>(MILESTONE)) {
+                null, is YamlNull -> NO_MILESTONE
+                is YamlScalar -> node.content.trim()
+                else -> null
             }
 
         /** Empty when absent, null when not a list of scalars. */
