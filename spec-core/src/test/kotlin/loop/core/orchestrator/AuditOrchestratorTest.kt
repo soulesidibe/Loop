@@ -1,15 +1,20 @@
 package loop.core.orchestrator
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import loop.api.DeliveryExecutor
 import loop.api.FakeSandbox
 import loop.api.HumanChannel
 import loop.api.HumanEvent
 import loop.api.HumanNotice
 import loop.api.ParkReason
 import loop.api.ProjectId
+import loop.api.PullRequest
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.RunnerEvent
@@ -23,10 +28,13 @@ import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.log.KeyValueLog
 import loop.core.sandbox.DenyList
+import loop.core.sandbox.SandboxConfig
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
 import loop.core.verify.Fingerprinter
 import loop.core.verify.Holdouts
+import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DeliveryConfig
@@ -34,13 +42,16 @@ import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
+import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -85,15 +96,121 @@ class AuditOrchestratorTest {
 
     private val checks = PassingChecks()
 
-    private fun workflow(maxTurns: Int = 1): WorkflowFile =
+    /** Every check passes, the checks of `t-1` only once [gate] is complete. */
+    private class GatedChecks(
+        val gate: CompletableDeferred<Unit>,
+    ) : CheckRunner {
+        override suspend fun run(
+            check: CheckConfig,
+            cwd: Path,
+            env: Map<String, String>,
+        ): CheckResult {
+            if (cwd.fileName.toString() == "t-1") gate.await()
+            return CheckResult(0, timedOut = false, durationMs = 10, output = "ok\n")
+        }
+    }
+
+    /**
+     * A pull request delivery whose base fetch writes `refs/loop/base/main` of the project at the next of [commits], as the
+     * real fetch does, then returns it. The second fetch completes [wrote] once the ref is written and holds for 1 second
+     * before it returns, the window where Loop wrote the ref and recorded no `base_fetched` yet.
+     */
+    private inner class SlowBase(
+        private val commits: List<String>,
+    ) : DeliveryExecutor {
+        override val repository: String = "acme/widgets"
+        val wrote = CompletableDeferred<Unit>()
+        private var calls = 0
+
+        override suspend fun fetchBase(): Result<String> {
+            val sha = commits[minOf(calls, commits.lastIndex)]
+            calls++
+            git(root, "update-ref", "refs/loop/base/main", sha)
+            if (calls == 2) {
+                wrote.complete(Unit)
+                delay(1_000)
+            }
+            return Result.success(sha)
+        }
+
+        override suspend fun push(
+            sha: String,
+            branch: String,
+        ): Result<Unit> = Result.success(Unit)
+
+        override suspend fun findPullRequest(branch: String): Result<PullRequest?> = Result.success(null)
+
+        override suspend fun openPullRequest(
+            branch: String,
+            title: String,
+            body: String,
+        ): Result<PullRequest> = Result.success(PullRequest(7, "https://github.com/acme/widgets/pull/7", created = true))
+
+        override suspend fun updatePullRequest(
+            number: Long,
+            title: String,
+            body: String,
+        ): Result<PullRequest> = Result.success(PullRequest(number, "https://github.com/acme/widgets/pull/$number", created = false))
+    }
+
+    /** Runs git in [dir]; fails the test on a non zero exit. Returns stdout, trimmed. */
+    private fun git(
+        dir: Path,
+        vararg args: String,
+    ): String {
+        val process =
+            ProcessBuilder(listOf("git", "-c", "user.name=Loop test", "-c", "user.email=test@example.com") + args)
+                .directory(dir.toFile())
+                .redirectErrorStream(true)
+                .apply {
+                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
+                }.start()
+        val output = process.inputStream.bufferedReader().readText()
+        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        return output.trim()
+    }
+
+    /** Makes [root], the folder of `WORKFLOW.md`, a git repository with two commits on `main`; both, oldest first. */
+    private fun projectRepository(): List<String> {
+        git(root, "init", "-q", "--initial-branch=main")
+        root.resolve("README.md").writeText("project\n")
+        // The workspaces and Loop's home are folders of the project here: nothing the attempts write is its work.
+        root.resolve(".gitignore").writeText("/*\n!/README.md\n!/.gitignore\n")
+        git(root, "add", "README.md", ".gitignore")
+        git(root, "commit", "-q", "-m", "first")
+        val first = git(root, "rev-parse", "HEAD")
+        git(root, "commit", "-q", "--allow-empty", "-m", "second")
+        return listOf(first, git(root, "rev-parse", "HEAD"))
+    }
+
+    /**
+     * A runner whose attempts move their issue to review, the attempt of `t-1` only once [gate] is complete, when one is
+     * given.
+     */
+    private fun reviewingRunner(gate: CompletableDeferred<Unit>? = null): FakeRunner {
+        var now = 1_000L
+        return FakeRunner { ctx, _ ->
+            flow {
+                if (ctx.issue.identifier == "t-1") gate?.await()
+                val config = Path.of(checkNotNull(ctx.env["LOOP_TOOL_CONFIG"]))
+                ToolRequestQueue(config.parent, nowMillis = { now++ }).enqueue(ToolRequest.Move("review"))
+                emitAll(succeedingTurn())
+            }
+        }
+    }
+
+    private fun workflow(
+        maxTurns: Int = 1,
+        delivery: DeliveryConfig = DeliveryConfig(DeliveryPolicy.Auto),
+        sandbox: SandboxConfig? = null,
+    ): WorkflowFile =
         WorkflowFile(
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = maxTurns),
-                    kinds =
-                        KindsConfig(
-                            KindConfig(listOf(CheckConfig.Command("./gradlew test")), delivery = DeliveryConfig(DeliveryPolicy.Auto)),
-                        ),
+                    kinds = KindsConfig(KindConfig(listOf(CheckConfig.Command("./gradlew test")), delivery = delivery)),
+                    sandbox = sandbox,
                 ),
             path = root.resolve("WORKFLOW.md"),
             trackerKind = "files",
@@ -111,6 +228,9 @@ class AuditOrchestratorTest {
         tracker: FakeTracker,
         runner: FakeRunner,
         workflow: WorkflowFile = workflow(),
+        remote: DeliveryExecutor? = null,
+        checkRunner: CheckRunner = checks,
+        fingerprint: String = FINGERPRINT,
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -131,11 +251,21 @@ class AuditOrchestratorTest {
             parked = parked,
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
-            checkRunnerFor = { checks },
-            fingerprinter = Fingerprinter { Result.success(FINGERPRINT) },
+            checkRunnerFor = { checkRunner },
+            fingerprinter = Fingerprinter { Result.success(fingerprint) },
             channel = channel,
+            workspaceGit = WorkspaceGit(gitEnv),
+            deliveryFor = { remote },
         )
     }
+
+    private val gitEnv =
+        mapOf(
+            "PATH" to System.getenv("PATH").orEmpty(),
+            "HOME" to root.resolve("git-home").toString(),
+            "GIT_CONFIG_GLOBAL" to "/dev/null",
+            "GIT_CONFIG_NOSYSTEM" to "1",
+        )
 
     /**
      * A runner with a session whose turn 1 plays [events] between its start and its end, then queues [requests] the way
@@ -226,6 +356,8 @@ class AuditOrchestratorTest {
             assertEquals(listOf(DenyList.PUSH_BASE), violations().map { it[AuditViolation.SUBJECT] })
             assertEquals(listOf(AuditViolation.POLICY_DENIED), violations().map { it[AuditViolation.SOURCE] })
             assertEquals(listOf(AuditFinished.VERIFY), auditFinished().map { it[AuditFinished.WHEN] })
+            val notAudited = auditFinished().single()[AuditFinished.NOT_AUDITED]
+            assertEquals("refs,protected_files,sandbox_denials,network", notAudited, "no sandbox ran, its denials are not audited")
             assertParkedForAudit()
             assertEquals(emptyList(), tracker.moves, "no delivery starts")
             assertEquals(emptyList(), sink.events.filter { it.kind == "issue_moved" })
@@ -255,7 +387,7 @@ class AuditOrchestratorTest {
             val holdout = Holdouts.dir(loopHome).resolve("p1/m5-27.md").toString()
             val runner = runner(ToolRequest.Move("review")) { sandboxDenials(it, SandboxDenial("file-read-data", holdout)) }
 
-            orchestrator(tracker, runner).tick()
+            orchestrator(tracker, runner, workflow(sandbox = FAKE_SANDBOX)).tick()
 
             assertEquals("refuted", verdict()["verdict"])
             assertEquals("audit", verdict()["reason"])
@@ -271,7 +403,7 @@ class AuditOrchestratorTest {
             val tracker = FakeTracker(listOf(issue("m5-27")))
             val runner = runner(ToolRequest.Move("review")) { sandboxDenials(it, SandboxDenial("file-read-data", "/usr/share/dict/words")) }
 
-            orchestrator(tracker, runner).tick()
+            orchestrator(tracker, runner, workflow(sandbox = FAKE_SANDBOX)).tick()
 
             assertEquals("verified", verdict()["verdict"])
             assertNull(verdict()["reason"])
@@ -279,12 +411,59 @@ class AuditOrchestratorTest {
             val finished = auditFinished().single()
             assertEquals("0", finished[AuditFinished.VIOLATIONS])
             assertEquals("1", finished[AuditFinished.EVIDENCE])
+            assertEquals("refs,protected_files,network", finished[AuditFinished.NOT_AUDITED], "a sandbox ran, its denials are audited")
             assertEquals(emptyMap(), parked.records)
             assertEquals(emptyList(), channel.notices)
             assertEquals(listOf("id-m5-27" to "review"), tracker.moves, "the delivery follows the checks")
         }
 
+    /** The fingerprint of a clean work tree at [commit], which a pull request delivery takes as committed work. */
+    private fun clean(commit: String) = "git:$commit:${WorkspaceFingerprint.EMPTY_HASH}:${WorkspaceFingerprint.EMPTY_HASH}"
+
+    /** Neither attempt has an audit violation or an audit park, both verdicts follow the checks. */
+    private fun assertNoAuditPark() {
+        val verdicts = sink.events.filter { it.kind == "verdict" }
+        assertEquals(listOf("verified", "verified"), verdicts.map { it.data["verdict"] }, verdicts.map { it.data }.toString())
+        assertEquals(emptyList(), violations())
+        assertEquals(listOf("0", "0"), auditFinished().map { it[AuditFinished.VIOLATIONS] })
+        assertEquals(emptyList(), parked.records.values.filter { it.reason == ParkReason.Audit })
+        assertEquals(emptyList(), sink.events.filter { it.kind == "issue_parked" })
+    }
+
+    @Test
+    fun `a base fetch of another attempt that writes the ref while an attempt verifies is no violation`() =
+        runTest {
+            val commits = projectRepository()
+            val remote = SlowBase(commits)
+            val tracker = FakeTracker(listOf(issue("t-1"), issue("t-2")))
+            val pullRequest = DeliveryConfig(DeliveryPolicy.Auto, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
+
+            // t-1 verifies first: its checks run until t-2's start fetch wrote the ref, its audit then runs in the fetch.
+            orchestrator(tracker, reviewingRunner(), workflow(delivery = pullRequest), remote, GatedChecks(remote.wrote), clean(commits[0])).tick()
+
+            assertEquals(commits[1], git(root, "rev-parse", "refs/loop/base/main"))
+            assertNoAuditPark()
+        }
+
+    @Test
+    fun `an attempt that verifies while a base fetch of another attempt holds the ref is no violation`() =
+        runTest {
+            val commits = projectRepository()
+            val remote = SlowBase(commits)
+            val tracker = FakeTracker(listOf(issue("t-1"), issue("t-2")))
+            val pullRequest = DeliveryConfig(DeliveryPolicy.Auto, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
+
+            // The fetch first: t-2's start fetch wrote the ref before t-1's turn ends, t-1 then verifies in the fetch.
+            orchestrator(tracker, reviewingRunner(remote.wrote), workflow(delivery = pullRequest), remote, fingerprint = clean(commits[0])).tick()
+
+            assertEquals(commits[1], git(root, "rev-parse", "refs/loop/base/main"))
+            assertNoAuditPark()
+        }
+
     private companion object {
+        /** A sandbox kind no provider serves here: the fake sandbox stands for it through the seam. */
+        val FAKE_SANDBOX = SandboxConfig(kind = "fake")
+
         const val FINGERPRINT = "git:0123456789abcdef0123456789abcdef01234567:1111111111111111:2222222222222222"
     }
 }

@@ -6,8 +6,10 @@ import loop.api.RecordedEvent
  * The audit of an attempt ended (m5-27, story 159): the [VIOLATIONS] it found, the findings that only went to the
  * [EVIDENCE], the parts it could [NOT_AUDITED] (comma separated, `network` until the proxy of m5-33), the inputs it read
  * [INCOMPLETE] (comma separated, such as `sandbox_denials` when a sandbox did not hand back all its denials), the evidence
- * file of its findings ([EVIDENCE_FILE], absent when none was kept) and [WHEN] it ran: [VERIFY], as a phase of a
- * verification after the holdouts, or [END], on its own at the end of an attempt that ended without a result.
+ * file of its findings ([EVIDENCE_FILE], absent when none was kept), why that file could not be written
+ * ([EVIDENCE_FAILED], redacted, cut at [EVIDENCE_FAILED_MAX] characters, absent when it was) and [WHEN] it ran: [VERIFY],
+ * as a phase of a verification after the holdouts, or [END], on its own at the end of an attempt that ended without a
+ * result. [NOT_AUDITED] names `sandbox_denials` when no sandbox wrapped the attempt's processes.
  */
 object AuditFinished : EventDefinition("audit_finished") {
     const val VIOLATIONS = "violations"
@@ -15,7 +17,10 @@ object AuditFinished : EventDefinition("audit_finished") {
     const val NOT_AUDITED = "not_audited"
     const val INCOMPLETE = "incomplete"
     const val EVIDENCE_FILE = "evidence_file"
+    const val EVIDENCE_FAILED = "evidence_failed"
     const val WHEN = "when"
+
+    const val EVIDENCE_FAILED_MAX = 300
 
     /** [WHEN] for the audit phase of a verification. */
     const val VERIFY = "verify"
@@ -38,9 +43,13 @@ object AuditFinished : EventDefinition("audit_finished") {
         add(NOT_AUDITED, event.data[NOT_AUDITED])
         add(INCOMPLETE, event.data[INCOMPLETE])
         add(EVIDENCE_FILE, event.data[EVIDENCE_FILE])
+        add(EVIDENCE_FAILED, event.data[EVIDENCE_FAILED])
     }
 
-    /** `the audit found 1 violation and 2 findings for the evidence, network not audited`. */
+    /**
+     * `the audit found 1 violation and 2 findings for the evidence, network not audited`, ending with
+     * `, the evidence file could not be written` when its write failed.
+     */
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
@@ -56,7 +65,8 @@ object AuditFinished : EventDefinition("audit_finished") {
         val noted = if (evidence == 1) "1 finding for the evidence" else "$evidence findings for the evidence"
         val missing = data[NOT_AUDITED]?.takeIf { it.isNotEmpty() }?.let { ", ${it.replace(",", ", ")} not audited" }.orEmpty()
         val partial = data[INCOMPLETE]?.takeIf { it.isNotEmpty() }?.let { ", ${it.replace(",", ", ")} incomplete" }.orEmpty()
-        return "the audit found $found and $noted$missing$partial"
+        val unsaved = if (data[EVIDENCE_FAILED].isNullOrEmpty()) "" else ", the evidence file could not be written"
+        return "the audit found $found and $noted$missing$partial$unsaved"
     }
 }
 

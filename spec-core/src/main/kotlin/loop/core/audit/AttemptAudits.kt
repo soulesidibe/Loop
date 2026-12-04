@@ -1,6 +1,7 @@
 package loop.core.audit
 
 import loop.api.AttemptId
+import loop.api.DeliveryExecutor
 import loop.api.EventSink
 import loop.api.Redactor
 import loop.core.events.EventDefinition
@@ -23,6 +24,23 @@ class AttemptAudits(
 ) {
     /** [sink] with every event read by the audits first. */
     fun watching(sink: EventSink): EventSink = trail.watching(sink)
+
+    /**
+     * [executor], the pull request delivery of [workflow], whose base fetch an audit never reads in the middle of: every
+     * executor the run fetches the base through comes from here ([AuditTrail.fetching]).
+     */
+    fun fetching(
+        workflow: WorkflowFile,
+        executor: DeliveryExecutor,
+    ): DeliveryExecutor =
+        trail.fetching(
+            executor,
+            workflow.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest
+                ?.base,
+        )
 
     /**
      * The audit of [attemptId] of [workflow], whose project is the folder of `WORKFLOW.md` and whose workspace key is
@@ -54,6 +72,7 @@ class AttemptAudits(
             branchAudited = clones,
             deny = deny,
             denyPaths = DenyPaths.of(loopHome, home, keychainFile, deny, denyRead),
+            sandboxed = workflow.config.sandbox?.none == false,
             trail = trail,
             git = git,
             redactor = redactor,

@@ -5623,12 +5623,15 @@ class Orchestrator(
         }
     }
 
-    /** The executor of [workflow]'s pull request delivery, [NoDelivery] when this host has none. */
+    /**
+     * The executor of [workflow]'s pull request delivery, [NoDelivery] when this host has none. m5-27: its base fetch
+     * goes through the audits, so no audit reads the base ref in the middle of it.
+     */
     private fun executorFor(workflow: WorkflowFile): DeliveryExecutor {
         val executor = deliveryFor(workflow) ?: NoDelivery
         // bl-28: a clone's commit is imported into the project before every push of it.
-        val clones = workspacesFor(workflow).clones ?: return executor
-        return CloneDelivery(executor, clones) { key -> workspacesFor(workflow).locate(key) }
+        val clones = workspacesFor(workflow).clones ?: return audits.fetching(workflow, executor)
+        return audits.fetching(workflow, CloneDelivery(executor, clones) { key -> workspacesFor(workflow).locate(key) })
     }
 
     /** The result of a delivery call on [io], an exception it throws turned into its failure. */

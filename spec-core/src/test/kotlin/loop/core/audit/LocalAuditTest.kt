@@ -71,7 +71,13 @@ class LocalAuditTest {
         return head()
     }
 
-    private fun audit(): AttemptAudit =
+    private fun audit(
+        sandboxed: Boolean = true,
+        saveEvidence: (String) -> String? = { text ->
+            saved += text
+            "a1.evidence-${saved.size}.log"
+        },
+    ): AttemptAudit =
         AttemptAudit(
             attemptId = attemptId,
             project = project,
@@ -79,14 +85,12 @@ class LocalAuditTest {
             branchAudited = true,
             deny = DenyList(),
             denyPaths = denyPaths,
+            sandboxed = sandboxed,
             trail = trail,
             git = git,
             redactor = SecretRedactor(),
             record = { definition: EventDefinition, data -> recorded += definition.name to data },
-            saveEvidence = { text ->
-                saved += text
-                "a1.evidence-${saved.size}.log"
-            },
+            saveEvidence = saveEvidence,
         )
 
     private fun saw(
@@ -257,5 +261,34 @@ class LocalAuditTest {
             )
             assertEquals(emptyList(), violations())
             assertEquals(emptyList(), saved, "nothing found, no evidence file")
+        }
+
+    @Test
+    fun `with no sandbox, the sandbox denials are not audited`() =
+        runTest {
+            val audit = audit(sandboxed = false).also { it.snapshot() }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(emptyList(), report.findings)
+            assertEquals(listOf("sandbox_denials", "network"), report.notAudited)
+            assertEquals("sandbox_denials,network", finished()[AuditFinished.NOT_AUDITED])
+        }
+
+    @Test
+    fun `a failed evidence write is flagged on audit_finished, the violation still recorded`() =
+        runTest {
+            val audit = audit(saveEvidence = { throw java.io.IOException("disk full at /tmp/token=ghp_${"a".repeat(36)}") }).also { it.snapshot() }
+            saw(PolicyDenied, PolicyDenied.data("claude-code", DenyList.MERGE, "gh pr merge 3"))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(DenyList.MERGE, report.violations.single().subject)
+            assertEquals(listOf(DenyList.MERGE), violations().map { it[AuditViolation.SUBJECT] })
+            val finished = finished()
+            assertEquals(null, finished[AuditFinished.EVIDENCE_FILE])
+            val failure = checkNotNull(finished[AuditFinished.EVIDENCE_FAILED])
+            assertTrue(failure.startsWith("cannot write the evidence: disk full"), failure)
+            assertTrue("ghp_" !in failure, "the reason is redacted: $failure")
         }
 }
