@@ -17,6 +17,7 @@ import loop.core.verify.CheckProcess
 import loop.core.verify.CheckResult
 import loop.core.verify.CoreCheckRunner
 import loop.core.verify.Holdouts
+import loop.core.verify.WorkspaceFingerprinter
 import loop.core.workflow.CheckConfig
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -240,6 +241,50 @@ class CheckProfileSeatbeltTest {
         }
     }
 
+    @Test
+    fun `a process a check left swaps a tracked folder for a link while Loop restores the workspace, and the link's target stays`() {
+        // A workspace of its own, a repository whose commit holds the folder g, and a folder of the owner's outside it.
+        val names = (1..FLIP_FILES).map { "f$it.txt" }
+        val restored = workspaceRoot.resolve("Probe-4").createDirectories()
+        val tracked = restored.resolve("g").createDirectories()
+        names.forEach { tracked.resolve(it).writeText("committed $it\n") }
+        val gitEnv = mapOf("HOME" to home.toString(), "GIT_CONFIG_NOSYSTEM" to "1")
+        host("git", "-C", "$restored", "init", "-q", env = gitEnv)
+        host("git", "-C", "$restored", "add", ".", env = gitEnv)
+        host("git", "-C", "$restored", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "g", env = gitEnv)
+        val victim = root.resolve("victim").createDirectories()
+        names.forEach { victim.resolve(it).writeText("the owner's $it\n") }
+        val owners = { names.associateWith { runCatching { victim.resolve(it).readText() }.getOrNull() } }
+        val before = owners()
+        val marker = "loop-flipper-" + UUID.randomUUID()
+
+        // The check starts a process that leaves its session and its parent, so it outlives the check, then swaps g for a
+        // link to the owner's folder and back, by its path in the workspace. A swap refused, while Loop holds the
+        // workspace aside, waits before the next one, so the denials stay few in the unified log.
+        val flipper =
+            "my \$end = time + 30; while (time < \$end) { " +
+                "if (!rename(\"g\", \"g.aside\")) { select(undef, undef, undef, 0.02); next } " +
+                "symlink(\$ARGV[0], \"g\"); select(undef, undef, undef, 0.0002); unlink(\"g\") if -l \"g\"; " +
+                "rename(\"g.aside\", \"g\"); select(undef, undef, undef, 0.0002) }"
+        val daemon =
+            "exit if fork; POSIX::setsid(); exit if fork; " +
+                "open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); " +
+                flipper
+        val started = check("/usr/bin/perl -MPOSIX -e '$daemon' '$victim' $marker", cwd = restored)
+        try {
+            started.assertPassed()
+            assertTrue(host("/bin/ps", "-axww", "-o", "command").contains(marker), "the process the check left is not running")
+
+            val fingerprinter = WorkspaceFingerprinter(hold = { true })
+            val restores = (1..FLIP_RESTORES).map { fingerprinter.restore(restored) }
+
+            assertEquals(before, owners(), "the restore's git wrote through the link")
+            assertTrue(restores.all { it.isSuccess }, "${restores.filter { it.isFailure }.take(3)}")
+        } finally {
+            runCatching { ProcessBuilder("/usr/bin/pkill", "-f", marker).start().waitFor(10, TimeUnit.SECONDS) }
+        }
+    }
+
     /** Runs [script] under [profile] in [cwd], straight through the sandbox; its exit code and output. */
     private fun sandboxed(
         profile: SandboxProfile,
@@ -357,6 +402,10 @@ class CheckProfileSeatbeltTest {
         const val TIMEOUT_MS = 60_000L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
+
+        /** Restores while the process a check left swaps the folder, and files in it: without the hold git wrote through it. */
+        const val FLIP_RESTORES = 20
+        const val FLIP_FILES = 30
 
         /** How many more times a check whose expected denial is missing runs again, see `Run.assertDenied`. */
         const val DENIAL_RETRIES = 2
