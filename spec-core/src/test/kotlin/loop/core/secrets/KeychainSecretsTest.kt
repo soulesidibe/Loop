@@ -183,7 +183,7 @@ class KeychainSecretsTest {
     }
 
     @Test
-    fun `a missing item fails naming the service, Loop's keychain file and no value`() {
+    fun `a missing item fails naming the service and no value`() {
         val error = keychain().read("loop-absent").exceptionOrNull()
 
         assertIs<KeychainError>(error)
