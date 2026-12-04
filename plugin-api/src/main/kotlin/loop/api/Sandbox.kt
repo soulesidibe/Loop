@@ -178,6 +178,10 @@ public data class SandboxProfile(
  *
  * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, for the
  * proxy's allow list (m5-33). Until the proxy lands, outbound connections stay open and no profile reads them.
+ *
+ * The [unixSockets] are the system's sockets the runtime connects to, beside the attempt's broker socket, which stays the
+ * only socket of Loop's a profile reaches (m5-21): Codex resolves its model API's name through the DNS resolver's socket
+ * `/private/var/run/mDNSResponder`. Each by its real path, connected to by that literal path.
  */
 public data class SandboxNeeds(
     public val stateFolders: List<Path> = emptyList(),
@@ -188,6 +192,7 @@ public data class SandboxNeeds(
     public val stateFiles: List<Path> = emptyList(),
     public val config: List<Path> = emptyList(),
     public val hosts: List<String> = emptyList(),
+    public val unixSockets: List<Path> = emptyList(),
 ) {
     public companion object {
         /** A runtime that needs nothing beyond the attempt's own paths. */
@@ -210,6 +215,12 @@ public interface RunnerSandbox {
      * (Claude Code's `claude-code-home`, m5-19).
      */
     public val loopHome: Path
+
+    /**
+     * The host's user temporary folder, `DARWIN_USER_TEMP_DIR` on macOS, which no profile can rename or replace (m5-21):
+     * where a runner keeps the folders of its issues, Codex's `loop-codex-issue-` folders for example.
+     */
+    public val userTemp: Path
 
     /**
      * The environment of one sandboxed process of the attempt [ctx], from the [env] it would get: its own temporary

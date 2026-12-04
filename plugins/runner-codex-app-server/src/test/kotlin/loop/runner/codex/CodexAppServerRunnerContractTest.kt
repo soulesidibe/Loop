@@ -6,6 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import loop.api.AgentRunner
 import loop.api.AgentRunnerContract
+import loop.api.RunnerSandbox
 import loop.runner.codex.protocol.CodexJson
 import loop.runner.codex.protocol.JSONRPCResponse
 import loop.runner.codex.protocol.ServerNotification
@@ -14,6 +15,7 @@ import loop.runner.codex.protocol.v2.ThreadTokenUsage
 import loop.runner.codex.protocol.v2.ThreadTokenUsageUpdatedNotification
 import loop.runner.codex.protocol.v2.TokenUsageBreakdown
 import loop.runner.codex.protocol.v2.TurnStatus
+import loop.runner.process.ProcessGroupLauncher
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
@@ -29,7 +31,26 @@ import kotlin.time.Duration.Companion.seconds
 class CodexAppServerRunnerContractTest : AgentRunnerContract() {
     private var counter = 0
 
-    override fun succeedingRunner(report: Path): AgentRunner {
+    override fun succeedingRunner(report: Path): AgentRunner = runner(succeedingCommand(report))
+
+    // m5-21: the succeeding app server wrapped by the fake sandbox, the issue's folder in the test's scratch folder.
+    override fun sandboxedRunner(
+        report: Path,
+        sandbox: RunnerSandbox,
+    ): AgentRunner {
+        val host = host()
+        return CodexAppServerRunner(
+            settings(succeedingCommand(report)),
+            host,
+            emptySet(),
+            emptyMap(),
+            ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch,
+            sandbox = CodexSandbox(sandbox, tempRoot = scratch.resolve("tmp").createDirectories()),
+        )
+    }
+
+    /** The command of a bash app server that answers by method, any number of turns, writing the probe to [report]. */
+    private fun succeedingCommand(report: Path): String {
         val home = scratch.resolve("contract-ok-${++counter}").createDirectories()
         val templates =
             mapOf(
@@ -76,7 +97,7 @@ class CodexAppServerRunnerContractTest : AgentRunnerContract() {
             """.trimIndent() + "\n",
         )
         script.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
-        return runner("'$script'")
+        return "'$script'"
     }
 
     override fun failingRunner(): AgentRunner =
@@ -131,12 +152,12 @@ class CodexAppServerRunnerContractTest : AgentRunnerContract() {
         runner(FakeAppServer.write(scratch.resolve("contract-${++counter}"), steps).command)
 
     private fun runner(command: String): CodexAppServerRunner =
-        CodexAppServerRunner(
-            CodexAppServerSettings(command, turnTimeout = 10.seconds, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false),
-            hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to scratch.resolve("home").createDirectories().toString()),
-            allowedEnvNames = emptySet(),
-            addedEnv = emptyMap(),
-        )
+        CodexAppServerRunner(settings(command), hostEnv = host(), allowedEnvNames = emptySet(), addedEnv = emptyMap())
+
+    private fun settings(command: String) =
+        CodexAppServerSettings(command, turnTimeout = 10.seconds, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false)
+
+    private fun host() = mapOf("PATH" to System.getenv("PATH"), "HOME" to scratch.resolve("home").createDirectories().toString())
 
     private fun response(result: kotlinx.serialization.json.JsonElement): String =
         CodexJson.format.encodeToString(JSONRPCResponse.serializer(), JSONRPCResponse(JsonPrimitive(ID), result))

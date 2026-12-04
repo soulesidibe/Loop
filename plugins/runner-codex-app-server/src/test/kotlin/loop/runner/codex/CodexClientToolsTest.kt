@@ -14,11 +14,13 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.FakeRunnerSandbox
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.SandboxDenial
 import loop.runner.codex.protocol.CodexJson
 import loop.runner.codex.schema.PinnedSchema
 import loop.runner.process.ProcessGroupLauncher
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.createDirectories
 import kotlin.io.path.readLines
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -213,6 +216,40 @@ class CodexClientToolsTest {
         assertTrue("LOOP_TURN_ID=${FakeAppServer.TURN_ID}" in env, "$env")
         assertTrue("LOOP_ATTEMPT_ID=attempt-1" in env && env.any { it.startsWith("LOOP_TOOL_CONFIG=") }, "$env")
         assertBrokerEnv(call.loop)
+    }
+
+    @Test
+    fun `m5-21 in the sandbox loop tool mcp starts wrapped in the app server's profile and its denials are the agent's`() {
+        val denial = SandboxDenial("file-write-create", home.resolve("planted").toString())
+        val sandbox = FakeRunnerSandbox(home.resolve("loop-home"), listOf(denial))
+        val boxed = { command: String ->
+            CodexAppServerRunner(
+                CodexAppServerSettings(command, turnTimeout = 10.seconds, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false),
+                hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
+                allowedEnvNames = emptySet(),
+                addedEnv = emptyMap(),
+                launchProcess = ProcessGroupLauncher()::launch,
+                loopVersion = "test-build",
+                sandbox = CodexSandbox(sandbox, tempRoot = dir.resolve("tmp").createDirectories()),
+            )
+        }
+        val reply = "Queued a move of c-01 to \"needs_info\". Loop applies this in the tracker when this turn ends. Do not run it again."
+        val arguments = buildJsonObject { put("state", "needs_info") }
+
+        val call = call("move", arguments, FakeLoopTool.reply(reply), runner = boxed)
+
+        assertEquals(success(reply), call.answer)
+        assertMcpCall(call.loop, "move", arguments)
+        val (server, tool) = sandbox.sandbox.wrapped
+        assertEquals(listOf(call.loop.launcher.toString(), "tool", "mcp"), tool.command.argv)
+        assertEquals(server.profile, tool.profile, "loop tool mcp runs in the app server's agent profile")
+        assertEquals(server.command.environment[CodexSandbox.SQLITE_HOME], tool.command.environment[CodexSandbox.SQLITE_HOME])
+        assertBrokerEnv(call.loop)
+        val denied = call.events.filterIsInstance<RunnerEvent.SandboxDenied>()
+        assertEquals(2, denied.size, "the tool child's denials, then the app server's: ${call.events}")
+        denied.forEach { assertEquals(denial.target, it.target) }
+        assertTrue(call.events.indexOf(denied.last()) < call.events.indexOfLast { it is RunnerEvent.TurnCompleted }, "${call.events}")
+        assertIs<RunnerEvent.TurnCompleted>(call.events.last(), "${call.events}")
     }
 
     @Test
@@ -588,6 +625,7 @@ class CodexClientToolsTest {
         reply: String = FakeLoopTool.reply("Queued."),
         loop: FakeLoopTool = FakeLoopTool.write(dir, reply),
         config: Path = snapshot("files", FILES_STATES),
+        runner: (String) -> CodexAppServerRunner = ::runner,
     ): Call {
         val params =
             buildJsonObject {
