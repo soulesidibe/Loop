@@ -11,6 +11,7 @@ import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.workflow.WorkflowFile
+import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -286,6 +287,58 @@ class RiskReviewerWarningTest {
         assertIs<ReviewerDenials>(riskReviewerFor(workflow, host, emptySet(), sandbox = NoRunnerSandbox(root), denials = record))
         assertIs<CodexRiskReviewer>(riskReviewerFor(workflow, host, emptySet(), sandbox = NoRunnerSandbox(root)))
         assertEquals(emptyList(), reloadWarnings(workflow, workflow, emptyMap()).filter { "risk.reviewer" in it })
+    }
+
+    @Test
+    fun `m5-21 the Codex runner under a sandbox refuses to start while its agent home has no login, naming the sign in`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val sandbox = NoRunnerSandbox(fixture.loopHome)
+        val home = CodexAgentHome.of(fixture.loopHome)
+
+        assertEquals(
+            "Codex has no agent login at ${home.login} to run in the sandbox: run `loop sign-in codex` and sign in",
+            codexLoginRefusal(workflow(), sandbox),
+        )
+
+        home.writeConfig()
+        home.login.writeText("{}")
+        assertNull(codexLoginRefusal(workflow(), sandbox), "signed in, checked by its existence only")
+    }
+
+    @Test
+    fun `m5-21 a Codex agent login that is a link refuses the start, never followed`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val home = CodexAgentHome.of(fixture.loopHome)
+        home.writeConfig()
+        Files.createSymbolicLink(home.login, root.resolve("elsewhere.json").also { it.writeText("{}") })
+
+        assertEquals(
+            "the Codex agent login ${home.login} is a link, which Loop never follows: run `loop sign-in codex` and sign in",
+            codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)),
+        )
+    }
+
+    @Test
+    fun `m5-21 a Codex reviewer under a sandbox needs the agent login too, with any runner`() {
+        useCodex(claudeCode = "claude", delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
+        withSandbox("seatbelt")
+        fixture.workflow.writeText(fixture.workflow.readText().replace("kind: codex-app-server", "kind: claude-code"))
+
+        assertContains(codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)).orEmpty(), "Codex has no agent login")
+    }
+
+    @Test
+    fun `m5-21 no Codex login refusal for sandbox kind none, another runner and reviewer, or no sandbox`() {
+        useCodex()
+        assertNull(codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)), "sandbox kind none")
+        withSandbox("seatbelt")
+        assertNull(codexLoginRefusal(workflow(), null), "no runner sandbox")
+
+        fixture.writeWorkflow()
+        withSandbox("seatbelt")
+        assertNull(codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)), "the command runner, no Codex reviewer")
     }
 
     /** A [RunnerSandbox] whose profiles are empty and whose sandbox never runs, for the wiring only. */
