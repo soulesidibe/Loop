@@ -39,6 +39,8 @@ class KeychainReferenceConfigTest {
             script.writeText(
                 """
                 |#!/bin/sh
+                |# Loop-207: Loop unlocks its keychain file with the empty password before each read.
+                |[ "${'$'}1" = unlock-keychain ] && exit 0
                 |echo "${'$'}3" >> "$calls"
                 |case "${'$'}3" in
                 |  loop-tracker) printf '%s\n' "$trackerValue" ;;
@@ -139,7 +141,7 @@ class KeychainReferenceConfigTest {
         val error = loader().load(write("keychain:loop-absent")).exceptionOrNull()
 
         assertIs<WorkflowError.KeychainSecret>(error)
-        assertEquals("tracker.provider.token: the Keychain item loop-absent is not in the Keychain", error.message)
+        assertEquals("tracker.provider.token: the Keychain item loop-absent is not in Loop's keychain file $file", error.message)
     }
 
     @Test
@@ -147,7 +149,10 @@ class KeychainReferenceConfigTest {
         val error = loader().load(write("keychain:loop-tracker", pullRequestToken = "keychain:loop-absent")).exceptionOrNull()
 
         assertIs<WorkflowError.KeychainSecret>(error)
-        assertEquals("kinds.code.delivery.pull_request.token: the Keychain item loop-absent is not in the Keychain", error.message)
+        assertEquals(
+            "kinds.code.delivery.pull_request.token: the Keychain item loop-absent is not in Loop's keychain file $file",
+            error.message,
+        )
     }
 
     @Test

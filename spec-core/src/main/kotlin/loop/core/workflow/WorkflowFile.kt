@@ -322,7 +322,9 @@ class WorkflowLoader(
         val workspaceGit = parseWorkspaceGit(config.child("workspace"), folder)
         // m5-18: Loop's own keychain file never sits inside a folder the agent's profile makes readable or writable; the
         // workspace root holds every workspace. The runner's state folders are checked once a runner declares them (m5-19).
+        // Loop-207: the profile denies the file by one stable path, so a relative LOOP_KEYCHAIN is refused.
         if (sandbox != null && !sandbox.none) {
+            KeychainSecrets.fileRefusal(keychain.file)?.let { throw WorkflowError.InvalidConfig(it) }
             Profiles.keychainRefusal(keychain.file, sandbox, workspaceRoot)?.let {
                 throw WorkflowError.InvalidConfig(it)
             }
