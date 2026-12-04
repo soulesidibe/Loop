@@ -622,4 +622,85 @@ class ProfilesTest {
         assertEquals(none, Profiles.environment(SandboxConfig(SandboxConfig.NONE), none, workspace, attemptTemp))
         assertEquals(none, Profiles.environment(null, none, workspace, attemptTemp))
     }
+
+    /** What an iOS resource could grant a check (m5-26): a DerivedData folder of its own, outside the workspace. */
+    private val granted: Path = home.resolve("Library/Developer/Xcode/DerivedData/Loop-131").createDirectories()
+
+    private fun check() = Profiles.check(sandbox, DenyList(), attempt, host, granted = listOf(granted)).getOrThrow()
+
+    private fun holdout() = Profiles.holdout(sandbox, DenyList(), attempt, host, granted = listOf(granted)).getOrThrow()
+
+    private val holdoutFile: Path = loopHome.resolve("holdout/Loop-131/acceptance.sh")
+
+    @Test
+    fun `the check profile writes the agent's writable paths and a resource's granted paths, and never reads the holdout folder`() {
+        val profile = check()
+
+        listOf(
+            workspace.resolve("src/Main.kt"),
+            workspace.resolve(".scratch/x"),
+            attemptTemp.resolve("x"),
+            home.resolve(".gradle/caches/x"),
+            userTemp.resolve("x"),
+            userCache.resolve("x"),
+            granted.resolve("Build/x"),
+        ).forEach { assertTrue(writable(profile, it), "the check writes $it") }
+        listOf(state.resolve("x"), home.resolve("Documents/x"), home.resolve(".gradle/init.d/x"), workspaceRoot.resolve("Loop-132/x"))
+            .forEach { assertFalse(writable(profile, it), "the check writes $it") }
+        assertFalse(readable(profile, holdoutFile), "the check reads the holdout folder")
+        assertContains(profile.secrets, subpath(loopHome.resolve("holdout")))
+        listOf(
+            home.resolve(".ssh/id_ed25519"),
+            home.resolve("Library/Keychains/login.keychain-db"),
+            home.resolve("Library/Keychains/loop.keychain-db"),
+            loopHome.resolve("attempts/x/tool-config.json"),
+            userTemp.resolve("loop/a1b2c3d4.sock"),
+            settings,
+            login,
+        ).forEach { assertFalse(readable(profile, it), "the check reads $it") }
+    }
+
+    @Test
+    fun `the check profile denies gh, the credential helpers and the three operations, reaches no broker and keeps the network rule`() {
+        bin.resolve("gh").writeText("#!/bin/sh\n")
+        val profile = check()
+
+        assertContains(profile.deniedExecutables, literal(bin.resolve("gh")))
+        assertContains(profile.deniedExecutables, SandboxPath("$gitCore/git-credential-", Match.Prefix))
+        assertEquals(Profiles.DENIED_OPERATIONS, profile.deniedOperations)
+        assertEquals(emptyList(), profile.unixSockets)
+        assertEquals(SandboxNetwork.BEFORE_PROXY, profile.network)
+        assertEquals(Profiles.CHECK_MACH_SERVICES, profile.machServices)
+        assertFalse("com.apple.SecurityServer" in profile.machServices, "a check never asks the keychain server")
+        assertFalse(profile.pseudoTerminal)
+        assertContains(profile.denied, subpath(home.resolve(".gradle/daemon")))
+    }
+
+    @Test
+    fun `the holdout profile alone reads the holdout folder, and never writes it`() {
+        val profile = holdout()
+
+        assertTrue(readable(profile, holdoutFile), "the holdout reads its folder")
+        assertFalse(writable(profile, holdoutFile), "the holdout writes its folder")
+        assertTrue(writable(profile, workspace.resolve("src/Main.kt")), "the holdout writes the workspace like a check")
+        assertTrue(writable(profile, granted.resolve("Build/x")), "the holdout writes a resource's granted path like a check")
+        listOf(loopHome.resolve("attempts/x/tool-config.json"), home.resolve(".ssh/id_ed25519"), home.resolve("Library/Keychains/x"))
+            .forEach { assertFalse(readable(profile, it), "the holdout reads $it") }
+        val others =
+            mapOf(
+                "agent" to profile(),
+                "reviewer" to reviewer(claudeNeeds).getOrThrow(),
+                "check" to check(),
+            )
+        others.forEach { (name, other) -> assertFalse(readable(other, holdoutFile), "the $name profile reads the holdout folder") }
+    }
+
+    @Test
+    fun `a resource's granted path that holds Loop's keychain file is refused`() {
+        val refused =
+            Profiles.check(sandbox, DenyList(), attempt, host, granted = listOf(home.resolve("Library"))).exceptionOrNull()
+
+        assertIs<WorkflowError.InvalidConfig>(refused)
+        assertContains(refused.message.orEmpty(), "the paths a resource grants")
+    }
 }

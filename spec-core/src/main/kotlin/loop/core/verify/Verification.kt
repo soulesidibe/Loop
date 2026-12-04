@@ -30,6 +30,8 @@ import loop.core.events.HumanTouched
 import loop.core.events.IssueCommented
 import loop.core.events.IssueMoved
 import loop.core.events.Results
+import loop.core.events.SandboxDenialsIncomplete
+import loop.core.events.SandboxDenied
 import loop.core.events.Tracker
 import loop.core.events.Verdict
 import loop.core.kinds.DeliverableFile
@@ -979,7 +981,7 @@ class Verification(
                 if (refusal != null) {
                     CheckResult(null, timedOut = false, durationMs = 0, startError = refusal)
                 } else {
-                    withContext(io) { checkRunner.run(check, workspace, env) }
+                    withContext(io) { checkRunner.run(check, workspace, env, if (holdout) CheckProcess.HOLDOUT else CheckProcess.CHECK) }
                 }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) { record(CheckFinished, base + (CheckEvent.CANCELED to "true")) }
@@ -988,6 +990,7 @@ class Verification(
                 val took = (clock.now() - started).inWholeMilliseconds
                 CheckResult(null, timedOut = false, durationMs = took, startError = "check runner error: ${e.describe()}")
             }
+        recordDenials(result, if (holdout) CheckProcess.HOLDOUT else CheckProcess.CHECK)
         val reference = saveEvidence(index, script, result, fingerprint, holdout)
         val outcome =
             if (holdout) {
@@ -1024,6 +1027,25 @@ class Verification(
             log.log(LogLevel.WARN, "check", LogOutcome.FAILED, logContext(), fields, failure)
         }
         return CheckOutcome(result, reference, rerun)
+    }
+
+    /**
+     * Records what the sandbox denied the process of one check run (m5-23): each denial a `sandbox_denied` event of the
+     * kind [process], its operation and target redacted, then the gap of an incomplete read as a
+     * `sandbox_denials_incomplete`. A list a log backed sandbox gives is a lower bound, never proof that nothing was
+     * denied. Nothing for a check that ran outside any sandbox.
+     */
+    private suspend fun recordDenials(
+        result: CheckResult,
+        process: CheckProcess,
+    ) {
+        val read = result.sandbox ?: return
+        read.denials.forEach { denial ->
+            record(SandboxDenied, SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), process.kind))
+        }
+        read.gap?.let { gap ->
+            record(SandboxDenialsIncomplete, SandboxDenialsIncomplete.data(gap.dropped, redactor.redact(gap.reason), process.kind))
+        }
     }
 
     /**
