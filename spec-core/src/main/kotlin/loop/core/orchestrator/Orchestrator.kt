@@ -63,6 +63,7 @@ import loop.api.WaitingIssues
 import loop.core.approvals.ApprovalRequest
 import loop.core.audit.AttemptAudit
 import loop.core.audit.AttemptAudits
+import loop.core.audit.AuditedSession
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
@@ -2689,6 +2690,18 @@ class Orchestrator(
         var audit: AttemptAudit? = null
             private set
 
+        /** m5-27: the agent's session as the audit sees it, stopped like at the attempt's end, its reports recorded. */
+        private val auditedSession =
+            object : AuditedSession {
+                override val open get() = session != null
+
+                override suspend fun stop() {
+                    val open = session ?: return
+                    session = null
+                    stopUsage.stop(open)
+                }
+            }
+
         /** The findings of a refutation in this drain, for the guidance of the next turn (m2-06); reset per drain. */
         private var drainFindings: VerifyFindings? = null
 
@@ -3880,6 +3893,11 @@ class Orchestrator(
                     if (TurnCount.isLimit(ended)) refutedEnd(number, Refresh(refresh))?.let { return it }
                     return Executed(AttemptOutcome.Succeeded, exitReason = ended, turns = number, refresh = Refresh(refresh))
                 }
+                // m5-27: a verification that ended the turns stopped the session for its audit, no turn runs without it.
+                if (session == null) {
+                    recordFinishing(turn)
+                    return Executed(AttemptOutcome.Failed, AttemptAudit.SESSION_STOPPED, turns = number, refresh = Refresh(refresh))
+                }
                 // m3-12: a turn interrupted at the hard limit rotates with that reason, else the soft limit is checked.
                 val hard = turn.interrupted
                 val crossing = hard ?: occupancy.crossing(workflow.config.context.windows, workflow.config.context.softLimit)
@@ -4135,6 +4153,7 @@ class Orchestrator(
                 record = { definition, data -> record(definition, data = data) },
                 saveEvidence = { text -> evidence.writeAudit(projectId, attemptId, text) },
                 io = io,
+                session = auditedSession,
             )
 
         /**

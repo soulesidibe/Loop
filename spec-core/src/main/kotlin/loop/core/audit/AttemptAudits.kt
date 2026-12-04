@@ -46,7 +46,7 @@ class AttemptAudits(
      * The audit of [attemptId] of [workflow], whose project is the folder of `WORKFLOW.md` and whose workspace key is
      * [key]; [clones] is true when the workflow's workspaces are clones, so `refs/heads/loop/<key>` is a ref Loop alone
      * writes. [record] records an event of the attempt and [saveEvidence] saves the evidence text, returning its
-     * reference.
+     * reference. [session] is the agent's session of the attempt, which an audit after the last turn stops first.
      */
     fun of(
         attemptId: AttemptId,
@@ -59,6 +59,7 @@ class AttemptAudits(
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
         saveEvidence: (String) -> String?,
         io: CoroutineContext,
+        session: AuditedSession = AuditedSession.NONE,
     ): AttemptAudit {
         val deny = workflow.config.deny
         val denyRead =
@@ -79,6 +80,7 @@ class AttemptAudits(
             record = record,
             saveEvidence = saveEvidence,
             io = io,
+            session = session,
         )
     }
 

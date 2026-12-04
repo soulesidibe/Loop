@@ -44,7 +44,10 @@ import kotlin.coroutines.cancellation.CancellationException
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
  *
  * A sandbox denial list is best effort (m5-38): `sandbox_denials_incomplete` makes the report say the list is
- * incomplete, and no denial read is never taken as proof that nothing was denied. The audit records `audit_finished` with
+ * incomplete, and no denial read is never taken as proof that nothing was denied. A runner that keeps one process per
+ * session reports its denials at the session's stop ([session]): an audit after which no turn can follow stops the
+ * session first, and one run while the session stays open says the list is incomplete and leaves the end of the attempt
+ * to audit again. The audit records `audit_finished` with
  * the counts and one `audit_violation` per violation, and saves its findings as evidence, all redacted. A failed evidence
  * write keeps no file and says so on `audit_finished` ([AuditFinished.EVIDENCE_FAILED]).
  */
@@ -64,6 +67,8 @@ class AttemptAudit(
     /** Saves the evidence text and returns its reference, null when none is kept. Throws on a failed write. */
     private val saveEvidence: (String) -> String? = { null },
     private val io: CoroutineContext = Dispatchers.IO,
+    /** The agent's session of the attempt, [AuditedSession.NONE] for a runner with none. */
+    private val session: AuditedSession = AuditedSession.NONE,
 ) {
     /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
     private var before: Map<String, String>? = null
@@ -79,8 +84,14 @@ class AttemptAudit(
     /** True once [snapshot] ran, so the agent may have run. */
     private var opened = false
 
-    /** True when the last [run] came after the attempt's last turn, so the end of the attempt needs no audit of its own. */
+    /**
+     * True when the last [run] finished after the attempt's last turn, with no session open, so the end of the attempt
+     * needs no audit of its own. Set only once its `audit_finished` is recorded: a cancelled run leaves the end to audit.
+     */
     private var covered = false
+
+    /** The denial events of the attempt the last finished [run] read; one more makes the end of the attempt audited again. */
+    private var denialsRead = 0
 
     /**
      * Reads the project's refs, before the agent's first turn, and starts keeping the attempt's events. It waits for no
@@ -98,10 +109,14 @@ class AttemptAudit(
     }
 
     /**
-     * The audit of an attempt that ends without a result (failed, max turns, stopped), on its own: none when no turn ran
-     * since the last [run], which a verification ran after the last turn, or when the agent never ran.
+     * The audit of an attempt at its end, on its own: none when the agent never ran, or when the last [run], which a
+     * verification ran, came after the last turn with no session open and no denial event came since.
      */
-    suspend fun atEnd(): AuditReport? = if (!opened || covered) null else run(protectedPaths = null, stage = AuditFinished.END)
+    suspend fun atEnd(): AuditReport? {
+        if (!opened) return null
+        if (covered && denials(trail.events(attemptId)) == denialsRead) return null
+        return run(protectedPaths = null, stage = AuditFinished.END)
+    }
 
     /** Drops what the trail kept of the attempt, at its end. */
     fun close() {
@@ -110,21 +125,27 @@ class AttemptAudit(
 
     /**
      * Audits the attempt: [protectedPaths] are the protected paths its verification's `diff_policy` checks found, null
-     * when none ran; [stage] is [AuditFinished.VERIFY] or [AuditFinished.END]. Records the events, saves the evidence
-     * when it found something, and returns the report.
+     * when none ran; [stage] is [AuditFinished.VERIFY] or [AuditFinished.END]. [turnsEnded] is true when no turn of the
+     * agent can follow: a sandboxed attempt's open session is then stopped first, so the denials its process reports at
+     * its stop are read. Records the events, saves the evidence when it found something, and returns the report.
      */
     suspend fun run(
         protectedPaths: List<String>?,
         stage: String,
+        turnsEnded: Boolean = false,
     ): AuditReport {
-        covered = true
+        if (turnsEnded && sandboxed && session.open) session.stop()
+        val sessionOpen = sandboxed && session.open
         val events = trail.events(attemptId)
         val findings = mutableListOf<AuditFinding>()
         val notAudited = mutableListOf<String>()
         val incomplete = mutableListOf<String>()
         when (val refs = refFindings(events)) {
             null -> notAudited += REFS
-            else -> findings += refs
+            else -> {
+                findings += refs.findings
+                if (refs.unknownWrite) incomplete += REFS
+            }
         }
         if (protectedPaths == null) {
             notAudited += PROTECTED_FILES
@@ -133,7 +154,7 @@ class AttemptAudit(
         }
         findings += events.mapNotNull(::denialFinding)
         if (!sandboxed) notAudited += SANDBOX_DENIALS
-        if (events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
+        if (sessionOpen || events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
         notAudited += NETWORK
         val redacted = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
         val report = AuditReport(redacted, notAudited, incomplete)
@@ -153,43 +174,65 @@ class AttemptAudit(
                 AuditFinished.WHEN to stage,
             ).toMap(),
         )
+        covered = !sessionOpen
+        denialsRead = denials(events)
         return report.copy(evidenceFile = evidenceFile)
     }
 
     /**
      * The findings of the moved refs, null when the refs could not be read now or at the snapshot. A base ref found away
      * from where Loop wrote it may be one a fetch of the run is writing: the refs are then read and compared again with no
-     * base fetch in flight ([AuditTrail.readingBases]), and only that second read can make it a violation.
+     * base fetch in flight ([AuditTrail.readingBases]), and only that second read can make it a violation. A base ref a
+     * fetch of the run may have written with no known commit ([AuditTrail.baseUnknown]) is evidence, the refs incomplete.
      */
-    private suspend fun refFindings(events: List<RecordedEvent>): List<AuditFinding>? {
+    private suspend fun refFindings(events: List<RecordedEvent>): RefRead? {
         val before = before ?: return null
         val first = refFindings(before, events) ?: return null
-        if (first.none { it.violation && it.subject.startsWith(BASE_PREFIX) }) return first
+        if (first.findings.none { it.violation && it.subject.startsWith(BASE_PREFIX) }) return first
         return trail.readingBases { refFindings(before, events) }
     }
 
     private suspend fun refFindings(
         before: Map<String, String>,
         events: List<RecordedEvent>,
-    ): List<AuditFinding>? {
+    ): RefRead? {
         val after = refs().getOrElse { return null }
         val wrote = loopWrites(events)
-        return (before.keys + after.keys).sorted().mapNotNull { ref ->
-            val was = before[ref]
-            val now = after[ref]
-            if (was == now) return@mapNotNull null
-            val loopOnly = ref in keyRefs || ref.startsWith(BASE_PREFIX)
-            if (loopOnly && now != null && now.lowercase() in wrote(ref)) return@mapNotNull null
-            val detail =
-                when {
-                    was == null -> "created at $now"
-                    now == null -> "deleted, it was at $was"
-                    else -> "moved from $was to $now"
-                }
-            val where = if (loopOnly) ", not where Loop last wrote it" else ", a ref Loop does not write alone"
-            AuditFinding(AuditViolation.REFS, ref, detail + where, violation = loopOnly)
-        }
+        var unknownWrite = false
+        val findings =
+            (before.keys + after.keys).sorted().mapNotNull { ref ->
+                val was = before[ref]
+                val now = after[ref]
+                if (was == now) return@mapNotNull null
+                val loopOnly = ref in keyRefs || ref.startsWith(BASE_PREFIX)
+                if (loopOnly && now != null && now.lowercase() in wrote(ref)) return@mapNotNull null
+                val unknown = ref.startsWith(BASE_PREFIX) && trail.baseUnknown(ref)
+                if (unknown) unknownWrite = true
+                val detail =
+                    when {
+                        was == null -> "created at $now"
+                        now == null -> "deleted, it was at $was"
+                        else -> "moved from $was to $now"
+                    }
+                val where =
+                    when {
+                        unknown -> ", where a base fetch of the run that did not succeed may have written it"
+                        loopOnly -> ", not where Loop last wrote it"
+                        else -> ", a ref Loop does not write alone"
+                    }
+                AuditFinding(AuditViolation.REFS, ref, detail + where, violation = loopOnly && !unknown)
+            }
+        return RefRead(findings, unknownWrite)
     }
+
+    /** The findings of one read of the refs; [unknownWrite] when a base ref may hold a write of the run Loop does not know. */
+    private class RefRead(
+        val findings: List<AuditFinding>,
+        val unknownWrite: Boolean,
+    )
+
+    /** How many denial events [events] hold. */
+    private fun denials(events: List<RecordedEvent>): Int = events.count { it.kind in DENIALS }
 
     /**
      * Where Loop wrote each of its refs since the snapshot, as the base fetches of the run and this attempt's events say,
@@ -285,6 +328,14 @@ class AttemptAudit(
 
         /** The reason of a verdict refuted by the audit, and of the attempt it ends. */
         const val REASON = "audit"
+
+        /**
+         * The reason of an attempt whose session stopped for the audit of a result that ended its turns, when a turn
+         * would follow all the same (a verified result whose move failed): no turn runs without its session.
+         */
+        const val SESSION_STOPPED = "session_stopped_for_audit"
+
+        private val DENIALS = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name)
 
         private const val PROTECTED_DETAIL = "the diff_policy check of the verification found a protected path touched"
     }

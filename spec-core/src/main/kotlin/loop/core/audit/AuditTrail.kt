@@ -27,8 +27,11 @@ import java.util.concurrent.ConcurrentHashMap
  * ended. A fetch starts only while no audit is in [readingBases], and [readingBases] waits until no fetch is in flight and
  * keeps new ones from starting until its read is done. So what an audit reads in [readingBases] is never a ref a fetch of
  * this run is writing: a base ref there is at a commit [baseWrites] names, or something else than a fetch of this run
- * moved it. Fetches never wait for each other here. A base ref written by another process on the same repository is not
- * covered (`docs/spec-decisions.md`).
+ * moved it. Fetches never wait for each other here. A fetch that did not succeed (failed, timed out, cancelled) may have
+ * written the ref all the same: the ref's write is then unknown ([baseUnknown]) until a later fetch of it succeeds. One
+ * fetch that hangs holds an audit in [readingBases], and that audit holds every fetch that would start, until the git
+ * timeouts end the hung one. A base ref written by another process on the same repository is not covered
+ * (`docs/spec-decisions.md`).
  */
 class AuditTrail {
     private val attempts = ConcurrentHashMap<AttemptId, MutableList<RecordedEvent>>()
@@ -72,9 +75,15 @@ class AuditTrail {
     fun baseWrites(ref: String): Set<String> = writes.of(ref)
 
     /**
+     * True when a base fetch of this run that did not succeed may have written [ref] since the last one that did, so
+     * where [ref] is cannot be told from Loop's writes.
+     */
+    fun baseUnknown(ref: String): Boolean = writes.unknown(ref)
+
+    /**
      * Runs [fetch], the fetch of [base] that writes `refs/loop/base/<base>`, once no audit is in [readingBases]. On success
-     * the commit it fetched is in [baseWrites] before the fetch counts as ended. A null [base] (no pull request delivery)
-     * writes nothing it could tell.
+     * the commit it fetched is in [baseWrites] before the fetch counts as ended; on a failure or a cancel the ref's write
+     * is unknown ([baseUnknown]). A null [base] (no pull request delivery) writes nothing it could tell.
      */
     suspend fun baseFetch(
         base: String?,
@@ -85,10 +94,14 @@ class AuditTrail {
             inFlight.update { it + 1 }
             writes.started(ref)
         }
+        var succeeded = false
         try {
-            return fetch().onSuccess { sha -> writes.wrote(ref, sha) }
+            return fetch().onSuccess { sha ->
+                writes.wrote(ref, sha)
+                succeeded = true
+            }
         } finally {
-            writes.ended(ref)
+            writes.ended(ref, succeeded)
             inFlight.update { it - 1 }
         }
     }
@@ -123,15 +136,21 @@ class AuditTrail {
 
     /**
      * Where the base fetches wrote each ref. The fetches of a ref in flight together form a group, whose commits replace
-     * those of the last group once its last fetch ended; a group whose every fetch failed leaves them.
+     * those of the last group once its last fetch ended; a group whose every fetch failed leaves them. A group with a
+     * fetch that did not succeed leaves the ref's write unknown, a group whose every fetch succeeded makes it known.
      */
     private class BaseWrites {
         private val last = mutableMapOf<String, Set<String>>()
         private val fetching = mutableMapOf<String, Int>()
         private val group = mutableMapOf<String, MutableSet<String>>()
+        private val groupFailed = mutableSetOf<String>()
+        private val unknown = mutableSetOf<String>()
 
         @Synchronized
         fun of(ref: String): Set<String> = last[ref].orEmpty()
+
+        @Synchronized
+        fun unknown(ref: String): Boolean = ref in unknown || ref in groupFailed
 
         @Synchronized
         fun started(ref: String?) {
@@ -151,8 +170,12 @@ class AuditTrail {
         }
 
         @Synchronized
-        fun ended(ref: String?) {
+        fun ended(
+            ref: String?,
+            succeeded: Boolean,
+        ) {
             ref ?: return
+            if (!succeeded) groupFailed += ref
             val running = (fetching[ref] ?: 1) - 1
             if (running > 0) {
                 fetching[ref] = running
@@ -160,6 +183,7 @@ class AuditTrail {
             }
             fetching.remove(ref)
             group.remove(ref)?.takeIf { it.isNotEmpty() }?.let { last[ref] = it }
+            if (groupFailed.remove(ref)) unknown += ref else unknown -= ref
         }
     }
 
