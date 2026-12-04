@@ -83,7 +83,10 @@ class CheckSandbox(
             }
         if (read == null) {
             asked.cancel(true)
-            return CheckDenials(emptyList(), DenialsGap(null, "the ${sandbox.kind} sandbox did not hand back its denials within $DENIALS_TIMEOUT"))
+            return CheckDenials(
+                emptyList(),
+                DenialsGap(null, "the ${sandbox.kind} sandbox did not hand back its denials within $DENIALS_TIMEOUT"),
+            )
         }
         val denials =
             read.getOrElse { e ->
@@ -91,7 +94,10 @@ class CheckSandbox(
                     val reason = "the ${sandbox.kind} sandbox read only some of its denials: ${e.message}"
                     return CheckDenials(e.denials.take(MAX_DENIALS), DenialsGap(null, reason))
                 }
-                return CheckDenials(emptyList(), DenialsGap(null, "the ${sandbox.kind} sandbox could not hand back its denials: ${e.message ?: e}"))
+                return CheckDenials(
+                    emptyList(),
+                    DenialsGap(null, "the ${sandbox.kind} sandbox could not hand back its denials: ${e.message ?: e}"),
+                )
             }
         if (denials.size <= MAX_DENIALS) return CheckDenials(denials, null)
         val reason = "the sandbox handed back ${denials.size} denials, more than the $MAX_DENIALS kept"

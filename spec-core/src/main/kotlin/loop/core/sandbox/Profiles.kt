@@ -283,7 +283,8 @@ object Profiles {
         val shared = if (writes) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
         // A check's `sh` opens the terminal device as it starts, bash and zsh both. The check runs in a session of its own
         // (SessionProcess), with no controlling terminal, so the open reaches none: allowed, never a denial of each check.
-        val terminal = if (process == Process.CHECK || process == Process.HOLDOUT) listOf(SandboxPath(DEVICE_TTY, Match.Literal)) else emptyList()
+        val checks = process == Process.CHECK || process == Process.HOLDOUT
+        val terminal = if (checks) listOf(SandboxPath(DEVICE_TTY, Match.Literal)) else emptyList()
         val writable =
             (owned + listOf(attempt.temp) + needs.stateFolders).map(::subpath) + needs.stateFiles.map(::prefix) + shared +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
