@@ -44,6 +44,7 @@ import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceClones
+import loop.core.workspace.WorkspaceKey
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Files
@@ -109,6 +110,7 @@ class MilestoneBaseOrchestratorTest {
         checks: List<CheckConfig> = listOf(CheckConfig.Command("./gradlew test")),
         guards: GuardsConfig? = null,
         reactions: ReactionsConfig = ReactionsConfig(),
+        milestoneBases: Map<String, String> = bases,
     ): WorkflowFile =
         WorkflowFile(
             config =
@@ -127,7 +129,7 @@ class MilestoneBaseOrchestratorTest {
                                             "acme/widgets",
                                             "LOOP_PR_TOKEN",
                                             merge = MergeConfig(MergeMethod.Merge, CiMode.None),
-                                            milestoneBases = bases,
+                                            milestoneBases = milestoneBases,
                                         ),
                                         onDeliveredMoveTo = "closed",
                                     ),
@@ -382,13 +384,15 @@ class MilestoneBaseOrchestratorTest {
         }
 
     @Test
-    fun `Loop-221 an issue whose milestone moves before it holds a pull request moves to the new base`() =
+    fun `Loop-221 an issue whose milestone moves before it holds a pull request or a workspace moves to the new base`() =
         runTest {
             val runner = FakeRunner()
             val tracker = FakeTracker(listOf(issue("t-1", "M5")))
             val orchestrator = orchestrator(tracker, runner = runner)
             orchestrator.tick()
             tracker.issues[0] = issue("t-1", "M6")
+            // A human removed the workspace started from release/m5, so nothing of that base is left to carry.
+            workspace.toFile().deleteRecursively()
 
             advanceTimeBy(1_000)
             orchestrator.tick()
@@ -633,6 +637,126 @@ class MilestoneBaseOrchestratorTest {
             assertEquals(listOf<CheckConfig>(coverage.copy(base = release)), ran)
             assertEquals(listOf<String?>("release/m5", "release/m5"), fetchedBases(), "the attempt's fetch, then verification's")
             assertTrue("main" !in remotes, "main was asked: ${remote("main").calls}")
+        }
+
+    /** A project with `main` and a `release/m5` holding one commit `main` lacks, and the two remote tips. */
+    private fun releaseProject(): Pair<String, String> {
+        git(project, "init", "-q", "-b", "main")
+        val main = commit(project, "a.txt", "one\n")
+        git(project, "checkout", "-q", "-b", "release/m5")
+        val release = commit(project, "r.txt", "release only\n")
+        git(project, "checkout", "-q", "main")
+        remote("main").tip = main
+        remote("release/m5").tip = release
+        return main to release
+    }
+
+    @Test
+    fun `Loop-221 a clone started from release m5 whose milestone is removed before any pull request parks with base_changed`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val runner = FakeRunner()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            val orchestrator = orchestrator(tracker, runner = runner, clone = true)
+            orchestrator.tick()
+            val first = runner.calls.single().first
+            assertEquals(release, git(first.workspace, "rev-parse", "HEAD"))
+            // No pull request yet, and a human takes the issue out of M5: its clone still holds the release only commit.
+            tracker.issues[0] = issue("t-1", null)
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(listOf("Work on t-1 from release/m5"), runner.calls.map { it.second }, "the clone was worked from main")
+            val park = sink.events.single { it.kind == "issue_parked" }
+            assertEquals("base_changed", park.data["reason"])
+            val error = park.data["error"].orEmpty()
+            assertTrue(error.startsWith("base_changed release/m5 main: "), error)
+            assertContains(error, "started from release/m5")
+            assertEquals(emptyList(), remote("main").calls, "main was asked")
+            assertEquals(listOf<String?>("release/m5"), fetchedBases())
+        }
+
+    @Test
+    fun `Loop-221 after a restart a reused clone whose start is not in the new base parks with base_changed, never worked from it`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            orchestrator(tracker, clone = true).tick()
+            assertEquals(release, git(project, "rev-parse", WorkspaceClones.keepRef(WorkspaceKey("t-1"))))
+            // Loop stops with no wait of the issue, a human takes it out of M5, and a new Loop starts.
+            tracker.issues[0] = issue("t-1", null)
+            val runner = FakeRunner()
+
+            orchestrator(tracker, runner = runner, clone = true).tick()
+
+            assertEquals(emptyList(), runner.calls, "the clone of release/m5 was worked from main")
+            val park = sink.events.single { it.kind == "issue_parked" }
+            assertEquals("base_changed", park.data["reason"])
+            val error = park.data["error"].orEmpty()
+            assertTrue(error.startsWith("base_changed "), error)
+            assertContains(error, release.take(12))
+            assertContains(error, "main")
+        }
+
+    @Test
+    fun `Loop-221 in hooks mode a release branch issue whose base fetch fails and has no earlier ref fails, never running from main`() =
+        runTest {
+            remote("release/m5").fetchFailure = DeliveryError.Unavailable("could not reach github.com")
+            val runner = FakeRunner()
+
+            orchestrator(FakeTracker(listOf(issue("t-1", "M5"))), runner = runner).tick()
+
+            assertEquals(emptyList(), runner.calls, "the agent ran with no base of its release branch")
+            val finished = sink.events.single { it.kind == "attempt_finished" }
+            assertEquals("failed", finished.data["outcome"])
+            val reason = finished.data["reason"].orEmpty()
+            assertContains(reason, "release/m5")
+            assertContains(reason, "could not reach github.com")
+            assertTrue("main" !in remotes, "main was asked: ${remote("main").calls}")
+        }
+
+    @Test
+    fun `Loop-221 in clone mode a failed fetch never starts a release branch clone from the project's own release branch`() =
+        runTest {
+            releaseProject()
+            remote("release/m5").fetchFailure = DeliveryError.Unavailable("could not reach github.com")
+            val runner = FakeRunner()
+
+            orchestrator(FakeTracker(listOf(issue("t-1", "M5"))), runner = runner, clone = true).tick()
+
+            assertEquals(emptyList(), runner.calls, "the clone started from the local release/m5, maybe stale")
+            assertFalse(Files.exists(workspace.resolve(".git")), "a clone was made")
+            val reason =
+                sink.events
+                    .single { it.kind == "attempt_finished" }
+                    .data["reason"]
+                    .orEmpty()
+            assertContains(reason, "release/m5")
+            assertContains(reason, "could not reach github.com")
+        }
+
+    @Test
+    fun `Loop-221 with no milestone_bases changed_line_coverage alone keeps its own base and fetches nothing more`() =
+        runTest {
+            git(project, "init", "-q", "-b", "main")
+            remote("main").tip = commit(project, "a.txt", "one\n")
+            git(project, "worktree", "add", "-q", "-b", "loop/t-1", workspace.toString(), "main")
+            val ran = mutableListOf<CheckConfig>()
+            val checks = CheckRunner { check, _, _ -> CheckResult(0, timedOut = false, durationMs = 5).also { ran += check } }
+            val coverage = CheckConfig.ChangedLineCoverage(listOf("build/report.xml"), 80.0, base = "develop")
+            val runner =
+                FakeRunner().apply {
+                    onCall = { ctx ->
+                        ToolRequestQueue(Path.of(checkNotNull(ctx.env["LOOP_TOOL_CONFIG"])).parent).enqueue(ToolRequest.Move("review"))
+                    }
+                }
+            val workflow = workflow(checks = listOf(coverage), milestoneBases = emptyMap())
+
+            orchestrator(FakeTracker(listOf(issue("t-1", null))), runner = runner, workflow = workflow, checks = checks).tick()
+
+            assertEquals(listOf<CheckConfig>(coverage), ran, "the coverage check was pinned to main")
+            assertEquals(listOf<String?>("main"), fetchedBases(), "the attempt's fetch only")
         }
 
     private fun approvedWait(
