@@ -93,6 +93,11 @@ class Host(
     val excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
     /** m5-21: the same for Codex's agent home, for `loop sign-in codex`; tests fake it. */
     val excludeCodexHomeFromBackup: (CodexAgentHome) -> Result<Unit> = CodexAgentHome::excludeFromBackup,
+    /**
+     * m5-22a: the runner plugins this host uses instead of those it finds, null to find them; tests give a provider that
+     * declares a capability its runner does not declare yet.
+     */
+    private val runners: Result<RunnerPlugins>? = null,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -116,7 +121,7 @@ class Host(
 
     /** The runner plugins of this host (m3-04): the classpath's, then those of the JARs in `<LOOP_HOME>/plugins/`. */
     val runnerPlugins: Result<RunnerPlugins> by lazy {
-        pluginFolder.fold(onSuccess = { RunnerPlugins.discover(it) }, onFailure = { Result.failure(it) })
+        runners ?: pluginFolder.fold(onSuccess = { RunnerPlugins.discover(it) }, onFailure = { Result.failure(it) })
     }
 
     /** The tracker plugins of this host (m3-05), found like [runnerPlugins]: `files` and `github` on the classpath, then the JARs'. */
@@ -659,27 +664,6 @@ fun sandboxRefusal(
         "would run outside it. Use a runner that can, or set sandbox.kind to none"
 }
 
-/**
- * Why the merge risk reviewer of [workflow] cannot run under its `sandbox:` block (m5-19): a sandbox kind other than
- * `none` with a reviewer that runs (`policy: auto` with merge and a `risk.reviewer`) whose runtime is Gemini's, which
- * cannot run in a sandbox yet, so it would review outside it. `loop run` refuses to start, like for a runner
- * ([sandboxRefusal]). Null when it can: Claude Code's reviewer runs in the read only profile since m5-19, Codex's since
- * m5-21.
- */
-fun reviewerSandboxRefusal(workflow: WorkflowFile): String? {
-    val sandbox = workflow.config.sandbox?.takeUnless { it.none } ?: return null
-    if (!riskReviewerRuns(workflow)) return null
-    val model =
-        workflow.config.kinds
-            ?.code
-            ?.delivery
-            ?.risk
-            ?.reviewer ?: return null
-    if (riskReviewerRuntime(workflow) != RiskReviewerRuntime.Gemini) return null
-    return "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the ${sandbox.kind} sandbox yet, so it " +
-        "would review outside it. Name a Claude model there, or set sandbox.kind to none"
-}
-
 /** Whether a merge risk reviewer of [workflow] runs: `policy: auto` with merge and a `risk.reviewer`. */
 fun riskReviewerRuns(workflow: WorkflowFile): Boolean {
     val delivery =
@@ -701,11 +685,9 @@ fun riskReviewerRuns(workflow: WorkflowFile): Boolean {
  * [agentEnvAllowedNames]) and its runtime's own names (m5-11), and it refuses reads under [holdoutDir], like an agent.
  * Claude Code's states the workflow's deny list in its settings too (Loop-163).
  *
- * m5-19: with a [sandbox], Claude Code's reviewer runs in its read only profile, and so does Codex's since m5-21; the
- * denials of its process are recorded here, where it starts, as `sandbox_denied` events of the kind `reviewer` through
- * [denials], since a reviewer has no event stream ([ReviewerDenials]). Gemini's reviewer cannot run in a sandbox yet:
- * `loop run` refuses to start with one under a sandbox ([reviewerSandboxRefusal]); after a reload that names one, there is
- * no reviewer, so it never runs outside the sandbox, every result waits for `loop approve`, and [reloadWarnings] says so.
+ * m5-19: with a [sandbox], Claude Code's reviewer runs in its read only profile, Gemini's since m5-22a and Codex's since
+ * m5-21; the denials of its process are recorded here, where it starts, as `sandbox_denied` events of the kind `reviewer`
+ * through [denials], since a reviewer has no event stream ([ReviewerDenials]).
  */
 fun riskReviewerFor(
     workflow: WorkflowFile,
@@ -723,29 +705,49 @@ fun riskReviewerFor(
                     ClaudeCodeRiskReviewer(command, hostEnv, allowedEnvNames, holdoutDir, workflow.config.deny.entries, recording)
                 if (recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
             }
-        RiskReviewerRuntime.Codex -> {
-            val settings = codexReviewerSettings(workflow, holdoutDir).getOrNull()
-            val argv = settings?.argv
-            argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
-                val command = CodexAppServerSettings.commandOf(listOf(program) + argv.drop(1))
-                val recording = sandbox?.let { RecordingRunnerSandbox(it) }
-                val reviewer = CodexRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames, recording)
-                if (recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
-            }
+        RiskReviewerRuntime.Gemini -> {
+            val recording = sandbox?.let { RecordingRunnerSandbox(it) }
+            val reviewer = geminiReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir, recording)
+            if (reviewer != null && recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
         }
-        // m5-19: Gemini's reviewer cannot run in a sandbox yet, so there is none under one ([reviewerSandboxRefusal]).
-        RiskReviewerRuntime.Gemini ->
-            if (sandbox != null) {
-                null
-            } else {
-                val settings = geminiReviewerSettings(workflow, holdoutDir).getOrNull()
-                val argv = settings?.argv
-                argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
-                    val command = AcpSettings.commandOf(listOf(program) + argv.drop(1))
-                    GeminiRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames)
-                }
-            }
+        RiskReviewerRuntime.Codex -> {
+            val recording = sandbox?.let { RecordingRunnerSandbox(it) }
+            val reviewer = codexReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir, recording)
+            if (reviewer != null && recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
+        }
     }
+
+/** Codex's merge risk reviewer of [workflow], wrapped by [sandbox] when there is one (m5-21), see [riskReviewerFor]. */
+private fun codexReviewer(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+    allowedEnvNames: Set<String>,
+    holdoutDir: Path?,
+    sandbox: RunnerSandbox?,
+): RiskReviewer? {
+    val settings = codexReviewerSettings(workflow, holdoutDir).getOrNull()
+    val argv = settings?.argv
+    return argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
+        val command = CodexAppServerSettings.commandOf(listOf(program) + argv.drop(1))
+        CodexRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames, sandbox)
+    }
+}
+
+/** Gemini's merge risk reviewer of [workflow], wrapped by [sandbox] when there is one (m5-22a), see [riskReviewerFor]. */
+private fun geminiReviewer(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+    allowedEnvNames: Set<String>,
+    holdoutDir: Path?,
+    sandbox: RunnerSandbox?,
+): RiskReviewer? {
+    val settings = geminiReviewerSettings(workflow, holdoutDir).getOrNull()
+    val argv = settings?.argv
+    return argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
+        val command = AcpSettings.commandOf(listOf(program) + argv.drop(1))
+        GeminiRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames, sandbox)
+    }
+}
 
 /** bl-214: the runtime of the merge risk reviewer of [workflow], from the model of `risk.reviewer`. */
 fun riskReviewerRuntime(workflow: WorkflowFile): RiskReviewerRuntime =
@@ -843,8 +845,6 @@ fun riskReviewerWarning(
     if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null) return null
     val model = delivery.risk.reviewer ?: return null
     val runtime = riskReviewerRuntime(workflow)
-    // m5-19: a reviewer that cannot run in the sandbox refuses the start instead ([reviewerSandboxRefusal]).
-    if (reviewerSandboxRefusal(workflow) != null) return null
     if (runtime == RiskReviewerRuntime.Codex) {
         codexReviewerSettings(workflow).exceptionOrNull()?.let {
             return "kinds.code.delivery.risk.reviewer is $model, but runners.codex cannot be read (${it.message}), so no " +
@@ -1023,12 +1023,7 @@ fun reloadWarnings(
         shortSecretNames(reloaded, env)
             .filter { it !in known }
             .map(::shortSecretWarning)
-    // m5-19: a reload that names a reviewer the sandbox cannot run gets none, so every result waits for loop approve.
-    val reviewer =
-        reviewerSandboxRefusal(reloaded)?.takeIf { reviewerSandboxRefusal(previous) != it }?.let {
-            "$it. Until loop run is restarted no merge risk reviewer runs, so every result waits for loop approve"
-        }
-    return tracker + unknown + short + listOfNotNull(reviewer)
+    return tracker + unknown + short
 }
 
 private fun secretRefs(
