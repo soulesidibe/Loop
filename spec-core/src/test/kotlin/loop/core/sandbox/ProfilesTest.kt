@@ -421,6 +421,28 @@ class ProfilesTest {
     }
 
     @Test
+    fun `the workspace itself is pinned in the four profiles, so no process moves it away and leaves a link in its place`() {
+        fourProfiles(attempt).forEach { (name, built) ->
+            assertEquals(listOf(literal(workspace)), built.getOrThrow().pinned, "the $name profile")
+        }
+    }
+
+    @Test
+    fun `every rule of the workspace names the one real path its link check resolved, given through a linked root`() {
+        val linkedRoot = Files.createSymbolicLink(root.resolve("workspaces-link"), workspaceRoot)
+        val throughLink = attempt.copy(workspace = linkedRoot.resolve(workspace.fileName), workspaceRoot = linkedRoot)
+
+        fourProfiles(throughLink).forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions + profile.pinned
+            val named = rules.filter { it.path == workspace.toString() || it.path.startsWith("$linkedRoot") }
+            assertTrue(named.isNotEmpty(), "the $name profile names its workspace")
+            assertTrue(named.all { it.path == workspace.toString() }, "the $name profile names the workspace by another path: $named")
+            assertEquals(listOf(literal(workspace)), profile.pinned, "the $name profile")
+        }
+    }
+
+    @Test
     fun `appleevent-send, lsopen and job-creation are denied`() {
         assertEquals(listOf("appleevent-send", "lsopen", "job-creation"), profile().deniedOperations)
     }

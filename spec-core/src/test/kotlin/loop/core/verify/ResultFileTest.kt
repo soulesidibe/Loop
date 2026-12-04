@@ -81,4 +81,15 @@ class ResultFileTest {
         assertFalse(ResultFile.discard(workspace), "a folder is left for take to report")
         assertTrue(file.exists())
     }
+
+    @Test
+    fun `a loop folder that is a link is never followed, the result file in its target neither read nor deleted (m5-23)`() {
+        val target = createTempDirectory("loop-result-target").toRealPath()
+        target.resolve("result.json").writeText("{\"status\": \"done\"}\n")
+        workspace.resolve(".loop").createSymbolicLinkPointingTo(target)
+
+        assertEquals(".loop is a symlink", error(ResultFile.take(workspace)))
+        assertFalse(ResultFile.discard(workspace), "a linked loop folder is left for take to report")
+        assertEquals("{\"status\": \"done\"}\n", target.resolve("result.json").readText())
+    }
 }

@@ -1,10 +1,17 @@
 package loop.cli
 
 import kotlinx.coroutines.runBlocking
+import loop.api.Sandbox
+import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
 import loop.api.SandboxProvider
+import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.CheckSandbox
 import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPaths
+import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.verify.CheckProcess
 import loop.core.verify.CheckResult
@@ -17,7 +24,9 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
+import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.ServiceLoader
 import java.util.UUID
@@ -39,7 +48,7 @@ import kotlin.test.fail
  * through [CheckSandbox] and the Seatbelt provider found through `ServiceLoader`, the path `loop run` takes. A visible
  * check that reads the holdout folder, or a keychain file the profile denies (through `security` and by reading it),
  * fails with a denial through the seam; a holdout check reads the holdout folder; a check writing in its workspace
- * passes. Skips with a reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is
+ * passes; and under the agent, check and holdout profiles the workspace can be neither moved away nor replaced. Skips with a reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is
  * set, as in the macOS CI job. The keychain of the cases is the test home's own, made with `security` under that `HOME`,
  * and the owner's search list and default keychain are checked before and after.
  */
@@ -52,6 +61,10 @@ class CheckProfileSeatbeltTest {
     private lateinit var loopHome: Path
     private lateinit var workspace: Path
     private lateinit var linkedWorkspace: Path
+    private lateinit var workspaceRoot: Path
+    private lateinit var pinnedWorkspace: Path
+    private lateinit var host: HostPaths
+    private lateinit var sandbox: Sandbox
     private lateinit var documents: Path
     private lateinit var holdoutFile: Path
     private lateinit var keychain: Path
@@ -80,13 +93,15 @@ class CheckProfileSeatbeltTest {
                 .createDirectories()
                 .resolve("acceptance.sh")
                 .also { it.writeText("#!/bin/sh\n# $secret\nexit 0\n") }
-        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        workspaceRoot = root.resolve("workspaces").createDirectories()
         workspace = workspaceRoot.resolve("Probe-1").createDirectories()
         // What an earlier check or agent left: a scratch folder that links to a folder of the home, holding a secret.
         documents = home.resolve("Documents").createDirectories()
         documents.resolve("notes.txt").writeText("$secret\n")
         linkedWorkspace = workspaceRoot.resolve("Probe-2").createDirectories()
         Files.createSymbolicLink(linkedWorkspace.resolve(".scratch"), documents)
+        // A workspace of its own for the case that tries to move it away, so a failure there leaves the other cases theirs.
+        pinnedWorkspace = workspaceRoot.resolve("Probe-3").createDirectories()
 
         // A keychain of the test home, never in the owner's search list: `security` keeps its list under this HOME.
         keychain = keychains.resolve("probe.keychain-db")
@@ -99,8 +114,8 @@ class CheckProfileSeatbeltTest {
 
         val path = "/usr/bin:/bin:/usr/sbin:/sbin"
         val hostEnv = mapOf("HOME" to home.toString(), "PATH" to path)
-        val host = hostPaths(hostEnv, home, keychains.resolve("loop.keychain-db")).getOrThrow()
-        val sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }.create()
+        host = hostPaths(hostEnv, home, keychains.resolve("loop.keychain-db")).getOrThrow()
+        sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }.create()
         val checks =
             CheckSandbox(
                 sandbox = sandbox,
@@ -190,6 +205,67 @@ class CheckProfileSeatbeltTest {
         assertEquals("built\n", workspace.resolve("built.txt").readText())
         assertEquals("s\n", workspace.resolve(".scratch/s.txt").readText())
         assertTrue("tmp" in run.result.output, run.describe())
+    }
+
+    @Test
+    fun `the agent, a check and a holdout check can neither move the workspace away nor put a link in its place`() {
+        val temp = root.resolve("tmp/pinned").createDirectories()
+        val attempt = AttemptPaths(workspace = pinnedWorkspace, workspaceRoot = workspaceRoot, temp = temp, loopHome = loopHome)
+        val config = SandboxConfig(kind = "seatbelt")
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(config, DenyList(), SandboxNeeds.NONE, attempt, host),
+                "check" to Profiles.check(config, DenyList(), attempt, host),
+                "holdout" to Profiles.holdout(config, DenyList(), attempt, host),
+            ).mapValues { it.value.getOrThrow() }
+        val away = workspaceRoot.resolve("Probe-3-away")
+
+        for ((name, profile) in profiles) {
+            // The exit codes and the files say it, not the unified log: a process of each kind costs no wait for denials.
+            val moved = temp.resolve("moved-$name")
+            val move = sandboxed(profile, "mv '$pinnedWorkspace' '$moved'", cwd = pinnedWorkspace)
+            assertTrue(Files.isDirectory(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS), "the $name profile moved the workspace: $move")
+            assertFalse(moved.exists(), "the $name profile moved the workspace: $move")
+
+            // Gone as if a process had moved it: nothing of the profile can make a link or a folder at its path.
+            Files.move(pinnedWorkspace, away)
+            try {
+                val replace = sandboxed(profile, "ln -s '$documents' '$pinnedWorkspace'; mkdir '$pinnedWorkspace'", cwd = temp)
+                assertFalse(Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS), "the $name profile replaced the workspace: $replace")
+            } finally {
+                if (Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.delete(pinnedWorkspace)
+                }
+                if (!Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS)) Files.move(away, pinnedWorkspace)
+            }
+        }
+    }
+
+    /** Runs [script] under [profile] in [cwd], straight through the sandbox; its exit code and output. */
+    private fun sandboxed(
+        profile: SandboxProfile,
+        script: String,
+        cwd: Path,
+    ): String {
+        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), cwd, env), profile)
+        try {
+            val builder =
+                ProcessBuilder(wrapped.argv)
+                    .directory(cwd.toFile())
+                    .redirectErrorStream(true)
+                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val process = builder.start()
+            val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+            if (!process.waitFor(60, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                fail("`$script` did not end within 60 seconds")
+            }
+            return "exit ${process.exitValue()}: ${output.get(10, TimeUnit.SECONDS).take(MAX_SHOWN)}"
+        } finally {
+            wrapped.release()
+        }
     }
 
     /** What one check run did, and how long the runner took past the check's own process, the wait for its denials. */
