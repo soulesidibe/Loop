@@ -163,6 +163,7 @@ GitHub's REST limit is 5,000 requests an hour for a token. A poll costs one requ
 | `dispatchable` | `blocked_reason` | True when `blocked_reason` is null. |
 | `description` | `body` | Trimmed; empty or null is null. Comments are added at dispatch only, see [comments](#comments). |
 | `area` | `body` | The comma separated paths of the column 0 `Area:` lines of the body, outside fenced code blocks and HTML comments, normalized like the `files` tracker's `area` (m4-17, see [area lock](../spec-decisions.md#minimal-area-lock-extension-m4-17)). Empty when there is none. A malformed line, a prose one included, drops every `Area:` line of the body: the issue has no area and gets one warning, naming the line number and quoting none of the body, again after an edit to the line; it is never a malformed record. Issue comments never carry it. |
+| `milestone` | `milestone.title` | Since Loop-221: the title of the issue's native milestone, trimmed. Null when the issue is in no milestone, or the title is blank or not text. A title `delivery.pull_request.milestone_bases` maps gives the issue its base branch ([the per issue base branch](../spec-decisions.md#the-per-issue-base-branch-extension-loop-221)). |
 | `created_at` | `created_at` | Parsed as an RFC 3339 instant; an unusable value is null. |
 | `updated_at` | none | Not provided. |
 
@@ -320,9 +321,11 @@ git --git-dir=<temporary> -c protocol.allow=never -c protocol.https.allow=always
 - Pushing a commit the remote branch already holds succeeds, git says it is up to date.
 - A proxy, a custom certificate authority or any other git setting of the user does not apply to the push.
 
-**The base fetch.** `GitPush.fetch(base)`, called by `fetchBase`, brings the tip of the configured base (`delivery.pull_request.base`, default `main`) into the project repository, from the same explicit URL and with the same isolation as the push:
+**The base check.** Since Loop-221 `baseExists` asks `GET /repos/{owner}/{repo}/git/ref/heads/{base}` whether the base exists on the remote, with the delivery's token: an answer is true, a 404 false, any other failure an error. Loop asks it before dispatching an issue whose base is a release branch of `milestone_bases`, and skips the issue with `base_missing <branch>` when the branch is missing. A base that is not a branch name Loop reads sends no request.
 
-1. `base` must be a safe branch name, by git's rules for a ref name and a little stricter: not empty, at most 255 characters, no whitespace, control character or any of `` ~^:?*[\ ``, no `..`, `@{` or `//`, not `@`, not starting with `-` or `/`, not ending with `/` or `.`, and no part that starts with `.` or ends with `.lock`. Otherwise nothing starts.
+**The base fetch.** `GitPush.fetch(base)`, called by `fetchBase`, brings the tip of the base (`delivery.pull_request.base`, default `main`, or since Loop-221 the issue's release branch of `milestone_bases`, the host building one executor per base) into the project repository, from the same explicit URL and with the same isolation as the push:
+
+1. `base` must be a safe branch name (`loop.api.BranchName`, the rule `milestone_bases` is read with too), by git's rules for a ref name and a little stricter: not empty, at most 255 characters, no whitespace, control character or any of `` ~^:?*[\ ``, no `..`, `@{` or `//`, not `@`, not starting with `-` or `/`, not ending with `/` or `.`, and no part that starts with `.` or ends with `.lock`. Otherwise nothing starts.
 2. In the project repository, without the token and with `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, git gives the object folder, the object format and the project's own tips of the base (`refs/loop/base/<base>` and `refs/heads/<base>`, when they exist).
 3. Loop creates a temporary bare repository like the push's, borrowing the project's objects through `objects/info/alternates`, with no config file of the project, the user or the system. The project's tips of the base become refs there, so only missing objects travel. Git's resolved fetch URL (`git remote get-url --all`) must be the URL itself: otherwise `git would fetch from <url>, not <url>. Nothing was fetched`.
 4. Then it fetches, the token in this process alone, through the same scoped credential helper:

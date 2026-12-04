@@ -17,6 +17,7 @@ Every issue has a namespaced id, `<tracker>:<id>`: `gh:12` for GitHub issue #12,
 - **Body.** The same sections as a file issue: `## Parent` (a path to the spec under `.loop/specs/`, or "None. Backlog, not scheduled in a milestone."), `## What`, `## Acceptance criteria`. Comments are GitHub comments, not a `## Comments` section. The runnable criteria rule below applies, see [runnable criteria](#runnable-criteria): the tracker trusts only the owner's text (`trusted_associations: [OWNER]`), so acceptance commands run.
 - **Labels.** One triage label and one `priority:1` to `priority:4` label. An issue with no priority sorts last, behind the ready backlog. Only the owner applies labels, so `ready-for-agent` stays the dispatch gate.
 - **Blockers.** Native "blocked by" links replace `blocked_by`, see [the GitHub tracker profile](../plugins/tracker-github.md#blockers). To wait for a file issue, write a column 0 line in the body, `Blocked by default:bl-47`, see [blockers across trackers](#blockers-across-trackers).
+- **Milestone.** The issue's native GitHub milestone replaces the `milestone` front matter field: its title, such as `M5`, chooses the issue's base branch, see [the base branch](#the-base-branch). A backlog issue is in no milestone.
 - **Area.** A column 0 `Area:` line with paths only replaces `area`, `Area: spec-core, docs`. A malformed line is ignored with a warning and the issue runs with no area, so check it, see [areas](#areas).
 - **Handoff and return path.** An agent's move to `review` or `needs_info` adds `needs-review` or `needs-info` and removes `ready-for-agent`. To send an issue back, a human restores `ready-for-agent` and removes the handoff label.
 - **Delivery.** The pull request says `Closes #<number>`, so the merge closes the issue, and Loop moves it to `closed`.
@@ -31,7 +32,7 @@ The conventions of a file issue:
 
 - Pull request numbers up to #119 named in issues and specs (for example "pull request #115") belong to the old private repository, which this one replaced in November 2026. Do not look them up here.
 - One file per issue: `.loop/issues/<id>-<slug>.md`, in the main checkout, versioned in git.
-- Front matter: `id`, `title`, `state`, `priority`, `labels`, `blocked_by` (a list of issue ids), and the optional `area` (a list of repository relative paths, see [areas](#areas)).
+- Front matter: `id`, `title`, `state`, `priority`, `labels`, `blocked_by` (a list of issue ids), the optional `area` (a list of repository relative paths, see [areas](#areas)) and the optional `milestone` (one milestone title, never a list, see [the base branch](#the-base-branch)).
 - Body sections: `## Parent` (link to the spec), `## What`, `## Acceptance criteria`, `## Comments`.
 - States: `todo`, `in_progress` (active); `review`, `needs_info` (handoff states); `done`, `canceled` (terminal).
 - Acceptance criteria are checkable, each with the command that checks it where one exists. Judgment calls are marked as prose. See [runnable criteria](#runnable-criteria).
@@ -74,6 +75,14 @@ area: [spec-core/src/main/kotlin/loop/core/trackers, plugin-api/src/main/kotlin/
 - Paths compare case folded and in Unicode NFC, so `Docs` overlaps `docs`. An entry holds no space, and an area holds at most 64 entries.
 - A malformed value, such as a glob (`spec-core/*`), an absolute path, a `..` segment or a space inside an entry, makes the issue malformed: Loop skips it and logs it.
 - On GitHub, write a column 0 line in the body with paths only, `Area: spec-core, docs`. A prose `Area:` line, such as ``Area: the `Issue` model``, is malformed. A malformed line is ignored with a warning, every `Area:` line of the body with it, and the issue runs with no area. Lines in code fences and HTML comments do not count.
+
+## The base branch
+
+An issue's milestone chooses the branch it is worked from and lands on (Loop-221, [ADR 0004](../adr/0004-milestones-land-on-release-branches-main-releases-on-push.md)). `kinds.code.delivery.pull_request.milestone_bases` in `WORKFLOW.md` maps a milestone title to a release branch, `{ M5: release/m5 }`. A GitHub issue's milestone is its native GitHub milestone; a file issue's is the optional `milestone` front matter field, `milestone: M5`. An issue in a mapped milestone starts from that branch, its pull request targets it and its merge check lands on it. An issue with no milestone, or in one the map does not name, uses `delivery.pull_request.base`, `main`.
+
+- A mapped branch missing on the remote holds the issue back: `loop status` shows it `skipped` with `base_missing release/m5` until the branch is pushed.
+- Moving an issue that already has an open pull request to another mapped milestone parks it with `base_changed <old> <new>`: retarget or close the pull request on GitHub, then `loop resume` it.
+- The prompt names the issue's base as `{{ issue.base }}`. Details in [the workspaces guide](../workspaces.md#the-base-of-each-issue).
 
 ## Runnable criteria
 

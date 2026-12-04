@@ -119,6 +119,26 @@ class WorkspaceClonesTest {
     }
 
     @Test
+    fun `Loop-221 a new clone deletes the base keep ref a removed clone left, and keeps it when it starts at the project's loop branch`() {
+        val release = commit("release.txt", "release\n")
+        git("reset", "-q", "--hard", first)
+        // A clone removed by hand left the base Loop last gave it.
+        git("update-ref", WorkspaceClones.baseKeepRef(key), release)
+
+        create(base = first)
+
+        assertEquals("", git("for-each-ref", WorkspaceClones.baseKeepRef(key)), "a stale base keep ref was left")
+        // The project's loop/t-1 holds the work of the removed clone, so the base it was given still tells where it started.
+        workspace.toFile().deleteRecursively()
+        git("update-ref", WorkspaceClones.baseKeepRef(key), release)
+        git("branch", "loop/t-1", release)
+
+        create(base = first)
+
+        assertEquals(release, git("rev-parse", WorkspaceClones.baseKeepRef(key)))
+    }
+
+    @Test
     fun `without a base a new clone starts at the project's HEAD`() {
         create(base = null)
 

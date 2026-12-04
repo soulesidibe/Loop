@@ -7,6 +7,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import loop.api.BranchName
 import loop.api.DeliveryError
 import java.io.IOException
 import java.net.URI
@@ -655,21 +656,7 @@ class GitPush(
          * `~^:?*[\`, no `..`, `@{` or `//`, not `@`, not starting with `-` or `/`, not ending with `/` or `.`, and no
          * part that starts with `.` or ends with `.lock`.
          */
-        fun isBaseName(name: String): Boolean =
-            name.isNotEmpty() &&
-                name.length <= MAX_BASE_LENGTH &&
-                name.none { it.isWhitespace() || it.isISOControl() || it in FORBIDDEN_IN_REF } &&
-                listOf("..", "@{", "//").none { it in name } &&
-                name != "@" &&
-                !name.startsWith("-") &&
-                !name.startsWith("/") &&
-                !name.endsWith("/") &&
-                !name.endsWith(".") &&
-                name.split('/').none { it.startsWith(".") || it.endsWith(".lock") }
-
-        private const val MAX_BASE_LENGTH = 255
-
-        private const val FORBIDDEN_IN_REF = "~^:?*[\\"
+        fun isBaseName(name: String): Boolean = BranchName.isBase(name)
 
         /**
          * One mutex per repository for [fetch], keyed by the real path of its object folder, which every worktree of
