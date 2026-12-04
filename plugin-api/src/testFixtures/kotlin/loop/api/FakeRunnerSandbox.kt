@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 public class FakeRunnerSandbox(
     override val loopHome: Path,
     denials: List<SandboxDenial> = emptyList(),
+    override val userTemp: Path = Path.of(System.getProperty("java.io.tmpdir")),
 ) : RunnerSandbox {
     override val sandbox: FakeSandbox = FakeSandbox(denials = denials)
 
