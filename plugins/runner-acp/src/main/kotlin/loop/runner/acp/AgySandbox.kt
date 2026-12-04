@@ -8,15 +8,12 @@ import loop.api.SandboxNeeds
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
+import loop.runner.process.SafeTree
 import loop.runner.process.SandboxLaunch
 import java.io.IOException
-import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.SecureDirectoryStream
-import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 
 /**
@@ -141,63 +138,11 @@ internal class AgySandbox(
             return stale.mapNotNull { deleteTree(it, "could not remove the stale temporary folder $it") }
         }
 
-        /**
-         * Removes [dir] and what it holds without following a link, through a [SecureDirectoryStream] where the
-         * platform has one, so a folder swapped for a link during the walk is not entered either. A link in place of
-         * [dir] is removed alone and reported. Null when done, else why not, after [prefix].
-         */
+        /** Removes [dir] and what it holds without following a link, see [SafeTree.deleteTree]. */
         internal fun deleteTree(
             dir: Path,
             prefix: String,
-        ): String? {
-            val absolute = dir.toAbsolutePath()
-            return try {
-                if (!Files.exists(absolute, LinkOption.NOFOLLOW_LINKS)) return null
-                if (Files.isSymbolicLink(absolute)) {
-                    Files.deleteIfExists(absolute)
-                    return "$prefix: it is a link, only the link was removed"
-                }
-                val parent = absolute.parent ?: return "$prefix: it has no parent folder"
-                Files.newDirectoryStream(parent).use { stream ->
-                    if (stream is SecureDirectoryStream<Path>) {
-                        deleteEntry(stream, absolute.fileName)
-                    } else {
-                        Files.walk(absolute).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
-                    }
-                }
-                null
-            } catch (ignored: NoSuchFileException) {
-                null
-            } catch (e: IOException) {
-                "$prefix: ${e.message}"
-            } catch (e: UncheckedIOException) {
-                if (e.cause is NoSuchFileException) null else "$prefix: ${e.cause?.message ?: e.message}"
-            } catch (e: StackOverflowError) {
-                "$prefix: its folders are nested too deep"
-            }
-        }
-
-        /** Removes [name] of [parent], a folder with what it holds, never following a link. */
-        private fun deleteEntry(
-            parent: SecureDirectoryStream<Path>,
-            name: Path,
-        ) {
-            val attributes =
-                parent
-                    .getFileAttributeView(
-                        name,
-                        BasicFileAttributeView::class.java,
-                        LinkOption.NOFOLLOW_LINKS,
-                    ).readAttributes()
-            if (attributes.isDirectory) {
-                parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { folder ->
-                    folder.map { it.fileName }.toList().forEach { deleteEntry(folder, it) }
-                }
-                parent.deleteDirectory(name)
-            } else {
-                parent.deleteFile(name)
-            }
-        }
+        ): String? = SafeTree.deleteTree(dir, prefix)
 
         private const val TMPDIR = "TMPDIR"
         private const val FOLDER_MODE = "rwx------"

@@ -13,7 +13,6 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.Normalizer
 import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
