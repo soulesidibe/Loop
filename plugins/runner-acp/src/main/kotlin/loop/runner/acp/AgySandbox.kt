@@ -9,8 +9,14 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 
 /**
@@ -23,8 +29,10 @@ import java.nio.file.attribute.PosixFilePermissions
  * a later attempt of the same issue loads a session from it only after [AgyIsolationDir.checkBeforeLoad], which
  * refuses anything `agy` and Loop do not write there, hooks and MCP servers included, and rewrites its settings.
  *
- * Each process also gets a temporary folder of its own ([Process.temp]), `loop-agy-` in the host's temporary folder, so
- * under the `loop` prefix every profile denies but the attempt's own, removed when the session stops.
+ * Each process also gets a temporary folder of its own ([Process.temp]), `loop-agy-<pid>-` in the host's temporary
+ * folder, `<pid>` Loop's, so under the `loop` prefix every profile denies but the attempt's own. It is removed when the
+ * process ends, without following the links the process may have planted there ([Process.delete]), and the folders of a
+ * Loop process that died before are swept when a runner starts ([sweepStale]).
  *
  * `agy acp --sandbox` is dropped under `kind: seatbelt` ([dropsAgySandbox]): it applies a Seatbelt profile of its own,
  * which fails nested in Loop's (the m5-05 spike's finding 1, the spec's open question 3).
@@ -39,24 +47,29 @@ internal class AgySandbox(
     class Process(
         val temp: Path,
     ) {
-        /** Removes the folder; why it could not, or null. */
-        fun delete(): String? =
-            runCatching { temp.toFile().deleteRecursively() }
-                .fold({ if (it) null else "could not remove the temporary folder $temp" }, { "could not remove $temp: ${it.message}" })
+        /**
+         * Removes the folder without following a link: the process can write there, so a link it planted is removed,
+         * never what it points to, and a link in place of the folder itself is refused, only the link removed. Null when
+         * done, else why it could not.
+         */
+        fun delete(): String? = deleteTree(temp, "could not remove the temporary folder $temp")
     }
 
     /** True when `--sandbox` is left out of `agy acp`: under Seatbelt, where agy's own profile fails nested. */
     val dropsAgySandbox: Boolean get() = runnerSandbox.sandbox.kind == SEATBELT
 
-    /** A fresh temporary folder for one process, mode 0700. */
+    /** A fresh temporary folder for one process, mode 0700, named after this Loop process (see [sweepStale]). */
     fun process(): Process =
         Process(
             Files.createTempDirectory(
                 tempRoot,
-                TEMP_PREFIX,
+                "$TEMP_PREFIX${ProcessHandle.current().pid()}-",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(FOLDER_MODE)),
             ),
         )
+
+    /** Removes the temporary folders that dead Loop processes left in [tempRoot]; why some could not go. */
+    fun sweepStale(): List<String> = sweepStale(tempRoot)
 
     /**
      * The environment of a process of [ctx] in [process], from the agent environment [env]: what the host's sandbox adds
@@ -100,6 +113,91 @@ internal class AgySandbox(
          * its quota errors name, and Google's token endpoint, `oauth2.googleapis.com`, which a refresh of its login calls.
          */
         val HOSTS: List<String> = listOf("cloudcode-pa.googleapis.com", "oauth2.googleapis.com")
+
+        /**
+         * Removes the temporary folders of `agy` processes in [tempRoot] whose Loop process, the PID after
+         * [TEMP_PREFIX] in the name, is no longer alive, or whose name holds none, so a crash leaves none behind for
+         * long. Never follows a link: a link with that name is left alone. Why some could not go.
+         */
+        fun sweepStale(
+            tempRoot: Path,
+            isPidAlive: (Long) -> Boolean = { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) },
+        ): List<String> {
+            val stale =
+                try {
+                    Files.newDirectoryStream(tempRoot, "$TEMP_PREFIX*").use { entries ->
+                        entries.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.filter { folder ->
+                            val pid =
+                                folder.fileName
+                                    .toString()
+                                    .removePrefix(TEMP_PREFIX)
+                                    .substringBefore('-', "")
+                            pid.toLongOrNull()?.let { !isPidAlive(it) } ?: true
+                        }
+                    }
+                } catch (e: IOException) {
+                    return listOf("could not list $tempRoot: ${e.message}")
+                }
+            return stale.mapNotNull { deleteTree(it, "could not remove the stale temporary folder $it") }
+        }
+
+        /**
+         * Removes [dir] and what it holds without following a link, through a [SecureDirectoryStream] where the
+         * platform has one, so a folder swapped for a link during the walk is not entered either. A link in place of
+         * [dir] is removed alone and reported. Null when done, else why not, after [prefix].
+         */
+        internal fun deleteTree(
+            dir: Path,
+            prefix: String,
+        ): String? {
+            val absolute = dir.toAbsolutePath()
+            return try {
+                if (!Files.exists(absolute, LinkOption.NOFOLLOW_LINKS)) return null
+                if (Files.isSymbolicLink(absolute)) {
+                    Files.deleteIfExists(absolute)
+                    return "$prefix: it is a link, only the link was removed"
+                }
+                val parent = absolute.parent ?: return "$prefix: it has no parent folder"
+                Files.newDirectoryStream(parent).use { stream ->
+                    if (stream is SecureDirectoryStream<Path>) {
+                        deleteEntry(stream, absolute.fileName)
+                    } else {
+                        Files.walk(absolute).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+                    }
+                }
+                null
+            } catch (ignored: NoSuchFileException) {
+                null
+            } catch (e: IOException) {
+                "$prefix: ${e.message}"
+            } catch (e: UncheckedIOException) {
+                if (e.cause is NoSuchFileException) null else "$prefix: ${e.cause?.message ?: e.message}"
+            } catch (e: StackOverflowError) {
+                "$prefix: its folders are nested too deep"
+            }
+        }
+
+        /** Removes [name] of [parent], a folder with what it holds, never following a link. */
+        private fun deleteEntry(
+            parent: SecureDirectoryStream<Path>,
+            name: Path,
+        ) {
+            val attributes =
+                parent
+                    .getFileAttributeView(
+                        name,
+                        BasicFileAttributeView::class.java,
+                        LinkOption.NOFOLLOW_LINKS,
+                    ).readAttributes()
+            if (attributes.isDirectory) {
+                parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { folder ->
+                    folder.map { it.fileName }.toList().forEach { deleteEntry(folder, it) }
+                }
+                parent.deleteDirectory(name)
+            } else {
+                parent.deleteFile(name)
+            }
+        }
 
         private const val TMPDIR = "TMPDIR"
         private const val FOLDER_MODE = "rwx------"
