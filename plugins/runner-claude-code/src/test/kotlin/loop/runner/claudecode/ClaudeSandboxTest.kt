@@ -143,7 +143,7 @@ class ClaudeSandboxTest {
     }
 
     @Test
-    fun `each issue runs in a config folder of its own, moved to a fresh name at each start, that no other attempt reaches`() {
+    fun `each issue runs in a config folder of its own, kept across its processes, that no other attempt reaches`() {
         val claude = FakeClaude(root.resolve("claude").createDirectories())
         val sandbox = FakeRunnerSandbox(loopHome)
         val runner = runner(claude, sandbox, tempRoot = root.resolve("user-temp").createDirectories())
@@ -153,7 +153,7 @@ class ClaudeSandboxTest {
         runBlocking { withTimeout(20.seconds) { runner.run(context("t-2"), "Work on t-2").toList() } }
 
         val (first, again, other) = sandbox.processes.map { it.temp }
-        // Loop-246: a fresh name at each start, which no profile of a process still running names.
+        // Loop-246: kept across its processes under a fresh name at each start, which no profile of a process still running names.
         assertFalse(first == again, "each start moves the issue's folder")
         assertFalse(first.exists(), "the old name is gone")
         assertEquals(first.parent, again.parent, "the processes of one issue share its holder, so a resume finds its transcript")
