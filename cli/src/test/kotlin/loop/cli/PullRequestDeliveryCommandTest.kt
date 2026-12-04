@@ -478,7 +478,8 @@ class PullRequestDeliveryCommandTest {
         val calls = root.resolve("security-calls.log")
         val security = root.resolve("fake-security")
         security.writeText(
-            "#!/bin/sh\necho \"${'$'}*\" >> \"$calls\"\n" +
+            // Loop-207: Loop unlocks its keychain file with the empty password before each read.
+            "#!/bin/sh\n[ \"${'$'}1\" = unlock-keychain ] && exit 0\necho \"${'$'}*\" >> \"$calls\"\n" +
                 "[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$token\" && exit 0\nexit 44\n",
         )
         Files.setPosixFilePermissions(security, PosixFilePermissions.fromString("rwx------"))

@@ -154,7 +154,10 @@ class TokenShapePreflightTest {
     fun `a pull request token read from the Keychain is checked as resolved`() {
         val security =
             root.resolve("fake-security").also { script ->
-                script.writeText("#!/bin/sh\nif [ \"\$3\" = loop-m514-pr ]; then printf '%s\\n' '$cliToken'; exit 0; fi\nexit 44\n")
+                // Loop-207: Loop unlocks its keychain file with the empty password before each read.
+                script.writeText(
+                    "#!/bin/sh\n[ \"\$1\" = unlock-keychain ] && exit 0\nif [ \"\$3\" = loop-m514-pr ]; then printf '%s\\n' '$cliToken'; exit 0; fi\nexit 44\n",
+                )
                 script.setPosixFilePermissions(permissions("rwx------"))
             }
 
