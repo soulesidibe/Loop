@@ -226,53 +226,65 @@ Since m5-13 `WORKFLOW.md` may name a token as `keychain:<service>` in place of `
 
 Since [#196](https://github.com/soulesidibe/Loop/issues/196) the items live in a keychain file of Loop's own, never in the login keychain. Every sandbox profile of M5 makes that file unreadable by its path, while `/usr/bin/security` and the login keychain stay usable, so that Claude Code reads its own login inside its profile (decided on 2026-12-02 in the m5-05 spike).
 
-- **The file.** `~/Library/Keychains/loop.keychain-db` by default. `LOOP_KEYCHAIN`, in the environment of `loop`, names another path; Loop makes it absolute. The file is never added to the keychain search list, so no runtime's own search walks it: Loop reads it by its path only.
-- **A missing file** stops startup, naming the key, the service and the path, never a value: `tracker.provider.token: the Keychain item loop-token could not be read, Loop's keychain file /Users/me/Library/Keychains/loop.keychain-db does not exist`. Loop runs no `security` then.
-- **A locked file** behaves like a locked Keychain: `security` waits at the unlock prompt, and Loop stops it after 30 seconds and fails the read. Unlock the file before you start `loop run`. Since Loop-161 a read that timed out is kept for 2 minutes, so a hung Keychain costs `loop run` 30 seconds once in that time, not on every tick: once you unlock the file, the next read can take up to 2 minutes to come.
+Since Loop-207 no one types a password for that file, ever: it has the empty password, and Loop unlocks it itself before each read, as it does for Claude Code's agent keychain (m5-19).
+
+- **The file.** `~/Library/Keychains/loop.keychain-db` by default. `LOOP_KEYCHAIN`, in the environment of `loop`, names another file. It takes an absolute path: Loop expands no `~` and no `$HOME`, and refuses a relative path, `~/...` included, so one setting never names another file from another folder, a workspace included, and every sandbox profile denies one stable path. Write it in full, or let the shell expand it, `export LOOP_KEYCHAIN="$HOME/keys/loop.keychain-db"`. The file is never added to the keychain search list, so no runtime's own search walks it: Loop reads it by its path only.
+- **Before each read** Loop runs `/usr/bin/security unlock-keychain -p "" <file>`, so no read waits on an unlock dialog, after a restart or a logout included.
+- **Errors** stop startup, naming the key, the service and the file, never a value. `security` reports all of these as an item it cannot find, so Loop checks the file first and runs no `security` for the first four:
+  - a missing file: `tracker.provider.token: the Keychain item loop-token could not be read, Loop's keychain file /Users/me/Library/Keychains/loop.keychain-db does not exist`;
+  - a folder, a mistyped `LOOP_KEYCHAIN` for example: `... Loop's keychain file <path> is a folder, not a keychain file`;
+  - a file Loop's user cannot read, or one in a folder it cannot open: `... Loop's keychain file <path> is not readable, permission denied`;
+  - a relative `LOOP_KEYCHAIN`: `... LOOP_KEYCHAIN must be an absolute path, got "keys/loop.keychain-db"`. A workflow with `sandbox.kind: seatbelt` refuses it at preflight even when it reads no item, since its profile denies the file;
+  - a file that is not a keychain, an empty one for example: `... Loop's keychain file <path> is not a keychain file`;
+  - a file with a password of its own, made before Loop-207: `... Loop's keychain file <path> does not unlock with the empty password, give it the empty password with security set-keychain-password "<path>"`, see [moving the items](#moving-the-items-once) below;
+  - a missing item: `tracker.provider.token: the Keychain item loop-token is not in Loop's keychain file <path>`.
 - **A value that starts with `$`** is refused, since Loop-161, naming the key and the service: a tracker would read it as the name of another variable. No GitHub token starts with `$`.
 
-Create the file once. `security` asks for the file's own password, which unlocks it after a restart; keep it in your password manager:
+Make the file once:
 
 ```sh
-security create-keychain "$HOME/Library/Keychains/loop.keychain-db"
-security list-keychains
+loop keychain init
 ```
 
-`security list-keychains` must not show the file. Then keep it unlocked while Loop runs, with no lock on sleep and none after a timeout (a new file locks on both, after 300 seconds):
+It makes the file with the empty password, `security create-keychain -p ""`, turns off its lock on sleep and after a timeout, `security set-keychain-settings` with no option (a new file locks on both, after 300 seconds), and gives it mode 0600. Run again, it changes nothing but the lock settings of an existing file, and refuses one that does not unlock with the empty password. It never touches the login keychain, the search list or the default keychain.
+
+Store each token in it once:
 
 ```sh
-security set-keychain-settings "$HOME/Library/Keychains/loop.keychain-db"
+loop keychain set loop-pr-token
 ```
 
-Store each token in it once, at the prompt of `security -i`, so the value is in no process argument and no shell history. `security -i` expands no `~` or `$HOME`, so write the full path:
+Paste the token at the prompt, which does not show it, then press Return. Or pipe it from a command that prints it, `pbpaste | loop keychain set loop-pr-token`. Loop reads the first line of standard input, and hands the value to `security -i` on its standard input, so it is in no process argument and no shell history. The item gets `/usr/bin/security` on its access list (`add-generic-password -T /usr/bin/security`), so a read never asks for access, and it replaces any item of that service the file holds: the new item is added first, and the old ones are deleted only once it is in, so a failed set keeps the old token. Loop stores the value with its surrounding spaces trimmed, and refuses, before it runs `security`, a value that is not printable ASCII (`security` would read it back as hex) or is longer than 1024 bytes, since `security -i` cuts a line over 4095 bytes and would add the start of it to the default keychain, the login keychain.
+
+Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
+
+Why an empty password is acceptable: the file is the operator's own, in their own `~/Library/Keychains`, mode 0600, and every sandbox profile denies it by its path and its real path (m5-18). A password would protect it only while it is locked, and Loop needs it unlocked while it runs; the login keychain, unlocked while the Mac is, gives the same protection. What keeps an agent from the tokens is the deny of that path in its profile, which holds only while every profile denies `appleevent-send`, `lsopen`, `job-creation`, the CoreSimulator lookups and the outside Gradle daemons, routes that run a command outside the profile, and not against an agent that guesses the login password and leaves the profile through `sudo` or `ssh localhost`. See the agent profile and open question 12 of the M5 spec.
+
+##### Moving the items once
+
+An item still in the login keychain, from before #196 or a wrapper script, moves with one pipe, then leaves the login keychain. Reading it may show the login keychain's own dialog, this once:
 
 ```sh
-security -i
-security> add-generic-password -a <you> -s loop-pr-token -w <the token> /Users/<you>/Library/Keychains/loop.keychain-db
-security> quit
+security find-generic-password -s loop-pr-token -w "$HOME/Library/Keychains/login.keychain-db" | loop keychain set loop-pr-token
+security delete-generic-password -s loop-pr-token "$HOME/Library/Keychains/login.keychain-db"
 ```
 
-Check it reads back, then clear the terminal, which shows the value:
+Run the pair for each service, then update any wrapper that still reads the login keychain.
+
+A `loop.keychain-db` made before Loop-207 has a password of its own, so Loop refuses it. Give it the empty password once: `security set-keychain-password` asks for the old password, then for the new one twice, where you press Return. Then run `loop keychain init`, which checks it and turns off its lock:
 
 ```sh
-security find-generic-password -s loop-pr-token -w "$HOME/Library/Keychains/loop.keychain-db"
+security set-keychain-password "$HOME/Library/Keychains/loop.keychain-db"
+loop keychain init
 ```
 
-Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it. An item stored in the login keychain before #196 moves the same way: store it in the file, then delete it from the login keychain with `security delete-generic-password -s <service> "$HOME/Library/Keychains/login.keychain-db"`, and update any wrapper that still reads it from there.
-
-After a restart, or a logout, macOS locks the file again. Unlock it before you start `loop run`, typing the file's password at the prompt:
-
-```sh
-security unlock-keychain "$HOME/Library/Keychains/loop.keychain-db"
-```
-
-What keeps an agent from the tokens is then only the deny of that path in its profile, since the file stays unlocked. That holds only while every profile denies `appleevent-send`, `lsopen`, `job-creation`, the CoreSimulator lookups and the outside Gradle daemons, routes that run a command outside the profile, and not against an agent that guesses the login password and leaves the profile through `sudo` or `ssh localhost`. See the agent profile and open question 12 of the M5 spec.
+To type a command at the prompt of `security -i` instead, so nothing lands in the shell history, leave that prompt with Ctrl-D: `security -i` knows no `quit` or `exit`.
 
 - Only a key the tracker declares a secret, `tracker.provider.token` for `github`, and the pull request token are read from the Keychain. A `keychain:` value under another key, such as `repo`, is taken as written.
 - `loop run` reads each item once, at its first preflight, and keeps the value in memory until it stops. A token rotated in the keychain file while `loop run` runs is not read again: restart `loop run` to use it.
 - `loop approve`, `loop send-back` and `loop resume` read the item the same way, so they need no token in their shell.
 - `loop trace`, `loop log` and `loop show` never read it. Since m5-28 `loop status` reads the pull request token for its [ruleset line](#branch-protection-in-loop-status), and only when the workflow has a `delivery.pull_request`; a missing item or a refused read gives the line's warning, not a failure. To read it, `loop status` loads the workflow with every secret, like `loop run`, so it reads every `keychain:` item of the workflow, the tracker's included, not only the pull request token.
-- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does a missing keychain file, naming its path, and a `security` that does not answer within 30 seconds, such as one waiting at the prompt of a locked keychain file: Loop stops it and its children.
+- A missing item, a refused read or an empty value stops startup, naming the key and the service, never the value. So does each error of the file above, naming its path, and a `security` that does not answer within 30 seconds: Loop stops it and its children.
 - Loop strips the one line ending `security` prints after the value, `\n` or `\r\n`, and nothing else. A value `security` prints in hex, as it does for one that is not plain text, is not decoded, so store the token as plain text.
 - The event log and every file Loop writes show the value as `[redacted:keychain:<service>]`, the error of a load that read the item and then failed included. A value under 4 characters is not redacted, and `loop run` warns about it.
 

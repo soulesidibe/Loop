@@ -477,6 +477,7 @@ class LoopFixture(
      * Runs the installed launcher with [args] in [cwd]. The env drops every inherited
      * `LOOP_*` variable, then sets `LOOP_HOME`, `HOME` and `JAVA_HOME`, then [env]
      * (a null value removes the variable). [properties] are system properties of the launched JVM, set in `LOOP_OPTS`.
+     * [stdin], when given, is the launcher's standard input, read from a file, so not a terminal, like `printf ... | loop` (Loop-207).
      */
     fun loop(
         vararg args: String,
@@ -484,7 +485,8 @@ class LoopFixture(
         env: Map<String, String?> = emptyMap(),
         timeoutSeconds: Long = 60,
         properties: Map<String, String> = emptyMap(),
-    ): LoopResult = start(*args, cwd = cwd, env = env, properties = properties).await(timeoutSeconds)
+        stdin: String? = null,
+    ): LoopResult = start(*args, cwd = cwd, env = env, properties = properties, stdin = stdin).await(timeoutSeconds)
 
     /**
      * Runs [LoopCommand] in-process through [runMain] with the same env/cwd isolation as [loop].
@@ -501,6 +503,8 @@ class LoopFixture(
         keychain: KeychainSecrets? = null,
         /** m5-20: the `os.name` the command sees, this JVM's when null. */
         osName: String? = null,
+        /** Loop-207: the lines the command's terminal reads, as typed at its prompt. */
+        input: List<String> = emptyList(),
     ): LoopResult {
         val processEnv =
             System
@@ -521,7 +525,7 @@ class LoopFixture(
                 keychain = keychain ?: KeychainSecrets(env = processEnv),
                 osName = osName ?: System.getProperty("os.name").orEmpty(),
             )
-        val recorder = TerminalRecorder()
+        val recorder = TerminalRecorder().apply { inputLines = input.toMutableList() }
         var exitCode = 0
         val extraErr = StringBuilder()
         runMain(
@@ -621,6 +625,7 @@ class LoopFixture(
         cwd: Path = projectDir,
         env: Map<String, String?> = emptyMap(),
         properties: Map<String, String> = emptyMap(),
+        stdin: String? = null,
     ): RunningLoop {
         val launcher = System.getProperty("loop.launcher") ?: fail("system property loop.launcher is not set")
         val run = ++runs
@@ -634,6 +639,7 @@ class LoopFixture(
                 .directory(cwd.toFile())
                 .redirectOutput(stdout)
                 .redirectError(stderr)
+        stdin?.let { text -> builder.redirectInput(outputDir.resolve("run-$run.in").also { it.writeText(text) }.toFile()) }
         val processEnv = builder.environment()
         processEnv.keys.removeIf { it.startsWith("LOOP_") || it.startsWith("GIT_") || it == "JAVA_OPTS" }
         // Hooks in git mode run git: no system config, the fake home's config only.

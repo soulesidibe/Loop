@@ -45,8 +45,11 @@ class SandboxConfigTest {
             )
         }
 
-    private fun loader(check: SandboxCheck = seatbelt): WorkflowLoader {
-        val env = mapOf("HOME" to home.toString())
+    private fun loader(
+        check: SandboxCheck = seatbelt,
+        hostEnv: Map<String, String> = emptyMap(),
+    ): WorkflowLoader {
+        val env = mapOf("HOME" to home.toString()) + hostEnv
         return WorkflowLoader(env = env, home = home, sandboxCheck = check, keychain = KeychainSecrets(env = env))
     }
 
@@ -58,7 +61,8 @@ class SandboxConfigTest {
     private fun preflight(
         extra: String,
         check: SandboxCheck = seatbelt,
-    ): PreflightResult = runBlocking { Preflight(loader(check), write(extra), TemplateEngine()) { null }.check() }
+        hostEnv: Map<String, String> = emptyMap(),
+    ): PreflightResult = runBlocking { Preflight(loader(check, hostEnv), write(extra), TemplateEngine()) { null }.check() }
 
     @Test
     fun `the sandbox keys parse, a tilde path under the home folder and a relative one under the workflow's folder`() {
@@ -143,6 +147,18 @@ class SandboxConfigTest {
             assertEquals("invalid_config", result.code, extra)
             assertContains(result.message, message)
         }
+    }
+
+    @Test
+    fun `a relative LOOP_KEYCHAIN fails preflight under a sandbox, whose profile denies one stable path`() {
+        val relative = mapOf(KeychainSecrets.FILE_ENV to "keys/loop.keychain-db")
+
+        val result = preflight("sandbox:\n  kind: seatbelt", hostEnv = relative)
+
+        assertIs<PreflightResult.Failed>(result, result.toString())
+        assertEquals("invalid_config", result.code)
+        assertContains(result.message, "LOOP_KEYCHAIN must be an absolute path, got \"keys/loop.keychain-db\"")
+        assertIs<PreflightResult.Ok>(preflight("sandbox:\n  kind: none", hostEnv = relative), "kind none denies nothing")
     }
 
     @Test
