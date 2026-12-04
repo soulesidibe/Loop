@@ -14,7 +14,10 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
+import java.time.Duration
+import java.time.Instant
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
@@ -346,6 +349,121 @@ class CodexSandboxTest {
         Files.delete(live)
         sandbox().issueFolder(context("issue-open", "attempt-2", live))
         assertTrue(open.root.exists(), "the folder of the issue that starts is kept")
+    }
+
+    @Test
+    fun `the sweep also deletes an earlier build's folders, with no loop folder, whose root record is missing or names a gone workspace`() {
+        val gone = dir.resolve("workspaces/gone").createDirectories()
+        val live = dir.resolve("workspaces/live").createDirectories()
+        val outside = dir.resolve("outside").createDirectories()
+        outside.resolve("keep.txt").writeText("kept\n")
+        val old = Instant.now().minus(Duration.ofDays(2))
+
+        // The layout before Loop's own folder: `codex/`, `tmp/` and the record `workspace` at the root.
+        fun earlier(
+            name: String,
+            record: Path?,
+            modified: Instant = old,
+        ): Path {
+            val root = temp.resolve("loop-codex-issue-$name").createDirectories()
+            root
+                .resolve("codex")
+                .createDirectories()
+                .resolve("auth.json")
+                .let { Files.createSymbolicLink(it, outside.resolve("keep.txt")) }
+            Files.createSymbolicLink(root.resolve("codex/rules"), outside)
+            root.resolve("tmp").createDirectories()
+            record?.let { root.resolve("workspace").writeText("$it\n") }
+            Files.setLastModifiedTime(root, FileTime.from(modified))
+            return root
+        }
+        val closed = earlier("closed", gone)
+        val unrecorded = earlier("unrecorded", null)
+        val open = earlier("open", live)
+        val fresh = earlier("fresh", null, modified = Instant.now())
+        val linkedRecord = earlier("linked-record", null)
+        Files.createSymbolicLink(linkedRecord.resolve("workspace"), outside.resolve("keep.txt"))
+        Files.setLastModifiedTime(linkedRecord, FileTime.from(old))
+        Files.delete(gone)
+
+        val swept = sandbox().sweep()
+
+        assertEquals(setOf(closed, unrecorded, linkedRecord), swept.toSet())
+        listOf(closed, unrecorded, linkedRecord).forEach { assertFalse(Files.exists(it, LinkOption.NOFOLLOW_LINKS), "$it swept") }
+        assertTrue(open.exists(), "a live workspace's folder stays")
+        assertTrue(fresh.exists(), "a folder made a moment ago, which a Loop may be making now, stays")
+        assertEquals("kept\n", outside.resolve("keep.txt").readText(), "nothing deleted through a link")
+        assertTrue(outside.isDirectory())
+        assertEquals(setOf(open, fresh), Files.list(temp).use { it.toList() }.toSet(), "no moved folder left in the temporary root")
+    }
+
+    @Test
+    fun `the temporary root is the host's user temporary folder, refused when it is a link`() {
+        val userTemp = dir.resolve("user-temp").createDirectories()
+        val host = FakeRunnerSandbox(loopHome, userTemp = userTemp)
+
+        assertEquals(userTemp, CodexSandbox(host).issueFolder(context("issue-1", "attempt-1")).root.parent)
+        assertEquals(userTemp, CodexSandbox(host).reviewFolder().root.parent)
+
+        val linked = dir.resolve("linked-temp")
+        Files.createSymbolicLink(linked, userTemp)
+        val refused =
+            assertFailsWith<IllegalStateException> {
+                CodexSandbox(FakeRunnerSandbox(loopHome, userTemp = linked)).issueFolder(context("issue-1", "attempt-1"))
+            }
+        assertContains(refused.message.orEmpty(), "is a link")
+        assertFailsWith<IllegalStateException> { CodexSandbox(host, linked).reviewFolder() }
+    }
+
+    @Test
+    fun `the agent login's link is renamed over auth json from Loop's own folder, so a file recreated meanwhile fails nothing`() {
+        val folder = sandbox().issueFolder(context("issue-1", "attempt-1"))
+        val auth = folder.home.resolve("auth.json")
+        val login = agentHome.resolve("auth.json")
+        val outside = dir.resolve("outside").createDirectories()
+        outside.resolve("keep.txt").writeText("kept\n")
+
+        // A process left behind recreates auth.json, a file then a folder holding a link, between Loop's steps.
+        val planted =
+            listOf<() -> Unit>(
+                { auth.writeText("{\"tokens\":\"planted\"}\n") },
+                {
+                    Files.deleteIfExists(auth)
+                    auth.createDirectories()
+                    Files.createSymbolicLink(auth.resolve("away"), outside)
+                },
+            )
+        for (plant in planted) {
+            Files.deleteIfExists(auth)
+            auth.writeText("a file where the link was\n")
+            HostFolders.link(auth, login, staging = folder.loop, beforeRename = plant)
+
+            assertTrue(Files.isSymbolicLink(auth), "auth.json is the link again")
+            assertEquals(login, Files.readSymbolicLink(auth))
+            assertEquals(emptyList(), Files.list(folder.loop).use { it.toList() }, "no staged link or moved folder left in Loop's folder")
+        }
+        assertEquals(listOf("keep.txt"), Files.list(outside).use { it.map { p -> p.fileName.toString() }.toList() })
+    }
+
+    @Test
+    fun `a folder Loop deletes is moved out of every profile's reach first, a file or link unlinked, nothing followed`() {
+        val folder = sandbox().issueFolder(context("issue-1", "attempt-1"))
+        val outside = dir.resolve("outside").createDirectories()
+        outside.resolve("keep.txt").writeText("kept\n")
+        val rules = folder.home.resolve("rules").createDirectories()
+        rules.resolve("planted.rules").writeText("planted\n")
+        Files.createSymbolicLink(rules.resolve("sub"), outside)
+        val skills = folder.home.resolve("skills")
+        Files.createSymbolicLink(skills, outside)
+
+        HostFolders.delete(rules, staging = folder.loop)
+        HostFolders.delete(skills, staging = folder.loop)
+        sandbox().discard(folder)
+
+        assertFalse(Files.exists(rules, LinkOption.NOFOLLOW_LINKS) || Files.exists(skills, LinkOption.NOFOLLOW_LINKS))
+        assertFalse(Files.exists(folder.root, LinkOption.NOFOLLOW_LINKS), "the folder discarded")
+        assertEquals(emptyList(), Files.list(temp).use { it.toList() }, "nothing left in the temporary root")
+        assertEquals(listOf("keep.txt"), Files.list(outside).use { it.map { p -> p.fileName.toString() }.toList() })
     }
 
     @Test

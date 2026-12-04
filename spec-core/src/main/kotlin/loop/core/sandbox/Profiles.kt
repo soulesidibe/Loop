@@ -159,7 +159,7 @@ object Profiles {
         val readable =
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome + sandbox.readOnly).map(::subpath) +
                 needs.login.map(::fileOrFolder)
-        val readOnly = needs.config.map(::subpath)
+        val readOnly = needs.config.map(::subpath) + sharedNodes(host)
         val exceptions = (listOf(agentHome) + listOfNotNull(temp)).map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
@@ -230,7 +230,7 @@ object Profiles {
         // writable, though the user temporary folder they sit in is. The agent home's config likewise.
         val readOnly =
             sandbox.readOnly.map(::subpath) + generated.map(::literal) + needs.config.map(::subpath) +
-                (if (agent) emptyList() else listOf(subpath(attempt.workspace)))
+                (if (agent) emptyList() else listOf(subpath(attempt.workspace))) + sharedNodes(host)
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
         // also writable, its state.
@@ -267,6 +267,16 @@ object Profiles {
             ),
         )
     }
+
+    /**
+     * The user temporary and cache folders themselves, by a literal rule each, never writable in any profile (m5-21): the
+     * agent writes what they hold, which a literal rule leaves alone, but no process can rename, delete or replace either
+     * folder. Were the user temporary folder movable, a process could move it into its workspace and put a link back, and
+     * reach every folder Loop keeps there by the workspace path, its own `loop` entries and another issue's
+     * `loop-codex-issue-` or `loop-claude-issue-` folder among them. macOS's `sunlnk` flag on `/var/folders/<x>/<y>/T`
+     * stops that rename too, but Loop neither sets nor checks it.
+     */
+    private fun sharedNodes(host: HostPaths): List<SandboxPath> = listOf(literal(host.userTemp), literal(host.userCache))
 
     /**
      * Why the runner's agent home cannot be an exception: it is or holds a denied folder, `LOOP_HOME` or the workspace

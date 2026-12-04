@@ -1,6 +1,7 @@
 package loop.runner.codex
 
 import java.nio.ByteBuffer
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -63,11 +64,67 @@ internal object HostFolders {
     }
 
     /**
-     * Deletes [path] and what it holds, a link itself and never its target, nothing when it is missing: through a
-     * directory stream opened without following links, which the JDK has on macOS and Linux.
+     * Makes [link] a link to [target], race free: the link is made under a fresh name in [staging], a folder no profile
+     * writes (Loop's own, [CodexSandbox.Folder.loop]), then renamed over [link], which replaces a file or a link there in
+     * one step, so a process that recreates [link] between two steps of Loop's never fails the start. A folder at [link]
+     * cannot be replaced by a rename: it is [delete]d, and the rename tried again, [LINK_TRIES] times at most. [beforeRename]
+     * runs between the two steps, for a test only.
+     */
+    fun link(
+        link: Path,
+        target: Path,
+        staging: Path,
+        beforeRename: () -> Unit = {},
+    ) {
+        check(link.parent)
+        check(staging)
+        val staged = staging.resolve("${link.fileName}.loop.${UUID.randomUUID()}.link")
+        try {
+            Files.createSymbolicLink(staged, target)
+            beforeRename()
+            var tries = 0
+            while (true) {
+                try {
+                    Files.move(staged, link, StandardCopyOption.ATOMIC_MOVE)
+                    return
+                } catch (e: FileSystemException) {
+                    if (++tries >= LINK_TRIES || !Files.isDirectory(link, LinkOption.NOFOLLOW_LINKS)) throw e
+                    delete(link, staging)
+                }
+            }
+        } finally {
+            staged.deleteIfExists()
+        }
+    }
+
+    /**
+     * Deletes [path] and what it holds, a link itself and never its target, nothing when it is missing. A file or a link
+     * is unlinked. A folder is first renamed to a fresh `loop-gone-` name in [staging], a folder no profile writes and
+     * no profile names: Loop's own folder, or the temporary root, whose `loop` entries every profile denies. A rename
+     * moves a link itself, never what it points to, and a profile names a folder by its path, so once moved no process,
+     * one left running by an earlier attempt included, can write the folder or swap a folder inside it for a link; Loop
+     * then deletes it there. The JDK 21 of the toolchain has no `SecureDirectoryStream` on macOS (Loop-246), so the
+     * delete itself walks by path, which holds only where nothing can write.
      */
     @OptIn(ExperimentalPathApi::class)
-    fun delete(path: Path) {
-        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) path.deleteRecursively()
+    fun delete(
+        path: Path,
+        staging: Path,
+    ) {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            Files.deleteIfExists(path)
+            return
+        }
+        check(staging)
+        val away = staging.resolve("$GONE_PREFIX${UUID.randomUUID()}")
+        Files.move(path, away, StandardCopyOption.ATOMIC_MOVE)
+        away.deleteRecursively()
     }
+
+    /** How many times [link] renames its link over a folder it deleted, which a process may make again. */
+    private const val LINK_TRIES = 3
+
+    /** The name of a folder Loop moved aside to delete it, under the `loop` prefix every profile denies. */
+    private const val GONE_PREFIX = "loop-gone-"
 }

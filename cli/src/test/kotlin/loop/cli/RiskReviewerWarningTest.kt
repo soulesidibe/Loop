@@ -394,6 +394,8 @@ class RiskReviewerWarningTest {
     private class NoRunnerSandbox(
         override val loopHome: Path,
     ) : RunnerSandbox {
+        override val userTemp: Path = loopHome.resolve("user-temp")
+
         override val sandbox: Sandbox =
             object : Sandbox {
                 override val kind: String = "seatbelt"
@@ -445,6 +447,8 @@ class RiskReviewerWarningTest {
     private class StubRunnerSandbox(
         override val loopHome: Path,
     ) : RunnerSandbox {
+        override val userTemp: Path = loopHome.resolve("user-temp")
+
         override val sandbox: Sandbox =
             object : Sandbox {
                 override val kind: String = "seatbelt"
