@@ -68,6 +68,23 @@ object Profiles {
     /** Runnable whatever the deny list says: Claude Code reads its own login with it (decided 2026-12-02, m5-05). */
     const val SECURITY = "/usr/bin/security"
 
+    /**
+     * The mach services a check or a holdout check looks up (m5-23): the user and group lookups, the per user folders,
+     * notifications, the log, the certificate trust and file events, what a build tool needs. Not the keychain server,
+     * `com.apple.SecurityServer`, nor anything of CoreSimulator: every other lookup is denied.
+     */
+    val CHECK_MACH_SERVICES: List<String> =
+        listOf(
+            "com.apple.system.opendirectoryd.libinfo",
+            "com.apple.system.opendirectoryd.membership",
+            "com.apple.bsd.dirhelper",
+            "com.apple.system.notification_center",
+            "com.apple.logd",
+            "com.apple.trustd",
+            "com.apple.trustd.agent",
+            "com.apple.FSEvents",
+        )
+
     /** The prefix of every host side entry of Loop in a temporary folder: `loop/`, `loop-push-*`, `loop_workspaces`. */
     const val LOOP_ENTRY_PREFIX = "loop"
 
@@ -185,8 +202,48 @@ object Profiles {
         )
     }
 
-    /** Which process a profile is for: the agent writes its workspace, the reviewer only reads it. */
-    private enum class Process { AGENT, REVIEWER }
+    /**
+     * The profile of a visible check (m5-23, story 153): the agent's writable paths, its workspace and the workspace's
+     * `.scratch/`, `sandbox.writable`, the check's own temporary folder ([AttemptPaths.temp]) and the user temporary and
+     * cache folders, plus the paths a resource [granted] the check, writable. Nothing of a runner: no state folder, no
+     * login, no agent home, no generated file and no broker socket. The rest is the agent's: `gh` and the git credential
+     * helpers denied, `~/Library/Keychains` denied, the login keychain included, the [DENIED_OPERATIONS] refused, Loop's
+     * entries in the temporary folders, `LOOP_HOME` and the other workspaces denied, the holdout folder unreadable, the
+     * same network rule. Of the mach services only [CHECK_MACH_SERVICES]. Fails like [agent], also when Loop's keychain
+     * file sits inside a [granted] path.
+     */
+    fun check(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        granted: List<Path> = emptyList(),
+    ): Result<SandboxProfile> = build(Process.CHECK, sandbox, deny, CHECK_NEEDS, checkPaths(attempt), host, granted)
+
+    /**
+     * The profile of a holdout check (m5-23): the [check] profile, but the holdout folder ([AttemptPaths.holdouts]) is
+     * readable, and never writable. The only profile that reads it. Fails like [check].
+     */
+    fun holdout(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        granted: List<Path> = emptyList(),
+    ): Result<SandboxProfile> = build(Process.HOLDOUT, sandbox, deny, CHECK_NEEDS, checkPaths(attempt), host, granted)
+
+    /** What a check needs beyond the attempt's paths: the mach services of a build tool, nothing else. */
+    private val CHECK_NEEDS = SandboxNeeds(machServices = CHECK_MACH_SERVICES)
+
+    /** The [attempt]'s paths a check gets: none of a runner's, no generated file, no broker socket, nothing of `LOOP_HOME`. */
+    private fun checkPaths(attempt: AttemptPaths): AttemptPaths =
+        attempt.copy(loopHomeNeeds = emptyList(), settingsFile = null, brokerSocket = null, runnerFiles = emptyList())
+
+    /**
+     * Which process a profile is for: the agent, a check and a holdout check write the workspace, the reviewer only reads
+     * it, and only a holdout check reads the holdout folder.
+     */
+    private enum class Process { AGENT, REVIEWER, CHECK, HOLDOUT }
 
     private fun build(
         process: Process,
@@ -195,8 +252,11 @@ object Profiles {
         needs: SandboxNeeds,
         attempt: AttemptPaths,
         host: HostPaths,
+        granted: List<Path> = emptyList(),
     ): Result<SandboxProfile> {
-        val agent = process == Process.AGENT
+        val writes = process != Process.REVIEWER
+        val holdout = process == Process.HOLDOUT
+        val holdouts = if (holdout) listOf(attempt.holdouts) else emptyList()
         val opened =
             listOf(
                 "sandbox.writable" to sandbox.writable,
@@ -207,14 +267,16 @@ object Profiles {
                     "the workspace" to listOf(attempt.workspace),
                     "the runner's state folders" to needs.stateFolders + needs.stateFiles,
                     "the runner's agent home" to listOfNotNull(needs.home),
+                    "the paths a resource grants" to granted,
+                    "the holdout folder" to holdouts,
                 )
         keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
-        widening(attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
+        widening(attempt, host, holdouts)?.let { return Result.failure(IllegalArgumentException(it)) }
         homeRefusal(needs, attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
 
         val home = host.home
-        val owned = if (agent) listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH)) + sandbox.writable else emptyList()
-        val shared = if (agent) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
+        val owned = if (writes) listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH)) + sandbox.writable + granted else emptyList()
+        val shared = if (writes) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
         val writable =
             (owned + listOf(attempt.temp) + needs.stateFolders).map(::subpath) + needs.stateFiles.map(::prefix) + shared +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
@@ -225,9 +287,10 @@ object Profiles {
                 listOfNotNull(needs.home).map(::subpath)
         // The generated files carry the attempt's deny list and its broker token: readable again as an exception, never
         // writable, though the user temporary folder they sit in is. The agent home's config likewise.
+        // The holdout folder of a holdout check is readable again as an exception, never writable.
         val readOnly =
             sandbox.readOnly.map(::subpath) + generated.map(::literal) + needs.config.map(::subpath) +
-                (if (agent) emptyList() else listOf(subpath(attempt.workspace)))
+                (if (writes) emptyList() else listOf(subpath(attempt.workspace))) + holdouts.map(::subpath)
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
         // also writable, its state.
@@ -235,12 +298,13 @@ object Profiles {
             listOf(subpath(attempt.workspace), subpath(attempt.temp)) +
                 generated.map(::literal) +
                 attempt.loopHomeNeeds.map(::subpath) +
-                listOfNotNull(needs.home).map(::subpath)
+                listOfNotNull(needs.home).map(::subpath) +
+                holdouts.map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
                 SECRET_FILES.map { literal(home.resolve(it)) } +
                 withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
-                subpath(attempt.holdouts) +
+                (if (holdout) emptyList() else listOf(subpath(attempt.holdouts))) +
                 sandbox.denyRead.map(::subpath)
         val sockets = listOfNotNull(attempt.brokerSocket).map { real(it).toString() }
         val allowed = writable + readable + readOnly + exceptions
@@ -300,16 +364,19 @@ object Profiles {
     /**
      * Why the [attempt]'s own paths cannot be the profile's exceptions: one of them, its workspace, its temporary folder
      * or what it needs of `LOOP_HOME`, is a denied folder or holds one, so excepting it would reopen Loop's entries, the
-     * other workspaces or `LOOP_HOME` whole. A temporary folder equal to the user temporary folder is one. Null when each
-     * sits strictly inside, or outside, every denied folder.
+     * other workspaces or `LOOP_HOME` whole. A temporary folder equal to the user temporary folder is one, and so is a
+     * holdout folder, among the [holdouts] a holdout check excepts, that holds `LOOP_HOME`. Null when each sits strictly
+     * inside, or outside, every denied folder.
      */
     private fun widening(
         attempt: AttemptPaths,
         host: HostPaths,
+        holdouts: List<Path> = emptyList(),
     ): String? {
         val exceptions =
             listOf("the workspace" to attempt.workspace, "the attempt's temporary folder" to attempt.temp) +
-                attempt.loopHomeNeeds.map { "what the attempt needs of LOOP_HOME" to it }
+                attempt.loopHomeNeeds.map { "what the attempt needs of LOOP_HOME" to it } +
+                holdouts.map { "the holdout folder" to it }
         for ((name, path) in exceptions) {
             val excepted = real(path)
             for ((folder, match) in deniedFolders(attempt, host)) {

@@ -25,6 +25,7 @@ import loop.core.events.EventDefinition
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.sandbox.AttemptPaths
+import loop.core.sandbox.CheckSandbox
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
@@ -38,7 +39,6 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.io.path.isDirectory
 import kotlin.time.Clock
 
 /**
@@ -117,21 +117,8 @@ class HostRunnerSandbox(
     private companion object {
         const val TOOL_CONFIG = "LOOP_TOOL_CONFIG"
 
-        /**
-         * The object folders a `clone --shared` [workspace] borrows through its `objects/info/alternates`, each made
-         * absolute against the workspace's object folder; none for another workspace.
-         */
-        fun sharedObjects(workspace: Path): List<Path> {
-            val objects = workspace.resolve(".git").resolve("objects")
-            val alternates = objects.resolve("info").resolve("alternates")
-            if (!Files.isRegularFile(alternates)) return emptyList()
-            return runCatching { Files.readAllLines(alternates) }
-                .getOrDefault(emptyList())
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .map { objects.resolve(it).normalize() }
-                .filter { it.isDirectory() }
-        }
+        /** The object folders a `clone --shared` [workspace] borrows, see [CheckSandbox.sharedObjects]. */
+        fun sharedObjects(workspace: Path): List<Path> = CheckSandbox.sharedObjects(workspace)
     }
 }
 
@@ -191,6 +178,46 @@ fun runnerSandboxFor(
             launcherHome = host.launcher().getOrNull()?.let { runCatching { it.toRealPath() }.getOrDefault(it).parent?.parent },
         )
     }
+
+/**
+ * The sandbox of the checks and holdout checks of [workflow] (m5-23): null when it has no `sandbox:` block or its kind is
+ * `none`, where every check runs as before, else a [CheckSandbox] over the provider of [host] that serves the kind, with
+ * the paths of this machine the agent's profile reads ([hostPaths]). A failure names why it cannot be built: every
+ * command check then could not run, never outside the sandbox.
+ */
+fun checkSandboxFor(
+    workflow: WorkflowFile,
+    host: Host,
+): Result<CheckSandbox>? {
+    val config = workflow.config.sandbox?.takeUnless { it.none } ?: return null
+    return runCatching {
+        val provider =
+            host.sandboxPlugins.getOrThrow().provider(config.kind)
+                ?: throw IllegalStateException("no sandbox plugin serves the sandbox kind ${config.kind}")
+        CheckSandbox(
+            sandbox = provider.create(),
+            config = config,
+            deny = workflow.config.deny,
+            loopHome = host.loopHome,
+            workspaceRoot = workflow.workspaceRoot,
+            host = hostPaths(host.rawEnv, host.home, host.keychain.file, checkPathEnv(workflow, host.rawEnv)).getOrThrow(),
+        )
+    }
+}
+
+/**
+ * The added env [hostPaths] reads for the checks of [workflow]: a check gets the host's `PATH`, never `agent.env`'s, but
+ * the agent's build code can run either, so `gh` and the git credential helpers are denied in the folders of both, and
+ * the Gradle user home of `agent.env` stays a denied daemon folder too.
+ */
+private fun checkPathEnv(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): Map<String, String> {
+    val agentEnv = workflow.config.agent.env
+    val path = listOfNotNull(hostEnv[PATH], agentEnv[PATH]).filter { it.isNotBlank() }.distinct().joinToString(":")
+    return agentEnv + (PATH to path)
+}
 
 /**
  * A [RunnerSandbox] whose sandbox keeps what it denied each process it wrapped, by the process's working folder, for a
