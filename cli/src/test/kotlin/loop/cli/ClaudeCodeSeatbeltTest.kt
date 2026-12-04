@@ -22,9 +22,9 @@ import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
-import loop.runner.process.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.PreflightResult
+import loop.runner.process.AgentHomeSecurity
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
@@ -421,7 +421,7 @@ class ClaudeCodeSeatbeltTest {
         val runnerSandbox = runnerSandboxFor(workflow, host(fixture, tmp)).getOrThrow()
         val calls = ConcurrentLinkedQueue<List<String>>()
         // The refusal's own security, inside the agent home's profile, its calls recorded.
-        val recording = { home: ClaudeAgentHome ->
+        val recording = { home: loop.runner.process.AgentHome ->
             val security = AgentHomeSecurity.sandboxed(home, mapOf("USER" to user), runnerSandbox!!)
             loop.runner.process.SecurityCommand { args ->
                 calls.add(args)

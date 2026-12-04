@@ -31,9 +31,12 @@ import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
-import loop.runner.process.AgentHomeSecurity
+import loop.runner.acp.AgyAgentHome
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodeSettings
+import loop.runner.process.AgentHome
+import loop.runner.process.AgentHomeSecurity
+import loop.runner.process.SecurityCommand
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -320,36 +323,64 @@ class ReviewerDenials(
 /**
  * The start refusal of Claude Code in the sandbox (m5-19): with `runner.kind: claude-code` and a `sandbox:` kind other
  * than `none`, `loop run` refuses to start while Claude Code's agent home under `LOOP_HOME` has no keychain, or its
- * keychain holds no login item. The keychain is unlocked with its empty password first, then the item is looked up by
- * its attributes ([ClaudeAgentHome.hasLogin]), never its value and never through `claude auth status`, which loads the
- * home's config. [runnerSandbox] is the workflow's ([runnerSandboxFor]): `security` runs with the agent home's `HOME`
- * inside its agent home profile ([AgentHomeSecurity.sandboxed]), since an agent can write the keychain folder, unless
- * [security] is given. The sentence names the sign in command; null when Claude Code can start.
+ * keychain holds no login item, see [agentLoginRefusal]. Never through `claude auth status`, which loads the home's
+ * config. Null when Claude Code can start.
  */
 fun claudeCodeLoginRefusal(
     workflow: WorkflowFile,
     runnerSandbox: RunnerSandbox?,
     hostEnv: Map<String, String>,
-    security: ((ClaudeAgentHome) -> loop.runner.process.SecurityCommand)? = null,
+    security: ((AgentHome) -> SecurityCommand)? = null,
 ): String? {
     if (workflow.runner.kind != ClaudeCodeSettings.KIND) return null
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
-    val home = ClaudeAgentHome.of(runnerSandbox.loopHome)
-    val signIn = "run `${ClaudeAgentHome.SIGN_IN_COMMAND}` and sign in"
-    if (!Files.exists(home.keychain, LinkOption.NOFOLLOW_LINKS)) {
-        return "Claude Code has no agent keychain at ${home.keychain} to run in the sandbox: $signIn"
+    return agentLoginRefusal(ClaudeAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
+}
+
+/**
+ * The start refusal of `agy` in the sandbox (m5-22b): with a `sandbox:` kind other than `none` and `agy` to run, as the
+ * runner (`runner.kind: acp` with `preset: agy`) or as the Gemini merge risk reviewer that runs, `loop run` refuses to
+ * start while agy's agent home under `LOOP_HOME` has no keychain, or its keychain holds no login item of agy's
+ * ([AgyAgentHome.hasLogin]), see [agentLoginRefusal]. Null when agy can start.
+ */
+fun agyLoginRefusal(
+    workflow: WorkflowFile,
+    runnerSandbox: RunnerSandbox?,
+    hostEnv: Map<String, String>,
+    security: ((AgentHome) -> SecurityCommand)? = null,
+): String? {
+    if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
+    val reviewer = riskReviewerModel(workflow) != null && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Gemini
+    if (!runsAgy(workflow) && !reviewer) return null
+    return agentLoginRefusal(AgyAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
+}
+
+/**
+ * Why the runtime of the agent [home] cannot start in the sandbox (m5-19, shared with agy since m5-22b): the agent home
+ * has no keychain, or its keychain cannot be unlocked or holds no login item. The keychain is unlocked with its empty
+ * password first, then the item is looked up by its attributes ([AgentHome.hasLogin]), never its value. [runnerSandbox]
+ * is the workflow's ([runnerSandboxFor]): `security` runs with the agent home's `HOME` inside its agent home profile
+ * ([AgentHomeSecurity.sandboxed]), since an agent can write the keychain folder, unless [security] is given. The sentence
+ * names the sign in command; null when the runtime can start.
+ */
+fun agentLoginRefusal(
+    home: AgentHome,
+    runnerSandbox: RunnerSandbox,
+    hostEnv: Map<String, String>,
+    security: ((AgentHome) -> SecurityCommand)? = null,
+): String? {
+    val keychain = home.agentKeychain.keychain
+    val signIn = "run `${home.signInCommand}` and sign in"
+    if (!Files.exists(keychain, LinkOption.NOFOLLOW_LINKS)) {
+        return "${home.runtime} has no agent keychain at $keychain to run in the sandbox: $signIn"
     }
-    val security =
+    val command =
         runCatching { security?.invoke(home) ?: AgentHomeSecurity.sandboxed(home, hostEnv, runnerSandbox) }
-            .getOrElse { return "cannot build the profile that reads the agent keychain ${home.keychain} (${it.sentence()}): $signIn" }
-    home
-        .unlock(
-            security,
-        ).exceptionOrNull()
-        ?.let { return "the agent keychain ${home.keychain} cannot be unlocked (${it.sentence()}): $signIn" }
-    return home.hasLogin(security).fold(
-        onSuccess = { found -> if (found) null else "Claude Code is not signed in in its agent keychain ${home.keychain}: $signIn" },
-        onFailure = { "cannot read the agent keychain ${home.keychain} (${it.sentence()}): $signIn" },
+            .getOrElse { return "cannot build the profile that reads the agent keychain $keychain (${it.sentence()}): $signIn" }
+    home.unlock(command).exceptionOrNull()?.let { return "the agent keychain $keychain cannot be unlocked (${it.sentence()}): $signIn" }
+    return home.hasLogin(command).fold(
+        onSuccess = { found -> if (found) null else "${home.runtime} is not signed in in its agent keychain $keychain: $signIn" },
+        onFailure = { "cannot read the agent keychain $keychain (${it.sentence()}): $signIn" },
     )
 }
 
