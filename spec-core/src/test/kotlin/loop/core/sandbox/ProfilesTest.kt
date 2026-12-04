@@ -352,6 +352,25 @@ class ProfilesTest {
     }
 
     @Test
+    fun `m5-21 no profile renames, deletes or replaces the user temporary and cache folders themselves, what they hold keeps its rules`() {
+        val agent = profile()
+        val reviewer = reviewer(SandboxNeeds()).getOrThrow()
+        val signIn = signIn().getOrThrow()
+
+        for ((name, built) in listOf("agent" to agent, "reviewer" to reviewer, "sign in" to signIn)) {
+            listOf(userTemp, userCache).forEach {
+                assertContains(built.readOnly, literal(it), "$name: $it itself is never writable")
+                assertFalse(writable(built, it), "$name writes the node of $it")
+            }
+        }
+        // A literal rule on a folder leaves its entries alone: the agent still writes the rest of both folders.
+        assertTrue(writable(agent, userTemp.resolve("other-app.tmp")), "the rest of the user temporary folder")
+        assertTrue(writable(agent, userCache.resolve("other-app/x")), "the rest of the user cache folder")
+        assertTrue(writable(agent, attemptTemp.resolve("x")), "the attempt's own temporary folder")
+        assertTrue(writable(reviewer, issueFolder.resolve("x")), "the reviewer's own temporary folder")
+    }
+
+    @Test
     fun `the attempt's own settings file, which carries its deny list, is readable and never writable`() {
         val profile = profile()
 
@@ -478,6 +497,45 @@ class ProfilesTest {
         assertFalse(writable(profile, settings), "its settings file is never writable")
     }
 
+    /**
+     * m5-21: what the Codex runner declares, the owner's `~/.codex` as its home: readable, `auth.json` readable, writable
+     * only at its rollouts, their locks and its installation id, its config never, and the system's DNS socket.
+     */
+    private val codexHome: Path = home.resolve(".codex").createDirectories()
+    private val dnsSocket: Path = root.resolve("var/run/mDNSResponder")
+    private val codexNeeds =
+        SandboxNeeds(
+            home = codexHome,
+            login = listOf(codexHome.resolve("auth.json")),
+            stateFolders = listOf(codexHome.resolve("sessions"), codexHome.resolve("thread-writer-locks")),
+            stateFiles = listOf(codexHome.resolve("installation_id")),
+            config = listOf("config.toml", "AGENTS.md", "rules", "shell_snapshots").map(codexHome::resolve),
+            unixSockets = listOf(dnsSocket),
+        )
+
+    @Test
+    fun `a runner's declared system socket is reachable beside the broker's, by its real path, and the reviewer's too`() {
+        val agent = profile(needs = codexNeeds)
+        val review = reviewer(codexNeeds).getOrThrow()
+
+        assertEquals(listOf(socket.toString(), dnsSocket.toString()), agent.unixSockets)
+        assertEquals(listOf(dnsSocket.toString()), review.unixSockets, "the reviewer reaches no broker, only the declared socket")
+    }
+
+    @Test
+    fun `Codex's home is readable, writable only at its declared state, its config and the rest never`() {
+        val agent = profile(needs = codexNeeds)
+
+        listOf("auth.json", "config.toml", "AGENTS.md", "sessions/2026/12/04/rollout-1.jsonl").forEach {
+            assertTrue(readable(agent, codexHome.resolve(it)), "$it readable")
+        }
+        listOf("sessions/2026/12/04/rollout-1.jsonl", "thread-writer-locks/.coordination.lock", "installation_id").forEach {
+            assertTrue(writable(agent, codexHome.resolve(it)), "$it writable")
+        }
+        listOf("config.toml", "AGENTS.md", "rules/default.rules", "shell_snapshots/t.sh", "auth.json", "tmp/arg0/x", "plugins/x")
+            .forEach { assertFalse(writable(agent, codexHome.resolve(it)), "$it unwritable") }
+    }
+
     private val signInTemp: Path = userTemp.resolve("claude-sign-in-1").createDirectories()
 
     /** What the keychain setup of the agent home needs: the agent home writable whole. */
@@ -503,6 +561,29 @@ class ProfilesTest {
         ).forEach { assertFalse(writable(profile, it), "the sign in writes $it") }
         assertEquals(Profiles.DENIED_OPERATIONS, profile.deniedOperations)
         assertTrue(profile.unixSockets.isEmpty(), "the sign in reaches no broker")
+    }
+
+    @Test
+    fun `m5-21 Codex's sign in reaches its declared DNS socket and writes only its login in the agent home, its config never`() {
+        val codexAgentHome = loopHome.resolve("codex-home").createDirectories()
+        val needs =
+            SandboxNeeds(
+                home = codexAgentHome,
+                stateFiles = listOf("auth.json", ".auth-", "auth.lock").map(codexAgentHome::resolve),
+                config = listOf("config.toml", "AGENTS.md").map(codexAgentHome::resolve),
+                unixSockets = listOf(dnsSocket),
+            )
+
+        val profile = Profiles.agentHome(sandbox, DenyList(), needs, loopHome, signInTemp, host).getOrThrow()
+
+        assertEquals(listOf(dnsSocket.toString()), profile.unixSockets, "the sign in resolves the login's host, and reaches no broker")
+        listOf("auth.json", "auth.json.lock", ".auth-Ab12Cd", "auth.lock").forEach {
+            assertTrue(writable(profile, codexAgentHome.resolve(it)), "$it writable")
+        }
+        listOf("config.toml", "AGENTS.md", "sessions/x").forEach {
+            assertFalse(writable(profile, codexAgentHome.resolve(it)), "$it unwritable")
+        }
+        assertFalse(readable(profile, codexHome.resolve("auth.json")), "the owner's own Codex login")
     }
 
     @Test
