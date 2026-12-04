@@ -90,6 +90,10 @@ object Profiles {
 
     /** The device files a process needs, writable in every profile; `/dev/fd` is a folder. */
     private val DEVICE_FILES = listOf("/dev/null", "/dev/zero", "/dev/dtracehelper")
+
+    /** The controlling terminal of the process, opened only by a check's profile (m5-23). */
+    private const val DEVICE_TTY = "/dev/tty"
+
     private const val DEVICE_FDS = "/dev/fd"
 
     /** The secret folders and files of the home folder, unreadable whatever allows them. */
@@ -277,9 +281,12 @@ object Profiles {
         val home = host.home
         val owned = if (writes) listOf(attempt.workspace, attempt.workspace.resolve(SCRATCH)) + sandbox.writable + granted else emptyList()
         val shared = if (writes) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
+        // A check's `sh` opens the terminal device as it starts, bash and zsh both. The check runs in a session of its own
+        // (SessionProcess), with no controlling terminal, so the open reaches none: allowed, never a denial of each check.
+        val terminal = if (process == Process.CHECK || process == Process.HOLDOUT) listOf(SandboxPath(DEVICE_TTY, Match.Literal)) else emptyList()
         val writable =
             (owned + listOf(attempt.temp) + needs.stateFolders).map(::subpath) + needs.stateFiles.map(::prefix) + shared +
-                DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
+                DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
         val generated = listOfNotNull(attempt.settingsFile) + attempt.runnerFiles
         val readable =
             (listOf(attempt.workspace) + needs.stateFolders + sandbox.writable + sandbox.readHome + attempt.sharedObjects)

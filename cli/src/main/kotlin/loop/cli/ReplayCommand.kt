@@ -276,17 +276,18 @@ class ReplayCommand(
      */
     private fun checkRunner(workflow: WorkflowFile): CheckRunner {
         val allowed = agentEnvAllowedNames(workflow)
-        val runner = coreCheckRunnerOf(workflow)
-        return CheckRunner {
+        val runner = coreCheckRunnerOf(workflow, checkSandboxFor(workflow, host))
+        return CheckRunner.byProcess {
             check,
             cwd,
             env,
+            process,
             ->
             val resource = (check as? CheckConfig.Command)?.resource
             if (resource != null) {
                 CheckResult(null, false, 0, startError = "a replay holds no $resource resource, the check did not run")
             } else {
-                runner.run(check, cwd, agentEnvironment(overrides = env, allowed = allowed, host = host.rawEnv))
+                runner.run(check, cwd, agentEnvironment(overrides = env, allowed = allowed, host = host.rawEnv), process)
             }
         }
     }

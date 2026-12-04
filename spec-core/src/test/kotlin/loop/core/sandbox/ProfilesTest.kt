@@ -677,6 +677,15 @@ class ProfilesTest {
     }
 
     @Test
+    fun `a check and a holdout check open the terminal device, which in their session of their own reaches no terminal, and the agent does not`() {
+        val tty = Path.of("/dev/tty")
+
+        assertTrue(writable(check(), tty), "the check opens /dev/tty")
+        assertTrue(writable(holdout(), tty), "the holdout opens /dev/tty")
+        assertFalse(writable(profile(), tty), "the agent opens /dev/tty")
+    }
+
+    @Test
     fun `the holdout profile alone reads the holdout folder, and never writes it`() {
         val profile = holdout()
 
