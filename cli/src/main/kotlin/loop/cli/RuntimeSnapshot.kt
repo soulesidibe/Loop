@@ -4,8 +4,11 @@ import loop.api.AttemptId
 import loop.api.ParkedIssue
 import loop.api.RecordedEvent
 import loop.api.RunId
+import loop.core.delivery.IssueBase
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
+import loop.core.events.CandidateSkipEnded
+import loop.core.events.CandidateSkipped
 import loop.core.events.ContextUsage
 import loop.core.events.ContextWindowUnknown
 import loop.core.events.Delivery
@@ -39,6 +42,21 @@ internal data class RuntimeSnapshot(
     val queuePause: QueuePauseRow? = null,
     /** The drain of the live run (m4-10), null while it dispatches. */
     val drain: DrainRow? = null,
+    /** The issues the live run does not dispatch for their base (Loop-221), such as a missing release branch. */
+    val skipped: List<SkippedRow> = emptyList(),
+)
+
+/**
+ * An issue the live run skips for its base (Loop-221): its latest `candidate_skipped` gives a reason of
+ * [IssueBase.SKIP_REASONS], such as `base_missing release/m5`, and no attempt of it started after that skip, nor did the
+ * skip end, `candidate_skip_ended`, as when the issue left the candidates.
+ */
+internal data class SkippedRow(
+    val identifier: String,
+    val reason: String,
+    val since: Instant,
+    /** The core id of the issue, which `loop status` shows the identifier by. */
+    val issueId: String? = null,
 )
 
 /**
@@ -149,6 +167,8 @@ internal val SNAPSHOT_KINDS: Set<String> =
         RunnerHoldStarted.name,
         RunnerHoldLifted.name,
         RunDraining.name,
+        CandidateSkipped.name,
+        CandidateSkipEnded.name,
     ) + DeliveryQueuePaused.QUEUE_KINDS
 
 /**
@@ -162,7 +182,9 @@ internal val SNAPSHOT_KINDS: Set<String> =
  * (bl-39) is the live run's latest `runner_hold_started` when no `runner_hold_lifted` follows it. Each merge wait has its
  * place in the delivery queue (bl-172), the order of [MergeQueue]. The queue is paused (bl-175) while the live run's
  * latest `delivery_queue_paused` has no `delivery_queue_resumed` after it. The live run drains (m4-10) once it recorded
- * `run_draining`, or while [drainAsked] says `loop drain` asked for it and the run has not noticed yet.
+ * `run_draining`, or while [drainAsked] says `loop drain` asked for it and the run has not noticed yet. An issue of the
+ * live run is skipped (Loop-221) while its latest `candidate_skipped` names a base reason, and no attempt started and no
+ * `candidate_skip_ended` was recorded since.
  */
 internal fun runtimeSnapshot(
     events: List<StoredEvent>,
@@ -242,8 +264,29 @@ internal fun runtimeSnapshot(
         liveRun?.let { holdOf(ordered, it) },
         queuePause,
         liveRun?.let { drainOf(ordered, it, drainAsked, running, retrying, waiting, queuePause != null) },
+        liveRun?.let { skippedOf(ordered, it) }.orEmpty(),
     )
 }
+
+/** The kinds that start or end a base skip of an issue (Loop-221). */
+private val SKIP_KINDS: Set<String> = setOf(CandidateSkipped.name, CandidateSkipEnded.name, AttemptStarted.name)
+
+/** The issues [liveRun] skips for their base (Loop-221), oldest skip first. */
+private fun skippedOf(
+    ordered: List<RecordedEvent>,
+    liveRun: RunId,
+): List<SkippedRow> =
+    ordered
+        .filter { it.runId == liveRun && it.issueId != null && it.kind in SKIP_KINDS }
+        .groupBy { it.issueId }
+        .values
+        .mapNotNull { events ->
+            val last = events.last()
+            val reason = last.data[CandidateSkipped.REASON]
+            if (last.kind != CandidateSkipped.name || reason == null) return@mapNotNull null
+            if (reason.substringBefore(' ') !in IssueBase.SKIP_REASONS) return@mapNotNull null
+            SkippedRow(last.issueIdentifier ?: last.issueId.orEmpty(), reason, last.ts, last.issueId)
+        }.sortedBy { it.since }
 
 /**
  * The drain of [liveRun] (m4-10), null when it has not begun and [drainAsked] is false. Before the run notices it, the

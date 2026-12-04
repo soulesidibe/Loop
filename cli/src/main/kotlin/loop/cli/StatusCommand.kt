@@ -440,6 +440,18 @@ class StatusCommand(
                     attempt(row.attempt),
                     details("reason" to row.reason, "state" to row.state, "since" to seconds(row.parkedAt)),
                 )
+            } +
+            // Loop-221: an issue the live run does not dispatch for its base, such as a missing release branch.
+            snapshot.skipped.map { row ->
+                Line(
+                    SKIPPED,
+                    ids.name(row.issueId, row.identifier),
+                    attempt(null),
+                    details(
+                        "reason" to row.reason,
+                        "since" to seconds(row.since),
+                    ),
+                )
             }
 
     private fun attempt(ref: AttemptRef?): String = ref?.let { "attempt ${it.number}  ${id(it.id.value)}" } ?: "no attempt"
@@ -474,6 +486,7 @@ class StatusCommand(
         const val WAITING = "waiting"
         const val PARKED = "parked"
         const val HELD = "held"
+        const val SKIPPED = "skipped"
         const val PAUSED = "paused"
         const val DRAINING = "draining"
         const val NO_OCCUPANCY =

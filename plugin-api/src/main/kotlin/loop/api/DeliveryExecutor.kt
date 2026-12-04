@@ -56,6 +56,14 @@ public interface DeliveryExecutor {
      */
     public suspend fun fetchBase(): Result<String> = Result.failure(DeliveryError.Rejected("this delivery cannot fetch the base"))
 
+    /**
+     * Whether the configured base exists on the provider now (Loop-221), read before an issue whose milestone maps it to
+     * a release branch is dispatched: false when the provider says there is no such branch. Its failures are those of
+     * [baseTip]. Not supported by default.
+     */
+    public suspend fun baseExists(): Result<Boolean> =
+        Result.failure(DeliveryError.Rejected("this delivery cannot read whether the base exists"))
+
     /** The commit the configured base is at on the provider now (m2-26), read once more right before a merge. */
     public suspend fun baseTip(): Result<String> = Result.failure(DeliveryError.Rejected("this delivery cannot read the base"))
 

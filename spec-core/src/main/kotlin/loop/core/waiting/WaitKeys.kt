@@ -28,6 +28,13 @@ object WaitKeys {
     /** The data key of the URL of the pull request already commented on the issue by an earlier delivery (m2-25). */
     const val PULL_REQUEST: String = "pull_request"
 
+    /**
+     * The data key of the issue's base branch (Loop-221), the one its attempt started from and its pull request targets,
+     * kept from the first dispatch through the verify, approval, ask and merge waits. A wait of an older Loop has none and
+     * keeps the workflow's `delivery.pull_request.base`.
+     */
+    const val BASE: String = "base"
+
     /** The data key of the number of the pull request a merge wait merges (m2-26). */
     const val PULL_REQUEST_NUMBER: String = "pull_request_number"
 

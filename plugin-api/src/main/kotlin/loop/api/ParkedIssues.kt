@@ -81,5 +81,11 @@ public value class ParkReason(
          * issue is too big for one agent session, and a human should split it. It is not a failure.
          */
         public val SplitIssue: ParkReason = ParkReason("split_issue")
+
+        /**
+         * The issue holds an open pull request against one base branch and now resolves to another, its milestone moved
+         * or remapped (Loop-221). Loop changes nothing on the provider: a human retargets or closes the pull request.
+         */
+        public val BaseChanged: ParkReason = ParkReason("base_changed")
     }
 }
