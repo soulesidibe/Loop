@@ -184,7 +184,7 @@ class ProfilesTest {
     }
 
     @Test
-    fun `the workspace, a real scratch folder in it, the attempt's temporary folder, the state folder and sandbox writable are writable`() {
+    fun `the workspace, its scratch folder, the attempt's temporary folder, the runner's state folder and sandbox writable are writable`() {
         workspace.resolve(".scratch").createDirectories()
         val profile = profile()
         val writable = profile.writable
