@@ -4,6 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withTimeoutOrNull
 import loop.api.IncompleteDenialsException
+import loop.api.ResourceDeclaration
+import loop.api.ResourceProvider
+import loop.api.ResourceSandboxNeeds
 import loop.api.Sandbox
 import loop.api.SandboxDenial
 import loop.api.SandboxProfile
@@ -22,6 +25,7 @@ import kotlin.time.Duration.Companion.minutes
  * workspace and the [host]'s paths, and each process is wrapped by [sandbox], the provider's. Each check process gets a
  * temporary folder of its own under [tempRoot], its `TMPDIR`, removed once it ended. A workspace reads the objects it
  * borrows from the project only when they are the project's object folder [projectObjects], null outside clone mode.
+ * A check that holds a resource gets what the [resources] of its kind need (m5-26).
  */
 class CheckSandbox(
     val sandbox: Sandbox,
@@ -32,17 +36,21 @@ class CheckSandbox(
     private val host: HostPaths,
     private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
     private val projectObjects: Path? = null,
+    private val resources: CheckResources = CheckResources.NONE,
 ) {
     /**
-     * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp] and the paths a
-     * resource [granted] it. Throws when the profile cannot be built.
+     * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp], holding a
+     * resource of the kind [resource], null for none. The folders the resource grants that get rules of their own
+     * ([Profiles.grantedFolders]) are made once the profile is built, so it pins them. Throws when the profile cannot be
+     * built or a folder cannot be made.
      */
     fun profile(
         process: CheckProcess,
         workspace: Path,
         temp: Path,
-        granted: List<Path> = emptyList(),
+        resource: String? = null,
     ): SandboxProfile {
+        val needs = resource?.let { resources.needs(it, host.home, workspace) } ?: ResourceSandboxNeeds.NONE
         val attempt =
             AttemptPaths(
                 workspace = workspace,
@@ -53,10 +61,12 @@ class CheckSandbox(
             )
         val built =
             when (process) {
-                CheckProcess.CHECK -> Profiles.check(config, deny, attempt, host, granted)
-                CheckProcess.HOLDOUT -> Profiles.holdout(config, deny, attempt, host, granted)
-            }
-        return built.getOrThrow()
+                CheckProcess.CHECK -> Profiles.check(config, deny, attempt, host, needs)
+                CheckProcess.HOLDOUT -> Profiles.holdout(config, deny, attempt, host, needs)
+            }.getOrThrow()
+        // Made by Loop, never by the check: a pin keeps the check from making its own entry, a link included.
+        Profiles.grantedFolders(config, attempt, host, needs.writable).forEach { Files.createDirectories(it) }
+        return built
     }
 
     /** The environment of a check in [workspace] from the [env] it would get, its own [temp] as `TMPDIR` ([Profiles.environment]). */
@@ -144,6 +154,39 @@ class CheckSandbox(
                 .filter { it == project && it.isDirectory() }
                 .distinct()
         }
+    }
+}
+
+/**
+ * What the checks holding a resource need in their profile (m5-26): for a kind, what its provider ([providerOf])
+ * declares for each entry of [declarations], the workflow's `resources:`, of that kind
+ * ([ResourceProvider.sandboxNeeds]), together. The lock picks the entry after the check asked for the kind, so its
+ * profile gets the needs of every entry of the kind. A kind no provider serves, a plain lock, needs nothing.
+ */
+class CheckResources(
+    private val declarations: List<ResourceDeclaration>,
+    private val providerOf: (kind: String) -> ResourceProvider?,
+) {
+    /**
+     * What a check in [workspace] holding a resource of [kind] needs, the owner's home being [home]. Throws what the
+     * provider throws.
+     */
+    fun needs(
+        kind: String,
+        home: Path,
+        workspace: Path,
+    ): ResourceSandboxNeeds {
+        val provider = providerOf(kind) ?: return ResourceSandboxNeeds.NONE
+        val each = declarations.filter { it.kind == kind }.map { provider.sandboxNeeds(it, home, workspace) }
+        return ResourceSandboxNeeds(
+            machServices = each.flatMap { it.machServices }.distinct(),
+            writable = each.flatMap { it.writable }.distinct(),
+        )
+    }
+
+    companion object {
+        /** No resource needs anything: a workflow with no `resources:`, or a caller that holds none. */
+        val NONE: CheckResources = CheckResources(emptyList()) { null }
     }
 }
 
