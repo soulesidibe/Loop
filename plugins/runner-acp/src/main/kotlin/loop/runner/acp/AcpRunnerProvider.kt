@@ -5,6 +5,7 @@ import loop.api.AgentRunner
 import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.RunnerProvider
+import loop.api.RunnerSandbox
 import loop.runner.process.DeniedCommands
 import java.nio.file.Path
 
@@ -37,11 +38,24 @@ class AcpRunnerProvider : RunnerProvider {
         env: AgentEnvPolicy,
         holdoutDir: Path?,
         denyList: List<DenyEntry>,
+    ): AgentRunner = create(config, env, holdoutDir, denyList, null)
+
+    /**
+     * The runner whose every process starts wrapped by [sandbox] (m5-22a), null without one. It still declares no
+     * `sandbox` capability, so `loop run` refuses it under a sandbox until agy's agent home lands (m5-22b).
+     */
+    override fun create(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        holdoutDir: Path?,
+        denyList: List<DenyEntry>,
+        sandbox: RunnerSandbox?,
     ): AgentRunner =
         AcpRunner(
             settings = AcpSettings.of(config, holdoutDir, denyList),
             hostEnv = env.hostEnv,
             allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,
+            runnerSandbox = sandbox,
         )
 }

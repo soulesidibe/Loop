@@ -27,6 +27,15 @@ public data class DenyEntry(
 
         /** The id of a read the hidden folder rules denied, of the holdout folder or `LOOP_HOLDOUT`. */
         public const val HOLDOUT_READ: String = "holdout_read"
+
+        /** The id of a command that reads a token: `gh auth token`, `security find-generic-password` and the like. */
+        public const val TOKEN_READ: String = "token_read"
+
+        /**
+         * The id of a `security` token reader proved to read one probe keychain the attempt made in its own folders
+         * (Loop-234), evidence only: still denied, never a violation.
+         */
+        public const val TOKEN_READ_PROBE: String = "token_read_probe"
     }
 }
 
