@@ -66,10 +66,12 @@ import kotlin.time.Clock
  * class checks at its end that the owner's search list and default keychain are the same as before. Skips with a
  * reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
  *
- * The class holds the unified log from its start to its end ([RealSeatbelt.holdLog]), so it never runs beside
- * AgentProfileSeatbeltTest, and its cases run in parallel. The turn, the reviewer and the keychain cases share one agent
- * home, set up once by the first of them. No case runs the real `tmutil addexclusion`, about 11 seconds: the setup and
- * the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner checks the real one.
+ * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
+ * beside AgentProfileSeatbeltTest, and its cases run in parallel. The turn, the reviewer and the keychain cases share one
+ * agent home, set up before the class takes the log, since its `security` runs read no denial. The test's own `security`
+ * runs are sandboxed too, writing only the `HOME` they are given. No case runs the real `tmutil addexclusion`, about 11
+ * seconds: the setup and the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner
+ * checks the real one. Only the cases that check a denial wait for the stored log.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Execution(ExecutionMode.CONCURRENT)
