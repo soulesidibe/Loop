@@ -58,7 +58,7 @@ class DenyListTest {
     private fun builtIn(id: String): DenyEntry = DenyList.BUILT_IN.single { it.id == id }
 
     @Test
-    fun `the built in entries are PLAN 11_2's, the token readers and their probes, the holdout read, the operator commands and other`() {
+    fun `the built in entries are PLAN 11_2's, the token readers, the holdout read, the operator commands and other`() {
         assertEquals(
             listOf(
                 "merge",
