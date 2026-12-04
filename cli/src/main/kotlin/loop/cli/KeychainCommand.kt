@@ -6,6 +6,9 @@ import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.arguments.argument
+import loop.api.Redactor
+import loop.api.SecretRedactor
+import loop.core.secrets.KeychainReference
 
 /**
  * `loop keychain <subcommand>` (Loop-207): sets up Loop's own keychain file, `LOOP_KEYCHAIN` or
@@ -31,12 +34,12 @@ class KeychainCommand(
  */
 class KeychainInitCommand(
     private val host: Host,
-) : GuardedCommand("init", host) {
+) : KeychainSubcommand("init", host) {
     override fun help(context: Context): String = "Make Loop's keychain file, with the empty password and no lock, unless it exists"
 
     override fun body(scope: RedactorScope) {
         val file = host.keychain.file
-        val made = host.keychain.create().getOrElse { fail("init", it) }
+        val made = host.keychain.create().getOrElse { fail(it) }
         if (made) {
             echo("Made Loop's keychain file $file, with the empty password and no lock.")
         } else {
@@ -53,31 +56,45 @@ class KeychainInitCommand(
  */
 class KeychainSetCommand(
     private val host: Host,
-) : GuardedCommand("set", host) {
+) : KeychainSubcommand("set", host) {
     private val service by argument(help = "The service of the item, the name WORKFLOW.md writes as keychain:<service>")
 
     override fun help(context: Context): String = "Store a token, read from standard input, in Loop's keychain file"
 
     override fun body(scope: RedactorScope) {
-        host.keychain.writable().getOrElse { fail("set", it) }
+        host.keychain.writable().getOrElse { fail(it) }
         val interactive = terminal.terminalInfo.inputInteractive
         if (interactive) echo("Paste the value of $service, then press Return. It is not shown.", err = true)
-        val value = terminal.readLineOrNull(hideInput = interactive) ?: fail("set", "standard input gave no value for $service")
-        host.keychain.store(service, value).getOrElse { fail("set", it) }
+        val value = terminal.readLineOrNull(hideInput = interactive) ?: fail("standard input gave no value for $service")
+        learnKeychainValue(scope, service, value)
+        host.keychain.store(service, value).getOrElse { fail(it) }
         echo("Stored the item $service in Loop's keychain file ${host.keychain.file}.")
     }
 }
 
-/** Prints `loop keychain <command>: <sentence>.` on stderr and exits 1, the way a startup failure does. */
-private fun CliktCommand.fail(
-    command: String,
-    error: Throwable,
-): Nothing = fail(command, error.sentence())
+/** A `loop keychain` subcommand, whose failures print `loop keychain <name>: <sentence>.` through the redactor, exit 1. */
+abstract class KeychainSubcommand(
+    private val name: String,
+    host: Host,
+) : GuardedCommand(name, host) {
+    protected fun fail(error: Throwable): Nothing = fail(error.sentence())
 
-private fun CliktCommand.fail(
-    command: String,
-    sentence: String,
-): Nothing {
-    echo("loop keychain $command: $sentence.", err = true)
-    throw ProgramResult(EXIT_STARTUP)
+    protected fun fail(sentence: String): Nothing {
+        echo(redact("loop keychain $name: $sentence."), err = true)
+        throw ProgramResult(EXIT_STARTUP)
+    }
+}
+
+/**
+ * Loop-207: teaches the redactor of [scope] the [value] `loop keychain set` read for [service], trimmed as it is stored,
+ * under its reference `keychain:<service>`, the moment it is read, so no line the command prints after shows it.
+ */
+internal fun learnKeychainValue(
+    scope: RedactorScope,
+    service: String,
+    value: String,
+) {
+    val learned = SecretRedactor().apply { learn(mapOf(KeychainReference.PREFIX + service to value.trim())) }
+    val before = scope.redactor
+    scope.redactor = Redactor { text -> before.redact(learned.redact(text)) }
 }

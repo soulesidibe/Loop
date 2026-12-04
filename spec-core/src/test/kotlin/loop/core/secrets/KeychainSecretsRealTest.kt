@@ -88,18 +88,39 @@ class KeychainSecretsRealTest {
     }
 
     @Test
-    fun `the test's security never puts the file on a search list`() {
+    fun `a read never puts the file on a search list nor changes the default keychain`() {
+        val seeded = seedSearchList()
         security("create-keychain", "-p", "", file.toString())
         keychain().read("loop-l207-absent")
 
-        val list = security("list-keychains", "-d", "user")
-        assertFalse(file.toString() in list, list)
+        assertSearchListIs(seeded)
         assertTrue(file.exists())
         assertContains(security("show-keychain-info", file.toString()), file.toString())
     }
 
     @Test
+    fun `a value too long for one security -i line is refused, nothing lands in the default keychain, the old item stays`() {
+        val seeded = seedSearchList()
+        keychain().create().getOrThrow()
+        keychain().store("loop-l207", value).getOrThrow()
+
+        val errors =
+            listOf(
+                1025,
+                4000,
+                4200,
+                5000,
+            ).map { size -> keychain().store("loop-l207", "ghp_" + "a".repeat(size - 4)).exceptionOrNull() }
+
+        errors.forEach { assertContains(it?.message.orEmpty(), "over the limit of 1024") }
+        assertFalse("loop-l207" in security("dump-keychain", seeded.toString()))
+        assertSearchListIs(seeded)
+        assertEquals(value, keychain().read("loop-l207").getOrNull())
+    }
+
+    @Test
     fun `create makes the file with the empty password and no lock, mode 0600, on no search list, and keeps an existing one`() {
+        val seeded = seedSearchList()
         val made = keychain().create()
         security("lock-keychain", file.toString())
         val again = keychain().create()
@@ -113,7 +134,7 @@ class KeychainSecretsRealTest {
             java.nio.file.attribute.PosixFilePermissions
                 .toString(Files.getPosixFilePermissions(file)),
         )
-        assertFalse(file.toString() in security("list-keychains", "-d", "user"))
+        assertSearchListIs(seeded)
         security("unlock-keychain", "-p", "", file.toString())
     }
 
@@ -135,9 +156,13 @@ class KeychainSecretsRealTest {
         keychain().create().getOrThrow()
         security("add-generic-password", "-a", "other", "-s", "loop-l207", "-w", "old-value-1", file.toString())
         security("add-generic-password", "-a", "another", "-s", "loop-l207", "-w", "old-value-2", file.toString())
+        security("add-generic-password", "-a", "loop", "-s", "loop-l207", "-w", "old-value-3", file.toString())
+        security("add-generic-password", "-a", "", "-s", "loop-l207", "-w", "old-value-4", file.toString())
+        security("add-generic-password", "-a", "\u00e9", "-s", "loop-l207", "-w", "old-value-5", file.toString())
+        security("add-generic-password", "-a", "other", "-s", "loop-l207-kept", "-w", "kept-value", file.toString())
         val odd = "x\\y\"z'w ${'$'}HOME tail"
 
-        keychain().store("loop-l207", value).getOrThrow()
+        keychain().store("loop-l207", "  $value \n").getOrThrow()
         keychain().store("loop-l207-odd", odd).getOrThrow()
         security("lock-keychain", file.toString())
 
@@ -147,6 +172,7 @@ class KeychainSecretsRealTest {
         assertEquals(1, Regex("\"svce\"<blob>=\"loop-l207\"").findAll(dump).count(), dump)
         assertContains(dump, "0: /usr/bin/security (OK)")
         assertFalse("old-value" in dump)
+        assertEquals("kept-value", keychain().read("loop-l207-kept").getOrNull())
     }
 
     @Test
@@ -158,6 +184,26 @@ class KeychainSecretsRealTest {
             error?.message,
         )
         assertFalse(file.exists())
+    }
+
+    /**
+     * Makes `Library/Preferences` under the test's `HOME`, where `security` keeps its search list, and a keychain of its
+     * own that it names as the user list and the default keychain, so a write to either would show. Gives that keychain.
+     */
+    private fun seedSearchList(): Path {
+        home.resolve("Library/Preferences").createDirectories()
+        val seeded = home.resolve("Library/Keychains").createDirectories().resolve("seeded.keychain-db")
+        security("create-keychain", "-p", "", seeded.toString())
+        security("list-keychains", "-d", "user", "-s", seeded.toString())
+        security("default-keychain", "-d", "user", "-s", seeded.toString())
+        assertSearchListIs(seeded)
+        return seeded
+    }
+
+    /** The user list of the test's `HOME` holds [seeded] alone, and [seeded] is its default keychain, by its real path. */
+    private fun assertSearchListIs(seeded: Path) {
+        assertEquals("\"${seeded.toRealPath()}\"", security("list-keychains", "-d", "user").trim())
+        assertEquals("\"${seeded.toRealPath()}\"", security("default-keychain", "-d", "user").trim())
     }
 
     /** Runs the real `security` with [args] and the test's `HOME` only, and gives its output; fails on a non zero exit. */

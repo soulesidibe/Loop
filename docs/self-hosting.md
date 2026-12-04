@@ -254,7 +254,7 @@ Store each token in it once:
 loop keychain set loop-pr-token
 ```
 
-Paste the token at the prompt, which does not show it, then press Return. Or pipe it from a command that prints it, `pbpaste | loop keychain set loop-pr-token`. Loop reads the first line of standard input, and hands the value to `security -i` on its standard input, so it is in no process argument and no shell history. The item gets `/usr/bin/security` on its access list (`add-generic-password -T /usr/bin/security`), so a read never asks for access, and it replaces any item of that service the file holds.
+Paste the token at the prompt, which does not show it, then press Return. Or pipe it from a command that prints it, `pbpaste | loop keychain set loop-pr-token`. Loop reads the first line of standard input, and hands the value to `security -i` on its standard input, so it is in no process argument and no shell history. The item gets `/usr/bin/security` on its access list (`add-generic-password -T /usr/bin/security`), so a read never asks for access, and it replaces any item of that service the file holds: the new item is added first, and the old ones are deleted only once it is in, so a failed set keeps the old token. Loop stores the value with its surrounding spaces trimmed, and refuses, before it runs `security`, a value that is not printable ASCII (`security` would read it back as hex) or is longer than 1024 bytes, since `security -i` cuts a line over 4095 bytes and would add the start of it to the default keychain, the login keychain.
 
 Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
 
