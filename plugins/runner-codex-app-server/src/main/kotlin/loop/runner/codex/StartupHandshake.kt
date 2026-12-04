@@ -159,7 +159,8 @@ internal class StartupHandshake(
     /**
      * m5-21: the app server runs in Loop's sandbox, whose profile is the boundary. The reviewer's thread then stays on
      * [SANDBOX], since Codex's own `read-only` sandbox fails nested (every command exits 71), and is ephemeral, so it
-     * writes no rollout in the shared Codex home; Loop's read only profile keeps its commands from writing.
+     * writes no rollout; Loop's read only profile keeps its commands from writing. Its `config` turns off the workspace's
+     * `AGENTS.md` and skills, so a planted one never reaches the review.
      */
     private val sandboxed: Boolean = false,
 ) {
@@ -432,7 +433,16 @@ internal class StartupHandshake(
      * and a login profile export never brings back a name the agent env policy removed (send back 2 of pull request
      * #104). Checked on codex 0.167.0: with it, a command the model asks to run in a login shell is refused.
      */
-    private fun baseConfig(): JsonObject = buildJsonObject { put(ALLOW_LOGIN_SHELL, false) }
+    private fun baseConfig(): JsonObject =
+        buildJsonObject {
+            put(ALLOW_LOGIN_SHELL, false)
+            // m5-21: the reviewer in Loop's sandbox loads no `AGENTS.md` and no skill of the workspace it reviews, which an
+            // agent could have planted; its Codex home's config marks the workspace untrusted for its `.codex/config.toml`.
+            if (readOnly && sandboxed) {
+                put(PROJECT_DOC_MAX_BYTES, 0)
+                put(SKILLS, buildJsonObject { put(INCLUDE_INSTRUCTIONS, false) })
+            }
+        }
 
     /**
      * The `config` of a strict thread: [baseConfig], each of [names] disabled, and the features off that bring MCP
@@ -552,6 +562,11 @@ internal class StartupHandshake(
 
         /** The config key that lets Codex run the agent's commands in a login shell; Loop sets it to false. */
         private const val ALLOW_LOGIN_SHELL = "allow_login_shell"
+
+        /** m5-21: the config keys that keep the sandboxed reviewer from loading the workspace's instructions and skills. */
+        private const val PROJECT_DOC_MAX_BYTES = "project_doc_max_bytes"
+        private const val SKILLS = "skills"
+        private const val INCLUDE_INSTRUCTIONS = "include_instructions"
 
         /**
          * The version at the start of a `userAgent`, after the originator and its slash and up to a blank or the end:

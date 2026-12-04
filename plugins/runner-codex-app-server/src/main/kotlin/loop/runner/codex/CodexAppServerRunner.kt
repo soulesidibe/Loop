@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -337,14 +338,19 @@ class CodexAppServerRunner internal constructor(
         flow {
             val session = CodexSession(ctx)
             try {
-                session.runTurn(prompt, 1).collect { event ->
-                    if (event.isTerminal()) {
-                        // m5-21: what the sandbox denied the app server is known once it ended, so it comes before the end.
-                        val reports = mutableListOf<RunnerEvent>()
-                        session.stop { reports += it }
-                        reports.forEach { emit(it) }
+                if (sandbox == null) {
+                    // Kind none: the terminal event first, then the stop in the finally, as before m5-21.
+                    emitAll(session.runTurn(prompt, 1))
+                } else {
+                    session.runTurn(prompt, 1).collect { event ->
+                        if (event.isTerminal()) {
+                            // m5-21: what the sandbox denied the app server is known once it ended, so it comes before the end.
+                            val reports = mutableListOf<RunnerEvent>()
+                            session.stop { reports += it }
+                            reports.forEach { emit(it) }
+                        }
+                        emit(event)
                     }
-                    emit(event)
                 }
             } finally {
                 // After a cancel or a failure the collector is gone, so nothing can be reported any more.
@@ -462,7 +468,15 @@ class CodexAppServerRunner internal constructor(
                 }
                 scope.cancel()
                 // m5-21: the review's own folder goes with its session; an issue's stays for its later attempts.
-                if (settings.readOnly) folder?.let { runCatching { it.root.toFile().deleteRecursively() } }
+                if (settings.readOnly) {
+                    folder?.let { own ->
+                        folder = null
+                        if (!own.root.toFile().deleteRecursively()) {
+                            reports +=
+                                RunnerEvent.Output(Stream.Stderr, "${LOOP_PREFIX}could not delete the codex review folder ${own.root}")
+                        }
+                    }
+                }
                 reports.forEach { report(it) }
             }
         }
@@ -516,6 +530,7 @@ class CodexAppServerRunner internal constructor(
         private fun boxed(): Boxed? {
             val box = sandbox ?: return null
             val own = folder ?: (if (settings.readOnly) box.reviewFolder() else box.issueFolder(ctx)).also { folder = it }
+            box.prepare(own, reviewed = ctx.workspace.takeIf { settings.readOnly })
             val launch = if (settings.readOnly) box.reviewer(ctx.workspace, own) else box.agent(ctx, own)
             return Boxed(launch, box.environment(ctx.takeUnless { settings.readOnly }, agentEnv(), own))
         }
@@ -816,7 +831,14 @@ class CodexAppServerRunner internal constructor(
                 // m5-21: in the sandbox, `loop tool mcp` starts in the app server's profile, so it reaches the broker's socket only.
                 val wrap = process.launch?.let { launch -> { command: SandboxCommand -> CodexSandbox.wrap(launch, command) } }
                 val reply = runner.call(call.tool, call.arguments, ctx.workspace, env, wrap)
-                process.stdin.send(requests.toolResult(call.id, reply.success, reply.text))
+                try {
+                    process.stdin.send(requests.toolResult(call.id, reply.success, reply.text))
+                } catch (e: Throwable) {
+                    // The answer could not be written (the app server is gone, or the turn was cancelled): the wrapped
+                    // command is freed all the same, its denials unread.
+                    reply.sandboxed?.release()
+                    throw e
+                }
                 // Once the call is answered, what the sandbox denied `loop tool mcp`, as the agent's.
                 reply.sandboxed?.let { wrapped ->
                     withContext(Dispatchers.IO) { CodexSandbox.denials(wrapped, sessionId, turnId) }.forEach { out(it) }
