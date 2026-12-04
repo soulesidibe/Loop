@@ -61,11 +61,11 @@ import loop.api.TurnLedger
 import loop.api.WaitReason
 import loop.api.WaitingIssues
 import loop.core.approvals.ApprovalRequest
+import loop.core.audit.AttemptAudit
+import loop.core.audit.AttemptAudits
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
-import loop.core.audit.AttemptAudit
-import loop.core.audit.AttemptAudits
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.delivery.AutoMerge
@@ -4095,7 +4095,13 @@ class Orchestrator(
         private fun auditEnd(number: Int): Executed? {
             val report = submittedVerification?.auditReport?.takeIf { it.violated } ?: return null
             submittedVerification?.findings?.let { verifyFindings[issue.id] = it.text }
-            return Executed(AttemptOutcome.Failed, AttemptAudit.REASON, turns = number, parkReason = ParkReason.Audit, parkData = report.parkData())
+            return Executed(
+                AttemptOutcome.Failed,
+                AttemptAudit.REASON,
+                turns = number,
+                parkReason = ParkReason.Audit,
+                parkData = report.parkData(),
+            )
         }
 
         /**

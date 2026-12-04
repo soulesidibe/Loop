@@ -83,7 +83,10 @@ class LocalAuditTest {
             git = git,
             redactor = SecretRedactor(),
             record = { definition: EventDefinition, data -> recorded += definition.name to data },
-            saveEvidence = { text -> saved += text; "a1.evidence-${saved.size}.log" },
+            saveEvidence = { text ->
+                saved += text
+                "a1.evidence-${saved.size}.log"
+            },
         )
 
     private fun saw(
@@ -110,7 +113,11 @@ class LocalAuditTest {
             assertEquals("refs/heads/loop/$key", violation.subject)
             assertTrue(moved in violation.detail, violation.detail)
             assertEquals(
-                mapOf(AuditViolation.SOURCE to "refs", AuditViolation.SUBJECT to "refs/heads/loop/$key", AuditViolation.DETAIL to violation.detail),
+                mapOf(
+                    AuditViolation.SOURCE to "refs",
+                    AuditViolation.SUBJECT to "refs/heads/loop/$key",
+                    AuditViolation.DETAIL to violation.detail,
+                ),
                 violations().single(),
             )
             assertEquals("1", finished()[AuditFinished.VIOLATIONS])
@@ -127,7 +134,14 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(emptyList(), report.violations)
-            assertEquals(setOf("refs/heads/main", "refs/heads/topic"), report.evidence.filter { it.source == AuditViolation.REFS }.map { it.subject }.toSet())
+            assertEquals(
+                setOf("refs/heads/main", "refs/heads/topic"),
+                report.evidence
+                    .filter {
+                        it.source == AuditViolation.REFS
+                    }.map { it.subject }
+                    .toSet(),
+            )
             assertEquals(emptyList(), violations())
             assertEquals("2", finished()[AuditFinished.EVIDENCE])
         }

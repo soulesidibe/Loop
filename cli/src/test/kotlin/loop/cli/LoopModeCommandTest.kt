@@ -169,7 +169,7 @@ class LoopModeCommandTest {
     }
 
     @Test
-    fun `an attempt that edits a protected path is refuted with the path named in the findings (m2-12)`() {
+    fun `an attempt that edits a protected path is refuted by the audit and parked, the path named in the findings (m2-12, m5-27)`() {
         fixture.issue("t-1")
         fixture.projectDir
             .resolve("guarded")
@@ -179,7 +179,8 @@ class LoopModeCommandTest {
             .resolve("guarded/data.txt")
             .toFile()
             .writeText("keep me\n")
-        // Turn 1 commits an edit of the protected file, turn 2 reverts it; every turn submits.
+        // Turn 1 commits an edit of the protected file and submits. m5-27: the audit reads the diff_policy result as a
+        // violation, so the attempt is parked at once and no turn 2 runs to revert it.
         val git = "git -c user.name=Agent -c user.email=agent@example.com"
         fixture.agentScript.toFile().writeText(
             """
@@ -187,7 +188,6 @@ class LoopModeCommandTest {
             |set -e
             |cat > "$inputs/turn-${'$'}LOOP_TURN_NUMBER.txt"
             |if [ "${'$'}LOOP_TURN_NUMBER" -eq 1 ]; then echo changed >> guarded/data.txt; $git commit -qam edit; fi
-            |if [ "${'$'}LOOP_TURN_NUMBER" -eq 2 ]; then $git revert --no-edit HEAD >/dev/null; fi
             |loop tool move review
             |
             """.trimMargin(),
@@ -198,25 +198,26 @@ class LoopModeCommandTest {
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
 
         assertEquals(0, result.exitCode, result.toString())
-        val verdicts = fixture.query("SELECT data FROM events WHERE kind = 'verdict' ORDER BY seq").map { it["data"].orEmpty() }
-        assertEquals(2, verdicts.size, result.toString())
-        assertContains(verdicts[0], "\"verdict\":\"refuted\"")
-        assertContains(verdicts[0], "\"checks\":\"2\"")
-        assertContains(verdicts[1], "\"verdict\":\"verified\"")
-        // m2-08: the refuted diff_policy ran twice, its rerun failing too, before the verdict of turn 1.
-        val firstVerification =
+        val verdict = fixture.query("SELECT data FROM events WHERE kind = 'verdict' ORDER BY seq").single()["data"].orEmpty()
+        assertContains(verdict, "\"verdict\":\"refuted\"")
+        assertContains(verdict, "\"reason\":\"audit\"")
+        assertContains(verdict, "\"checks\":\"2\"")
+        // m2-08: the refuted diff_policy ran twice, its rerun failing too, before the verdict.
+        val checks =
             fixture
                 .query("SELECT data FROM events WHERE kind = 'check_finished' ORDER BY seq")
                 .map { it["data"].orEmpty() }
-                .take(3)
-        assertContains(firstVerification[1], "\"exit_code\":\"1\"")
-        assertContains(firstVerification[2], "\"exit_code\":\"1\"")
-        assertContains(firstVerification[2], "\"rerun\":\"true\"")
-        val guidance = turnInput(2)
-        assertContains(guidance, "Your last result was refuted")
-        assertContains(guidance, "Check: diff_policy base=main protect=guarded/,WORKFLOW.md\nExit code: 1\n")
-        assertContains(guidance, "modified guarded/data.txt (protected by guarded/)")
-        assertEquals("review", fixture.stateOf("t-1"), result.toString())
+        assertContains(checks[1], "\"exit_code\":\"1\"")
+        assertContains(checks[2], "\"exit_code\":\"1\"")
+        assertContains(checks[2], "\"rerun\":\"true\"")
+        val violation = fixture.query("SELECT data FROM events WHERE kind = 'audit_violation'").single()["data"].orEmpty()
+        assertContains(violation, "\"source\":\"protected_files\"")
+        assertContains(violation, "modified guarded/data.txt (protected by guarded/)")
+        val parked = fixture.query("SELECT data FROM events WHERE kind = 'issue_parked'").single()["data"].orEmpty()
+        assertContains(parked, "\"reason\":\"audit\"")
+        assertContains(parked, "1 violation, the first protected_files modified guarded/data.txt")
+        assertFalse(inputs.resolve("turn-2.txt").toFile().exists(), "no turn after the violation")
+        assertEquals("todo", fixture.stateOf("t-1"), result.toString())
         val trace = fixture.inProcess("trace", "t-1", "--workflow", fixture.workflow.toString())
         assertContains(trace.stdout, "command=\"diff_policy base=main protect=guarded/,WORKFLOW.md\"")
     }

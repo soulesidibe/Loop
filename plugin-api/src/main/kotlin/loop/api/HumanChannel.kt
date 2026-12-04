@@ -116,6 +116,15 @@ public value class HumanEvent(
 
         /** Every event this Loop knows, in this order. */
         public val KNOWN: List<HumanEvent> =
-            listOf(Parked, ApprovalWaiting, DeliveryFailed, Question, ChangesRequested, ApprovedGreen, ApprovalRequestWaiting, AuditViolation)
+            listOf(
+                Parked,
+                ApprovalWaiting,
+                DeliveryFailed,
+                Question,
+                ChangesRequested,
+                ApprovedGreen,
+                ApprovalRequestWaiting,
+                AuditViolation,
+            )
     }
 }

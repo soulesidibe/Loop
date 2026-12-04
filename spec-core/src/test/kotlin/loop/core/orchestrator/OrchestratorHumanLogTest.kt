@@ -115,6 +115,8 @@ class OrchestratorHumanLogTest {
                     "19:02:11  m1-13  attempt started in workspaces/m1-13",
                     "19:02:11  m1-13  turn 1 of 1 started",
                     "19:02:11  m1-13  turn 1 failed, the agent exited with code 1",
+                    // m5-27: an attempt that ends without a result is audited on its own; the test's root is no git repository.
+                    "19:02:11  m1-13  the audit found no violation and 0 findings for the evidence, refs, protected_files, network not audited",
                     "19:02:11  m1-13  attempt failed, the agent exited with code 1",
                     "19:02:11  m1-13  retry 1 in 1s",
                 ),
