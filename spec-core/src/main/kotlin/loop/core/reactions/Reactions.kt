@@ -7,6 +7,7 @@ import loop.api.Mergeability
 import loop.api.RecordedEvent
 import loop.api.SecretRedactor
 import loop.core.delivery.MergeCheck
+import loop.core.delivery.withBase
 import loop.core.events.EventDefinition
 import loop.core.events.ReactionKeys
 import loop.core.events.ReactionSkipped
@@ -109,12 +110,15 @@ class Reactions(
         polls.keys.retainAll(watched.map { it.issue.id }.toSet())
         skipped.retainAll { (issueId, since) -> watched.any { it.issue.id == issueId && it.wait.since == since } }
         if (!acts) return
-        val executor = executorFor(workflow)
+        val general = workflow
         for (one in watched) {
             val now = clock.now()
             val last = polls[one.issue.id]
             if (last != null && now - last < POLL_FLOOR_MS.milliseconds) continue
             polls[one.issue.id] = now
+            // Loop-221: the pull request of each wait is read against the base the wait holds, the issue's.
+            val workflow = general.withBase(one.wait.base)
+            val executor = executorFor(workflow)
             if (reaction != null && conflictSentBack(one, reaction, workflow, executor)) continue
             val reviews = Once { executor.pullRequestReviews(one.number) }
             if (review != null && changesRequested.poll(one, review, executor, reviews::get)) {

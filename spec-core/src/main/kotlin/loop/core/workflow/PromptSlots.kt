@@ -118,8 +118,9 @@ object PromptSlots {
         retryKind: String? = null,
         contextSources: String? = null,
         answer: String? = null,
+        base: String? = null,
     ): PromptSlotSizes? =
-        renders(template, issue, attempt, rendered, verifyFindings, workspaceReused, sessionBrief, retryKind, contextSources, answer)
+        renders(template, issue, attempt, rendered, verifyFindings, workspaceReused, sessionBrief, retryKind, contextSources, answer, base)
             ?.sizes(String::length)
 
     /**
@@ -138,9 +139,22 @@ object PromptSlots {
         counter: TokenCounter,
         contextSources: String? = null,
         answer: String? = null,
+        base: String? = null,
     ): PromptMeasure? {
         val renders =
-            renders(template, issue, attempt, rendered, verifyFindings, workspaceReused, sessionBrief, retryKind, contextSources, answer)
+            renders(
+                template,
+                issue,
+                attempt,
+                rendered,
+                verifyFindings,
+                workspaceReused,
+                sessionBrief,
+                retryKind,
+                contextSources,
+                answer,
+                base,
+            )
                 ?: return null
         return PromptMeasure(renders.sizes(String::length), renders.sizes(counter::count))
     }
@@ -183,13 +197,17 @@ object PromptSlots {
         retryKind: String?,
         contextSources: String?,
         answer: String?,
+        base: String?,
     ): Renders? {
         fun render(
             of: Issue,
             findings: String?,
             brief: String? = null,
         ): String? =
-            template.render(PromptVariables.of(of, attempt, findings, workspaceReused, brief, retryKind, answer = answer)).getOrNull()
+            template
+                .render(
+                    PromptVariables.of(of, attempt, findings, workspaceReused, brief, retryKind, answer = answer, base = base),
+                ).getOrNull()
 
         val withoutSources = if (contextSources == null) rendered else render(issue, verifyFindings, sessionBrief) ?: return null
         val withoutBrief = if (sessionBrief == null) withoutSources else render(issue, verifyFindings) ?: return null

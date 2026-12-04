@@ -502,24 +502,28 @@ class Verification(
     /**
      * The commit every `diff_policy` check of this verification is based on instead of `guards.base` (bl-32), and
      * every `changed_line_coverage` check instead of its `base` (bl-117):
-     * [diffBase] when the merge check gave one, else, when the kind delivers a pull request and a `diff_policy` is
-     * to run, the base fetched host side now through the delivery executor. The commit id is a value, never a ref
-     * read back from the repository, so an agent that moves `guards.base` or `refs/loop/base/<base>` cannot empty
-     * the diff, and base commits it merged never count as its diff. Null otherwise, and when the fetch fails,
-     * which records `diff_base_unpinned` with the reason and keeps `guards.base`: the verdict is the checks' alone.
+     * [diffBase] when the merge check gave one, else, when the kind delivers a pull request and a `diff_policy` is to
+     * run, or a `changed_line_coverage` with `milestone_bases` set (Loop-221), the base fetched host side now through
+     * the delivery executor. The commit id is a value, never a ref read back from the repository, so an agent that
+     * moves `guards.base` or `refs/loop/base/<base>` cannot empty the diff, and base commits it merged never count as
+     * its diff. Null otherwise, and when the fetch fails, which records `diff_base_unpinned` with the reason and keeps
+     * `guards.base`: the verdict is the checks' alone.
      */
     private suspend fun pinnedBase(): String? {
         if (diffBase != null) return diffBase
         // m4-20: a plain kind has no git diff to base.
         if (plain) return null
         // m4-18: the issue's kind, like `attemptBase`; only the code kind delivers a pull request so far.
-        val base =
+        val pullRequest =
             kind
                 ?.config
                 ?.delivery
-                ?.pullRequest
-                ?.base ?: return null
-        if ((checks + hidden).none { it is CheckConfig.DiffPolicy }) return null
+                ?.pullRequest ?: return null
+        val base = pullRequest.base
+        // Loop-221: with `milestone_bases` a changed_line_coverage with no diff_policy is pinned too, so it never diffs a
+        // release branch issue against another base; without a map it keeps its own `base`, as before.
+        val coverage = pullRequest.milestoneBases.isNotEmpty()
+        if ((checks + hidden).none { it is CheckConfig.DiffPolicy || (coverage && it is CheckConfig.ChangedLineCoverage) }) return null
         return host.fetchBase(workflow).fold(
             onSuccess = { sha ->
                 record(BaseFetched, mapOf(Delivery.SHA to sha, Delivery.BASE to base))
@@ -865,6 +869,13 @@ class Verification(
                 pullRequest = pullRequest,
                 kind = kind?.name,
                 state = from,
+                // Loop-221: the issue's base, which the workflow this verification was given already holds.
+                base =
+                    kind
+                        ?.config
+                        ?.delivery
+                        ?.pullRequest
+                        ?.base,
             )
         // m4-30: an unapproved wait tells the human once, its notice key saved with it.
         host.startApprovalWait(wait, "a verified result waits for approval to move to $to")

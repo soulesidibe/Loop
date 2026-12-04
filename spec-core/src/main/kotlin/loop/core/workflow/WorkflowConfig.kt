@@ -397,6 +397,12 @@ data class PullRequestConfig(
      * request uses the tracker's, which the tracker's own `allow_classic_token` covers.
      */
     val allowClassicToken: Boolean = false,
+    /**
+     * Loop-221: `milestone_bases`, the branch each milestone title maps to, such as `{ M5: release/m5 }`, each a name
+     * [loop.api.BranchName.isBase] takes. An issue in a mapped milestone has that branch as its base, any other has
+     * [base]; empty by default. See `loop.core.delivery.IssueBase`.
+     */
+    val milestoneBases: Map<String, String> = emptyMap(),
 ) {
     companion object {
         const val DEFAULT_BASE: String = "main"

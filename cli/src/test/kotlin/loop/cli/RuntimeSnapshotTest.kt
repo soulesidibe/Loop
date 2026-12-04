@@ -82,6 +82,39 @@ class RuntimeSnapshotTest {
     }
 
     @Test
+    fun `Loop-221 a live run's issue whose latest skip is base_missing is skipped until an attempt starts`() {
+        val events =
+            listOf(
+                event("candidate_skipped", "a", data = mapOf("reason" to "base_missing release/m5")),
+                event("candidate_skipped", "b", data = mapOf("reason" to "no_available_slots")),
+                event("candidate_skipped", "c", data = mapOf("reason" to "base_unreadable release/m6: GitHub answered 502")),
+                event("candidate_skipped", "d", data = mapOf("reason" to "base_missing release/m5")),
+                event("attempt_started", "d", "d-1"),
+                event("candidate_skipped", "e", run = old, data = mapOf("reason" to "base_missing release/m5")),
+            )
+
+        val snapshot = runtimeSnapshot(events, live, emptyList())
+
+        assertEquals(listOf("A", "C"), snapshot.skipped.map { it.identifier })
+        assertEquals("base_missing release/m5", snapshot.skipped.first().reason)
+        assertEquals(Instant.parse("2026-11-11T10:00:01Z"), snapshot.skipped.first().since)
+        assertEquals(emptyList(), runtimeSnapshot(events, null, emptyList()).skipped, "a dead run holds nothing back")
+    }
+
+    @Test
+    fun `Loop-221 a base skip row is dropped once the issue left the candidates`() {
+        val events =
+            listOf(
+                event("candidate_skipped", "a", data = mapOf("reason" to "base_missing release/m5")),
+                event("candidate_skipped", "b", data = mapOf("reason" to "base_missing release/m5")),
+                // The issue was closed: the live run no longer skips it.
+                event("candidate_skip_ended", "a", data = mapOf("reason" to "base_missing release/m5")),
+            )
+
+        assertEquals(listOf("B"), runtimeSnapshot(events, live, emptyList()).skipped.map { it.identifier })
+    }
+
+    @Test
     fun `an attempt left open by a dead run is not running`() {
         val events = listOf(event("attempt_started", "a", "a-1", run = old))
 
