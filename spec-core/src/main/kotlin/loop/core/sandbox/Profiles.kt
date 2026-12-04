@@ -1,5 +1,6 @@
 package loop.core.sandbox
 
+import loop.api.ResourceSandboxNeeds
 import loop.api.SandboxNeeds
 import loop.api.SandboxNetwork
 import loop.api.SandboxPath
@@ -215,33 +216,72 @@ object Profiles {
     /**
      * The profile of a visible check (m5-23, story 153): the agent's writable paths, its workspace (a real `.scratch/` in
      * it included, never the target of a `.scratch` link), `sandbox.writable`, the check's own temporary folder
-     * ([AttemptPaths.temp]) and the user temporary and cache folders, plus the paths a resource [granted] the check,
-     * writable. Nothing of a runner: no state folder, no
+     * ([AttemptPaths.temp]) and the user temporary and cache folders, writable. Nothing of a runner: no state folder, no
      * login, no agent home, no generated file and no broker socket. The rest is the agent's: `gh` and the git credential
      * helpers denied, `~/Library/Keychains` denied, the login keychain included, the [DENIED_OPERATIONS] refused, Loop's
      * entries in the temporary folders, `LOOP_HOME` and the other workspaces denied, the holdout folder unreadable, the
-     * same network rule. Of the mach services only [CHECK_MACH_SERVICES]. Fails like [agent], also when Loop's keychain
-     * file sits inside a [granted] path.
+     * same network rule. Of the mach services only [CHECK_MACH_SERVICES].
+     *
+     * m5-26: a check that holds a resource gets what its provider declares for it, [resource]: its mach services, the
+     * CoreSimulator ones of an iOS simulator for example, and its folders writable, each pinned like the workspace, so no
+     * check swaps one for a link that the next profile would follow. A folder inside one the check already writes, by
+     * its path or its real path, gets no rule of its own ([grantedFolders]). Fails like [agent], also when Loop's keychain
+     * file sits inside a granted folder or a granted path is relative.
      */
     fun check(
         sandbox: SandboxConfig,
         deny: DenyList,
         attempt: AttemptPaths,
         host: HostPaths,
-        granted: List<Path> = emptyList(),
-    ): Result<SandboxProfile> = build(Process.CHECK, sandbox, deny, CHECK_NEEDS, checkPaths(attempt), host, granted)
+        resource: ResourceSandboxNeeds = ResourceSandboxNeeds.NONE,
+    ): Result<SandboxProfile> = checkProfile(Process.CHECK, sandbox, deny, attempt, host, resource)
 
     /**
      * The profile of a holdout check (m5-23): the [check] profile, but the holdout folder ([AttemptPaths.holdouts]) is
-     * readable, and never writable. The only profile that reads it. Fails like [check].
+     * readable, and never writable. The only profile that reads it. A holdout that holds a resource gets its [resource]
+     * needs as a check does, and with an iOS simulator the cost of the iOS check profile (m5-26). Fails like [check].
      */
     fun holdout(
         sandbox: SandboxConfig,
         deny: DenyList,
         attempt: AttemptPaths,
         host: HostPaths,
-        granted: List<Path> = emptyList(),
-    ): Result<SandboxProfile> = build(Process.HOLDOUT, sandbox, deny, CHECK_NEEDS, checkPaths(attempt), host, granted)
+        resource: ResourceSandboxNeeds = ResourceSandboxNeeds.NONE,
+    ): Result<SandboxProfile> = checkProfile(Process.HOLDOUT, sandbox, deny, attempt, host, resource)
+
+    /**
+     * The folders of [granted], what a resource grants a check, that get rules of their own in the check profile under
+     * [sandbox] for the [attempt] (m5-26): those outside every folder the check already writes, its workspace, its
+     * temporary folder, the user temporary and cache folders and `sandbox.writable`, by their path and their real path.
+     * One inside is writable already, and a rule of its own would follow a link a process made there to its target, a
+     * folder of the home for example. The caller makes each folder before the profile, so it can be pinned.
+     */
+    fun grantedFolders(
+        sandbox: SandboxConfig,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        granted: List<Path>,
+    ): List<Path> {
+        val written =
+            (listOf(attempt.workspace, attempt.temp, host.userTemp, host.userCache) + sandbox.writable).flatMap(::withRealPath)
+        return granted.filter { path -> withRealPath(path).none { form -> written.any { form.startsWith(it) } } }.distinct()
+    }
+
+    private fun checkProfile(
+        process: Process,
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        resource: ResourceSandboxNeeds,
+    ): Result<SandboxProfile> {
+        resource.writable.firstOrNull { !it.isAbsolute }?.let {
+            return Result.failure(IllegalArgumentException("a resource grants the relative path $it, which names no folder"))
+        }
+        val needs = CHECK_NEEDS.copy(machServices = (CHECK_MACH_SERVICES + resource.machServices).distinct())
+        val paths = checkPaths(attempt)
+        return build(process, sandbox, deny, needs, paths, host, grantedFolders(sandbox, paths, host, resource.writable))
+    }
 
     /** What a check needs beyond the attempt's paths: the mach services of a build tool, nothing else. */
     private val CHECK_NEEDS = SandboxNeeds(machServices = CHECK_MACH_SERVICES)
@@ -350,7 +390,8 @@ object Profiles {
                 unixSockets = sockets,
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
-                pinned = listOf(SandboxPath(workspace.toString(), Match.Literal)),
+                // m5-26: a granted folder is pinned like the workspace, by its real path.
+                pinned = (listOf(SandboxPath(workspace.toString(), Match.Literal)) + granted.map(::literal)).distinct(),
             ),
         )
     }

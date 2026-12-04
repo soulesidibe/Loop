@@ -1,5 +1,7 @@
 package loop.api
 
+import java.nio.file.Path
+
 /**
  * A resource provider plugin (m4-24, PLAN 6.9 and 12): it makes the machine resources of its [kinds] usable, such as
  * an iOS simulator or an Android emulator. Providers are found like runner providers, with Java's `ServiceLoader`, on
@@ -56,6 +58,36 @@ public interface ResourceProvider {
      * leaves the others alone. Holders of kinds it does not serve are ignored.
      */
     public fun recover(liveHolders: List<ResourceHolder>)
+
+    /**
+     * What a check holding [resource] needs in its sandbox profile beyond the check profile (m5-26): the mach services
+     * its tools look up and the folders they write, such as the CoreSimulator services and a DerivedData folder of an iOS
+     * simulator. The core adds them to the check and holdout profiles of a `command` check whose `resource:` names a
+     * kind of this provider, never to the agent's. A relative path a provider reads from [resource] is resolved against
+     * the check's [workspace], a `~/` path against the owner's [home]; every path returned is absolute. Called in
+     * `loop run`, before the check starts, with no `xcrun` or `adb` call; throws [ResourceException] when [resource]
+     * names a path it cannot use, which makes the check one that could not run. None by default.
+     */
+    public fun sandboxNeeds(
+        resource: ResourceDeclaration,
+        home: Path,
+        workspace: Path,
+    ): ResourceSandboxNeeds = ResourceSandboxNeeds.NONE
+}
+
+/**
+ * What a check holding a resource needs in its sandbox profile (m5-26), declared by the resource's provider
+ * ([ResourceProvider.sandboxNeeds]): the [machServices] it looks up, beside those of every check, and the absolute
+ * folders it writes, [writable], beside the check's own.
+ */
+public data class ResourceSandboxNeeds(
+    public val machServices: List<String> = emptyList(),
+    public val writable: List<Path> = emptyList(),
+) {
+    public companion object {
+        /** A resource whose checks need nothing beyond the check profile. */
+        public val NONE: ResourceSandboxNeeds = ResourceSandboxNeeds()
+    }
 }
 
 /**
