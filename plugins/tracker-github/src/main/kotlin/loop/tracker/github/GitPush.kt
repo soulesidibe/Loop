@@ -18,6 +18,8 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 
@@ -156,8 +158,14 @@ class GitPush(
         try {
             return block(dir.resolve("$what.git"))
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { runCatching { dir.toFile().deleteRecursively() } }
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteTree(dir) } }
         }
+    }
+
+    /** Deletes [dir] and what it holds, links deleted and never followed (Loop-244); nothing to do when it is not there. */
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteTree(dir: Path) {
+        if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursively()
     }
 
     /** The object format of the project repository, `sha1` or `sha256`. */
