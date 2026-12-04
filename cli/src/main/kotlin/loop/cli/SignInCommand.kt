@@ -15,7 +15,7 @@ import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
-import loop.runner.claudecode.AgentHomeSecurity
+import loop.runner.process.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -52,7 +52,7 @@ fun setUpAgentHome(
             Profiles
                 .agentHome(SandboxConfig(SEATBELT), DenyList(), home.setupNeeds(), loopHome, null, paths)
                 .getOrElse { throw IllegalStateException("cannot build the profile of the agent home's setup: ${it.sentence()}", it) }
-        home.createKeychain(AgentHomeSecurity(home, hostEnv, sandbox, setup)).onFailure {
+        home.createKeychain(AgentHomeSecurity(home.root, hostEnv, sandbox, setup)).onFailure {
             throw IllegalStateException("cannot make the agent keychain ${home.keychain}: ${it.sentence()}", it)
         }
     }
@@ -127,7 +127,7 @@ class SignInClaudeCodeCommand(
                 .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
                 .getOrElse { fail("cannot build the profile that unlocks the agent keychain: ${it.sentence()}") }
         home
-            .unlock(AgentHomeSecurity(home, host.rawEnv, sandbox, keychainProfile))
+            .unlock(AgentHomeSecurity(home.root, host.rawEnv, sandbox, keychainProfile))
             .onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
         val temp = Files.createTempDirectory(paths.userTemp, TEMP_PREFIX)
         try {

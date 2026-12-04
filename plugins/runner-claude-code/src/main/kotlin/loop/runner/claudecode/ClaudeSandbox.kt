@@ -6,6 +6,7 @@ import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
 import java.nio.file.Files

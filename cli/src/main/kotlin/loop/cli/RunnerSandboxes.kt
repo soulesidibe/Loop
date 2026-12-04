@@ -31,7 +31,7 @@ import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
-import loop.runner.claudecode.AgentHomeSecurity
+import loop.runner.process.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodeSettings
 import java.nio.file.Files
@@ -330,7 +330,7 @@ fun claudeCodeLoginRefusal(
     workflow: WorkflowFile,
     runnerSandbox: RunnerSandbox?,
     hostEnv: Map<String, String>,
-    security: ((ClaudeAgentHome) -> ClaudeAgentHome.SecurityCommand)? = null,
+    security: ((ClaudeAgentHome) -> loop.runner.process.SecurityCommand)? = null,
 ): String? {
     if (workflow.runner.kind != ClaudeCodeSettings.KIND) return null
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
