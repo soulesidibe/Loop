@@ -107,7 +107,7 @@ object Profiles {
      * The read only profile of a merge risk reviewer (m5-19): the agent's rules, but no writable path except the
      * [attempt]'s temporary folder and the state its runtime declares in [needs] (Claude Code's keychain folder and
      * `.claude.json`), the workspace readable only, `sandbox.writable` readable only, no broker socket and nothing of
-     * `LOOP_HOME`. Fails like [agent].
+     * `LOOP_HOME`. The system's sockets [needs] declares stay reachable (m5-21, Codex's DNS). Fails like [agent].
      */
     fun reviewer(
         sandbox: SandboxConfig,
@@ -242,7 +242,8 @@ object Profiles {
                 withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
                 subpath(attempt.holdouts) +
                 sandbox.denyRead.map(::subpath)
-        val sockets = listOfNotNull(attempt.brokerSocket).map { real(it).toString() }
+        // m5-21: the broker's socket, the only one of Loop's, then the system's sockets the runtime declares (Codex's DNS).
+        val sockets = (listOfNotNull(attempt.brokerSocket) + needs.unixSockets).map { real(it).toString() }.distinct()
         val allowed = writable + readable + readOnly + exceptions
         return Result.success(
             SandboxProfile(

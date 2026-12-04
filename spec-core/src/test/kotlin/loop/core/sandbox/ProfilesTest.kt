@@ -478,6 +478,45 @@ class ProfilesTest {
         assertFalse(writable(profile, settings), "its settings file is never writable")
     }
 
+    /**
+     * m5-21: what the Codex runner declares, the owner's `~/.codex` as its home: readable, `auth.json` readable, writable
+     * only at its rollouts, their locks and its installation id, its config never, and the system's DNS socket.
+     */
+    private val codexHome: Path = home.resolve(".codex").createDirectories()
+    private val dnsSocket: Path = root.resolve("var/run/mDNSResponder")
+    private val codexNeeds =
+        SandboxNeeds(
+            home = codexHome,
+            login = listOf(codexHome.resolve("auth.json")),
+            stateFolders = listOf(codexHome.resolve("sessions"), codexHome.resolve("thread-writer-locks")),
+            stateFiles = listOf(codexHome.resolve("installation_id")),
+            config = listOf("config.toml", "AGENTS.md", "rules", "shell_snapshots").map(codexHome::resolve),
+            unixSockets = listOf(dnsSocket),
+        )
+
+    @Test
+    fun `a runner's declared system socket is reachable beside the broker's, by its real path, and the reviewer's too`() {
+        val agent = profile(needs = codexNeeds)
+        val review = reviewer(codexNeeds).getOrThrow()
+
+        assertEquals(listOf(socket.toString(), dnsSocket.toString()), agent.unixSockets)
+        assertEquals(listOf(dnsSocket.toString()), review.unixSockets, "the reviewer reaches no broker, only the declared socket")
+    }
+
+    @Test
+    fun `Codex's home is readable, writable only at its declared state, its config and the rest never`() {
+        val agent = profile(needs = codexNeeds)
+
+        listOf("auth.json", "config.toml", "AGENTS.md", "sessions/2026/12/04/rollout-1.jsonl").forEach {
+            assertTrue(readable(agent, codexHome.resolve(it)), "$it readable")
+        }
+        listOf("sessions/2026/12/04/rollout-1.jsonl", "thread-writer-locks/.coordination.lock", "installation_id").forEach {
+            assertTrue(writable(agent, codexHome.resolve(it)), "$it writable")
+        }
+        listOf("config.toml", "AGENTS.md", "rules/default.rules", "shell_snapshots/t.sh", "auth.json", "tmp/arg0/x", "plugins/x")
+            .forEach { assertFalse(writable(agent, codexHome.resolve(it)), "$it unwritable") }
+    }
+
     private val signInTemp: Path = userTemp.resolve("claude-sign-in-1").createDirectories()
 
     /** What the keychain setup of the agent home needs: the agent home writable whole. */
