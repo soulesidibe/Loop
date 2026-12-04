@@ -1,0 +1,113 @@
+package loop.runner.acp
+
+import loop.api.FakeRunnerSandbox
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * m5-22a: the temporary folder of a sandboxed `agy` process is writable by the process, and Loop removes it as the
+ * owner, so its removal never follows a link the process planted there (the merge risk review of PR #243), and the
+ * folders a crashed Loop left behind are swept.
+ */
+class AgySandboxTest {
+    @TempDir
+    lateinit var dir: Path
+
+    @Test
+    fun `removing the temporary folder removes the links in it, never what they point to`() {
+        val victim = victim("victim")
+        val victimFile = dir.resolve("victim-file").also { it.writeText("keep") }
+        val box = sandbox()
+        val process = box.process()
+        Files.createSymbolicLink(process.temp.resolve("dir-link"), victim)
+        Files.createSymbolicLink(process.temp.resolve("file-link"), victimFile)
+        val nested = process.temp.resolve("a/b").createDirectories()
+        Files.createSymbolicLink(nested.resolve("deep-link"), victim)
+        nested.resolve("own").writeText("the process's own file")
+
+        assertNull(process.delete())
+
+        assertFalse(Files.exists(process.temp, java.nio.file.LinkOption.NOFOLLOW_LINKS), "${process.temp} is left")
+        assertEquals("keep", victim.resolve("keep").readText())
+        assertEquals("keep", victim.resolve("inner/keep").readText())
+        assertEquals("keep", victimFile.readText())
+    }
+
+    @Test
+    fun `a temporary folder replaced by a link is refused, only the link goes`() {
+        val victim = victim("victim")
+        val process = sandbox().process()
+        Files.delete(process.temp)
+        Files.createSymbolicLink(process.temp, victim)
+
+        val refused = process.delete()
+
+        assertNotNull(refused, "a link in place of the temporary folder is reported")
+        assertTrue("is a link" in refused, refused)
+        assertFalse(Files.exists(process.temp, java.nio.file.LinkOption.NOFOLLOW_LINKS), "the link ${process.temp} is left")
+        assertEquals("keep", victim.resolve("keep").readText())
+        assertEquals("keep", victim.resolve("inner/keep").readText())
+    }
+
+    @Test
+    fun `a process's temporary folder is named after the Loop process that made it`() {
+        val process = sandbox().process()
+
+        val name = process.temp.fileName.toString()
+        assertTrue(name.startsWith(AgySandbox.TEMP_PREFIX + ProcessHandle.current().pid() + "-"), name)
+    }
+
+    @Test
+    fun `the sweep removes the temporary folders of dead Loop processes, without following links, and keeps the live ones`() {
+        val victim = victim("victim")
+        val temp = dir.resolve("tmp").createDirectories()
+        val dead = temp.resolve("${AgySandbox.TEMP_PREFIX}111-1").createDirectories()
+        Files.createSymbolicLink(dead.resolve("link"), victim)
+        val unnamed = temp.resolve("${AgySandbox.TEMP_PREFIX}1234567").createDirectories()
+        val alive = temp.resolve("${AgySandbox.TEMP_PREFIX}222-1").createDirectories()
+        val other = temp.resolve("loop-claude-issue-1").createDirectories()
+        val linked = temp.resolve("${AgySandbox.TEMP_PREFIX}333-1")
+        Files.createSymbolicLink(linked, victim)
+
+        val errors = AgySandbox.sweepStale(temp, isPidAlive = { it == 222L })
+
+        assertEquals(emptyList(), errors)
+        assertFalse(dead.exists(), "$dead is left")
+        assertFalse(unnamed.exists(), "$unnamed is left")
+        assertTrue(alive.exists(), "$alive of a live process is removed")
+        assertTrue(other.exists(), "$other is not agy's")
+        assertTrue(Files.isSymbolicLink(linked), "$linked is not a folder of agy's, left alone")
+        assertEquals("keep", victim.resolve("keep").readText())
+        assertEquals("keep", victim.resolve("inner/keep").readText())
+    }
+
+    private fun sandbox(): AgySandbox =
+        AgySandbox(
+            FakeRunnerSandbox(dir.resolve("loop-home").createDirectories()),
+            reviewer = false,
+            tempRoot = dir.resolve("tmp").createDirectories(),
+        )
+
+    /** An owner's folder a process must not get removed: a file and a nested file. */
+    private fun victim(name: String): Path {
+        val victim = dir.resolve(name).createDirectories()
+        victim.resolve("keep").writeText("keep")
+        victim
+            .resolve("inner")
+            .createDirectories()
+            .resolve("keep")
+            .writeText("keep")
+        return victim
+    }
+}

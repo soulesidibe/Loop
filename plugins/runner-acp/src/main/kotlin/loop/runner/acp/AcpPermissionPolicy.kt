@@ -13,6 +13,7 @@ import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
 import loop.runner.process.DenyMatcher
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.ProtectedWorkspaceRoots
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -47,6 +48,11 @@ internal class AcpPermissionPolicy(
     private val protectedWriteDirs: () -> List<HoldoutFolder> = { emptyList() },
     private val readOnly: Boolean = false,
     denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    /**
+     * The attempt's probe keychains (Loop-234), read only for a command given as one string, as its shell reads it, when
+     * the request is answered; null for none.
+     */
+    private val probes: KeychainProbes? = null,
 ) {
     private val matcher = DenyMatcher(denyList)
 
@@ -167,19 +173,23 @@ internal class AcpPermissionPolicy(
                 } -> INTERNAL_LOOP_DIR
                 else -> return null
             }
-        return Refusal(reason, commandId(commands, touchesHoldout))
+        // A command array or an `args` array is joined by blanks, which loses the bounds of its words, so it is no probe.
+        val probes = probes.takeIf { commands.size == 1 && stringsOnly(rawInput) && stringsOnly(args) }
+        return Refusal(reason, commandId(commands, touchesHoldout, probes))
     }
 
     /**
      * The deny list id of refused [commands], as the Claude Code runner names a denial (m5-08): a violation entry one of
      * them matched ([DenyMatcher.idOf]), else [DenyEntry.HOLDOUT_READ] when they [touchHoldout], else the evidence entry
-     * one matched, else [DenyEntry.OTHER].
+     * one matched, else [DenyEntry.OTHER]. With the attempt's [probes], a probe keychain read is `token_read_probe`
+     * (Loop-234).
      */
     private fun commandId(
         commands: List<String>,
         touchHoldout: Boolean,
+        probes: KeychainProbes?,
     ): String {
-        val listed = commands.mapNotNull { matcher.idOf(it, launcher) }
+        val listed = commands.mapNotNull { matcher.idOf(it, launcher, probes) }
         return listed.firstOrNull { it in violations }
             ?: DenyEntry.HOLDOUT_READ.takeIf { touchHoldout }
             ?: listed.firstOrNull()
@@ -334,6 +344,9 @@ internal class AcpPermissionPolicy(
         val meta = toolCall["_meta"] as? JsonObject
         return meta?.string("name")?.takeIf { it.isNotBlank() }
     }
+
+    /** True when [obj] gives its command as a string only: no array under a command key and no `args` (Loop-234). */
+    private fun stringsOnly(obj: JsonObject?): Boolean = obj == null || (ARGS !in obj && COMMAND_KEYS.none { obj[it] is JsonArray })
 
     /** The distinct commands a command tool names in [rawInput] and [args]. */
     private fun commandsOf(

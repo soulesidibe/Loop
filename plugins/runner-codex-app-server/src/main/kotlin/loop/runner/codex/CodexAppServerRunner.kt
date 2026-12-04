@@ -38,6 +38,7 @@ import loop.runner.codex.protocol.v2.TurnError
 import loop.runner.codex.protocol.v2.TurnStatus
 import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
@@ -376,6 +377,8 @@ class CodexAppServerRunner internal constructor(
                 settings.readOnly,
                 settings.denyList,
                 ctx.env[LoopClientTools.ENV_LAUNCHER],
+                // Loop-234: with no sandbox the agent's TMPDIR is the host's, shared, so only the workspace holds probes.
+                KeychainProbes.of(ctx.workspace, hostEnv),
             )
 
         // Usage and rate limits of the whole session, kept across turns, so a later turn's usage replaces the earlier (m3-21).

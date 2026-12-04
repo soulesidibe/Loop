@@ -29,6 +29,7 @@ import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
+import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
@@ -139,7 +140,8 @@ class HostRunnerSandbox(
  * The paths of this machine a profile reads (m5-19), for the host [env] and the agent's added env [agentEnv]: the home
  * folder, `DARWIN_USER_TEMP_DIR` and `DARWIN_USER_CACHE_DIR` from `getconf`, Loop's own [keychainFile], the agent's
  * `PATH`, git's exec path and every Gradle user home a profile can read, `~/.gradle` and a `GRADLE_USER_HOME` of either
- * env. Fails when `getconf` does not name the user folders, off macOS for example.
+ * env. Fails when `getconf` does not name the user folders, off macOS for example, or when [keychainFile] is relative, a
+ * relative `LOOP_KEYCHAIN` (Loop-207), since a profile denies the file by one stable path.
  */
 fun hostPaths(
     env: Map<String, String>,
@@ -148,6 +150,7 @@ fun hostPaths(
     agentEnv: Map<String, String> = emptyMap(),
 ): Result<HostPaths> =
     runCatching {
+        KeychainSecrets.fileRefusal(keychainFile)?.let { throw IllegalStateException(it) }
         val agentPath = agentEnv[PATH]?.takeIf { it.isNotBlank() } ?: env[PATH].orEmpty()
         val gradleHomes =
             (listOf(home.resolve(".gradle")) + listOfNotNull(env[GRADLE_USER_HOME], agentEnv[GRADLE_USER_HOME]).map { Path.of(it) })
