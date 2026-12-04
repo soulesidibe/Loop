@@ -7,6 +7,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.time.Instant
+import java.util.Locale
 
 /**
  * Where a probe keychain of an attempt may sit (Loop-234, decided 2026-12-04): an agent that works on keychain code makes
@@ -48,16 +49,27 @@ class KeychainProbes(
         cwd: Path? = workingFolder,
     ): Boolean {
         if (argument.isEmpty() || argument.startsWith("~") || argument.any { it in SHELL_CHANGES }) return false
-        val real =
-            try {
-                val path = Path.of(argument)
-                real(if (path.isAbsolute) path else cwd?.toAbsolutePath()?.resolve(path) ?: return false)
-            } catch (_: InvalidPathException) {
-                null
-            } catch (_: IOException) {
-                null
-            } ?: return false
-        if (keychains.any { keychain -> real.startsWith(realOrNull(keychain) ?: keychain.normalize()) }) return false
+        // A path that cannot be read is no probe: the call stays token_read.
+        return try {
+            val path = Path.of(argument)
+            real(if (path.isAbsolute) path else cwd?.toAbsolutePath()?.resolve(path) ?: return false)?.let(::isProbe) ?: false
+        } catch (_: InvalidPathException) {
+            false
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    /** True when the real path [real] is a probe, see [KeychainProbes]. */
+    private fun isProbe(real: Path): Boolean {
+        // A case insensitive volume, macOS's, opens `LOGIN.keychain-db` as `login.keychain-db`.
+        val lower = Path.of(real.toString().lowercase(Locale.ROOT))
+        if (keychains.any { keychain ->
+                lower.startsWith((realOrNull(keychain) ?: keychain.normalize()).toString().lowercase(Locale.ROOT))
+            }
+        ) {
+            return false
+        }
         if (folders.any { folder -> realOrNull(folder)?.let { real.startsWith(it) } == true }) return true
         val temp =
             sharedTemp
@@ -65,7 +77,7 @@ class KeychainProbes(
                 .filter { real.startsWith(it) && real != it }
                 .maxByOrNull { it.nameCount } ?: return false
         val entry = temp.resolve(real.getName(temp.nameCount))
-        if (entry.fileName.toString().startsWith(LOOP_ENTRY)) return false
+        if (entry.fileName.toString().startsWith(LOOP_ENTRY, ignoreCase = true)) return false
         if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) return true
         val made = Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).creationTime().toInstant()
         return !made.isBefore(since)

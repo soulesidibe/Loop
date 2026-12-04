@@ -1099,6 +1099,7 @@ class DenyMatcherTest {
             "security find-generic-password -s x -w '~/Library/Keychains/login.keychain-db'",
             "security find-generic-password -s x -w ${attempt.home}/Library/Keychains/login.keychain-db",
             "security find-generic-password -s x -w ${attempt.loopKeychain}",
+            "security find-generic-password -s x -w ${attempt.workspace}/LOOP.keychain-db",
             "security find-generic-password -s x -w loop.keychain-db",
             "security find-generic-password -s x -w $outside",
             "security find-generic-password -s x -w /Library/Keychains/System.keychain",
