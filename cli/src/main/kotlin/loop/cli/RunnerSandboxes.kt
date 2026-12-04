@@ -25,6 +25,7 @@ import loop.core.events.EventDefinition
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.sandbox.AttemptPaths
+import loop.core.sandbox.CheckResources
 import loop.core.sandbox.CheckSandbox
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
@@ -201,7 +202,8 @@ private fun projectObjects(
  * The sandbox of the checks and holdout checks of [workflow] (m5-23): null when it has no `sandbox:` block or its kind is
  * `none`, where every check runs as before, else a [CheckSandbox] over the provider of [host] that serves the kind, with
  * the paths of this machine the agent's profile reads ([hostPaths]). A failure names why it cannot be built: every
- * command check then could not run, never outside the sandbox.
+ * command check then could not run, never outside the sandbox. A check that holds a resource of `resources:` gets
+ * what the resource plugin of its kind declares (m5-26), such as the CoreSimulator services of an iOS simulator.
  */
 fun checkSandboxFor(
     workflow: WorkflowFile,
@@ -223,6 +225,8 @@ fun checkSandboxFor(
             // The user temporary folder, where every other profile denies the check's `loop-check-*` folder.
             tempRoot = paths.userTemp,
             projectObjects = projectObjects(workflow, host.rawEnv),
+            // Loaded once a check holds a resource: the workflow's load already failed on plugins it could not find.
+            resources = CheckResources(workflow.config.resources) { kind -> host.resourcePlugins.getOrThrow().provider(kind) },
         )
     }
 }

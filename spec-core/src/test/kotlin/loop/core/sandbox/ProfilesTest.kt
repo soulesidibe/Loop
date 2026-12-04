@@ -780,7 +780,8 @@ class ProfilesTest {
 
     private fun check() = Profiles.check(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(granted))).getOrThrow()
 
-    private fun holdout() = Profiles.holdout(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(granted))).getOrThrow()
+    private fun holdout() =
+        Profiles.holdout(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(granted))).getOrThrow()
 
     private val holdoutFile: Path = loopHome.resolve("holdout/Loop-131/acceptance.sh")
 
@@ -881,10 +882,13 @@ class ProfilesTest {
                     "com.apple.FSEvents",
                 ),
             writable = listOf(granted, swiftpmCache),
+            unixSockets = listOf(Path.of("/private/var/tmp/com.apple.launchd.a1b2/com.apple.testmanagerd.unix-domain.socket")),
+            pseudoTerminal = true,
+            otherProcesses = true,
         )
 
     @Test
-    fun `m5-26 a check holding an iOS simulator looks up CoreSimulator and writes its DerivedData path and caches, a check holding none gets none of them`() {
+    fun `m5-26 a check holding an iOS simulator gets CoreSimulator, its DerivedData path and caches, a check holding none gets none`() {
         val ios =
             mapOf(
                 "check" to Profiles.check(sandbox, DenyList(), attempt, host, simulator).getOrThrow(),
@@ -899,11 +903,17 @@ class ProfilesTest {
         val written = listOf(granted.resolve("Build/Products/x"), swiftpmCache.resolve("manifests/x"))
 
         for ((name, profile) in ios) {
-            assertEquals(Profiles.CHECK_MACH_SERVICES + simulator.machServices.minus(Profiles.CHECK_MACH_SERVICES.toSet()), profile.machServices)
+            assertEquals(
+                Profiles.CHECK_MACH_SERVICES + simulator.machServices.minus(Profiles.CHECK_MACH_SERVICES.toSet()),
+                profile.machServices,
+            )
             written.forEach { assertTrue(writable(profile, it), "the iOS $name writes $it") }
             assertFalse(writable(profile, granted.resolveSibling("Other/x")), "the iOS $name writes another DerivedData folder")
             assertFalse(readable(profile, home.resolve(".ssh/id_ed25519")), "the iOS $name reads a secret")
             assertEquals(listOf(literal(workspace), literal(granted), literal(swiftpmCache)), profile.pinned, "the pins of the iOS $name")
+            assertEquals(simulator.unixSockets.map { it.toString() }, profile.unixSockets, "the test runner's socket of the iOS $name")
+            assertTrue(profile.pseudoTerminal, "the iOS $name opens a pseudo terminal for xcodebuild test")
+            assertTrue(profile.otherProcesses, "the iOS $name watches the test host")
         }
         for ((name, profile) in plain) {
             assertFalse(profile.machServices.any { it.startsWith("com.apple.CoreSimulator.") }, "the $name looks up CoreSimulator")
@@ -913,6 +923,20 @@ class ProfilesTest {
                 assertFalse(readable(profile, it), "the $name reads $it")
             }
             assertEquals(listOf(literal(workspace)), profile.pinned, "the pins of the $name")
+            assertFalse(profile.unixSockets.any { "testmanagerd" in it }, "the $name reaches the test runner's socket")
+            assertFalse(profile.otherProcesses, "the $name watches processes outside its sandbox")
+        }
+        assertFalse(plain.getValue("check").pseudoTerminal, "a check holding no simulator opens a pseudo terminal")
+    }
+
+    @Test
+    fun `m5-26 a resource that grants a relative socket or folder makes the check one that cannot run`() {
+        for (needs in listOf(
+            ResourceSandboxNeeds(unixSockets = listOf(Path.of("testmanagerd.socket"))),
+            ResourceSandboxNeeds(writable = listOf(Path.of("DerivedData"))),
+        )) {
+            val failure = Profiles.check(sandbox, DenyList(), attempt, host, needs).exceptionOrNull()
+            assertContains(failure?.message.orEmpty(), "a resource grants the relative path")
         }
     }
 

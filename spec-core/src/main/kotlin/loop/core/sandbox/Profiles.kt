@@ -223,10 +223,12 @@ object Profiles {
      * same network rule. Of the mach services only [CHECK_MACH_SERVICES].
      *
      * m5-26: a check that holds a resource gets what its provider declares for it, [resource]: its mach services, the
-     * CoreSimulator ones of an iOS simulator for example, and its folders writable, each pinned like the workspace, so no
-     * check swaps one for a link that the next profile would follow. A folder inside one the check already writes, by
-     * its path or its real path, gets no rule of its own ([grantedFolders]). Fails like [agent], also when Loop's keychain
-     * file sits inside a granted folder or a granted path is relative.
+     * CoreSimulator ones of an iOS simulator for example, its Unix sockets, the test runner's of a booted simulator, a
+     * pseudo terminal when it opens one, the other processes of the machine when it watches one, and its folders
+     * writable, each pinned like the workspace, so no check swaps one for a link that the next profile would follow. A
+     * folder inside one the check already writes, by its path or its real path, gets no rule of its own
+     * ([grantedFolders]). Fails like [agent], also when Loop's keychain file sits inside a granted folder or a granted
+     * path is relative.
      */
     fun check(
         sandbox: SandboxConfig,
@@ -275,12 +277,18 @@ object Profiles {
         host: HostPaths,
         resource: ResourceSandboxNeeds,
     ): Result<SandboxProfile> {
-        resource.writable.firstOrNull { !it.isAbsolute }?.let {
-            return Result.failure(IllegalArgumentException("a resource grants the relative path $it, which names no folder"))
+        (resource.writable + resource.unixSockets).firstOrNull { !it.isAbsolute }?.let {
+            return Result.failure(IllegalArgumentException("a resource grants the relative path $it, which names no folder or socket"))
         }
-        val needs = CHECK_NEEDS.copy(machServices = (CHECK_MACH_SERVICES + resource.machServices).distinct())
+        val needs =
+            CHECK_NEEDS.copy(
+                machServices = (CHECK_MACH_SERVICES + resource.machServices).distinct(),
+                unixSockets = resource.unixSockets.distinct(),
+                pseudoTerminal = resource.pseudoTerminal,
+            )
         val paths = checkPaths(attempt)
         return build(process, sandbox, deny, needs, paths, host, grantedFolders(sandbox, paths, host, resource.writable))
+            .map { it.copy(otherProcesses = resource.otherProcesses) }
     }
 
     /** What a check needs beyond the attempt's paths: the mach services of a build tool, nothing else. */

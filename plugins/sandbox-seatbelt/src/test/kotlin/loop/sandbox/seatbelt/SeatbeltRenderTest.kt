@@ -158,6 +158,18 @@ class SeatbeltRenderTest {
         assertTrue(denyMach < allowMach)
         assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target same-sandbox))"))
         assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info* (target same-sandbox))"))
+        assertTrue(
+            lines.none { it == "(allow signal (target others))" || it == "(allow process-info*)" },
+            "a profile watches other processes",
+        )
+    }
+
+    @Test
+    fun `m5-26 a profile with other processes signals and inspects every process, after the denies`() {
+        val lines = render(SandboxProfile(otherProcesses = true))
+
+        assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target others))"))
+        assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info*)"))
     }
 
     @Test

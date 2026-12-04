@@ -148,7 +148,12 @@ class CheckResourceSandboxTest {
         val result = run(runner(sandbox, listOf(lock)), "printer")
 
         assertTrue(result.passed, result.toString())
-        assertEquals(Profiles.CHECK_MACH_SERVICES, sandbox.wrapped.single().profile.machServices)
+        assertEquals(
+            Profiles.CHECK_MACH_SERVICES,
+            sandbox.wrapped
+                .single()
+                .profile.machServices,
+        )
     }
 
     @Test
@@ -175,7 +180,12 @@ class CheckResourceSandboxTest {
 
         assertTrue(result.passed, result.toString())
         assertFalse(documents.resolve("DerivedData").exists(), "Loop made a folder through the agent's link")
-        assertEquals(listOf(SandboxPath(workspace.toString(), Match.Literal)), sandbox.wrapped.single().profile.pinned)
+        assertEquals(
+            listOf(SandboxPath(workspace.toString(), Match.Literal)),
+            sandbox.wrapped
+                .single()
+                .profile.pinned,
+        )
     }
 
     private companion object {
