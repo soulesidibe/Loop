@@ -213,7 +213,8 @@ object Profiles {
      * `.git/config` included, since it holds the scripts Loop's own workflow runs, and so are git's global config files,
      * never writable, since git stops on a global config it cannot read. Every other path of the project stays unwritable,
      * the other workspaces in it denied, and `~/.profile`, which may export what the hook environment strips, unreadable.
-     * Fails like [agent], and when Loop's keychain file sits inside the project.
+     * Fails like [agent], when Loop's keychain file sits inside the project, and when an entry of the git folder it makes
+     * writable is a symbolic link ([plantedLink]).
      */
     fun hook(
         sandbox: SandboxConfig,
