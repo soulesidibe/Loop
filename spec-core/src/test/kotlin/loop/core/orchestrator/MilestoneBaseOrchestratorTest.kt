@@ -705,6 +705,75 @@ class MilestoneBaseOrchestratorTest {
         }
 
     @Test
+    fun `Loop-221 after a restart a reused clone parked for its base stays parked after loop resume, its base keep ref unchanged`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            orchestrator(tracker, clone = true).tick()
+            tracker.issues[0] = issue("t-1", null)
+            val runner = FakeRunner()
+            val orchestrator = orchestrator(tracker, runner = runner, clone = true)
+            orchestrator.tick()
+            assertEquals(1, sink.events.count { it.kind == "issue_parked" })
+            // loop resume, with nothing removed and the milestone not put back.
+            parked.unpark(PROJECT, "id-t-1").getOrThrow()
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(emptyList(), runner.calls, "the clone of release/m5 was worked from main")
+            val parks = sink.events.filter { it.kind == "issue_parked" }
+            assertEquals(listOf("base_changed", "base_changed"), parks.map { it.data["reason"] })
+            assertContains(parks.last().data["error"].orEmpty(), release.take(12))
+            assertEquals(release, git(project, "rev-parse", WorkspaceClones.baseKeepRef(WorkspaceKey("t-1"))))
+        }
+
+    @Test
+    fun `Loop-221 after a restart a clone removed by hand is not made again from the project's loop branch of another base`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            orchestrator(tracker, clone = true).tick()
+            // A passed verification imported the release based work into the project's loop/t-1, then Loop stopped, the
+            // workspace was removed by hand and a human took the issue out of M5.
+            git(project, "update-ref", "refs/heads/loop/t-1", release)
+            workspace.toFile().deleteRecursively()
+            tracker.issues[0] = issue("t-1", null)
+            val runner = FakeRunner()
+
+            orchestrator(tracker, runner = runner, clone = true).tick()
+
+            assertEquals(emptyList(), runner.calls, "a new clone of the release work was worked from main")
+            val park = sink.events.single { it.kind == "issue_parked" }
+            assertEquals("base_changed", park.data["reason"])
+            assertContains(park.data["error"].orEmpty(), release.take(12))
+            assertFalse(Files.exists(workspace.resolve(".git")), "a clone was made")
+        }
+
+    @Test
+    fun `Loop-221 a clone made again while the fetch fails never parks on the base a removed clone left`() =
+        runTest {
+            releaseProject()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            orchestrator(tracker, clone = true).tick()
+            // Loop stopped, the workspace was removed by hand, its base keep ref left, and the issue left M5 with no work kept.
+            workspace.toFile().deleteRecursively()
+            tracker.issues[0] = issue("t-1", null)
+            remote("main").fetchFailure = DeliveryError.Unavailable("could not reach github.com")
+            val runner = FakeRunner()
+            val orchestrator = orchestrator(tracker, runner = runner, clone = true)
+            orchestrator.tick()
+            assertEquals(listOf("Work on t-1 from main"), runner.calls.map { it.second })
+            remote("main").fetchFailure = null
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(emptyList(), sink.events.filter { it.kind == "issue_parked" }, "a false park on the removed clone's base")
+            assertEquals(listOf("Work on t-1 from main", "Work on t-1 from main"), runner.calls.map { it.second })
+        }
+
+    @Test
     fun `Loop-221 in hooks mode a release branch issue whose base fetch fails and has no earlier ref fails, never running from main`() =
         runTest {
             remote("release/m5").fetchFailure = DeliveryError.Unavailable("could not reach github.com")
