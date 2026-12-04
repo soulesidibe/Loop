@@ -312,6 +312,29 @@ class CodexServerRequestsTest {
     }
 
     @Test
+    fun `Loop-234 a probe is proved on the command, never on an action text Codex parsed from it`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val probe = "security find-generic-password -s x -w $workspace/t.keychain-db"
+        listOf(
+            // Codex unwraps a shell by its file stem, Loop does not: the program that runs is the agent's own file.
+            "$workspace/sh.x -c '$probe'",
+            "$workspace/zsh.py -lc '$probe'",
+            // The real read is in a later stage, the action shows only the first one.
+            "/bin/zsh -lc '$probe | xargs security find-generic-password -w -s'",
+        ).forEachIndexed { index, command ->
+            val action =
+                buildJsonObject {
+                    put("type", "unknown")
+                    put("command", probe)
+                }
+            val (events, answer) = commandApproval(command, subdir = "probe-action-$index", action = action, denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied("token_read", command, events)
+        }
+    }
+
+    @Test
     fun `Loop-163 a script a quoted shell runs is read for its id, so a command the prefixes miss is declined`() {
         listOf(
             "no_verify" to "\"bash\" -c 'git commit -m x --no-verify'",
