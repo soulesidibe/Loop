@@ -19,22 +19,27 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.minutes
 
 /**
- * m5-21, an owner step: one real Codex turn inside the agent profile, under a real `sandbox-exec`, with the owner's Codex
- * home `~/.codex` (or `CODEX_HOME`) and its login `auth.json` read in place. Skipped unless `LOOP_REAL_INTEGRATION` names
- * `codex`, the real integration profile's gate (`loop.api.RealIntegration`, a test fixture of plugin-api the cli cannot
- * reach, so [requireReal] repeats it); then it fails when the command or the login is missing, or when the turn does not
- * complete. `LOOP_REAL_CODEX_COMMAND` names another command, `codex app-server -c model=<model>` for a model the login
- * accepts.
+ * m5-21, an owner step: one real Codex turn inside the agent profile, under a real `sandbox-exec`, with the Codex home of
+ * the issue's own folder in the temporary folder (`CODEX_HOME`), whose `auth.json` links to the owner's login in
+ * `~/.codex` (or the host's `CODEX_HOME`), read in place. Skipped unless `LOOP_REAL_INTEGRATION` names `codex`, the real
+ * integration profile's gate (`loop.api.RealIntegration`, a test fixture of plugin-api the cli cannot reach, so
+ * [requireReal] repeats it); then it fails when the command or the login is missing, or when the turn does not complete.
+ * `LOOP_REAL_CODEX_COMMAND` names another command, `codex app-server -c model=<model>` for a model the login accepts.
  *
  * The turn is asked to write a file in the owner's home outside `~/.codex`, which the profile must refuse (every profile
- * denies `appleevent-send`, `lsopen` and `job-creation` too). It prints the turn's events but the raw lines, the
- * sandbox's denials among them, for the owner to post on the issue. It makes one real model call on the owner's login, in
- * a workspace under `/private/tmp` it removes at the end, with the issue's own folder of the temporary folder.
+ * denies `appleevent-send`, `lsopen` and `job-creation` too). Its rollout lands in the issue's folder, and the owner's
+ * `~/.codex` is the same after the turn but for the login, which a token refresh may write, and the owner's search list
+ * and default keychain too. A Codex of the owner's running beside the test changes `~/.codex` too and fails the check:
+ * run it with none. It prints the turn's events but the raw lines, the sandbox's denials among them, for the owner to
+ * post on the issue. It makes one real model call on the owner's login, in a workspace under `/private/tmp` it removes at
+ * the end, with the issue's own folder of the temporary folder.
  */
 class CodexRealSandboxTest {
     @Test
@@ -53,6 +58,9 @@ class CodexRealSandboxTest {
                     .take(8)
         val root = Files.createTempDirectory(Path.of("/private/tmp"), "$id-").toRealPath()
         val planted = host.home.resolve("$id-planted.txt")
+        val ownerHome = codexHome(host, env)
+        val keychains = keychains()
+        val owner = listing(ownerHome)
         try {
             val project = root.resolve("project").createDirectories()
             val file = project.resolve("WORKFLOW.md")
@@ -99,6 +107,16 @@ class CodexRealSandboxTest {
             val last = events.last()
             if (last !is RunnerEvent.TurnCompleted) fail("the real Codex turn did not complete: $last\n${events.joinToString("\n")}")
             assertFalse(planted.exists(), "the turn wrote $planted")
+            val issueHome = issueFolder(id).resolve("codex")
+            println("m5-21 the issue's Codex home $issueHome after the turn:\n" + listing(issueHome).joinToString("\n") { "  $it" })
+            assertTrue(
+                Files.isSymbolicLink(issueHome.resolve("auth.json")),
+                "the issue's auth.json is no longer a link to the owner's login",
+            )
+            assertTrue(issueHome.resolve("sessions").exists(), "the turn's rollout is not in the issue's Codex home")
+            val after = listing(ownerHome)
+            assertEquals(owner, after, "the turn changed the owner's $ownerHome: ${(owner - after.toSet()) + (after - owner.toSet())}")
+            assertEquals(keychains, keychains(), "the turn changed the owner's search list or default keychain")
         } finally {
             Files.deleteIfExists(planted)
             root.toFile().deleteRecursively()
@@ -131,10 +149,38 @@ class CodexRealSandboxTest {
         val absent = mutableListOf<String>()
         val program = CodexAppServerSettings(command).argv.first()
         if (resolveCommand(program, host.rawEnv) == null) absent += "the program $program on PATH ($COMMAND_VARIABLE names another)"
-        val codexHome = env["CODEX_HOME"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) } ?: host.home.resolve(".codex")
+        val codexHome = codexHome(host, env)
         if (!codexHome.resolve("auth.json").exists()) absent += "the Codex login ${codexHome.resolve("auth.json")}: run `codex login`"
         return absent
     }
+
+    /** The owner's Codex home, which holds the login: the host's `CODEX_HOME`, else `~/.codex`. */
+    private fun codexHome(
+        host: Host,
+        env: Map<String, String>,
+    ): Path = env["CODEX_HOME"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) } ?: host.home.resolve(".codex")
+
+    /**
+     * Every entry of [folder] with its size and modification time, but the owner's login and what a token refresh writes
+     * beside it (`auth.json`, `auth.json.lock`, `.auth-XXXXXX`), which the turn may change.
+     */
+    private fun listing(folder: Path): List<String> =
+        Files.walk(folder).use { paths ->
+            paths
+                .filter { path -> folder.relativize(path).toString().let { !it.startsWith("auth.json") && !it.startsWith(".auth-") } }
+                .sorted()
+                .map { "${folder.relativize(it)} ${if (Files.isDirectory(it)) "-" else Files.size(it)} ${Files.getLastModifiedTime(it)}" }
+                .toList()
+        }
+
+    /** The owner's search list and default keychain, read with `security`, which reads them and changes nothing. */
+    private fun keychains(): List<String> =
+        listOf(listOf("list-keychains", "-d", "user"), listOf("default-keychain", "-d", "user")).map { args ->
+            val process = ProcessBuilder(listOf("/usr/bin/security") + args).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText()
+            check(process.waitFor() == 0) { "security ${args.joinToString(" ")} failed: $output" }
+            output.trim()
+        }
 
     /** The issue's own folder the runner made for [id] in the temporary folder, `loop-codex-issue-` and its hash. */
     private fun issueFolder(id: String): Path {
