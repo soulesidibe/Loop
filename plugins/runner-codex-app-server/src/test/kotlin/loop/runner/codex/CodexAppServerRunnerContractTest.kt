@@ -45,7 +45,7 @@ class CodexAppServerRunnerContractTest : AgentRunnerContract() {
             emptySet(),
             emptyMap(),
             ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch,
-            sandbox = CodexSandbox(sandbox, host, tempRoot = scratch.resolve("tmp").createDirectories()),
+            sandbox = CodexSandbox(sandbox, tempRoot = scratch.resolve("tmp").createDirectories()),
         )
     }
 

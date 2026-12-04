@@ -230,7 +230,7 @@ class CodexClientToolsTest {
                 addedEnv = emptyMap(),
                 launchProcess = ProcessGroupLauncher()::launch,
                 loopVersion = "test-build",
-                sandbox = CodexSandbox(sandbox, mapOf("HOME" to home.toString()), tempRoot = dir.resolve("tmp").createDirectories()),
+                sandbox = CodexSandbox(sandbox, tempRoot = dir.resolve("tmp").createDirectories()),
             )
         }
         val reply = "Queued a move of c-01 to \"needs_info\". Loop applies this in the tracker when this turn ends. Do not run it again."

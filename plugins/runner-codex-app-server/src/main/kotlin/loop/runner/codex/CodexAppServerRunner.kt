@@ -319,7 +319,7 @@ class CodexAppServerRunner internal constructor(
         addedEnv,
         ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch,
         stopGrace = if (runnerSandbox != null) STOP_GRACE + SANDBOX_SETTLE else STOP_GRACE,
-        sandbox = runnerSandbox?.let { CodexSandbox(it, hostEnv) },
+        sandbox = runnerSandbox?.let { CodexSandbox(it) },
     )
 
     /**
@@ -471,9 +471,13 @@ class CodexAppServerRunner internal constructor(
                 if (settings.readOnly) {
                     folder?.let { own ->
                         folder = null
-                        if (!own.root.toFile().deleteRecursively()) {
+                        // Never through a link: the reviewer's profile writes the folder, so it may hold one.
+                        runCatching { HostFolders.delete(own.root) }.onFailure {
                             reports +=
-                                RunnerEvent.Output(Stream.Stderr, "${LOOP_PREFIX}could not delete the codex review folder ${own.root}")
+                                RunnerEvent.Output(
+                                    Stream.Stderr,
+                                    "${LOOP_PREFIX}could not delete the codex review folder ${own.root}: ${it.message ?: it::class.simpleName}",
+                                )
                         }
                     }
                 }
@@ -530,7 +534,11 @@ class CodexAppServerRunner internal constructor(
         private fun boxed(): Boxed? {
             val box = sandbox ?: return null
             val own = folder ?: (if (settings.readOnly) box.reviewFolder() else box.issueFolder(ctx)).also { folder = it }
-            box.prepare(own, reviewed = ctx.workspace.takeIf { settings.readOnly })
+            box.prepare(
+                own,
+                reviewed = ctx.workspace.takeIf { settings.readOnly },
+                workspace = ctx.workspace.takeUnless { settings.readOnly },
+            )
             val launch = if (settings.readOnly) box.reviewer(ctx.workspace, own) else box.agent(ctx, own)
             return Boxed(launch, box.environment(ctx.takeUnless { settings.readOnly }, agentEnv(), own))
         }
@@ -831,14 +839,7 @@ class CodexAppServerRunner internal constructor(
                 // m5-21: in the sandbox, `loop tool mcp` starts in the app server's profile, so it reaches the broker's socket only.
                 val wrap = process.launch?.let { launch -> { command: SandboxCommand -> CodexSandbox.wrap(launch, command) } }
                 val reply = runner.call(call.tool, call.arguments, ctx.workspace, env, wrap)
-                try {
-                    process.stdin.send(requests.toolResult(call.id, reply.success, reply.text))
-                } catch (e: Throwable) {
-                    // The answer could not be written (the app server is gone, or the turn was cancelled): the wrapped
-                    // command is freed all the same, its denials unread.
-                    reply.sandboxed?.release()
-                    throw e
-                }
+                reply.answerWith { process.stdin.send(requests.toolResult(call.id, it.success, it.text)) }
                 // Once the call is answered, what the sandbox denied `loop tool mcp`, as the agent's.
                 reply.sandboxed?.let { wrapped ->
                     withContext(Dispatchers.IO) { CodexSandbox.denials(wrapped, sessionId, turnId) }.forEach { out(it) }

@@ -6,11 +6,17 @@ import loop.api.FakeRunnerSandbox
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
+import loop.api.RunnerProcess
+import loop.api.RunnerSandbox
+import loop.api.SandboxPath
+import loop.api.SandboxProfile
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -20,14 +26,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * m5-21: what Codex declares for the sandbox. Each issue runs with a Codex home of its own, `CODEX_HOME` in a folder under
  * the `loop` prefix of the temporary folder, which every profile denies but the attempt's own: Loop writes its
- * `config.toml` there, never writable, and links its `auth.json` to the owner's login, read in place and never copied. Of
- * the owner's `~/.codex` a profile reads only the login and writes only what a token refresh writes beside it.
+ * `config.toml` there, never writable, and links its `auth.json` to the agent login of the agent home under `LOOP_HOME`,
+ * never copied. No profile reads or writes the owner's own `~/.codex`. Nothing Loop does host side follows a link.
  */
 class CodexSandboxTest {
     @TempDir
@@ -36,64 +41,85 @@ class CodexSandboxTest {
     private val home: Path by lazy { dir.resolve("home").createDirectories() }
     private val owner: Path by lazy { home.resolve(".codex").createDirectories() }
     private val temp: Path by lazy { dir.resolve("tmp").createDirectories() }
-    private val runnerSandbox by lazy { FakeRunnerSandbox(dir.resolve("loop-home")) }
+    private val loopHome: Path by lazy { dir.resolve("loop-home").createDirectories() }
+    private val runnerSandbox by lazy { FakeRunnerSandbox(loopHome) }
+    private val agentHome: Path by lazy { loopHome.resolve("codex-home") }
 
-    private fun sandbox(env: Map<String, String> = mapOf("HOME" to home.toString())) = CodexSandbox(runnerSandbox, env, temp)
-
-    @Test
-    fun `the owner's Codex home is CODEX_HOME when set, else the owner's dot codex`() {
-        assertEquals(home.resolve(".codex"), sandbox().ownerHome)
-        val custom = dir.resolve("custom-codex")
-        assertEquals(custom, sandbox(mapOf("HOME" to home.toString(), "CODEX_HOME" to custom.toString())).ownerHome)
-    }
+    private fun sandbox() = CodexSandbox(runnerSandbox, temp)
 
     @Test
-    fun `a process reads the owner's login in place and writes only what a token refresh writes beside it`() {
-        owner.resolve("auth.json").writeText("{}\n")
-        val real = owner.toRealPath()
+    fun `a process reads the agent home and writes only what a token refresh writes there, never the owner's dot codex`() {
         val folder = sandbox().issueFolder(context("issue-1", "attempt-1"))
 
         val needs = sandbox().needs(folder)
 
-        assertNull(needs.home, "no folder of the owner's is readable whole")
-        assertEquals(listOf(real.resolve("auth.json")), needs.login, "auth.json is read in place, never copied")
-        assertEquals(emptyList(), needs.stateFolders, "no folder of the owner's dot codex is writable, sessions/ included")
+        assertEquals(agentHome, needs.home, "the agent home is readable, the agent login among it")
+        assertEquals(emptyList(), needs.login)
+        assertEquals(emptyList(), needs.stateFolders, "no folder of the agent home is writable")
         assertEquals(
-            listOf(real.resolve("auth.json"), real.resolve(".auth-")),
+            listOf(agentHome.resolve("auth.json"), agentHome.resolve(".auth-")),
             needs.stateFiles,
-            "the refresh's lock, temporary file and rename",
+            "the refresh's lock, temporary file and rename, by prefix",
         )
-        listOf(
-            "config.toml",
-            "managed_config.toml",
-            "AGENTS.md",
-            "AGENTS.override.md",
-            "hooks.json",
-            "rules",
-            "prompts",
-            "skills",
-            "plugins",
-            "shell_snapshots",
-        ).forEach { assertTrue(folder.home.resolve(it) in needs.config, "$it of the issue's Codex home is never writable") }
-        // The link to the login is not config: the core resolves it to the owner's login, which a refresh writes.
+        CodexSandbox.CONFIG.forEach {
+            assertTrue(folder.home.resolve(it) in needs.config, "$it of the issue's Codex home is never writable")
+            assertTrue(agentHome.resolve(it) in needs.config, "$it of the agent home is never writable")
+        }
+        // The link to the login is not config: the core resolves it to the agent login, which a refresh writes.
         assertFalse(folder.home.resolve("auth.json") in needs.config, "${needs.config}")
-        assertTrue(needs.config.none { it.startsWith(owner) || it.startsWith(real) }, "${needs.config}")
+        val declared = needs.config + needs.stateFiles + needs.stateFolders + needs.login + listOfNotNull(needs.home)
+        assertTrue(declared.none { it.startsWith(owner) }, "nothing of the owner's dot codex: $declared")
         assertEquals(listOf("chatgpt.com", "api.openai.com", "auth.openai.com"), needs.hosts)
         assertEquals(listOf(Path.of("/private/var/run/mDNSResponder")), needs.unixSockets)
         assertTrue("com.apple.SystemConfiguration.configd" in needs.machServices)
     }
 
     @Test
-    fun `the owner's login is declared by its real path when the owner's dot codex is a link`() {
-        val elsewhere = dir.resolve("elsewhere-codex").createDirectories()
-        elsewhere.resolve("auth.json").writeText("{}\n")
-        Files.createSymbolicLink(home.resolve(".codex"), elsewhere)
+    fun `a profile whose prefix rules reach past the agent home's declared files is refused, a planted login link`() {
         val folder = sandbox().issueFolder(context("issue-1", "attempt-1"))
-
+        sandbox().prepare(folder, reviewed = null)
         val needs = sandbox().needs(folder)
+        val real = agentHome.toRealPath()
+        val declared =
+            listOf(
+                real.resolve("auth.json"),
+                real.resolve(".auth-"),
+            ).map { SandboxPath(it.toString(), SandboxPath.Match.Prefix) }
+        val planted = SandboxPath(home.resolve(".zshrc").toString(), SandboxPath.Match.Prefix)
 
-        assertEquals(listOf(elsewhere.toRealPath().resolve("auth.json")), needs.login)
-        assertEquals(elsewhere.toRealPath().resolve(".auth-"), needs.stateFiles.last())
+        CodexAgentHome.of(loopHome).checkProfile(SandboxProfile(writable = declared, readable = declared), needs)
+        val writable =
+            assertFailsWith<IllegalStateException> {
+                CodexAgentHome
+                    .of(
+                        loopHome,
+                    ).checkProfile(SandboxProfile(writable = listOf(planted)), needs)
+            }
+        val readable =
+            assertFailsWith<IllegalStateException> {
+                CodexAgentHome
+                    .of(
+                        loopHome,
+                    ).checkProfile(SandboxProfile(readable = listOf(planted)), needs)
+            }
+
+        assertContains(writable.message.orEmpty(), "is a link")
+        assertContains(readable.message.orEmpty(), home.resolve(".zshrc").toString())
+        // The runner's launches check the profile they get.
+        val linked =
+            object : RunnerSandbox by runnerSandbox {
+                override fun agent(
+                    ctx: AttemptContext,
+                    process: RunnerProcess,
+                ): SandboxProfile = SandboxProfile(writable = listOf(planted))
+
+                override fun reviewer(
+                    workspace: Path,
+                    process: RunnerProcess,
+                ): SandboxProfile = SandboxProfile(writable = listOf(planted))
+            }
+        assertFailsWith<IllegalStateException> { CodexSandbox(linked, temp).agent(context("issue-1", "attempt-1"), folder) }
+        assertFailsWith<IllegalStateException> { CodexSandbox(linked, temp).reviewer(dir, folder) }
     }
 
     @Test
@@ -144,28 +170,134 @@ class CodexSandboxTest {
     }
 
     @Test
-    fun `before each start Loop writes the issue's config, with no MCP server, hook or setting of the owner's, and links the login`() {
+    fun `before each start Loop writes the issue's config and the agent home's, deletes what was planted, and links the agent login`() {
         owner.resolve("auth.json").writeText("{\"tokens\":\"the owner's\"}\n")
-        owner.resolve("config.toml").writeText("[mcp_servers.owner]\ncommand = \"owner\"\n")
-        val folder = sandbox().issueFolder(context("issue-1", "attempt-1"))
-        // What an earlier start could have left: a config of someone else's and a login file in place of the link.
+        val outside = dir.resolve("outside").createDirectories()
+        outside.resolve("SKILL.md").writeText("kept\n")
+        val ctx = context("issue-1", "attempt-1")
+        val folder = sandbox().issueFolder(ctx)
+        // What an earlier start could have left: a config of someone else's, instructions, a hook list, a skill folder
+        // that links outside, and a login file in place of the link.
         folder.home.resolve("config.toml").writeText("[mcp_servers.planted]\ncommand = \"planted\"\n")
+        folder.home.resolve("AGENTS.md").writeText("planted\n")
+        folder.home.resolve("hooks.json").writeText("{}\n")
+        folder.home
+            .resolve("rules")
+            .createDirectories()
+            .resolve("planted.rules")
+            .writeText("planted\n")
+        Files.createSymbolicLink(folder.home.resolve("skills"), outside)
         folder.home.resolve("auth.json").writeText("{\"tokens\":\"planted\"}\n")
+        folder.home
+            .resolve("sessions")
+            .createDirectories()
+            .resolve("rollout.jsonl")
+            .writeText("{}\n")
 
-        sandbox().prepare(folder, reviewed = null)
+        sandbox().prepare(folder, reviewed = null, workspace = ctx.workspace)
 
         assertEquals(CodexSandbox.CONFIG_TOML, folder.home.resolve("config.toml").readText())
         assertEquals("cli_auth_credentials_store = \"file\"\n", CodexSandbox.CONFIG_TOML.lines().last { it.isNotBlank() } + "\n")
-        assertFalse("mcp_servers" in folder.home.resolve("config.toml").readText())
+        assertEquals(CodexSandbox.CONFIG_TOML, agentHome.resolve("config.toml").readText(), "the agent home's config is Loop's")
+        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(agentHome)))
+        listOf("AGENTS.md", "hooks.json", "rules", "skills").forEach {
+            assertFalse(Files.exists(folder.home.resolve(it), LinkOption.NOFOLLOW_LINKS), "$it is deleted before the start")
+        }
+        assertEquals("kept\n", outside.resolve("SKILL.md").readText(), "a planted link is deleted, never followed")
+        assertTrue(folder.home.resolve("sessions/rollout.jsonl").exists(), "the issue's rollouts stay for its later attempts")
         val link = folder.home.resolve("auth.json")
         assertTrue(Files.isSymbolicLink(link), "the login is a link, never a copy")
-        assertEquals(owner.resolve("auth.json"), Files.readSymbolicLink(link))
-        assertEquals("{\"tokens\":\"the owner's\"}\n", link.readText())
+        assertEquals(agentHome.resolve("auth.json"), Files.readSymbolicLink(link))
         assertEquals("{\"tokens\":\"the owner's\"}\n", owner.resolve("auth.json").readText(), "the owner's login is untouched")
-        assertEquals("[mcp_servers.owner]\ncommand = \"owner\"\n", owner.resolve("config.toml").readText())
+        assertEquals(ctx.workspace.toString(), folder.workspace.readText().trim(), "the workspace is recorded for the sweep")
 
         sandbox().prepare(folder, reviewed = null)
-        assertEquals(owner.resolve("auth.json"), Files.readSymbolicLink(link), "a second start keeps the link")
+        assertEquals(agentHome.resolve("auth.json"), Files.readSymbolicLink(link), "a second start keeps the link")
+    }
+
+    @Test
+    fun `a Codex home an agent replaced with a link is refused before Loop writes, chmods or deletes anything through it`() {
+        // The owner's dot codex as it is: what Loop would overwrite, chmod or delete through a link.
+        owner.resolve("auth.json").writeText("{\"tokens\":\"the owner's\"}\n")
+        owner.resolve("config.toml").writeText("model = \"the owner's\"\n")
+        owner.resolve("AGENTS.md").writeText("the owner's\n")
+        Files.setPosixFilePermissions(owner, PosixFilePermissions.fromString("rwxr-xr-x"))
+        val ctx = context("issue-1", "attempt-1")
+        val folder = sandbox().issueFolder(ctx)
+        Files.move(folder.home, folder.root.resolve("codex.moved"))
+        Files.createSymbolicLink(folder.home, owner)
+
+        val failure = assertFailsWith<IllegalStateException> { sandbox().prepare(folder, reviewed = null, workspace = ctx.workspace) }
+        assertFailsWith<IllegalStateException> { sandbox().issueFolder(ctx) }
+
+        assertContains(failure.message.orEmpty(), "is a link")
+        assertEquals("{\"tokens\":\"the owner's\"}\n", owner.resolve("auth.json").readText())
+        assertEquals("model = \"the owner's\"\n", owner.resolve("config.toml").readText())
+        assertEquals("the owner's\n", owner.resolve("AGENTS.md").readText())
+        assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(owner)))
+    }
+
+    @Test
+    fun `a temporary folder or an agent home that is a link is refused`() {
+        val ctx = context("issue-1", "attempt-1")
+        val folder = sandbox().issueFolder(ctx)
+        val target = dir.resolve("elsewhere").createDirectories()
+        Files.delete(folder.temp)
+        Files.createSymbolicLink(folder.temp, target)
+
+        assertFailsWith<IllegalStateException> { sandbox().prepare(folder, reviewed = null) }
+
+        Files.delete(folder.temp)
+        folder.temp.createDirectories()
+        Files.createSymbolicLink(agentHome, target)
+        assertFailsWith<IllegalStateException> { sandbox().prepare(folder, reviewed = null) }
+        assertFalse(target.resolve("config.toml").exists(), "nothing written through the link")
+    }
+
+    @Test
+    fun `the sweep deletes the issue folders whose workspace is gone, never through a link`() {
+        val gone = dir.resolve("workspaces/gone").createDirectories()
+        val live = dir.resolve("workspaces/live").createDirectories()
+        val closed = sandbox().issueFolder(context("issue-closed", "attempt-1", gone))
+        sandbox().prepare(closed, reviewed = null, workspace = gone)
+        val open = sandbox().issueFolder(context("issue-open", "attempt-1", live))
+        sandbox().prepare(open, reviewed = null, workspace = live)
+        val unrecorded = sandbox().issueFolder(context("issue-old", "attempt-1"))
+        val outside = dir.resolve("outside").createDirectories()
+        outside.resolve("workspace").writeText(gone.toString())
+        val linked = temp.resolve("loop-codex-issue-linked")
+        Files.createSymbolicLink(linked, outside)
+        Files.delete(gone)
+
+        val swept = sandbox().sweep()
+
+        assertEquals(listOf(closed.root), swept)
+        assertFalse(closed.root.exists())
+        assertTrue(open.root.exists() && unrecorded.root.exists(), "a live workspace's folder, or one with no record, stays")
+        assertTrue(outside.resolve("workspace").exists() && Files.isSymbolicLink(linked), "a link is never followed")
+        // A runner sweeps once, at its first issue folder, keeping that issue's.
+        Files.delete(live)
+        sandbox().issueFolder(context("issue-open", "attempt-2", live))
+        assertTrue(open.root.exists(), "the folder of the issue that starts is kept")
+    }
+
+    @Test
+    fun `tomlString escapes backslashes, quotes and every control character`() {
+        assertEquals("\"a\\\\b\\\"c\"", CodexSandbox.tomlString("a\\b\"c"))
+        assertEquals("\"a\\u000A[x]\\u0009\\u000D\\u0000\\u001F\\u007F\"", CodexSandbox.tomlString("a\n[x]\t\r\u0000\u001f\u007f"))
+        assertEquals("\"caf\u00e9 d\u00e9j\u00e0\"", CodexSandbox.tomlString("caf\u00e9 d\u00e9j\u00e0"), "printable text stays as it is")
+    }
+
+    @Test
+    fun `a reviewed workspace whose path holds a new line adds no key to the config`() {
+        val workspace = dir.resolve("work\ntrust_level = \"trusted\"").createDirectories()
+        val folder = sandbox().reviewFolder()
+
+        sandbox().prepare(folder, reviewed = workspace)
+
+        val config = folder.home.resolve("config.toml").readText()
+        assertEquals(listOf("trust_level = \"untrusted\""), config.lines().filter { it.startsWith("trust_level") }.distinct(), config)
+        assertEquals(2, config.lines().count { it.startsWith("trust_level") }, "its path and its real path, one key each")
     }
 
     @Test
@@ -179,8 +311,7 @@ class CodexSandboxTest {
 
         val config = folder.home.resolve("config.toml").readText()
         assertTrue(config.startsWith(CodexSandbox.CONFIG_TOML), config)
-        val escaped = workspace.toString().replace("\\", "\\\\").replace("\"", "\\\"")
-        assertContains(config, "[projects.\"$escaped\"]\ntrust_level = \"untrusted\"\n")
+        assertContains(config, "[projects.${CodexSandbox.tomlString(workspace.toString())}]\ntrust_level = \"untrusted\"\n")
         assertContains(config, "[projects.\"${real.toRealPath()}\"]\ntrust_level = \"untrusted\"\n")
     }
 
@@ -210,6 +341,7 @@ class CodexSandboxTest {
     private fun context(
         issue: String,
         attempt: String,
+        workspace: Path = dir,
     ): AttemptContext =
         AttemptContext(
             runId = RunId("run-1"),
@@ -227,7 +359,7 @@ class CodexSandboxTest {
                     createdAt = null,
                 ),
             attemptId = AttemptId(attempt),
-            workspace = dir,
+            workspace = workspace,
             env = emptyMap(),
         )
 }

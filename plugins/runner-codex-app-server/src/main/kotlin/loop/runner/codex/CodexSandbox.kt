@@ -14,13 +14,10 @@ import loop.api.TurnId
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
-import kotlin.io.path.createDirectories
-import kotlin.io.path.deleteIfExists
-import kotlin.io.path.writeText
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * How Codex runs in the sandbox (m5-21): every app server of a session, and the `loop tool mcp` child of each client tool
@@ -29,30 +26,29 @@ import kotlin.io.path.writeText
  *
  * Each issue runs Codex with a home of its own, `CODEX_HOME`, in the issue's [Folder] (the review's for the reviewer),
  * like Claude Code's config folder per issue (m5-19, the review of PR #218): Codex writes its rollouts, their locks, its
- * sqlite state and its installation id there, so no attempt reads or plants the state of another issue's, or the
- * owner's own `codex resume` history. The folder sits under the `loop` prefix of the temporary folder, which every
- * profile denies but the attempt's own temporary folder. Before each start Loop writes its `config.toml` there
- * ([CONFIG_TOML], [prepare]): none of the owner's MCP servers, hooks or settings, and the login kept in the file. What
- * Codex loads at start there ([CONFIG]) is never writable.
+ * sqlite state and its installation id there, so no attempt reads or plants the state of another issue's. The folder
+ * sits under the `loop` prefix of the temporary folder, which every profile denies but the attempt's own temporary
+ * folder. Before each start Loop writes its `config.toml` there ([CONFIG_TOML], [prepare]) and deletes whatever else of
+ * [CONFIG] an agent left: none of the owner's MCP servers, hooks or settings, and the login kept in the file. What Codex
+ * loads at start there ([CONFIG]) is never writable.
  *
- * The login stays where Codex keeps it, in the owner's [ownerHome]: the issue's `auth.json` is a link to the owner's,
- * never a copy. Codex 0.167 follows the link when it refreshes its token and writes the owner's file through a lock
- * (`auth.json.lock`), a temporary file (`.auth-XXXXXX`) and a rename beside it, so the profile reads the owner's login and
- * writes only those, and the owner keeps one login. A login left read only would make a refresh use the owner's refresh
- * token and keep the old one in the file, with no clear error (the probe of 2026-12-04). Nothing else of the owner's
- * `~/.codex` is readable or writable.
+ * The login is the agent login of [agentHome] (the owner's decision of 2026-12-04): the issue's `auth.json` is a link to
+ * it, never a copy. Codex 0.167 follows the link when it refreshes its token and writes the agent home through a lock
+ * (`auth.json.lock`), a temporary file (`.auth-XXXXXX`) and a rename beside it, so the profile reads the agent home and
+ * writes only those ([CodexAgentHome.refreshFiles]). No profile reads or writes the owner's own `~/.codex`.
+ *
+ * Nothing Loop does host side follows a link ([HostFolders]): an agent writes its issue's folder, so it can put a link
+ * where a folder was, and the next start then refuses to run.
  */
-internal class CodexSandbox(
+class CodexSandbox(
     private val runnerSandbox: RunnerSandbox,
-    hostEnv: Map<String, String>,
     /** Where the issues' folders go, the host's temporary folder. */
     private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
 ) {
-    /** The owner's Codex home, which holds the login: `CODEX_HOME` when the host sets it, else `~/.codex`. */
-    val ownerHome: Path =
-        (hostEnv[CODEX_HOME]?.takeIf { it.isNotBlank() }?.let { Path.of(it) } ?: Path.of(hostEnv[HOME].orEmpty(), DEFAULT_HOME))
-            .toAbsolutePath()
-            .normalize()
+    /** The agent home of the host's `LOOP_HOME`, whose login every issue's Codex home links to. */
+    val agentHome: CodexAgentHome = CodexAgentHome.of(runnerSandbox.loopHome)
+
+    private val swept = AtomicBoolean(false)
 
     /**
      * The folder of one session's issue or of one review, the process's temporary folder in its profile, writable: its
@@ -63,41 +59,74 @@ internal class CodexSandbox(
     ) {
         val home: Path = root.resolve(CODEX)
         val temp: Path = root.resolve(TEMP)
+
+        /** Where Loop records the issue's workspace, so the folder goes once the workspace does ([CodexSandbox.issueFolder]). */
+        internal val workspace: Path = root.resolve(WORKSPACE)
     }
 
     /**
      * The folder of the issue of [ctx]: `loop-codex-issue-` and a hash of its project and issue in the host's temporary
      * folder, mode 0700, made when missing and kept across the attempts of the issue, which never run at once, so a later
-     * attempt resumes its thread. Throws when it is not a folder of its own, a link for example.
+     * attempt resumes its thread. The first call also sweeps the issue folders whose workspace is gone ([sweep]). Throws
+     * when the folder, its Codex home or its temporary folder is a link or not a folder.
      */
     fun issueFolder(ctx: AttemptContext): Folder {
         val key = "${ctx.projectId.value}\n${ctx.issue.id}"
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-        return folder(tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS)))
+        val root = tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS))
+        if (swept.compareAndSet(false, true)) sweep(keep = root)
+        return folder(root)
     }
 
     /** A folder of its own for one review, under the `loop` prefix too; the reviewer deletes it once the review ended. */
     fun reviewFolder(): Folder = folder(Files.createTempDirectory(tempRoot, REVIEW_PREFIX))
 
-    private fun folder(root: Path): Folder {
-        check(!Files.isSymbolicLink(root)) { "the Codex folder $root is a link" }
-        return Folder(root).also {
-            listOf(it.root, it.home).forEach(::ownFolder)
-            it.temp.createDirectories()
+    private fun folder(root: Path): Folder =
+        Folder(root).also {
+            HostFolders.own(it.root)
+            HostFolders.own(it.home)
+            HostFolders.own(it.temp)
+        }
+
+    /**
+     * Deletes the issue folders of the temporary folder whose recorded workspace is gone, but [keep]: Loop removes an
+     * issue's workspace once the issue is closed (its terminal cleanup), so its Codex home goes too. A folder with no
+     * record, or whose workspace is there, stays; nothing is followed through a link. Never throws: a folder another
+     * run deletes at the same time, or one that cannot be read, is left for a later sweep.
+     */
+    fun sweep(keep: Path? = null): List<Path> {
+        val entries =
+            runCatching { Files.newDirectoryStream(tempRoot, "$ISSUE_PREFIX*").use { it.toList() } }.getOrDefault(emptyList())
+        return entries.filter { root ->
+            runCatching {
+                if (root == keep || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+                val record = Folder(root).workspace
+                if (!Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+                val workspace = Files.readString(record).trim().takeIf { it.isNotEmpty() } ?: return@runCatching false
+                if (Files.exists(Path.of(workspace), LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+                HostFolders.delete(root)
+                true
+            }.getOrDefault(false)
         }
     }
 
     /**
-     * Prepares the Codex home of [folder] before each start: Loop's `config.toml` ([CONFIG_TOML]), written through a
-     * temporary file and a rename, with, for a review of the workspace [reviewed], that workspace untrusted by its path
+     * Prepares the Codex home of [folder] before each start, after checking that the folder, its Codex home and its
+     * temporary folder are folders and not links, and rewriting the agent home's config ([CodexAgentHome.writeConfig]):
+     * Loop's `config.toml` ([CONFIG_TOML]), written through
+     * a temporary file and a rename, with, for a review of the workspace [reviewed], that workspace untrusted by its path
      * and its real path, so Codex loads no `.codex/config.toml` or `AGENTS.md` an agent planted there (the probe of
-     * 2026-12-04); and `auth.json` a link to the owner's login, remade when it is anything else. Throws when it cannot.
+     * 2026-12-04); the rest of [CONFIG] deleted, which an agent could plant by putting a folder of its own in place of the
+     * Codex home; `auth.json` a link to the agent login, remade when it is anything else. For an issue, [workspace] is
+     * recorded for the [sweep]. Throws when it cannot, or when a folder is a link.
      */
     fun prepare(
         folder: Folder,
         reviewed: Path?,
+        workspace: Path? = null,
     ) {
-        ownFolder(folder.home)
+        listOf(folder.root, folder.home, folder.temp).forEach(HostFolders::check)
+        agentHome.writeConfig()
         val untrusted =
             reviewed
                 ?.let { listOf(it.toAbsolutePath().normalize(), runCatching { it.toRealPath() }.getOrNull()) }
@@ -105,44 +134,33 @@ internal class CodexSandbox(
                 .filterNotNull()
                 .distinct()
         val config = CONFIG_TOML + untrusted.joinToString("") { "\n[projects.${tomlString(it.toString())}]\ntrust_level = \"untrusted\"\n" }
-        replace(folder.home.resolve(CONFIG_FILE), config)
+        HostFolders.replace(folder.home.resolve(CONFIG_FILE), config)
+        CONFIG.filter { it != CONFIG_FILE }.forEach { HostFolders.delete(folder.home.resolve(it)) }
         val link = folder.home.resolve(AUTH)
-        val target = ownerHome.resolve(AUTH)
-        if (!Files.isSymbolicLink(link) || Files.readSymbolicLink(link) != target) {
-            Files.deleteIfExists(link)
-            Files.createSymbolicLink(link, target)
+        if (!Files.isSymbolicLink(link) || Files.readSymbolicLink(link) != agentHome.login) {
+            HostFolders.delete(link)
+            Files.createSymbolicLink(link, agentHome.login)
         }
-    }
-
-    /**
-     * The owner's login by its real path, which Codex writes when it refreshes its token: `auth.json` of [ownerHome],
-     * its folder and the file itself resolved when they exist, since Codex follows the links.
-     */
-    private fun ownerLogin(): Path {
-        val file = ownerHome.resolve(AUTH)
-        runCatching { return file.toRealPath() }
-        return runCatching { ownerHome.toRealPath().resolve(AUTH) }.getOrDefault(file)
+        workspace?.let { HostFolders.replace(folder.workspace, it.toAbsolutePath().normalize().toString() + "\n") }
     }
 
     /**
      * What Codex in [folder] needs in the agent's or the reviewer's profile, which also writes [folder] as its temporary
-     * folder: the owner's login readable in place, and of the owner's Codex home writable only what a token refresh writes
-     * beside it (by prefix, `auth.json`, `auth.json.lock` and the temporary `.auth-XXXXXX`); what Codex loads at start in
-     * the issue's home ([CONFIG]) never writable; the mach services and the DNS socket its model API's connection needs,
-     * and the hosts it reaches. The link to the login is not declared: the core resolves every path to its real one, so
-     * it would make the owner's login unwritable and fail a token refresh; [prepare] remakes it before each start.
+     * folder: the agent home readable, the agent login among it, and of it writable only what a token refresh writes
+     * ([CodexAgentHome.refreshFiles]); what Codex loads at start in the issue's home and in the agent home ([CONFIG])
+     * never writable; the mach services and the DNS socket its model API's connection needs, and the hosts it reaches.
+     * The issue's link to the login is not declared: the core resolves every path to its real one; [prepare] remakes it
+     * before each start.
      */
-    fun needs(folder: Folder): SandboxNeeds {
-        val login = ownerLogin()
-        return SandboxNeeds(
-            login = listOf(login),
-            stateFiles = listOf(login, login.resolveSibling(REFRESH_TEMP_PREFIX)),
-            config = CONFIG.map(folder.home::resolve),
+    fun needs(folder: Folder): SandboxNeeds =
+        SandboxNeeds(
+            home = agentHome.root,
+            stateFiles = agentHome.refreshFiles,
+            config = CONFIG.map(folder.home::resolve) + agentHome.config,
             machServices = MACH_SERVICES,
             hosts = HOSTS,
             unixSockets = UNIX_SOCKETS.map { Path.of(it) },
         )
-    }
 
     /**
      * The environment of a Codex process from [base]: the [folder]'s Codex home as `CODEX_HOME` and `CODEX_SQLITE_HOME`,
@@ -163,57 +181,46 @@ internal class CodexSandbox(
     fun agent(
         ctx: AttemptContext,
         folder: Folder,
-    ): SandboxLaunch = SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.agent(ctx, RunnerProcess(folder.root, needs(folder))))
+    ): SandboxLaunch {
+        val needs = needs(folder)
+        return SandboxLaunch(
+            runnerSandbox.sandbox,
+            runnerSandbox.agent(ctx, RunnerProcess(folder.root, needs)).also {
+                agentHome.checkProfile(it, needs)
+            },
+        )
+    }
 
     /** The reviewer's launch of its app server in [workspace] and its [folder]. Throws when the profile cannot be built. */
     fun reviewer(
         workspace: Path,
         folder: Folder,
-    ): SandboxLaunch = SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.reviewer(workspace, RunnerProcess(folder.root, needs(folder))))
-
-    /** A folder of Loop's, made when missing, mode 0700. */
-    private fun ownFolder(folder: Path) {
-        folder.createDirectories()
-        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
-    }
-
-    /** Writes [text] to [file] through a temporary file beside it and a rename, which replaces a link, never follows it. */
-    private fun replace(
-        file: Path,
-        text: String,
-    ) {
-        val temp = Files.createTempFile(file.parent, "${file.fileName}.loop.", ".tmp")
-        try {
-            temp.writeText(text)
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } finally {
-            temp.deleteIfExists()
-        }
+    ): SandboxLaunch {
+        val needs = needs(folder)
+        return SandboxLaunch(
+            runnerSandbox.sandbox,
+            runnerSandbox.reviewer(workspace, RunnerProcess(folder.root, needs)).also { agentHome.checkProfile(it, needs) },
+        )
     }
 
     companion object {
         const val CODEX_HOME = "CODEX_HOME"
         const val SQLITE_HOME = "CODEX_SQLITE_HOME"
-        private const val HOME = "HOME"
         private const val TMPDIR = "TMPDIR"
-        private const val DEFAULT_HOME = ".codex"
         private const val AUTH = "auth.json"
         private const val CONFIG_FILE = "config.toml"
         private const val CODEX = "codex"
         private const val TEMP = "tmp"
-        private const val FOLDER_MODE = "rwx------"
+        private const val WORKSPACE = "workspace"
         private const val ISSUE_DIGITS = 16
-
-        /** The temporary file Codex 0.167 writes beside the login before it renames it over `auth.json`. */
-        private const val REFRESH_TEMP_PREFIX = ".auth-"
 
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
         const val ISSUE_PREFIX = "loop-codex-issue-"
         const val REVIEW_PREFIX = "loop-codex-review-"
 
         /**
-         * Loop's `config.toml` of an issue's Codex home: the login kept in its file, `auth.json`, never in the keychain,
-         * where Codex would name it by the home's path, so the link to the owner's login is the login. Nothing else: no MCP
+         * Loop's `config.toml` of an issue's Codex home and of the agent home: the login kept in its file, `auth.json`,
+         * never in the keychain, where Codex would name it by the home's path, so the link to the agent login is the login. Nothing else: no MCP
          * server, hook, model provider or sandbox setting. Loop sets the sandbox and the approval policy on every thread.
          */
         const val CONFIG_TOML: String =
@@ -239,8 +246,26 @@ internal class CodexSandbox(
                 "shell_snapshots",
             )
 
-        /** [text] as a TOML basic string, its backslashes and quotes escaped. */
-        private fun tomlString(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        /**
+         * [text] as a TOML basic string: its backslashes and quotes escaped, and every control character, which a basic
+         * string cannot hold as it is, as a `\\uXXXX` escape, so a path with a new line cannot add a key to the config.
+         */
+        internal fun tomlString(text: String): String =
+            buildString {
+                append('"')
+                text.forEach { c ->
+                    when {
+                        c == '\\' -> append("\\\\")
+                        c == '"' -> append("\\\"")
+                        c.code < SPACE || c.code == DELETE -> append("\\u%04X".format(c.code))
+                        else -> append(c)
+                    }
+                }
+                append('"')
+            }
+
+        private const val SPACE = 0x20
+        private const val DELETE = 0x7F
 
         /**
          * The hosts Codex 0.167 reaches, declared for the proxy (m5-33): its model API with a ChatGPT login and with an API
