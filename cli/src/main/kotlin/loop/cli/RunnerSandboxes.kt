@@ -36,6 +36,8 @@ import loop.core.workspace.WorkspaceClones
 import loop.runner.claudecode.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodeSettings
+import loop.runner.codex.CodexAgentHome
+import loop.runner.codex.CodexAppServerSettings
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -60,6 +62,8 @@ class HostRunnerSandbox(
     private val launcherHome: Path? = null,
     private val projectObjects: Path? = null,
 ) : RunnerSandbox {
+    override val userTemp: Path get() = host.userTemp
+
     override fun environment(
         ctx: AttemptContext,
         env: Map<String, String>,
@@ -393,6 +397,32 @@ fun claudeCodeLoginRefusal(
         onSuccess = { found -> if (found) null else "Claude Code is not signed in in its agent keychain ${home.keychain}: $signIn" },
         onFailure = { "cannot read the agent keychain ${home.keychain} (${it.sentence()}): $signIn" },
     )
+}
+
+/**
+ * The start refusal of Codex in the sandbox (m5-21, the owner's decision of 2026-12-04): with `runner.kind:
+ * codex-app-server`, or a Codex merge risk reviewer that runs, and a `sandbox:` kind other than `none`, `loop run`
+ * refuses to start while Codex's agent home under `LOOP_HOME` has no login, `auth.json`, checked by its existence only,
+ * never read; or when an entry a profile writes there, the login, its locks or Codex's temporary login, is a link,
+ * which Loop never follows, each named ([CodexAgentHome.links]). [runnerSandbox] is the workflow's ([runnerSandboxFor]).
+ * The sentence names the sign in command; null when Codex can start.
+ */
+fun codexLoginRefusal(
+    workflow: WorkflowFile,
+    runnerSandbox: RunnerSandbox?,
+): String? {
+    if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
+    val reviewer = riskReviewerRuns(workflow) && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Codex
+    if (workflow.runner.kind != CodexAppServerSettings.KIND && !reviewer) return null
+    val home = CodexAgentHome.of(runnerSandbox.loopHome)
+    val signIn = "run `${CodexAgentHome.SIGN_IN_COMMAND}` and sign in"
+    val links = home.links()
+    if (links.isNotEmpty()) {
+        return "the Codex agent home holds a link, which Loop never follows: ${links.joinToString(", ")}; " +
+            "run `${CodexAgentHome.SIGN_IN_COMMAND}`, which removes it, and sign in"
+    }
+    if (!home.hasLogin()) return "Codex has no agent login at ${home.login} to run in the sandbox: $signIn"
+    return null
 }
 
 /** The first line [argv] printed, trimmed; fails when it exits non zero, prints nothing or runs past 10 seconds. */
