@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * m4-21, the listing of a kind's `deliverable.files`: the files of the workspace that match its globs, with their sizes
@@ -112,6 +113,17 @@ class DeliverableFilesTest {
 
     private fun kind(files: List<String>) =
         IssueKind("anything", KindConfig(listOf(CheckConfig.Command("true")), deliverable = KindDeliverable(files)))
+
+    @Test
+    fun `a workspace swapped for a link lists nothing of the link's target, the listing failed (m5-23)`() {
+        write("out/a.md", "# A\n")
+        val swapped = createTempDirectory("loop-deliverable-root").toRealPath().resolve("Loop-1")
+        Files.createSymbolicLink(swapped, root)
+
+        val listing = DeliverableFiles.listing(kind(listOf("out/*.md")), swapped)
+
+        assertTrue("is a link" in assertIs<DeliverableListing.Failed>(listing).reason, listing.toString())
+    }
 
     @Test
     fun `a kind with no deliverable files gets no listing, whatever its name`() {

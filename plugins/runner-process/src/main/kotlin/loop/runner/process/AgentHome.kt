@@ -6,7 +6,9 @@ import loop.api.SandboxCommand
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -112,13 +114,24 @@ class AgentKeychain(
      */
     fun create(security: SecurityCommand): Result<Unit> =
         runCatching {
-            listOf(root, keychains, preferences).forEach(::ownFolder)
+            listOf(root, preferences).forEach(::ownFolder)
+            ownKeychains()
             if (!keychain.exists()) security.require(listOf("create-keychain", "-p", "", keychain.toString()))
             security.require(listOf("list-keychains", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("default-keychain", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("set-keychain-settings", keychain.toString()))
-            Files.setPosixFilePermissions(keychain, PosixFilePermissions.fromString(FILE_MODE))
+            chmod(keychain, FILE_MODE)
         }
+
+    /**
+     * The keychain folder, made when missing, mode 0700. Every agent writes it, so it may be a link to the owner's
+     * files: its chmod never follows a link, and a link there fails the step, naming it, for the owner to look at
+     * (Loop-246).
+     */
+    fun ownKeychains() {
+        keychains.createDirectories()
+        chmod(keychains, FOLDER_MODE)
+    }
 
     /** Unlocks the agent keychain with its empty password, since a restart locks it. Fails naming why. */
     fun unlock(security: SecurityCommand): Result<Unit> =
@@ -194,10 +207,20 @@ class AgentKeychain(
         /** The mode of the agent keychain. */
         const val FILE_MODE = "rw-------"
 
-        /** A folder of an agent home, made when missing, mode 0700. */
+        /** A folder of an agent home that no sandboxed process writes, made when missing, mode 0700. */
         fun ownFolder(folder: Path) {
             folder.createDirectories()
             Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
+        }
+
+        /** Sets the mode of [path] itself, failing when it is a link (Loop-246). */
+        fun chmod(
+            path: Path,
+            mode: String,
+        ) {
+            Files
+                .getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                .setPermissions(PosixFilePermissions.fromString(mode))
         }
 
         private const val KEYCHAINS = "Library/Keychains"

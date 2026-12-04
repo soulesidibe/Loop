@@ -221,6 +221,37 @@ class HoldoutCommandTest {
     }
 
     @Test
+    fun `with the sandbox kind none, the checks run as before, outside any profile and with no denial recorded`() {
+        fixture.issue("t-1")
+        val script = hiddenCheck()
+        fixture.agentScript.toFile().writeText("#!/bin/sh\nset -e\ntouch fixed.txt\nloop tool move review\n")
+        fixture.writeWorkflow(
+            sandbox = "none",
+            extra =
+                """
+                |kinds:
+                |  code:
+                |    delivery: { policy: auto, auto_merge: { enabled: true } }
+                |    verify:
+                |      checks:
+                |        - { type: command, run: "echo visible > visible.txt && cat '$script' > $inputs/read-by-check.txt" }
+                |      holdout:
+                |        - { type: command, run: "${'$'}LOOP_HOLDOUT/acceptance.sh" }
+                """.trimMargin(),
+        )
+
+        val result = fixture.loop("run", fixture.workflow.toString(), "--once")
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("review", fixture.stateOf("t-1"), result.toString())
+        val verdicts = fixture.query("SELECT data FROM events WHERE kind = 'verdict' ORDER BY seq").map { it["data"].orEmpty() }
+        assertContains(verdicts.single(), "\"verdict\":\"verified\"")
+        // m5-23: with no profile, nothing at the OS level stops a visible check reading the holdout folder, as before.
+        assertContains(inputs.resolve("read-by-check.txt").readText(), scriptMarker)
+        assertEquals(emptyList(), fixture.query("SELECT kind FROM events WHERE kind LIKE 'sandbox_%'"))
+    }
+
+    @Test
     fun `a holdout whose run points at a script in the repository fails preflight`() {
         fixture.issue("t-1")
         hiddenCheck()

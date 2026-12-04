@@ -17,7 +17,8 @@ import loop.api.SandboxProfile
  * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
  * 5. `/dev/ptmx` and `/dev/ttys*` writable for a profile that needs a pseudo terminal.
  * 6. The [SandboxProfile.readOnly] paths unwritable, then the [SandboxProfile.secrets] unreadable and unwritable,
- *    whatever any rule above says.
+ *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
+ *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place.
  * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
  *    the same sandbox, and the information of every process outside the same sandbox: `lsof` lists no listener of the
  *    machine and no process reads another's arguments or environment, another attempt's broker token for example (#202).
@@ -80,6 +81,7 @@ internal object SeatbeltRender {
 
         deny("file-write*", filters(profile.readOnly))
         deny("file-read* file-write*", filters(profile.secrets))
+        deny("file-write-unlink file-write-create", filters(profile.pinned))
 
         deny("process-exec*", filters(profile.deniedExecutables))
         if (profile.deniedOperations.isNotEmpty()) rules += "(deny ${profile.deniedOperations.joinToString(" ") { operation(it) }} $with)"

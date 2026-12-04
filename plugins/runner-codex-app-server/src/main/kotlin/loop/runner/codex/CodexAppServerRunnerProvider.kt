@@ -5,6 +5,7 @@ import loop.api.AgentRunner
 import loop.api.DenyEntry
 import loop.api.PluginProfile
 import loop.api.RunnerProvider
+import loop.api.RunnerSandbox
 import loop.runner.process.DeniedCommands
 import java.nio.file.Path
 
@@ -42,11 +43,21 @@ class CodexAppServerRunnerProvider : RunnerProvider {
         env: AgentEnvPolicy,
         holdoutDir: Path?,
         denyList: List<DenyEntry>,
+    ): AgentRunner = create(config, env, holdoutDir, denyList, null)
+
+    /** The runner whose every app server and `loop tool mcp` child starts wrapped by [sandbox] (m5-21). */
+    override fun create(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        holdoutDir: Path?,
+        denyList: List<DenyEntry>,
+        sandbox: RunnerSandbox?,
     ): AgentRunner =
         CodexAppServerRunner(
             CodexAppServerSettings.of(config, holdoutDir, denyList),
             hostEnv = env.hostEnv,
             allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,
+            runnerSandbox = sandbox,
         )
 }

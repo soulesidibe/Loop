@@ -1,10 +1,14 @@
 package loop.core.verify
 
+import loop.core.workspace.LinkedWorkspace
+import loop.core.workspace.WorkspaceHold
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import kotlin.io.path.name
 import kotlin.io.path.readSymbolicLink
@@ -32,6 +36,13 @@ fun interface Fingerprinter {
      * layout check and the pins of [WorkspaceGit]. Itself by default, for a fingerprinter that runs no git of its own.
      */
     fun withClones(roots: CloneRoots): Fingerprinter = this
+
+    /**
+     * This fingerprinter with its [restore] run on the workspace held aside while [hold] says so (m5-23), the workflow
+     * in effect under a sandbox: see [loop.core.workspace.WorkspaceHold]. Itself by default, for a fingerprinter that
+     * restores nothing.
+     */
+    fun withHold(hold: () -> Boolean): Fingerprinter = this
 
     /**
      * Puts the work tree of [workspace] back to its commit (m2-25): the tracked files a check rewrote, and the untracked
@@ -70,12 +81,15 @@ data class UncommittedFiles(
  */
 open class WorkspaceFingerprinter(
     private val workspaceGit: WorkspaceGit = WorkspaceGit(),
+    private val hold: () -> Boolean = { false },
 ) : Fingerprinter {
-    override fun withClones(roots: CloneRoots): Fingerprinter = WorkspaceFingerprinter(workspaceGit.withClones(roots))
+    override fun withClones(roots: CloneRoots): Fingerprinter = WorkspaceFingerprinter(workspaceGit.withClones(roots), hold)
+
+    override fun withHold(hold: () -> Boolean): Fingerprinter = WorkspaceFingerprinter(workspaceGit, hold)
 
     override fun of(workspace: Path): Result<String> =
         try {
-            val root = workspace.toRealPath()
+            val root = realWorkspace(workspace)
             Result.success(if (isGitTop(root)) git(root) else "tree:${treeHash(root)}")
         } catch (e: Exception) {
             // Files.walk throws UncheckedIOException, a process start IOException: both mean no fingerprint.
@@ -85,7 +99,7 @@ open class WorkspaceFingerprinter(
     /** `tree:<hash>` of [workspace] even when it is the top of a git work tree (m4-20), for a `workspace: plain` kind. */
     override fun tree(workspace: Path): Result<String> =
         try {
-            Result.success("tree:${treeHash(workspace.toRealPath())}")
+            Result.success("tree:${treeHash(realWorkspace(workspace))}")
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -96,7 +110,7 @@ open class WorkspaceFingerprinter(
      */
     override fun uncommitted(workspace: Path): Result<UncommittedFiles> =
         try {
-            val root = workspace.toRealPath()
+            val root = realWorkspace(workspace)
             if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
             val hasHead = gitText(root, "rev-parse", "--verify", "-q", "HEAD").first == 0
             val changed =
@@ -117,29 +131,84 @@ open class WorkspaceFingerprinter(
      * are undone, then the untracked files git does not ignore are deleted, the result file aside, and so are the
      * folders their deletion left empty. A nested repository stays. A failure when it is not the top of a git work
      * tree with a commit, or git fails.
+     *
+     * Git and the deletes act by path, unsandboxed (m5-23). Under a sandbox ([withHold]) the restore runs on the
+     * workspace held aside ([WorkspaceHold]): renamed under a name every profile denies, so a process a check left, one
+     * that escaped its process group, can swap no folder of it for a link while git writes or Loop deletes. A link it
+     * left before the hold is one git replaces with the committed folder, and one the deletes skip, never deleted
+     * through. Under the sandbox kind `none` the restore runs in place, where such a process can write anywhere anyway.
+     * Either way, before each delete the folder must still be the one the restore began on, by its file key, else the
+     * restore fails with nothing more deleted.
      */
     override fun restore(workspace: Path): Result<Unit> =
         try {
-            val root = workspace.toRealPath()
-            if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
-            if (gitText(root, "rev-parse", "--verify", "-q", "HEAD").first != 0) throw IOException("$root has no commit")
-            gitInto(root, digest(), "restore", "--source=HEAD", "--staged", "--worktree", "--quiet", *PATHS)
-            names(root, "ls-files", "--others", "--exclude-standard", "-z", *PATHS)
-                .filterNot { it.endsWith("/") }
-                .map { root.resolve(it).normalize() }
-                .filter { it.startsWith(root) && it != root }
-                .forEach { file ->
-                    Files.deleteIfExists(file)
-                    var dir = file.parent
-                    while (dir != null && dir != root && dir.startsWith(root) && isEmptyFolder(dir)) {
-                        Files.delete(dir)
-                        dir = dir.parent
-                    }
-                }
+            val root = realWorkspace(workspace)
+            if (hold()) WorkspaceHold.hold(root, ::restoreIn) else restoreIn(root)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    /** The restore of [restore] in the folder [root], the workspace's real path or the held one. */
+    private fun restoreIn(root: Path) {
+        val key = fileKey(root)
+        if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
+        if (gitText(root, "rev-parse", "--verify", "-q", "HEAD").first != 0) throw IOException("$root has no commit")
+        gitInto(root, digest(), "restore", "--source=HEAD", "--staged", "--worktree", "--quiet", *PATHS)
+        names(root, "ls-files", "--others", "--exclude-standard", "-z", *PATHS)
+            .filterNot { it.endsWith("/") }
+            .map { root.resolve(it).normalize() }
+            .filter { it.startsWith(root) && it != root }
+            .forEach { file ->
+                requireSameFolder(root, key)
+                if (inLink(root, file)) return@forEach
+                Files.deleteIfExists(file)
+                var dir = file.parent
+                while (dir != null && dir != root && dir.startsWith(root) && isEmptyFolder(dir)) {
+                    requireSameFolder(root, key)
+                    Files.delete(dir)
+                    dir = dir.parent
+                }
+            }
+        requireSameFolder(root, key)
+    }
+
+    /** The file key of the folder [root] itself, its device and inode, never through a link. */
+    private fun fileKey(root: Path): Any? = Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+
+    /**
+     * Fails when [root] is no longer the folder of file key [key]: a link now, or another folder, the workspace swapped
+     * while the restore ran (m5-23).
+     */
+    private fun requireSameFolder(
+        root: Path,
+        key: Any?,
+    ) {
+        val now = runCatching { Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+        if (now == null || !now.isDirectory || now.fileKey() != key) {
+            throw IOException("the workspace $root is a link, or another folder, since the restore began; Loop deleted nothing more")
+        }
+    }
+
+    /** Whether a folder between [root] and [file] is a link or no folder: [file] is then skipped, never deleted through it. */
+    private fun inLink(
+        root: Path,
+        file: Path,
+    ): Boolean =
+        generateSequence(file.parent) { it.parent }
+            .takeWhile { it != root && it.startsWith(root) }
+            .any { !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+
+    /**
+     * The real path of [workspace], or an [IOException] when it is a link or sits in one (m5-23): a check or an agent
+     * that swapped its workspace for a link to the project's checkout never gets that checkout restored, its files
+     * deleted or its state read.
+     */
+    private fun realWorkspace(workspace: Path): Path {
+        val root = LinkedWorkspace.resolve(workspace).getOrElse { throw IOException(it.message, it) }
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) throw NoSuchFileException(root.toString())
+        return root
+    }
 
     private fun isEmptyFolder(dir: Path): Boolean =
         Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && Files.list(dir).use { !it.findFirst().isPresent }

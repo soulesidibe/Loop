@@ -11,6 +11,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import loop.api.SandboxCommand
+import loop.api.SandboxedCommand
 import java.io.BufferedReader
 import java.io.IOException
 import java.nio.file.Path
@@ -42,6 +44,10 @@ import kotlin.time.Duration.Companion.seconds
  * release. A `request_approval` call waits for [approvalTimeout] (m5-32), above `loop tool`'s own wait for a new
  * request; past it, the failure says the request stands and a repeat call with the same action only polls it, since a
  * request is never asked twice.
+ *
+ * In the sandbox (m5-21) the runner gives a `wrap`: `loop tool mcp` starts wrapped in the attempt's agent profile, like
+ * the app server, so the only socket of Loop's it reaches is the broker's, by its real path (m5-19's rule), and the
+ * [Reply] carries the wrapped command, whose denials the runner reads once it answered the call.
  */
 internal class LoopToolCall(
     private val launcher: Path,
@@ -51,21 +57,66 @@ internal class LoopToolCall(
     private val releaseTimeout: Duration = RELEASE_TIMEOUT,
     private val approvalTimeout: Duration = APPROVAL_TIMEOUT,
 ) {
-    /** What the tool answers the session. */
+    /**
+     * What the tool answers the session, and in the sandbox the [sandboxed] command `loop tool mcp` ran as, ended, whose
+     * denials are still to read and which is still to free.
+     */
     data class Reply(
         val success: Boolean,
         val text: String,
-    )
+        val sandboxed: SandboxedCommand? = null,
+    ) {
+        /**
+         * Answers the session with this reply through [send]. When [send] fails (the app server is gone, or the turn
+         * was cancelled), the [sandboxed] command is freed, its denials unread, and the failure thrown again.
+         */
+        suspend fun answerWith(send: suspend (Reply) -> Unit) {
+            try {
+                send(this)
+            } catch (e: Throwable) {
+                sandboxed?.release()
+                throw e
+            }
+        }
+    }
 
-    /** Calls [tool] with [arguments] in [workspace], `loop tool mcp` started with exactly [env]. */
+    /**
+     * Calls [tool] with [arguments] in [workspace], `loop tool mcp` started with exactly [env], wrapped by [wrap] when
+     * given (m5-21). A command the sandbox cannot wrap is a failure that names why.
+     */
     suspend fun call(
         tool: String,
         arguments: JsonObject,
         workspace: Path,
         env: Map<String, String>,
+        wrap: ((SandboxCommand) -> SandboxedCommand)? = null,
+    ): Reply {
+        val argv = listOf(launcher.toString(), "tool", "mcp")
+        val wrapped =
+            try {
+                wrap?.invoke(SandboxCommand(argv, workspace, env))
+            } catch (e: Exception) {
+                return failure(tool, "the sandbox cannot wrap loop tool mcp (${e.message ?: e.javaClass.simpleName})")
+            }
+        val reply =
+            try {
+                run(tool, arguments, workspace, wrapped?.argv ?: argv, wrapped?.environment ?: env)
+            } catch (e: Throwable) {
+                wrapped?.release()
+                throw e
+            }
+        return reply.copy(sandboxed = wrapped)
+    }
+
+    private suspend fun run(
+        tool: String,
+        arguments: JsonObject,
+        workspace: Path,
+        argv: List<String>,
+        env: Map<String, String>,
     ): Reply =
         runInterruptible(Dispatchers.IO) {
-            val builder = ProcessBuilder(launcher.toString(), "tool", "mcp").directory(workspace.toFile())
+            val builder = ProcessBuilder(argv).directory(workspace.toFile())
             builder.environment().clear()
             builder.environment().putAll(env)
             val process =

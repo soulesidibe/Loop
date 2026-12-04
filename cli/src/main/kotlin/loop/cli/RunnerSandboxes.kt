@@ -25,15 +25,19 @@ import loop.core.events.EventDefinition
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.sandbox.AttemptPaths
+import loop.core.sandbox.CheckSandbox
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
+import loop.core.workspace.WorkspaceClones
 import loop.runner.acp.AgyAgentHome
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodeSettings
+import loop.runner.codex.CodexAgentHome
+import loop.runner.codex.CodexAppServerSettings
 import loop.runner.process.AgentHome
 import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.SecurityCommand
@@ -42,14 +46,14 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.io.path.isDirectory
 import kotlin.time.Clock
 
 /**
  * The host side of a runner's sandbox (m5-19): every profile is built in the core ([Profiles]) from the workflow's
  * `sandbox:` block [config], its deny list [deny], the attempt's paths and the [host]'s, and the processes are wrapped by
  * [sandbox], the provider's. What an agent needs of `LOOP_HOME` is excepted from its deny: the attempt's tool config
- * snapshot, which `loop tool mcp` reads, and the install of the `loop` launcher ([launcherHome]) when it sits there.
+ * snapshot, which `loop tool mcp` reads, and the install of the `loop` launcher ([launcherHome]) when it sits there. A
+ * workspace reads the objects it borrows only when they are the project's object folder [projectObjects].
  */
 class HostRunnerSandbox(
     override val sandbox: Sandbox,
@@ -59,7 +63,10 @@ class HostRunnerSandbox(
     private val workspaceRoot: Path,
     private val host: HostPaths,
     private val launcherHome: Path? = null,
+    private val projectObjects: Path? = null,
 ) : RunnerSandbox {
+    override val userTemp: Path get() = host.userTemp
+
     override fun environment(
         ctx: AttemptContext,
         env: Map<String, String>,
@@ -84,7 +91,7 @@ class HostRunnerSandbox(
                     loopHome = loopHome,
                     loopHomeNeeds = needs,
                     brokerSocket = ctx.env[BrokerEnv.SOCKET]?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
-                    sharedObjects = sharedObjects(ctx.workspace),
+                    sharedObjects = CheckSandbox.sharedObjects(ctx.workspace, projectObjects),
                     runnerFiles = process.files,
                 ),
                 host,
@@ -105,7 +112,7 @@ class HostRunnerSandbox(
                     workspaceRoot = workspaceRoot,
                     temp = process.temp,
                     loopHome = loopHome,
-                    sharedObjects = sharedObjects(workspace),
+                    sharedObjects = CheckSandbox.sharedObjects(workspace, projectObjects),
                     runnerFiles = process.files,
                 ),
                 host,
@@ -120,22 +127,6 @@ class HostRunnerSandbox(
 
     private companion object {
         const val TOOL_CONFIG = "LOOP_TOOL_CONFIG"
-
-        /**
-         * The object folders a `clone --shared` [workspace] borrows through its `objects/info/alternates`, each made
-         * absolute against the workspace's object folder; none for another workspace.
-         */
-        fun sharedObjects(workspace: Path): List<Path> {
-            val objects = workspace.resolve(".git").resolve("objects")
-            val alternates = objects.resolve("info").resolve("alternates")
-            if (!Files.isRegularFile(alternates)) return emptyList()
-            return runCatching { Files.readAllLines(alternates) }
-                .getOrDefault(emptyList())
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .map { objects.resolve(it).normalize() }
-                .filter { it.isDirectory() }
-        }
     }
 }
 
@@ -195,8 +186,63 @@ fun runnerSandboxFor(
             workspaceRoot = workflow.workspaceRoot,
             host = paths,
             launcherHome = host.launcher().getOrNull()?.let { runCatching { it.toRealPath() }.getOrDefault(it).parent?.parent },
+            projectObjects = projectObjects(workflow, host.rawEnv),
         )
     }
+
+/**
+ * The real path of the object folder of the project of [workflow] in clone mode, the only folder a workspace's alternates
+ * may name for a profile to read it; null in `hooks` mode, where a workspace borrows no objects, or when git cannot name
+ * it, where a clone's git then fails loudly in the sandbox rather than reading more.
+ */
+private fun projectObjects(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): Path? = WorkspaceClones.of(workflow, hostEnv)?.let { runCatching { it.projectObjects() }.getOrNull() }
+
+/**
+ * The sandbox of the checks and holdout checks of [workflow] (m5-23): null when it has no `sandbox:` block or its kind is
+ * `none`, where every check runs as before, else a [CheckSandbox] over the provider of [host] that serves the kind, with
+ * the paths of this machine the agent's profile reads ([hostPaths]). A failure names why it cannot be built: every
+ * command check then could not run, never outside the sandbox.
+ */
+fun checkSandboxFor(
+    workflow: WorkflowFile,
+    host: Host,
+): Result<CheckSandbox>? {
+    val config = workflow.config.sandbox?.takeUnless { it.none } ?: return null
+    return runCatching {
+        val provider =
+            host.sandboxPlugins.getOrThrow().provider(config.kind)
+                ?: throw IllegalStateException("no sandbox plugin serves the sandbox kind ${config.kind}")
+        val paths = hostPaths(host.rawEnv, host.home, host.keychain.file, checkPathEnv(workflow, host.rawEnv)).getOrThrow()
+        CheckSandbox(
+            sandbox = provider.create(),
+            config = config,
+            deny = workflow.config.deny,
+            loopHome = host.loopHome,
+            workspaceRoot = workflow.workspaceRoot,
+            host = paths,
+            // The user temporary folder, where every other profile denies the check's `loop-check-*` folder.
+            tempRoot = paths.userTemp,
+            projectObjects = projectObjects(workflow, host.rawEnv),
+        )
+    }
+}
+
+/**
+ * The added env [hostPaths] reads for the checks of [workflow]: a check gets the host's `PATH`, never `agent.env`'s, but
+ * the agent's build code can run either, so `gh` and the git credential helpers are denied in the folders of both, and
+ * the Gradle user home of `agent.env` stays a denied daemon folder too.
+ */
+private fun checkPathEnv(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): Map<String, String> {
+    val agentEnv = workflow.config.agent.env
+    val path = listOfNotNull(hostEnv[PATH], agentEnv[PATH]).filter { it.isNotBlank() }.distinct().joinToString(":")
+    return agentEnv + (PATH to path)
+}
 
 /**
  * A [RunnerSandbox] whose sandbox keeps what it denied each process it wrapped, by the process's working folder, for a
@@ -350,7 +396,7 @@ fun agyLoginRefusal(
     security: ((AgentHome) -> SecurityCommand)? = null,
 ): String? {
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
-    val reviewer = riskReviewerModel(workflow) != null && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Gemini
+    val reviewer = riskReviewerRuns(workflow) && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Gemini
     if (!runsAgy(workflow) && !reviewer) return null
     return agentLoginRefusal(AgyAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
 }
@@ -382,6 +428,32 @@ fun agentLoginRefusal(
         onSuccess = { found -> if (found) null else "${home.runtime} is not signed in in its agent keychain $keychain: $signIn" },
         onFailure = { "cannot read the agent keychain $keychain (${it.sentence()}): $signIn" },
     )
+}
+
+/**
+ * The start refusal of Codex in the sandbox (m5-21, the owner's decision of 2026-12-04): with `runner.kind:
+ * codex-app-server`, or a Codex merge risk reviewer that runs, and a `sandbox:` kind other than `none`, `loop run`
+ * refuses to start while Codex's agent home under `LOOP_HOME` has no login, `auth.json`, checked by its existence only,
+ * never read; or when an entry a profile writes there, the login, its locks or Codex's temporary login, is a link,
+ * which Loop never follows, each named ([CodexAgentHome.links]). [runnerSandbox] is the workflow's ([runnerSandboxFor]).
+ * The sentence names the sign in command; null when Codex can start.
+ */
+fun codexLoginRefusal(
+    workflow: WorkflowFile,
+    runnerSandbox: RunnerSandbox?,
+): String? {
+    if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
+    val reviewer = riskReviewerRuns(workflow) && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Codex
+    if (workflow.runner.kind != CodexAppServerSettings.KIND && !reviewer) return null
+    val home = CodexAgentHome.of(runnerSandbox.loopHome)
+    val signIn = "run `${CodexAgentHome.SIGN_IN_COMMAND}` and sign in"
+    val links = home.links()
+    if (links.isNotEmpty()) {
+        return "the Codex agent home holds a link, which Loop never follows: ${links.joinToString(", ")}; " +
+            "run `${CodexAgentHome.SIGN_IN_COMMAND}`, which removes it, and sign in"
+    }
+    if (!home.hasLogin()) return "Codex has no agent login at ${home.login} to run in the sandbox: $signIn"
+    return null
 }
 
 /** The first line [argv] printed, trimmed; fails when it exits non zero, prints nothing or runs past 10 seconds. */

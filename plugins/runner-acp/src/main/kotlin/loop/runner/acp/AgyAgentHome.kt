@@ -64,7 +64,8 @@ class AgyAgentHome(
      * a link. Run before each start of `agy` in the agent home; [writeSignInDir] also empties the sign in's gemini dir.
      */
     override fun writeConfig() {
-        listOf(root, agentKeychain.keychains, agentKeychain.preferences).forEach(AgentKeychain::ownFolder)
+        listOf(root, agentKeychain.preferences).forEach(AgentKeychain::ownFolder)
+        agentKeychain.ownKeychains()
         SafeTree.deleteTree(defaultGeminiDir, "could not empty $defaultGeminiDir")?.let { throw IllegalStateException(it) }
         val settings = defaultGeminiDir.resolve(SETTINGS_SUBDIR)
         listOf(defaultGeminiDir, settings).forEach(AgentKeychain::ownFolder)
