@@ -271,9 +271,11 @@ internal class ServerRequestPolicy(
      * denial (m5-08): the violation [matcher] finds first, then [DenyEntry.HOLDOUT_READ] for a command that names the
      * [holdout] folder, then the evidence entry it matched, else [DenyEntry.OTHER] for a command [DenyMatcher.isDenied]
      * holds that no entry names. With the attempt's [probes], a probe keychain read is `token_read_probe` (Loop-234) only
-     * when the [command] itself is proved one: an action text is read with no probes, since Codex unwraps a shell by its
-     * file stem and may show only one stage of a pipeline, so it says nothing of the program that runs. An
-     * `execCommandApproval` joins its words by blanks, which loses their bounds, so it passes none.
+     * when the [command] itself is proved one. An action text never proves a probe, since Codex unwraps a shell by its
+     * file stem and may show only one stage of a pipeline, so it says nothing of the program that runs: it is read with
+     * no probes, unless the [command] is proved, then with the same probes, so the text Codex repeats of a proved probe
+     * keeps its id and an action text can only add a violation. An `execCommandApproval` joins its words by blanks,
+     * which loses their bounds, so it passes none.
      */
     private fun commandRefusal(
         command: String,
@@ -283,7 +285,9 @@ internal class ServerRequestPolicy(
         probes: KeychainProbes? = null,
     ): Refusal? {
         val texts = listOf(command) + actionTexts
-        val ids = listOfNotNull(matcher.idOf(command, launcher, probes)) + actionTexts.mapNotNull { matcher.idOf(it, launcher) }
+        val commandId = matcher.idOf(command, launcher, probes)
+        val actionProbes = probes.takeIf { commandId == DenyEntry.TOKEN_READ_PROBE }
+        val ids = listOfNotNull(commandId) + actionTexts.mapNotNull { matcher.idOf(it, launcher, actionProbes) }
         val violation = ids.firstOrNull { id -> matcher.entries.any { it.id == id && it.denyClass == DenyClass.Violation } }
         val matched = violation ?: ids.firstOrNull() ?: DenyEntry.OTHER.takeIf { texts.any { matcher.isDenied(it, launcher) } }
         return when {

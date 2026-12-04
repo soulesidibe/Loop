@@ -321,6 +321,7 @@ class CodexServerRequestsTest {
             "$workspace/zsh.py -lc '$probe'",
             // The real read is in a later stage, the action shows only the first one.
             "/bin/zsh -lc '$probe | xargs security find-generic-password -w -s'",
+            "$workspace/zsh.py -lc '$probe | xargs security find-generic-password -w -s'",
         ).forEachIndexed { index, command ->
             val action =
                 buildJsonObject {
@@ -332,6 +333,38 @@ class CodexServerRequestsTest {
             assertEquals(decision("decline"), answer, command)
             assertDenied("token_read", command, events)
         }
+    }
+
+    @Test
+    fun `Loop-234 a proved probe keeps its id when Codex repeats its script as an action text`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val probe = "security find-generic-password -s x -w $workspace/t.keychain-db"
+        listOf(probe, "/bin/zsh -lc '$probe'").forEachIndexed { index, command ->
+            val action =
+                buildJsonObject {
+                    put("type", "unknown")
+                    put("command", probe)
+                }
+            val (events, answer) = commandApproval(command, subdir = "probe-proved-$index", action = action, denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied("token_read_probe", command, events)
+        }
+    }
+
+    @Test
+    fun `Loop-234 an action text of a proved probe can still add a violation`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val command = "security find-generic-password -s x -w $workspace/t.keychain-db"
+        val action =
+            buildJsonObject {
+                put("type", "unknown")
+                put("command", "gh auth token")
+            }
+        val (events, answer) = commandApproval(command, subdir = "probe-proved-violation", action = action, denyList = DENY_LIST)
+
+        assertEquals(decision("decline"), answer, command)
+        assertDenied("token_read", command, events)
     }
 
     @Test
