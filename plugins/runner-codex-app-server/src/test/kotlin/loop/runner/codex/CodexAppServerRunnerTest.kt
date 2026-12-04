@@ -528,7 +528,7 @@ class CodexAppServerRunnerTest {
 
     /**
      * m3-19: it now declares continuation, client tools and no cost, occupancy or sandbox, and opens a session. Since
-     * m3-21 it declares usage, and still no cost, which Codex does not report. Since m3-23 it declares occupancy. The name predates m3-19 and is kept because the `deleted_tests` guard refutes any test name that disappears; the
+     * m3-21 it declares usage, and still no cost, which Codex does not report. Since m3-23 it declares occupancy, since m5-21 the sandbox. The name predates m3-19 and is kept because the `deleted_tests` guard refutes any test name that disappears; the
      * maintainer renames it after the merge.
      */
     @Test
@@ -542,7 +542,7 @@ class CodexAppServerRunnerTest {
                 usage = true,
                 cost = false,
                 occupancy = true,
-                sandbox = false,
+                sandbox = true,
             ),
             runner.capabilities,
         )

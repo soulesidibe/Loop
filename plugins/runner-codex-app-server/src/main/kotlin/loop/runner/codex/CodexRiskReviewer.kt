@@ -16,6 +16,7 @@ import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.RunnerSandbox
 import loop.runner.codex.protocol.CodexJson
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -33,11 +34,19 @@ import kotlin.time.Duration.Companion.milliseconds
  * session's tokens from `thread/tokenUsage/updated` and no cost, which Codex does not report. A turn past
  * [RiskReviewRequest.timeoutMs] is stopped, with its app server, and is a [RiskReviewError.Timeout]; a turn that fails,
  * asks for input, cannot start or ends with no agent message is a [RiskReviewError.Crashed].
+ *
+ * Sandbox (m5-21): given a [RunnerSandbox], the app server runs wrapped by it in the read only reviewer profile, with no
+ * writable path but a folder of the review's (Codex's sqlite state and temporary folder, gone with the review) and
+ * Codex's installation id in its home. Codex's own `read-only` sandbox fails nested, so the thread runs on
+ * `danger-full-access`, ephemeral, every approval still declined: the commands Codex holds as known safe run, and Loop's
+ * profile keeps them from writing. The sandbox's denials are read through the seam, where the host records them as
+ * `sandbox_denied` events of the kind `reviewer`, since a [RiskReviewer] has no event stream.
  */
 class CodexRiskReviewer(
     private val settings: CodexAppServerSettings,
     private val hostEnv: Map<String, String> = System.getenv(),
     private val allowedEnvNames: Set<String> = emptySet(),
+    private val runnerSandbox: RunnerSandbox? = null,
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val reviewSettings =
@@ -46,7 +55,7 @@ class CodexRiskReviewer(
                 readOnly = true,
                 turnTimeout = request.timeoutMs.coerceIn(1, CodexAppServerSettings.MAX_TIMEOUT_MS).milliseconds,
             )
-        val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames)
+        val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames, runnerSandbox = runnerSandbox)
         val answer = Answer()
         val end =
             try {

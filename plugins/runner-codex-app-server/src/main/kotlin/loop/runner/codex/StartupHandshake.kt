@@ -144,7 +144,8 @@ sealed interface StartupFailure {
  *   posture in the form `turn/start` takes, on `turn/start`, and the workspace's absolute path as `cwd` on both, see
  *   `docs/spec-decisions.md`, "Codex runner session startup" and "Codex runner approvals, user input, tool calls and
  *   guards". With [readOnly], the merge risk reviewer's thread (bl-214), [READ_ONLY_SANDBOX] and
- *   [READ_ONLY_SANDBOX_POLICY] instead.
+ *   [READ_ONLY_SANDBOX_POLICY] instead, but in Loop's sandbox ([sandboxed], m5-21), where it keeps [SANDBOX] on an
+ *   ephemeral thread.
  */
 internal class StartupHandshake(
     private val workspace: Path,
@@ -155,9 +156,16 @@ internal class StartupHandshake(
     /** bl-214: the merge risk reviewer's thread, on [READ_ONLY_SANDBOX] and [READ_ONLY_SANDBOX_POLICY]. */
     private val readOnly: Boolean = false,
     private val pinnedVersion: String = CodexCliVersion.PINNED,
+    /**
+     * m5-21: the app server runs in Loop's sandbox, whose profile is the boundary. The reviewer's thread then stays on
+     * [SANDBOX], since Codex's own `read-only` sandbox fails nested (every command exits 71), and is ephemeral, so it
+     * writes no rollout in the shared Codex home; Loop's read only profile keeps its commands from writing.
+     */
+    private val sandboxed: Boolean = false,
 ) {
-    private val sandbox: SandboxMode get() = if (readOnly) READ_ONLY_SANDBOX else SANDBOX
-    private val sandboxPolicy: SandboxPolicy get() = if (readOnly) READ_ONLY_SANDBOX_POLICY else SANDBOX_POLICY
+    private val codexReadOnly: Boolean get() = readOnly && !sandboxed
+    private val sandbox: SandboxMode get() = if (codexReadOnly) READ_ONLY_SANDBOX else SANDBOX
+    private val sandboxPolicy: SandboxPolicy get() = if (codexReadOnly) READ_ONLY_SANDBOX_POLICY else SANDBOX_POLICY
 
     /** What the client does after reading one frame. */
     sealed interface Step {
@@ -396,6 +404,7 @@ internal class StartupHandshake(
                         cwd = workspace.toAbsolutePath().toString(),
                         config = config,
                         model = configuredModel,
+                        ephemeral = if (readOnly && sandboxed) true else null,
                     ),
             )
         return withTools(request)
