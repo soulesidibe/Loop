@@ -153,13 +153,19 @@ class ClaudeSandboxTest {
         runBlocking { withTimeout(20.seconds) { runner.run(context("t-2"), "Work on t-2").toList() } }
 
         val (first, again, other) = sandbox.processes.map { it.temp }
-        assertEquals(first, again, "the processes of one issue share its folder, so a resume finds its transcript")
-        assertFalse(first == other, "another issue, another folder")
-        for (folder in listOf(first, other)) {
-            assertEquals(root.resolve("user-temp"), folder.parent)
+        // Loop-246: kept across its processes under a fresh name at each start, which no profile of a process still running names.
+        assertFalse(first == again, "each start moves the issue's folder")
+        assertFalse(first.exists(), "the old name is gone")
+        assertEquals(first.parent, again.parent, "the processes of one issue share its holder, so a resume finds its transcript")
+        assertFalse(first.parent == other.parent, "another issue, another holder")
+        for (folder in listOf(again, other)) {
+            val holder = folder.parent
+            assertEquals(root.resolve("user-temp"), holder.parent)
             // The prefix every profile denies but the attempt's own temporary folder (Profiles.LOOP_ENTRY_PREFIX).
-            assertTrue(folder.fileName.toString().startsWith("loop-claude-issue-"), "$folder")
-            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(folder)), "$folder is 0700")
+            assertTrue(holder.fileName.toString().startsWith("loop-claude-issue-"), "$holder")
+            for (path in listOf(holder, folder, folder.resolve("tmp"), folder.resolve("config"))) {
+                assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(path)), "$path is 0700")
+            }
         }
         val needs = sandbox.processes.first().needs
         assertEquals(listOf(home.keychains), needs.stateFolders, "of the shared agent home only the keychain folder is writable")
@@ -198,11 +204,18 @@ class ClaudeSandboxTest {
 
         run(runner)
 
-        assertEquals("{}", config.resolve("settings.json").readText().trim())
-        assertFalse(config.resolve("CLAUDE.md").exists(), "CLAUDE.md removed")
-        planted.forEach { assertFalse(it.exists(), "$it removed") }
-        assertTrue(transcript.exists(), "the transcripts stay, for a resume")
-        val global = Json.parseToJsonElement(config.resolve(".claude.json").readText()).jsonObject
+        // Loop-246: the folder moved to a fresh name before Loop prepared it.
+        val moved =
+            sandbox.processes
+                .last()
+                .temp
+                .resolve("config")
+        assertFalse(config.exists(), "the old name is gone")
+        assertEquals("{}", moved.resolve("settings.json").readText().trim())
+        assertFalse(moved.resolve("CLAUDE.md").exists(), "CLAUDE.md removed")
+        planted.map { moved.resolve(config.relativize(it)) }.forEach { assertFalse(it.exists(), "$it removed") }
+        assertTrue(moved.resolve(config.relativize(transcript)).exists(), "the transcripts stay, for a resume")
+        val global = Json.parseToJsonElement(moved.resolve(".claude.json").readText()).jsonObject
         assertEquals(setOf("oauthAccount"), global.keys, "the agent home's account, its config keys reset")
     }
 
