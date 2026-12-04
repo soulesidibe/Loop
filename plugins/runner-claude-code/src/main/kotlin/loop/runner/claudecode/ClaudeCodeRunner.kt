@@ -39,9 +39,13 @@ import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.ShellGroupSignaller
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.UUID
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isDirectory
 import kotlin.io.path.writeText
 import kotlin.time.Duration
@@ -1110,11 +1114,16 @@ class ClaudeCodeRunner internal constructor(
         /** True while it runs a wake: an `init` or `assistant` line came while it was idle, no `result` line since. */
         var waking = false
 
-        /** Deletes the settings folder, once; returns the line to report when it could not be deleted. */
+        /**
+         * Deletes the settings folder, once, links deleted and never followed (Loop-244); returns the line to report when
+         * it could not be deleted.
+         */
+        @OptIn(ExperimentalPathApi::class)
         fun deleteSettings(): String? {
             val dir = settingsDir ?: return null
             settingsDir = null
-            return if (dir.toFile().deleteRecursively()) null else "${LOOP_PREFIX}could not delete the claude-code settings folder $dir"
+            val deleted = runCatching { if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursively() }
+            return if (deleted.isSuccess) null else "${LOOP_PREFIX}could not delete the claude-code settings folder $dir"
         }
     }
 
