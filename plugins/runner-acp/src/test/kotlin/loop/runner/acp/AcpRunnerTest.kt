@@ -32,6 +32,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
 
 class AcpRunnerTest {
@@ -546,6 +547,76 @@ class AcpRunnerTest {
         assertEquals(250L, expired.graceMs)
         assertFalse(expired.wake)
         assertEquals(0, expired.wakeMessages)
+    }
+
+    @Test
+    fun `m5-22a without a sandbox run emits the turn's end before the session stops, as before`() {
+        val server =
+            FakeAcpServer.write(dir) {
+                genericHandshake(sessionId = "s-order", stopReason = "end_turn")
+                // Ignore stdin EOF, so the stop waits its whole grace.
+                shell("sleep 30")
+            }
+        val grace = 1500.milliseconds
+        val runner =
+            AcpRunner(
+                settings = AcpSettings(command = server.command, strictMcp = false, readTimeout = FakeAcpServer.READ_TIMEOUT),
+                hostEnv = hostEnv(),
+                allowedEnvNames = emptySet(),
+                addedEnv = emptyMap(),
+                launchProcess = loop.runner.process.ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
+                stopGrace = grace,
+            )
+
+        var endAt = 0L
+        val events = mutableListOf<RunnerEvent>()
+        runBlocking {
+            withTimeout(20.seconds) {
+                runner.run(context(), "Work").collect { event ->
+                    events += event
+                    if (event is RunnerEvent.TurnCompleted) endAt = System.nanoTime()
+                }
+            }
+        }
+        val doneAt = System.nanoTime()
+
+        assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
+        assertTrue(
+            (doneAt - endAt).nanoseconds >= grace - 200.milliseconds,
+            "the end came ${(doneAt - endAt).nanoseconds} before the stop returned, not before the stop",
+        )
+    }
+
+    @Test
+    fun `m5-22a a sandboxed process's temporary folder goes when the process ends, before the session stops`() {
+        val server =
+            FakeAcpServer.write(dir) {
+                genericHandshake(sessionId = "s-temp", stopReason = "end_turn")
+                exit(0)
+            }
+        val sandbox = loop.api.FakeRunnerSandbox(dir.resolve("loop-home").also { it.toFile().mkdirs() })
+        val runner =
+            AcpRunner(
+                settings = AcpSettings(command = server.command, strictMcp = false, readTimeout = FakeAcpServer.READ_TIMEOUT),
+                hostEnv = hostEnv(),
+                allowedEnvNames = emptySet(),
+                addedEnv = emptyMap(),
+                launchProcess = loop.runner.process.ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
+                runnerSandbox = sandbox,
+            )
+
+        runBlocking {
+            withTimeout(20.seconds) {
+                val session = runner.openSession(context())
+                val events = session.runTurn("Work", 1).toList()
+                assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
+                val temp = sandbox.processes.single().temp
+                val deadline = System.nanoTime() + 5.seconds.inWholeNanoseconds
+                while (temp.toFile().exists() && System.nanoTime() < deadline) kotlinx.coroutines.delay(50)
+                assertFalse(temp.toFile().exists(), "the temporary folder $temp outlived its process")
+                session.stop()
+            }
+        }
     }
 
     private fun agyRunner(
