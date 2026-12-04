@@ -12,12 +12,15 @@ import kotlin.time.Instant
  * The stop of an attempt's agent session and what it reads (m4-04, story 104, bl-152). Every stop, at a rotation or at
  * the attempt's end, gives the session a report callback: the [usage] of a wake the session read while it stopped goes
  * to the attempt's spend, the budgets and the ledger, and a stop grace that ended with the runtime still there goes to
- * [graceExpired]. A stop that throws is given to [failed], after what it reported, so its usage still counts.
+ * [graceExpired]. A stop that throws is given to [failed], after what it reported, so its usage still counts. The
+ * sandbox's denials of the runner's process, known only once it ended, which a stop may be the first to see (m5-19), go
+ * to [sandbox]: a [RunnerEvent.SandboxDenied] or a [RunnerEvent.SandboxDenialsIncomplete].
  */
 internal class StopUsage(
     private val usage: suspend (RunnerEvent.Usage) -> Unit,
     private val graceExpired: suspend (RunnerEvent.StopGraceExpired) -> Unit,
     private val failed: suspend (Exception) -> Unit,
+    private val sandbox: suspend (RunnerEvent) -> Unit = {},
 ) {
     /**
      * Stops [session] whatever the attempt's end, even a cancelled one, and routes its reports. Gives the failure's
@@ -30,6 +33,7 @@ internal class StopUsage(
                     when (report) {
                         is RunnerEvent.Usage -> usage(report)
                         is RunnerEvent.StopGraceExpired -> graceExpired(report)
+                        is RunnerEvent.SandboxDenied, is RunnerEvent.SandboxDenialsIncomplete -> sandbox(report)
                         else -> Unit
                     }
                 }
