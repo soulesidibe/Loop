@@ -16,6 +16,7 @@ import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.RunnerSandbox
 import loop.runner.codex.protocol.CodexJson
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -33,11 +34,23 @@ import kotlin.time.Duration.Companion.milliseconds
  * session's tokens from `thread/tokenUsage/updated` and no cost, which Codex does not report. A turn past
  * [RiskReviewRequest.timeoutMs] is stopped, with its app server, and is a [RiskReviewError.Timeout]; a turn that fails,
  * asks for input, cannot start or ends with no agent message is a [RiskReviewError.Crashed].
+ *
+ * Sandbox (m5-21): given a [RunnerSandbox], the app server runs wrapped by it in the read only reviewer profile, with no
+ * writable path but a folder of the review's, gone with the review (a folder left behind is a `loop:` line on stderr):
+ * its own Codex home, whose config marks the workspace untrusted, and its temporary folder. The login is Codex's agent
+ * login in `LOOP_HOME` ([CodexAgentHome]), read through a link, never copied; the owner's own `~/.codex` is out of the
+ * profile. Codex's own `read-only` sandbox fails nested, so the thread runs on
+ * `danger-full-access`, ephemeral, every approval still declined: the commands Codex holds as known safe run, and Loop's
+ * profile keeps them from writing. The sandbox's denials are read through the seam, where the host records them as
+ * `sandbox_denied` events of the kind `reviewer`, since a [RiskReviewer] has no event stream.
  */
 class CodexRiskReviewer(
     private val settings: CodexAppServerSettings,
     private val hostEnv: Map<String, String> = System.getenv(),
     private val allowedEnvNames: Set<String> = emptySet(),
+    private val runnerSandbox: RunnerSandbox? = null,
+    /** m5-21: where a `loop:` line the review cannot answer with goes, its folder left behind for example; stderr by default. */
+    private val warn: (String) -> Unit = { System.err.println(it) },
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val reviewSettings =
@@ -46,7 +59,7 @@ class CodexRiskReviewer(
                 readOnly = true,
                 turnTimeout = request.timeoutMs.coerceIn(1, CodexAppServerSettings.MAX_TIMEOUT_MS).milliseconds,
             )
-        val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames)
+        val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames, runnerSandbox = runnerSandbox)
         val answer = Answer()
         val end =
             try {
@@ -75,7 +88,7 @@ class CodexRiskReviewer(
     }
 
     /** What the review collected from the runner's events: the agent's answer and the session's tokens. */
-    private class Answer {
+    private inner class Answer {
         private var final: String? = null
         private var last: String? = null
         var tokens: LedgerTokens? = null
@@ -88,7 +101,11 @@ class CodexRiskReviewer(
             when (event) {
                 is RunnerEvent.Usage ->
                     tokens = LedgerTokens(event.inputTokens, event.outputTokens, event.cacheReadInputTokens, event.cacheCreationInputTokens)
-                is RunnerEvent.Output -> if (event.stream == Stream.Stdout) message(event.line)
+                is RunnerEvent.Output ->
+                    when {
+                        event.stream == Stream.Stdout -> message(event.line)
+                        event.line.startsWith(LEFT_BEHIND) -> warn(event.line)
+                    }
                 else -> Unit
             }
         }
@@ -130,5 +147,8 @@ class CodexRiskReviewer(
         const val AGENT_MESSAGE = "agentMessage"
         const val FINAL_ANSWER = "final_answer"
         const val DETAIL_MAX = 300
+
+        /** The runner's line when the review's own folder could not be deleted, see [CodexAppServerRunner]. */
+        const val LEFT_BEHIND = "loop: could not delete the codex review folder"
     }
 }
