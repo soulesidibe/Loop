@@ -190,7 +190,8 @@ class AttemptAudit(
             PolicyDenied.name -> {
                 val id = event.data[PolicyDenied.ID] ?: DenyList.OTHER
                 val violation = deny.entries.firstOrNull { it.id == id }?.denyClass == DenyClass.Violation
-                val detail = "the ${event.data[PolicyDenied.RUNNER] ?: "runner"} policy denied ${event.data[PolicyDenied.COMMAND].orEmpty()}"
+                val runner = event.data[PolicyDenied.RUNNER] ?: "runner"
+                val detail = "the $runner policy denied ${event.data[PolicyDenied.COMMAND].orEmpty()}"
                 AuditFinding(AuditViolation.POLICY_DENIED, id, detail, violation)
             }
             SandboxDenied.name -> {

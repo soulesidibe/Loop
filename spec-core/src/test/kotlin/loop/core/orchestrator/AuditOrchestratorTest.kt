@@ -90,7 +90,10 @@ class AuditOrchestratorTest {
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = maxTurns),
-                    kinds = KindsConfig(KindConfig(listOf(CheckConfig.Command("./gradlew test")), delivery = DeliveryConfig(DeliveryPolicy.Auto))),
+                    kinds =
+                        KindsConfig(
+                            KindConfig(listOf(CheckConfig.Command("./gradlew test")), delivery = DeliveryConfig(DeliveryPolicy.Auto)),
+                        ),
                 ),
             path = root.resolve("WORKFLOW.md"),
             trackerKind = "files",

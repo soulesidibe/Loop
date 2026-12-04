@@ -43,7 +43,10 @@ class AttemptAudits(
         io: CoroutineContext,
     ): AttemptAudit {
         val deny = workflow.config.deny
-        val denyRead = workflow.config.sandbox?.denyRead.orEmpty()
+        val denyRead =
+            workflow.config.sandbox
+                ?.denyRead
+                .orEmpty()
         return AttemptAudit(
             attemptId = attemptId,
             project = workflow.path.toAbsolutePath().parent,

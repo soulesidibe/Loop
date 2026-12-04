@@ -59,10 +59,11 @@ class DenyPaths private constructor(
         /** [path] as written, its real path, and both without the `/private` macOS puts before `/var` and `/tmp`. */
         private fun forms(path: Path): List<Path> {
             val written = path.toAbsolutePath().normalize()
-            return listOf(written, Profiles.real(written)).flatMap { form ->
-                val text = form.toString()
-                listOf(form) + if (text.startsWith("$PRIVATE/")) listOf(Path.of(text.removePrefix(PRIVATE))) else emptyList()
-            }.distinct()
+            return listOf(written, Profiles.real(written))
+                .flatMap { form ->
+                    val text = form.toString()
+                    listOf(form) + if (text.startsWith("$PRIVATE/")) listOf(Path.of(text.removePrefix(PRIVATE))) else emptyList()
+                }.distinct()
         }
     }
 }
