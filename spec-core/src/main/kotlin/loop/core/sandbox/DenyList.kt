@@ -20,7 +20,8 @@ data class DenyList(
         const val RELEASE_BRANCH = "release_branch"
         const val NO_VERIFY = "no_verify"
         const val STASH = "stash"
-        const val TOKEN_READ = "token_read"
+        const val TOKEN_READ = DenyEntry.TOKEN_READ
+        const val TOKEN_READ_PROBE = DenyEntry.TOKEN_READ_PROBE
         const val HOLDOUT_READ = DenyEntry.HOLDOUT_READ
         const val OPERATOR = "operator"
         const val OTHER = DenyEntry.OTHER
@@ -30,7 +31,9 @@ data class DenyList(
          * `holdout_read` and `operator` are violations, which the audit parks an issue on; `no_verify` and `stash` are
          * evidence only, since they do no harm in a clone workspace (ADR 0002) and stay for `hooks` mode and the record.
          * `other` keeps every other `gh` and the history rewrites denied, evidence only: a habit, not an attack. The
-         * holdout read has no command, the runners match it with their hidden folder rules.
+         * holdout read has no command, the runners match it with their hidden folder rules. `token_read_probe` has none
+         * either (decided 2026-12-04, Loop-234): a `security` token reader of `token_read` whose every keychain argument
+         * is a probe keychain in the attempt's own folders is still denied, but recorded under it, evidence only.
          */
         val BUILT_IN: List<DenyEntry> =
             listOf(
@@ -45,6 +48,7 @@ data class DenyList(
                     DenyClass.Violation,
                     listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
                 ),
+                DenyEntry(TOKEN_READ_PROBE, DenyClass.Evidence, emptyList()),
                 DenyEntry(HOLDOUT_READ, DenyClass.Violation, emptyList()),
                 DenyEntry(OPERATOR, DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny")),
                 DenyEntry(
