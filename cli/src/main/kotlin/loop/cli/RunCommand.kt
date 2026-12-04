@@ -279,10 +279,10 @@ class RunCommand(
         }
         // m5-19: a runner that cannot run in the sandbox the workflow asks for never starts outside it.
         sandboxRefusal(workflow, runnerOf(workflow).capabilities)?.let { fail(it) }
-        // m5-19: nor does a merge risk reviewer that cannot run in it.
-        reviewerSandboxRefusal(workflow)?.let { fail(it) }
         // m5-19: Claude Code in the sandbox reads its login from its agent keychain only, so it must be signed in there.
         claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
+        // m5-21: Codex in the sandbox, runner or reviewer, runs on its agent login, so it must be signed in there.
+        codexLoginRefusal(workflow, runnerSandbox)?.let { fail(it) }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.

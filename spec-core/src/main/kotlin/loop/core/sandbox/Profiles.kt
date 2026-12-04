@@ -293,7 +293,7 @@ object Profiles {
      * The read only profile of a merge risk reviewer (m5-19): the agent's rules, but no writable path except the
      * [attempt]'s temporary folder and the state its runtime declares in [needs] (Claude Code's keychain folder and
      * `.claude.json`), the workspace readable only, `sandbox.writable` readable only, no broker socket and nothing of
-     * `LOOP_HOME`. Fails like [agent].
+     * `LOOP_HOME`. The system's sockets [needs] declares stay reachable (m5-21, Codex's DNS). Fails like [agent].
      */
     fun reviewer(
         sandbox: SandboxConfig,
@@ -312,7 +312,8 @@ object Profiles {
      * [needs] and [temp]; `~/Library/Keychains`, `LOOP_HOME` ([loopHome]) but the agent home, Loop's entries in the
      * temporary folders and the Gradle daemons denied, the secrets unreadable, the executables of [deny] and the
      * [DENIED_OPERATIONS] refused. The owner's `~/Library/Preferences` is never writable, so a mistake of `security` cannot
-     * change the owner's search list or default keychain. Fails when [needs] has no agent home or the agent home is or
+     * change the owner's search list or default keychain. The system's sockets [needs] declares are reachable (m5-21,
+     * Codex's sign in resolves its login's host), never a broker's. Fails when [needs] has no agent home or the agent home is or
      * holds a denied folder or the home folder.
      */
     fun agentHome(
@@ -344,7 +345,7 @@ object Profiles {
         val readable =
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome + sandbox.readOnly).map(::subpath) +
                 needs.login.map(::fileOrFolder)
-        val readOnly = needs.config.map(::subpath)
+        val readOnly = needs.config.map(::subpath) + sharedNodes(host)
         val exceptions = (listOf(agentHome) + listOfNotNull(temp)).map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
@@ -367,6 +368,8 @@ object Profiles {
                 machServices = needs.machServices,
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
+                // m5-21: the system sockets the runtime declares, the DNS resolver's for Codex's sign in; never a broker.
+                unixSockets = needs.unixSockets.map { real(it).toString() }.distinct(),
             ),
         )
     }
@@ -414,7 +417,7 @@ object Profiles {
         // writable, though the user temporary folder they sit in is. The agent home's config likewise.
         val readOnly =
             sandbox.readOnly.map(::subpath) + generated.map(::literal) + needs.config.map(::subpath) +
-                (if (agent) emptyList() else listOf(subpath(attempt.workspace))) + extra.readOnly
+                (if (agent) emptyList() else listOf(subpath(attempt.workspace))) + sharedNodes(host) + extra.readOnly
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
         // also writable, its state.
@@ -429,7 +432,8 @@ object Profiles {
                 withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
                 subpath(attempt.holdouts) +
                 sandbox.denyRead.map(::subpath)
-        val sockets = listOfNotNull(attempt.brokerSocket).map { real(it).toString() }
+        // m5-21: the broker's socket, the only one of Loop's, then the system's sockets the runtime declares (Codex's DNS).
+        val sockets = (listOfNotNull(attempt.brokerSocket) + needs.unixSockets).map { real(it).toString() }.distinct()
         val allowed = writable + readable + readOnly + exceptions
         return Result.success(
             SandboxProfile(
@@ -450,6 +454,16 @@ object Profiles {
             ),
         )
     }
+
+    /**
+     * The user temporary and cache folders themselves, by a literal rule each, never writable in any profile (m5-21): the
+     * agent writes what they hold, which a literal rule leaves alone, but no process can rename, delete or replace either
+     * folder. Were the user temporary folder movable, a process could move it into its workspace and put a link back, and
+     * reach every folder Loop keeps there by the workspace path, its own `loop` entries and another issue's
+     * `loop-codex-issue-` or `loop-claude-issue-` folder among them. macOS's `sunlnk` flag on `/var/folders/<x>/<y>/T`
+     * stops that rename too, but Loop neither sets nor checks it.
+     */
+    private fun sharedNodes(host: HostPaths): List<SandboxPath> = listOf(literal(host.userTemp), literal(host.userCache))
 
     /**
      * Why the runner's agent home cannot be an exception: it is or holds a denied folder, `LOOP_HOME` or the workspace

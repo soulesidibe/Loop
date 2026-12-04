@@ -12,6 +12,9 @@ import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.workflow.WorkflowFile
 import loop.runner.acp.GeminiRiskReviewer
+import loop.runner.claudecode.ClaudeCodeRiskReviewer
+import loop.runner.codex.CodexAgentHome
+import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -24,6 +27,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Clock
 
 /**
@@ -218,27 +222,6 @@ class RiskReviewerWarningTest {
         fixture.workflow.writeText(fixture.workflow.readText().replace("sandbox:\n  kind: none\n", "sandbox:\n  kind: $kind\n"))
     }
 
-    /**
-     * The name is m5-19's. Since m5-22a only the Codex model is still refused: the Gemini reviewer runs in the read only
-     * profile, so its refusal is lifted, and the next case checks the reviewer it gets.
-     */
-    @Test
-    fun `m5-19 a Codex or Gemini reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
-        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
-        withSandbox("seatbelt")
-
-        assertEquals(
-            "kinds.code.delivery.risk.reviewer is gpt-6.1-sol, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
-                "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none",
-            reviewerSandboxRefusal(workflow()),
-        )
-
-        fixture.writeWorkflow()
-        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gemini-4-neon-high"))
-        withSandbox("seatbelt")
-        assertNull(reviewerSandboxRefusal(workflow()), "m5-22a lifted the refusal of the Gemini reviewer")
-    }
-
     @Test
     fun `m5-22a a Gemini reviewer model under a sandbox is no longer refused, and gets a reviewer wrapped by the sandbox`() {
         val bin = root.resolve("bin-agy")
@@ -247,47 +230,199 @@ class RiskReviewerWarningTest {
         withSandbox("seatbelt")
         val workflow = workflow()
 
-        assertNull(reviewerSandboxRefusal(workflow), "the Gemini reviewer runs in the read only profile")
         val sandbox = StubRunnerSandbox(root.resolve("loop-home"))
         val records = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
         assertIs<ReviewerDenials>(riskReviewerFor(workflow, mapOf("PATH" to "$bin"), emptySet(), sandbox = sandbox, denials = records))
         assertIs<GeminiRiskReviewer>(riskReviewerFor(workflow, mapOf("PATH" to "$bin"), emptySet(), sandbox = sandbox))
     }
 
+    /**
+     * The name is m5-19's, which refused a reviewer that could not run in the sandbox. Since m5-21 (Codex) and m5-22a
+     * (Gemini) every runtime's reviewer runs in its read only profile, so neither model is refused: each gets a reviewer
+     * wrapped by the sandbox, with its denials recorded, and no startup warning.
+     */
+    @Test
+    fun `m5-19 a Codex or Gemini reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
+        val bin = root.resolve("bin")
+        executable(bin.resolve("codex"))
+        executable(bin.resolve("agy"))
+        val host = mapOf("PATH" to "$bin", "HOME" to root.toString())
+        val record = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
+        for (model in listOf("gpt-6.1-sol", "gemini-4-neon-high")) {
+            fixture.writeWorkflow()
+            useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", model))
+            withSandbox("seatbelt")
+            val workflow = workflow()
+
+            assertTrue(riskReviewerRuns(workflow), model)
+            assertNull(riskReviewerWarning(workflow, host), model)
+            val sandbox = StubRunnerSandbox(root.resolve("loop-home"))
+            assertIs<ReviewerDenials>(riskReviewerFor(workflow, host, emptySet(), sandbox = sandbox, denials = record), model)
+        }
+    }
+
+    /**
+     * The name is m5-19's. A Claude reviewer under a sandbox runs wrapped by it, with its denials recorded; under sandbox
+     * kind none it runs unwrapped; under policy human no reviewer runs.
+     */
     @Test
     fun `m5-19 no refusal for a Claude reviewer under a sandbox, for sandbox kind none, or with no reviewer that runs`() {
+        val bin = root.resolve("bin-claude")
+        executable(bin.resolve("claude"))
+        val host = mapOf("PATH" to "$bin")
+        val record = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
+        val sandbox = StubRunnerSandbox(root.resolve("loop-home"))
         useCodex()
         withSandbox("seatbelt")
-        assertNull(reviewerSandboxRefusal(workflow()), "a Claude reviewer runs in the sandbox")
+        assertIs<ReviewerDenials>(riskReviewerFor(workflow(), host, emptySet(), sandbox = sandbox, denials = record), "seatbelt")
 
         fixture.writeWorkflow()
-        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
+        useCodex()
         withSandbox("none")
-        assertNull(reviewerSandboxRefusal(workflow()), "sandbox kind none")
+        assertIs<ClaudeCodeRiskReviewer>(riskReviewerFor(workflow(), host, emptySet()), "sandbox kind none")
 
         fixture.writeWorkflow()
         useCodex(delivery = PULL_REQUEST.replace("POLICY", "human") + MERGE)
         withSandbox("seatbelt")
-        assertNull(reviewerSandboxRefusal(workflow()), "no reviewer runs under policy human")
+        assertFalse(riskReviewerRuns(workflow()), "no reviewer runs under policy human")
     }
 
+    /**
+     * The name is m5-19's, whose reload named a reviewer the sandbox could not run. Since m5-21 and m5-22a every runtime's
+     * reviewer runs in the sandbox, so a reload that names a Codex or Gemini reviewer gives no reviewer warning.
+     */
     @Test
     fun `m5-19 a reload that names a Codex reviewer under a sandbox warns that every result waits for loop approve`() {
         useCodex()
         withSandbox("seatbelt")
         val previous = workflow()
-        fixture.writeWorkflow()
-        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
-        withSandbox("seatbelt")
-        val reloaded = workflow()
+        for (model in listOf("gpt-6.1-sol", "gemini-4-neon-high")) {
+            fixture.writeWorkflow()
+            useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", model))
+            withSandbox("seatbelt")
 
-        assertContains(
-            reloadWarnings(previous, reloaded, emptyMap()),
-            "kinds.code.delivery.risk.reviewer is gpt-6.1-sol, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
-                "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none. Until loop run is " +
-                "restarted no merge risk reviewer runs, so every result waits for loop approve",
+            assertEquals(emptyList(), reloadWarnings(previous, workflow(), emptyMap()).filter { "risk.reviewer" in it }, model)
+        }
+    }
+
+    @Test
+    fun `m5-21 a Codex reviewer model under a sandbox is not refused, its reviewer runs in the sandbox with its denials recorded`() {
+        val bin = root.resolve("bin-codex")
+        executable(bin.resolve("codex"))
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"), codexCommand = "codex app-server")
+        withSandbox("seatbelt")
+        val workflow = workflow()
+        val host = mapOf("PATH" to "$bin", "HOME" to root.toString())
+        val record = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
+
+        assertNull(riskReviewerWarning(workflow, host))
+        assertIs<ReviewerDenials>(riskReviewerFor(workflow, host, emptySet(), sandbox = NoRunnerSandbox(root), denials = record))
+        assertIs<CodexRiskReviewer>(riskReviewerFor(workflow, host, emptySet(), sandbox = NoRunnerSandbox(root)))
+        assertEquals(emptyList(), reloadWarnings(workflow, workflow, emptyMap()).filter { "risk.reviewer" in it })
+    }
+
+    @Test
+    fun `m5-21 the Codex runner under a sandbox refuses to start while its agent home has no login, naming the sign in`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val sandbox = NoRunnerSandbox(fixture.loopHome)
+        val home = CodexAgentHome.of(fixture.loopHome)
+
+        assertEquals(
+            "Codex has no agent login at ${home.login} to run in the sandbox: run `loop sign-in codex` and sign in",
+            codexLoginRefusal(workflow(), sandbox),
         )
-        assertEquals(emptyList(), reloadWarnings(reloaded, reloaded, emptyMap()).filter { "risk.reviewer" in it })
+
+        home.writeConfig()
+        home.login.writeText("{}")
+        assertNull(codexLoginRefusal(workflow(), sandbox), "signed in, checked by its existence only")
+    }
+
+    @Test
+    fun `m5-21 a Codex agent login that is a link refuses the start, never followed`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val home = CodexAgentHome.of(fixture.loopHome)
+        home.writeConfig()
+        Files.createSymbolicLink(home.login, root.resolve("elsewhere.json").also { it.writeText("{}") })
+
+        assertEquals(
+            "the Codex agent home holds a link, which Loop never follows: ${home.login}; " +
+                "run `loop sign-in codex`, which removes it, and sign in",
+            codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)),
+        )
+    }
+
+    @Test
+    fun `m5-21 a link beside a real Codex agent login refuses the start, naming the link`() {
+        useCodex()
+        withSandbox("seatbelt")
+        val home = CodexAgentHome.of(fixture.loopHome)
+        home.writeConfig()
+        home.login.writeText("{}")
+        val link = home.root.resolve(".auth-")
+        Files.createSymbolicLink(link, root.resolve("elsewhere").also { Files.createDirectories(it) })
+
+        assertEquals(
+            "the Codex agent home holds a link, which Loop never follows: $link; run `loop sign-in codex`, which removes it, and sign in",
+            codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)),
+        )
+    }
+
+    @Test
+    fun `m5-21 a Codex reviewer under a sandbox needs the agent login too, with any runner`() {
+        useCodex(claudeCode = "claude", delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
+        withSandbox("seatbelt")
+        fixture.workflow.writeText(fixture.workflow.readText().replace("kind: codex-app-server", "kind: claude-code"))
+
+        assertContains(codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)).orEmpty(), "Codex has no agent login")
+    }
+
+    @Test
+    fun `m5-21 no Codex login refusal for sandbox kind none, another runner and reviewer, or no sandbox`() {
+        useCodex()
+        assertNull(codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)), "sandbox kind none")
+        withSandbox("seatbelt")
+        assertNull(codexLoginRefusal(workflow(), null), "no runner sandbox")
+
+        fixture.writeWorkflow()
+        withSandbox("seatbelt")
+        assertNull(codexLoginRefusal(workflow(), NoRunnerSandbox(fixture.loopHome)), "the command runner, no Codex reviewer")
+    }
+
+    /** A [RunnerSandbox] whose profiles are empty and whose sandbox never runs, for the wiring only. */
+    private class NoRunnerSandbox(
+        override val loopHome: Path,
+    ) : RunnerSandbox {
+        override val userTemp: Path = loopHome.resolve("user-temp")
+
+        override val sandbox: Sandbox =
+            object : Sandbox {
+                override val kind: String = "seatbelt"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = error("not run")
+            }
+
+        override fun environment(
+            ctx: AttemptContext,
+            env: Map<String, String>,
+            temp: Path,
+        ): Map<String, String> = env
+
+        override fun agent(
+            ctx: AttemptContext,
+            process: RunnerProcess,
+        ): SandboxProfile = SandboxProfile()
+
+        override fun reviewer(
+            workspace: Path,
+            process: RunnerProcess,
+        ): SandboxProfile = SandboxProfile()
+
+        override fun agentHome(needs: SandboxNeeds): SandboxProfile = SandboxProfile()
     }
 
     private companion object {
@@ -312,6 +447,8 @@ class RiskReviewerWarningTest {
     private class StubRunnerSandbox(
         override val loopHome: Path,
     ) : RunnerSandbox {
+        override val userTemp: Path = loopHome.resolve("user-temp")
+
         override val sandbox: Sandbox =
             object : Sandbox {
                 override val kind: String = "seatbelt"
