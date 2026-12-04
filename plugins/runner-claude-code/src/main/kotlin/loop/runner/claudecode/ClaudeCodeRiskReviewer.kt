@@ -39,8 +39,9 @@ import kotlin.io.path.writeText
  * run that cannot start, exits in error or prints no result is a [RiskReviewError.Crashed].
  *
  * Sandbox (m5-19): given a [RunnerSandbox], the reviewer runs in Claude Code's agent home, its config rewritten and its
- * keychain unlocked first, wrapped by the sandbox in the read only reviewer profile: no writable path but its own
- * temporary folder, beside its settings, and the agent home's keychain folder and `.claude.json`. Once it ended, the
+ * keychain unlocked first, wrapped by the sandbox in the read only reviewer profile: no writable path but its own folder
+ * beside its settings, its config folder and temporary folder (gone with the review), and the agent home's keychain
+ * folder. Once it ended, the
  * sandbox's denials are read through the seam, where the host records them as `sandbox_denied` events of the kind
  * `reviewer`, since a [RiskReviewer] has no event stream.
  */
@@ -62,9 +63,12 @@ class ClaudeCodeRiskReviewer internal constructor(
     ) : this(command, hostEnv, allowedEnvNames, holdoutDir, denyList, runnerSandbox?.let { ClaudeSandbox(it, hostEnv) })
 
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
-        sandbox?.prepare()?.let { return Result.failure(RiskReviewError.Crashed(it)) }
         val settingsDir = createTempDirectory(SETTINGS_DIR_PREFIX)
         try {
+            // m5-19: a config folder of its own, gone with the review, the agent home's config rewritten and its keychain unlocked.
+            val box = sandbox
+            val session = box?.reviewSession(settingsDir)
+            session?.let { box.prepare(it) }?.let { return Result.failure(RiskReviewError.Crashed(it)) }
             val settings = settingsDir.resolve("settings.json")
             settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
             val mcp = settingsDir.resolve("mcp.json")
@@ -77,10 +81,11 @@ class ClaudeCodeRiskReviewer internal constructor(
             val base = agentEnvironment(allowed = allowed, host = hostEnv) + ISOLATION_ENV
             val wrapped =
                 try {
-                    sandbox?.let { box ->
-                        val temp = box.temp(settingsDir)
-                        val launch = box.reviewer(request.workspace, temp, listOf(settings, mcp))
-                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, box.environment(null, base, temp)), launch.profile)
+                    if (box != null && session != null) {
+                        val launch = box.reviewer(request.workspace, session, listOf(settings, mcp))
+                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, box.environment(null, base, session)), launch.profile)
+                    } else {
+                        null
                     }
                 } catch (e: Exception) {
                     return Result.failure(RiskReviewError.Crashed("the sandbox cannot wrap $command: ${e.message}", e))

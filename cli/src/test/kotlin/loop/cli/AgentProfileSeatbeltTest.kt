@@ -558,7 +558,8 @@ class AgentProfileSeatbeltTest {
         val run =
             first.withDenial {
                 it.target == home.resolve(".git-credentials").toString() ||
-                    it.operation.startsWith("process-exec") && it.target.startsWith(gitExecPath.parent.parent.toString())
+                    it.operation.startsWith("process-exec") &&
+                    it.target.startsWith(gitExecPath.parent.parent.toString())
             }
 
         assertFalse(secret in first.output || secret in run.output, "the helper read the credential")

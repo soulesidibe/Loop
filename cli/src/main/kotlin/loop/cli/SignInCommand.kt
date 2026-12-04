@@ -109,7 +109,7 @@ class SignInClaudeCodeCommand(
             val claudeFiles = listOf(claude, runCatching { claude.toRealPath() }.getOrDefault(claude)).distinct()
             val profile =
                 Profiles
-                    .agentHome(SandboxConfig(SEATBELT, readHome = claudeFiles), DenyList(), home.agentNeeds(), host.loopHome, temp, paths)
+                    .agentHome(SandboxConfig(SEATBELT, readHome = claudeFiles), DenyList(), home.signInNeeds(), host.loopHome, temp, paths)
                     .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
             echo("Signing Claude Code in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
             val code =
@@ -151,7 +151,7 @@ class SignInClaudeCodeCommand(
         home: ClaudeAgentHome,
         temp: Path,
     ): Map<String, String> =
-        BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() + home.environment() +
+        BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() + home.environment(home.configDir) +
             mapOf("TMPDIR" to temp.toString(), "CLAUDE_CODE_TMPDIR" to temp.createDirectories().toString())
 
     private fun fail(message: String): Nothing = throw StartupFailure(message)

@@ -245,7 +245,7 @@ class ClaudeCodeSeatbeltTest {
                 .agent(
                     SandboxConfig(SEATBELT),
                     DenyList(),
-                    agentHome.agentNeeds(),
+                    agentHome.needs(temp.resolve("config")),
                     AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = temp, loopHome = loopHome),
                     paths,
                 ).getOrThrow()
@@ -396,13 +396,13 @@ class ClaudeCodeSeatbeltTest {
             .createDirectories()
             .resolve("planted.md")
             .writeText("planted")
-        val record = agentHome.configDir.resolve("debug/sign-in.txt")
+        // The keychain folder, which the sign in's profile writes, with `.claude.json`, and nothing else of the agent home.
+        val record = agentHome.keychains.resolve("sign-in.txt")
         val claude =
             executable(
                 root.resolve("bin/claude"),
                 """
                 |#!/bin/sh
-                |mkdir -p "${'$'}CLAUDE_CONFIG_DIR/debug"
                 |{
                 |  echo "ARGS=${'$'}*"
                 |  echo "HOME=${'$'}HOME"

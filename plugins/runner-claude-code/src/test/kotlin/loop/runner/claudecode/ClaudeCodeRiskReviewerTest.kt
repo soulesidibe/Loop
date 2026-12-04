@@ -115,11 +115,14 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
             val wrapped = sandbox.fake.wrapped.single()
             assertEquals(workspace, wrapped.command.cwd)
             val process = sandbox.asked.single()
-            assertEquals(home.reviewerNeeds(), process.needs, "the reviewer's needs: the keychain folder and the claude json")
-            assertEquals(process.temp.toString(), wrapped.command.environment["TMPDIR"])
-            assertEquals(process.temp.toString(), wrapped.command.environment["CLAUDE_CODE_TMPDIR"])
+            val config = process.temp.resolve("config")
+            assertEquals(home.needs(config), process.needs, "the reviewer's needs: of the agent home only the keychain folder")
+            assertEquals(process.temp.resolve("tmp").toString(), wrapped.command.environment["TMPDIR"])
+            assertEquals(process.temp.resolve("tmp").toString(), wrapped.command.environment["CLAUDE_CODE_TMPDIR"])
             assertEquals(home.root.toString(), wrapped.command.environment["HOME"])
-            assertEquals(home.configDir.toString(), wrapped.command.environment["CLAUDE_CONFIG_DIR"])
+            assertEquals(config.toString(), wrapped.command.environment["CLAUDE_CONFIG_DIR"], "a config folder of its own review")
+            assertEquals(home.configDir.toString(), wrapped.command.environment["CLAUDE_SECURESTORAGE_CONFIG_DIR"])
+            assertFalse(process.temp.exists(), "its folder is gone with the review")
             assertEquals(listOf(listOf(denial)), read, "the denials are read through the seam once the reviewer ended")
         }
 
