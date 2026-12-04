@@ -90,6 +90,11 @@ class Host(
      * addexclusion`, which took 11 seconds on an empty folder; tests fake it.
      */
     val excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
+    /**
+     * m5-22a: the runner plugins this host uses instead of those it finds, null to find them; tests give a provider that
+     * declares a capability its runner does not declare yet.
+     */
+    private val runners: Result<RunnerPlugins>? = null,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -113,7 +118,7 @@ class Host(
 
     /** The runner plugins of this host (m3-04): the classpath's, then those of the JARs in `<LOOP_HOME>/plugins/`. */
     val runnerPlugins: Result<RunnerPlugins> by lazy {
-        pluginFolder.fold(onSuccess = { RunnerPlugins.discover(it) }, onFailure = { Result.failure(it) })
+        runners ?: pluginFolder.fold(onSuccess = { RunnerPlugins.discover(it) }, onFailure = { Result.failure(it) })
     }
 
     /** The tracker plugins of this host (m3-05), found like [runnerPlugins]: `files` and `github` on the classpath, then the JARs'. */
