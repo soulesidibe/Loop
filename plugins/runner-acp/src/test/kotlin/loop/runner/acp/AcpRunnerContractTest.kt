@@ -38,9 +38,10 @@ class AcpRunnerContractTest : AgentRunnerContract() {
         val denial = SandboxDenial("file-write-create", "/denied/by/the/fake")
         val fake = FakeRunnerSandbox(Files.createDirectories(scratch.resolve("loop-home")))
         val seatbelt = FakeSandbox(kind = "seatbelt", denials = listOf(denial))
-        val sandbox = object : RunnerSandbox by fake {
-            override val sandbox = seatbelt
-        }
+        val sandbox =
+            object : RunnerSandbox by fake {
+                override val sandbox = seatbelt
+            }
         val report = scratch.resolve("sandboxed-report")
         val runner = sandboxedProbe(report, sandbox)
 
@@ -57,7 +58,12 @@ class AcpRunnerContractTest : AgentRunnerContract() {
         assertEquals(home.resolve(geminiDir).toRealPath(), declared.needs.home?.toRealPath())
         assertEquals(listOf(declared.needs.home), declared.needs.stateFolders)
         assertEquals(AgySandbox.HOSTS, declared.needs.hosts)
-        assertTrue(declared.temp.fileName.toString().startsWith(AgySandbox.TEMP_PREFIX), "${declared.temp}")
+        assertTrue(
+            declared.temp.fileName
+                .toString()
+                .startsWith(AgySandbox.TEMP_PREFIX),
+            "${declared.temp}",
+        )
         assertEquals(declared.temp.toString(), wrapped.command.environment["TMPDIR"])
         assertFalse(declared.temp.exists(), "the temporary folder ${declared.temp} is removed at the stop")
         val denied = events.filterIsInstance<RunnerEvent.SandboxDenied>()
@@ -73,7 +79,12 @@ class AcpRunnerContractTest : AgentRunnerContract() {
         val events = runBlocking { runner.run(context(), "").toList() }
 
         assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
-        assertContains(fake.sandbox.wrapped.single().command.argv, "--sandbox")
+        assertContains(
+            fake.sandbox.wrapped
+                .single()
+                .command.argv,
+            "--sandbox",
+        )
     }
 
     /** The probe agent of [succeedingRunner], writing [report], wrapped by [sandbox]. */

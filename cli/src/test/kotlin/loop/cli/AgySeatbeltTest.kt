@@ -286,7 +286,7 @@ class AgySeatbeltTest {
             """printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'""",
             "IFS= read -r line || exit 0",
             "( echo planted > '$written' ) 2>/dev/null",
-            """printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-review-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"${VERDICT.replace("\"", "\\\"")}"}}}}'""",
+            """printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-review-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"$ESCAPED_VERDICT"}}}}'""",
             """printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":9,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":1}}}'""",
             "while IFS= read -r line; do :; done",
             "exit 0",
@@ -456,6 +456,9 @@ class AgySeatbeltTest {
     private companion object {
         const val MODEL = "gemini-4-neon-high"
         const val VERDICT = """{"dimensions":{"impact":{"verdict":"low"}}}"""
+
+        /** [VERDICT] as the text of a JSON string. */
+        val ESCAPED_VERDICT = VERDICT.replace("\"", "\\\"")
 
         /** The name of the variable that hands the fake its profile file. */
         const val PROFILE_ENV = "LOOP_TEST_PROFILE"
