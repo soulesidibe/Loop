@@ -37,11 +37,14 @@ import kotlin.io.path.createDirectories
 internal class ClaudeSandbox(
     private val runnerSandbox: RunnerSandbox,
     private val hostEnv: Map<String, String>,
-    private val prepareHome: (ClaudeAgentHome) -> Result<Unit> = ::unlockHome,
+    /** Unlocks the agent keychain before each start; by default `security` inside the agent home's profile ([unlockHome]). */
+    prepareHome: ((ClaudeAgentHome) -> Result<Unit>)? = null,
     /** Where the issues' folders go, the host's temporary folder. */
     private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
 ) {
     val home: ClaudeAgentHome = ClaudeAgentHome.of(runnerSandbox.loopHome)
+
+    private val prepareHome: (ClaudeAgentHome) -> Result<Unit> = prepareHome ?: { unlockHome(it, runnerSandbox, hostEnv) }
 
     /**
      * The folder of one session or review, writable in its profile as its temporary folder: its config folder [config],
@@ -152,8 +155,17 @@ internal class ClaudeSandbox(
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
         const val ISSUE_PREFIX = "loop-claude-issue-"
 
-        /** Unlocks the agent keychain of [home] with `security` and its empty password. */
-        fun unlockHome(home: ClaudeAgentHome): Result<Unit> = home.unlock(AgentHomeSecurity(home))
+        /**
+         * Unlocks the agent keychain of [home] with `security` and its empty password, wrapped by the sandbox of
+         * [runnerSandbox] inside the agent home's profile ([ClaudeAgentHome.keychainNeeds]), since an agent can write the
+         * keychain folder. [hostEnv] gives `USER`.
+         */
+        fun unlockHome(
+            home: ClaudeAgentHome,
+            runnerSandbox: RunnerSandbox,
+            hostEnv: Map<String, String>,
+        ): Result<Unit> =
+            runCatching { AgentHomeSecurity.sandboxed(home, hostEnv, runnerSandbox) }.mapCatching { home.unlock(it).getOrThrow() }
 
         /**
          * The events of what the sandbox denied a Claude Code process that [exited]: one [RunnerEvent.SandboxDenied] per

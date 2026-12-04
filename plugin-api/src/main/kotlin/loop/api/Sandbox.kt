@@ -235,6 +235,14 @@ public interface RunnerSandbox {
         workspace: Path,
         process: RunnerProcess,
     ): SandboxProfile
+
+    /**
+     * The profile of a process the runner starts in its runtime's agent home outside any attempt, `security` unlocking
+     * or reading the agent keychain for example: of the home folder only the agent home of [needs] readable, writable
+     * only the state of [needs], `~/Library/Keychains` denied, never more reach than an agent. Throws when the profile
+     * cannot be built.
+     */
+    public fun agentHome(needs: SandboxNeeds): SandboxProfile
 }
 
 /**
