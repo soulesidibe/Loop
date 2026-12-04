@@ -8,11 +8,8 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
-import kotlin.io.path.createDirectories
 
 /**
  * How Claude Code runs in the sandbox (m5-19): every process of a session or of the merge risk reviewer starts wrapped by
@@ -28,6 +25,11 @@ import kotlin.io.path.createDirectories
  * which every profile denies but the attempt's own temporary folder, so no other attempt reads or writes it. It is kept
  * across the processes of the issue, since a later turn or attempt resumes its session (`--resume`, m4-46) from the
  * transcripts there; the attempts of one issue never run at once.
+ *
+ * Why it moves at each start (Loop-246): a process the agent left running keeps the profile of its start, which writes
+ * the session's folder, and could swap a folder there for a link while Loop prepares it host side. So the session's
+ * folder lives in a holder that no profile names, and each start moves it to a fresh name there ([SessionHolder.claim])
+ * before Loop checks or writes anything in it, and builds the profile on that name.
  *
  * The tool homes (the question left open by the spec): Claude Code's Bash tool inherits its `HOME`, the agent home, so a
  * tool call's `~` is the agent home. Gradle and git still use the owner's: `GRADLE_USER_HOME` is the owner's `~/.gradle`
@@ -47,8 +49,8 @@ internal class ClaudeSandbox(
     private val prepareHome: (ClaudeAgentHome) -> Result<Unit> = prepareHome ?: { unlockHome(it, runnerSandbox, hostEnv) }
 
     /**
-     * The folder of one session or review, writable in its profile as its temporary folder: its config folder [config],
-     * `CLAUDE_CONFIG_DIR`, and its temporary folder [temp], `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
+     * The folder of one session or review for one start, writable in its profile as its temporary folder: its config
+     * folder [config], `CLAUDE_CONFIG_DIR`, and its temporary folder [temp], `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
      */
     class Session(
         val root: Path,
@@ -58,8 +60,9 @@ internal class ClaudeSandbox(
     }
 
     /**
-     * The folder of the issue of [ctx]: `loop-claude-issue-` and a hash of its project and issue in the host's temporary
-     * folder, mode 0700, made when missing. Throws when it is not a folder of its own, a link for example.
+     * The folder of the issue of [ctx] for one start, moved to a fresh name ([SessionHolder.claim]) in its holder,
+     * `loop-claude-issue-` and a hash of its project and issue in the host's temporary folder, mode 0700, made when
+     * missing. Throws when the holder is not a folder of its own, a link for example.
      */
     fun issueSession(ctx: AttemptContext): Session {
         val key = "${ctx.projectId.value}\n${ctx.issue.id}"
@@ -67,15 +70,11 @@ internal class ClaudeSandbox(
         return session(tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS)))
     }
 
-    /** The folder of a review in its settings folder [settingsDir], gone with it. */
+    /** The folder of a review, held in its settings folder [settingsDir], gone with it. */
     fun reviewSession(settingsDir: Path): Session = session(settingsDir.resolve(REVIEW))
 
-    private fun session(root: Path): Session {
-        check(!Files.isSymbolicLink(root)) { "the session folder $root is a link" }
-        root.createDirectories()
-        Files.setPosixFilePermissions(root, PosixFilePermissions.fromString(FOLDER_MODE))
-        return Session(root).also { it.temp.createDirectories() }
-    }
+    /** The session of [holder], out of every running process's reach, with its temporary folder, a link there replaced. */
+    private fun session(holder: Path): Session = Session(SessionHolder(holder).claim()).also { AgentFolders.own(it.temp) }
 
     /**
      * Rewrites the agent home's config and the config of [session], and unlocks the agent keychain; null when done, else
@@ -149,7 +148,6 @@ internal class ClaudeSandbox(
         private const val TEMP = "tmp"
         private const val CONFIG = "config"
         private const val REVIEW = "session"
-        private const val FOLDER_MODE = "rwx------"
         private const val ISSUE_DIGITS = 16
 
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
