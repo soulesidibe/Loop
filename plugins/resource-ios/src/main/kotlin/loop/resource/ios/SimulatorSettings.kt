@@ -2,13 +2,15 @@ package loop.resource.ios
 
 import loop.api.ResourceDeclaration
 import loop.api.ResourceException
+import java.nio.file.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
  * The `provider` map of an `ios-simulator` entry (m4-27), checked when the resource is prepared: a [deviceType], with
  * an optional [runtime], to create a simulator, or a [base] simulator, by name or UDID, to clone, and the
- * [prepareTimeout] of the create or clone, the boot and the wait together.
+ * [prepareTimeout] of the create or clone, the boot and the wait together. Since m5-26 also `derived_data_path`, the
+ * check's and never the simulator's, read by [derivedDataPath].
  */
 internal data class SimulatorSettings(
     val deviceType: String?,
@@ -21,7 +23,8 @@ internal data class SimulatorSettings(
         const val RUNTIME = "runtime"
         const val BASE = "base"
         const val PREPARE_TIMEOUT = "prepare_timeout_seconds"
-        val KEYS = listOf(DEVICE_TYPE, RUNTIME, BASE, PREPARE_TIMEOUT)
+        const val DERIVED_DATA_PATH = "derived_data_path"
+        val KEYS = listOf(DEVICE_TYPE, RUNTIME, BASE, PREPARE_TIMEOUT, DERIVED_DATA_PATH)
         val DEFAULT_PREPARE_TIMEOUT = 300.seconds
         val PREPARE_TIMEOUT_LIMITS = 1L..3600L
 
@@ -55,6 +58,33 @@ internal data class SimulatorSettings(
                         )
                 } ?: DEFAULT_PREPARE_TIMEOUT
             return SimulatorSettings(deviceType, runtime, base, timeout)
+        }
+
+        /**
+         * The DerivedData folder that [resource] names for the checks holding it (m5-26), absolute and normalized: a
+         * path relative to the check's [workspace], `~/` for the owner's [home], or absolute. Null when the entry names
+         * none. A [ResourceException] for a `..` segment, which could climb into another workspace, and for `~user`.
+         */
+        fun derivedDataPath(
+            resource: ResourceDeclaration,
+            home: Path,
+            workspace: Path,
+        ): Path? {
+            val text = resource.provider[DERIVED_DATA_PATH]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val key = "provider.$DERIVED_DATA_PATH of ${resource.id}"
+            if (text.split('/').any { it == ".." }) {
+                throw ResourceException("$key holds a .. segment, name the folder without one, not \"$text\"")
+            }
+            val path =
+                when {
+                    text == "~" || text.startsWith("~/") -> home.resolve(text.removePrefix("~").removePrefix("/"))
+                    text.startsWith("~") -> {
+                        val hint = "name the owner's home as ~/ or the folder in full"
+                        throw ResourceException("$key starts with ~ but not ~/, $hint, not \"$text\"")
+                    }
+                    else -> workspace.resolve(text)
+                }
+            return path.normalize()
         }
     }
 }

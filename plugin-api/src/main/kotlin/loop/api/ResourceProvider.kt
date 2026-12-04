@@ -61,12 +61,15 @@ public interface ResourceProvider {
 
     /**
      * What a check holding [resource] needs in its sandbox profile beyond the check profile (m5-26): the mach services
-     * its tools look up and the folders they write, such as the CoreSimulator services and a DerivedData folder of an iOS
-     * simulator. The core adds them to the check and holdout profiles of a `command` check whose `resource:` names a
-     * kind of this provider, never to the agent's. A relative path a provider reads from [resource] is resolved against
+     * its tools look up, the Unix sockets they connect to, the folders they write and whether they open a pseudo
+     * terminal or watch processes outside the sandbox, such as the CoreSimulator services, the test runner's socket, a
+     * DerivedData folder, and the terminal and the test host `xcodebuild test` opens and watches, of an iOS simulator.
+     * The core adds them to the check and holdout profiles of a `command` check whose `resource:` names a kind of this
+     * provider, never to the agent's. A relative path a provider reads from [resource] is resolved against
      * the check's [workspace], a `~/` path against the owner's [home]; every path returned is absolute. Called in
-     * `loop run`, before the check starts, with no `xcrun` or `adb` call; throws [ResourceException] when [resource]
-     * names a path it cannot use, which makes the check one that could not run. None by default.
+     * `loop run` after the check's resource was prepared, before the check starts, for each entry of the kind; it makes
+     * no `xcrun` or `adb` call, so what it needs of the machine it reads in [prepare]. Throws [ResourceException] when
+     * [resource] names a path it cannot use, which makes the check one that could not run. None by default.
      */
     public fun sandboxNeeds(
         resource: ResourceDeclaration,
@@ -77,12 +80,17 @@ public interface ResourceProvider {
 
 /**
  * What a check holding a resource needs in its sandbox profile (m5-26), declared by the resource's provider
- * ([ResourceProvider.sandboxNeeds]): the [machServices] it looks up, beside those of every check, and the absolute
- * folders it writes, [writable], beside the check's own.
+ * ([ResourceProvider.sandboxNeeds]): the [machServices] it looks up, beside those of every check, the absolute
+ * folders it writes, [writable], beside the check's own, the [unixSockets] it connects to, each by its absolute path,
+ * [pseudoTerminal] when it opens a pseudo terminal, `/dev/ptmx` and `/dev/ttys*` writable, and [otherProcesses] when it
+ * inspects and signals processes outside the sandbox ([SandboxProfile.otherProcesses]).
  */
 public data class ResourceSandboxNeeds(
     public val machServices: List<String> = emptyList(),
     public val writable: List<Path> = emptyList(),
+    public val unixSockets: List<Path> = emptyList(),
+    public val pseudoTerminal: Boolean = false,
+    public val otherProcesses: Boolean = false,
 ) {
     public companion object {
         /** A resource whose checks need nothing beyond the check profile. */

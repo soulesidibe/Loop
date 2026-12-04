@@ -181,6 +181,9 @@ class CheckResources(
         return ResourceSandboxNeeds(
             machServices = each.flatMap { it.machServices }.distinct(),
             writable = each.flatMap { it.writable }.distinct(),
+            unixSockets = each.flatMap { it.unixSockets }.distinct(),
+            pseudoTerminal = each.any { it.pseudoTerminal },
+            otherProcesses = each.any { it.otherProcesses },
         )
     }
 
