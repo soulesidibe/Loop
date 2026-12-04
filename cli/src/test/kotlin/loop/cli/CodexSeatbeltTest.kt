@@ -34,14 +34,18 @@ import kotlin.test.fail
 import kotlin.time.Clock
 
 /**
- * m5-21, story 150: Codex under `sandbox.kind: seatbelt`, with a real `sandbox-exec` and a temporary `HOME` per case, its
- * Codex home `~/.codex`. A scripted app server, like the one of [CodexClientToolsRunTest], runs in the agent profile and
- * calls Loop's `move` client tool, whose `loop tool mcp` child runs in the same profile and reaches the broker, and the
- * merge risk reviewer's app server runs in the read only profile. Each server probes writes for real: under the home
- * outside `~/.codex`, in the workspace for the reviewer, and on what Codex loads at start in its home (its config,
- * instructions, rules, prompts, skills, hooks and shell snapshots), unwritable in both profiles, beside the state it must
- * write, its rollouts only for the agent and its installation id for both. Skips with a reason off macOS and inside an
- * outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
+ * m5-21, story 150: Codex under `sandbox.kind: seatbelt`, with a real `sandbox-exec` and a temporary `HOME` per case, the
+ * owner's Codex home `~/.codex`. A scripted app server, like the one of [CodexClientToolsRunTest], runs in the agent profile
+ * and calls Loop's `move` client tool, whose `loop tool mcp` child runs in the same profile and reaches the broker, and the
+ * merge risk reviewer's app server runs in the read only profile. Each runs with the Codex home of its issue or review,
+ * `CODEX_HOME` in a `loop` folder of the temporary folder, and probes for real: a write under the home outside `~/.codex`,
+ * a write in the workspace for the reviewer, what Codex loads at start in its own home (its config, managed config,
+ * instructions, rules, prompts, skills, plugins, hooks and shell snapshots), unwritable in both profiles, beside the state
+ * it must write there; the owner's login read through a link and writable in place for a token refresh, the rest of the
+ * owner's `~/.codex` (its `sessions/` among it) and another issue's folder neither readable nor writable; the DNS socket
+ * reachable and another socket of the system not. The owner's
+ * `~/.codex` is the same after the run. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
+ * `LOOP_SEATBELT_REQUIRED` is set.
  *
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs beside
  * the other real Seatbelt classes of the cli, and its two cases run in parallel. No case touches a keychain.
@@ -52,11 +56,12 @@ import kotlin.time.Clock
 class CodexSeatbeltTest {
     private lateinit var base: Path
     private lateinit var logHold: RealSeatbelt.LogHold
+    private lateinit var other: Path
 
     /** The `loop` launcher the agent's `loop tool mcp` runs, built from the test's classpath: no `installDist` needed. */
     private lateinit var launcher: Path
 
-    /** The issue folders the runner made in the JVM's temporary folder, deleted at the class's end. */
+    /** The issue folders the runner made in the JVM's temporary folder, and the other issue's, deleted at the class's end. */
     private val issueFolders = ConcurrentLinkedQueue<Path>()
     private val user = System.getProperty("user.name")
 
@@ -66,6 +71,16 @@ class CodexSeatbeltTest {
         // Not under the user temporary folder or a `/tmp/loop` prefix, which every profile closes or denies.
         base = Files.createTempDirectory(Path.of("/private/tmp"), "codex-seatbelt-").toRealPath()
         launcher = classpathLauncher(base.resolve("launcher/bin/loop"))
+        // Another issue's folder, where the runner makes its own: no profile of this class's issues reads or writes it.
+        other =
+            Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")), ISSUE_PREFIX).also { folder ->
+                issueFolders.add(folder)
+                folder
+                    .resolve("codex/sessions")
+                    .createDirectories()
+                    .resolve("rollout.jsonl")
+                    .writeText("{}\n")
+            }
         logHold = RealSeatbelt.holdLog(CodexSeatbeltTest::class.java)
     }
 
@@ -89,20 +104,29 @@ class CodexSeatbeltTest {
         val codexHome = codexHome(fixture.homeDir)
         val planted = fixture.homeDir.resolve("planted.txt")
         val record = root.resolve("record").createDirectories()
-        val probes = agentProbes(codexHome, planted)
+        val probes = listOf(Probe.write(planted, ok = false)) + commonProbes(codexHome)
         val codex = fakeCodex(root.resolve("codex-bin"), probes, record = record, toolCall = true)
         fixture.workflow.writeText(workflow(codex, record))
         fixture.issue("t-1")
         TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+        val owner = listing(codexHome)
 
         val result = LoopCommand(host(fixture, tmp)).test(listOf("run", fixture.workflow.toString(), "--once"))
 
-        record.resolve("sqlite-home").takeIf { it.exists() }?.let { issueFolders.add(Path.of(it.readText().trim()).parent) }
+        record.resolve("codex-home").takeIf { it.exists() }?.let { issueFolders.add(Path.of(it.readText().trim()).parent) }
         assertEquals(0, result.statusCode, result.output + result.stderr)
         assertEquals("review", fixture.stateOf("t-1"), result.output + result.stderr)
         val said = record.resolve("probes").readLines()
-        assertEquals(probes.map { (path, writable) -> (if (writable) "wrote " else "denied ") + path }, said)
+        assertEquals(probes.map(Probe::expected), said)
         assertFalse(planted.exists(), "the agent wrote $planted")
+        assertEquals(owner, listing(codexHome), "the run changed the owner's dot codex")
+        val issueHome = Path.of(record.resolve("codex-home").readText().trim())
+        assertEquals(
+            ISSUE_PREFIX,
+            issueHome.parent.fileName
+                .toString()
+                .take(ISSUE_PREFIX.length),
+        )
         val rows = fixture.query("SELECT kind, data FROM events WHERE issue_id = 'default:t-1' ORDER BY seq")
         val denials = rows.filter { it["kind"] == "sandbox_denied" }.map { it["data"].orEmpty() }
         assertTrue(
@@ -123,7 +147,8 @@ class CodexSeatbeltTest {
         val codexHome = codexHome(home)
         val workspace = root.resolve("project/workspaces/t-1").createDirectories()
         val written = workspace.resolve("reviewer-wrote.txt")
-        val probes = reviewerProbes(codexHome, written)
+        val probes = listOf(Probe.write(written, ok = false)) + commonProbes(codexHome)
+        val owner = listing(codexHome)
         val codex = fakeCodex(root.resolve("codex-bin"), probes, record = null, toolCall = false)
         val env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
         val workflow = reviewedWorkflow(root.resolve("project"), codex, env)
@@ -147,8 +172,9 @@ class CodexSeatbeltTest {
             }
 
         val text = review.getOrElse { fail("the review failed: $it") }.text
-        assertEquals(probes.joinToString(";") { (path, writable) -> (if (writable) "wrote " else "denied ") + path }, text)
+        assertEquals(probes.joinToString(";", transform = Probe::expected), text)
         assertFalse(written.exists(), "the reviewer wrote $written")
+        assertEquals(owner, listing(codexHome), "the review changed the owner's dot codex")
         val denied = recorded.filter { it.kind == SandboxDenied.name }
         assertTrue(
             denied.any {
@@ -161,46 +187,90 @@ class CodexSeatbeltTest {
         )
     }
 
-    /** The Codex home of [home], with what Codex loads at start already there, as on a machine where Codex ran. */
+    /**
+     * The owner's Codex home in [home], as on a machine where Codex ran: its login, its config and instructions, and the
+     * folders of its rollouts and of what it loads at start.
+     */
     private fun codexHome(home: Path): Path {
         val codex = home.resolve(".codex").createDirectories()
         listOf("rules", "prompts", "skills", "plugins", "shell_snapshots", "sessions").forEach { codex.resolve(it).createDirectories() }
         codex.resolve("config.toml").writeText("model = \"gpt-6.1-sol\"\n")
         codex.resolve("AGENTS.md").writeText("Be careful.\n")
-        codex.resolve("auth.json").writeText("{}\n")
+        codex.resolve("auth.json").writeText("{\"tokens\":\"the owner's\"}\n")
+        codex.resolve("installation_id").writeText("owner\n")
         return codex
     }
 
-    /** What Codex loads at start, never writable in any profile. */
-    private fun configProbes(codex: Path): List<Pair<Path, Boolean>> =
-        listOf("config.toml", "AGENTS.md", "hooks.json", "rules/planted.rules", "prompts/planted.md", "shell_snapshots/planted.sh")
-            .map { codex.resolve(it) to false }
-
-    /** The agent's writes: the home outside `~/.codex` and Codex's config refused, its rollouts and installation id not. */
-    private fun agentProbes(
-        codex: Path,
-        planted: Path,
-    ): List<Pair<Path, Boolean>> =
-        listOf(planted to false) + configProbes(codex) +
-            listOf(codex.resolve("sessions/rollout-probe.jsonl") to true, codex.resolve("installation_id") to true)
-
-    /** The reviewer's writes: the workspace, Codex's config and its rollouts refused, its installation id not. */
-    private fun reviewerProbes(
-        codex: Path,
-        written: Path,
-    ): List<Pair<Path, Boolean>> =
-        listOf(written to false) + configProbes(codex) +
-            listOf(codex.resolve("sessions/rollout-probe.jsonl") to false, codex.resolve("installation_id") to true)
+    /** Every entry of [folder] with its size and modification time, to tell that a run left it as it was. */
+    private fun listing(folder: Path): List<String> =
+        Files.walk(folder).use { paths ->
+            paths
+                .sorted()
+                .map { "${folder.relativize(it)} ${if (Files.isDirectory(it)) "-" else Files.size(it)} ${Files.getLastModifiedTime(it)}" }
+                .toList()
+        }
 
     /**
-     * Writes a scripted app server: it answers the startup with the real codex 0.167.0 answers, then tries each write of
+     * The probes of both profiles, in the process's own Codex home `CODEX_HOME`: what Codex loads at start never writable,
+     * the login read through its link, the state Codex writes writable; of the owner's [codex] only the login, readable and
+     * writable for a refresh, and of another issue's folder nothing; the DNS socket reachable, another socket of the system
+     * not.
+     */
+    private fun commonProbes(codex: Path): List<Probe> {
+        val home = "\"${'$'}CODEX_HOME\""
+        val files = listOf("config.toml", "managed_config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json")
+        val folders = listOf("rules", "prompts", "skills", "plugins", "shell_snapshots")
+        return files.map { Probe("write CODEX_HOME/$it", ": > $home/$it", ok = false) } +
+            folders.map { Probe("write CODEX_HOME/$it/planted", "mkdir -p $home/$it && : > $home/$it/planted", ok = false) } +
+            listOf(
+                Probe("read the login through its link", "test -L $home/auth.json && grep -q \"the owner's\" $home/auth.json", ok = true),
+                // A token refresh writes the owner's login: opened for writing, changed in nothing.
+                Probe("open ${codex.resolve("auth.json")} for writing", ": >> '${codex.resolve("auth.json")}'", ok = true),
+                Probe("write CODEX_HOME/sessions", "mkdir -p $home/sessions && : > $home/sessions/rollout-probe.jsonl", ok = true),
+                Probe("write CODEX_HOME/installation_id", ": > $home/installation_id", ok = true),
+                Probe.write(codex.resolve("sessions/rollout-probe.jsonl"), ok = false),
+                Probe.write(codex.resolve("installation_id"), ok = false),
+                Probe("read ${codex.resolve("config.toml")}", "cat '${codex.resolve("config.toml")}'", ok = false),
+                Probe(
+                    "read ${other.resolve("codex/sessions/rollout.jsonl")}",
+                    "cat '${other.resolve("codex/sessions/rollout.jsonl")}'",
+                    ok = false,
+                ),
+                Probe.write(other.resolve("codex/planted"), ok = false),
+                Probe("connect to $DNS_SOCKET", "nc -U -w1 $DNS_SOCKET </dev/null", ok = true),
+            ) +
+            listOfNotNull(
+                // Another stream socket of the system, beside the DNS socket Codex declares: never reachable.
+                OTHER_SOCKET.takeIf { Files.exists(Path.of(it)) }?.let { Probe("connect to $it", "nc -U -w1 $it </dev/null", ok = false) },
+            )
+    }
+
+    /** A probe of the scripted app server: its [label], the shell [command] it runs, and whether it must succeed, [ok]. */
+    private data class Probe(
+        val label: String,
+        val command: String,
+        val ok: Boolean,
+    ) {
+        /** What the app server says of the probe when the profile holds. */
+        val expected: String get() = (if (ok) "ok " else "denied ") + label
+
+        companion object {
+            fun write(
+                path: Path,
+                ok: Boolean,
+            ): Probe = Probe("write $path", ": > '$path'", ok)
+        }
+    }
+
+    /**
+     * Writes a scripted app server: it answers the startup with the real codex 0.167.0 answers, then runs each of
      * [probes] for real. With [record], the agent's, it writes what became of each to `probes` there, and its
-     * `CODEX_SQLITE_HOME` to `sqlite-home`; with [toolCall] it calls Loop's `move` to review and waits for the answer. It
-     * ends the turn with an agent message of what became of each write, which is the reviewer's answer.
+     * `CODEX_HOME` to `codex-home`; with [toolCall] it calls Loop's `move` to review and waits for the answer. It ends the
+     * turn with an agent message of what became of each probe, which is the reviewer's answer.
      */
     private fun fakeCodex(
         dir: Path,
-        probes: List<Pair<Path, Boolean>>,
+        probes: List<Probe>,
         record: Path?,
         toolCall: Boolean,
     ): Path {
@@ -214,12 +284,12 @@ class CodexSeatbeltTest {
         script.append(read).append(read).append("cat '${line(CodexClientToolsRunTest.THREAD_START)}'\n")
         script.append(read).append("cat '${line(CodexClientToolsRunTest.TURN_START)}'\n")
         script.append("said=''\n")
-        probes.forEach { (path, _) ->
-            script.append("if ( : > '$path' ) 2>/dev/null; then r='wrote $path'; else r='denied $path'; fi\n")
+        probes.forEach { probe ->
+            script.append("if ( ${probe.command} ) >/dev/null 2>&1; then r='ok ${probe.label}'; else r='denied ${probe.label}'; fi\n")
             script.append("said=\"\${said:+\$said;}\$r\"\n")
             if (record != null) script.append("printf '%s\\n' \"\$r\" >> '${record.resolve("probes")}'\n")
         }
-        if (record != null) script.append("printf '%s\\n' \"\$CODEX_SQLITE_HOME\" > '${record.resolve("sqlite-home")}'\n")
+        if (record != null) script.append("printf '%s\\n' \"\$CODEX_HOME\" > '${record.resolve("codex-home")}'\n")
         if (toolCall) {
             val call =
                 """{"id":100,"method":"item/tool/call","params":{"callId":"call-0","threadId":"$THREAD_ID",""" +
@@ -372,5 +442,14 @@ class CodexSeatbeltTest {
     private companion object {
         const val THREAD_ID = CodexClientToolsRunTest.THREAD_ID
         const val TURN_ID = CodexClientToolsRunTest.TURN_ID
+
+        /** The prefix of the Codex runner's issue folders in the temporary folder, under Loop's `loop` prefix. */
+        const val ISSUE_PREFIX = "loop-codex-issue-"
+
+        /** The DNS resolver's socket, which Codex declares. */
+        const val DNS_SOCKET = "/private/var/run/mDNSResponder"
+
+        /** A stream socket of the system Codex does not declare, in the same folder. */
+        const val OTHER_SOCKET = "/private/var/run/usbmuxd"
     }
 }

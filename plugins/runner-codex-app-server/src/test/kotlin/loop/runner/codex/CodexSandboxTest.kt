@@ -74,8 +74,9 @@ class CodexSandboxTest {
             "skills",
             "plugins",
             "shell_snapshots",
-            "auth.json",
         ).forEach { assertTrue(folder.home.resolve(it) in needs.config, "$it of the issue's Codex home is never writable") }
+        // The link to the login is not config: the core resolves it to the owner's login, which a refresh writes.
+        assertFalse(folder.home.resolve("auth.json") in needs.config, "${needs.config}")
         assertTrue(needs.config.none { it.startsWith(owner) || it.startsWith(real) }, "${needs.config}")
         assertEquals(listOf("chatgpt.com", "api.openai.com", "auth.openai.com"), needs.hosts)
         assertEquals(listOf(Path.of("/private/var/run/mDNSResponder")), needs.unixSockets)
