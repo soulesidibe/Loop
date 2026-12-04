@@ -264,7 +264,7 @@ class RunCommand(
         // m3-04: the startup preflight loaded the workflow through these plugins, so they were found.
         val runnerPlugins = host.runnerPlugins.getOrThrow()
         // m5-19: under a sandbox kind other than none, every process of the runner and of the reviewer is wrapped by it.
-        runnerSandboxFor(workflow, host).getOrElse { fail("cannot build the sandbox of the runner: ${it.sentence()}") }
+        val runnerSandbox = runnerSandboxFor(workflow, host).getOrElse { fail("cannot build the sandbox of the runner: ${it.sentence()}") }
         val runnerOf = { wf: WorkflowFile ->
             runnerFor(
                 wf,
@@ -280,7 +280,7 @@ class RunCommand(
         // m5-19: nor does a merge risk reviewer that cannot run in it.
         reviewerSandboxRefusal(workflow)?.let { fail(it) }
         // m5-19: Claude Code in the sandbox reads its login from its agent keychain only, so it must be signed in there.
-        claudeCodeLoginRefusal(workflow, host.loopHome, host.rawEnv)?.let { fail(it) }
+        claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.

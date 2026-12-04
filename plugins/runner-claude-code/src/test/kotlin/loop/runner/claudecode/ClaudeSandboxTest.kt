@@ -12,11 +12,18 @@ import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.RunnerEvent
+import loop.api.RunnerSandbox
+import loop.api.Sandbox
+import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
 import loop.runner.process.ProcessGroupLauncher
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -226,6 +233,50 @@ class ClaudeSandboxTest {
         assertEquals(RunnerEvent.TurnFailed.Category.RunnerUnavailable, failed.category)
         assertTrue(ClaudeSandbox.SIGN_IN_COMMAND in failed.reason, failed.reason)
         assertTrue(sandbox.sandbox.wrapped.isEmpty(), "nothing started")
+    }
+
+    @Test
+    fun `the agent keychain is unlocked by security inside the agent home's profile, never outside the sandbox`() {
+        val fake = FakeRunnerSandbox(loopHome)
+        val asked = CopyOnWriteArrayList<SandboxNeeds>()
+        val wrapped = CopyOnWriteArrayList<Pair<SandboxCommand, SandboxProfile>>()
+        val marker = SandboxProfile(metadata = listOf("agent home"))
+        val recording =
+            object : RunnerSandbox by fake {
+                override val sandbox: Sandbox =
+                    object : Sandbox {
+                        override val kind: String = "fake"
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                        ): SandboxedCommand {
+                            wrapped += command to profile
+                            return object : SandboxedCommand {
+                                override val argv: List<String> = listOf("true")
+                                override val environment: Map<String, String> = command.environment
+
+                                override fun denials(): List<SandboxDenial> = emptyList()
+                            }
+                        }
+                    }
+
+                override fun agentHome(needs: SandboxNeeds): SandboxProfile = marker.also { asked += needs }
+            }
+        home.keychains.createDirectories()
+        home.keychain.writeText("")
+        val box = ClaudeSandbox(recording, host, tempRoot = root.resolve("tmp").createDirectories())
+
+        val failure = box.prepare(box.issueSession(context()))
+
+        assertEquals(null, failure)
+        assertEquals(listOf(home.keychainNeeds()), asked)
+        assertEquals(listOf(home.keychains), home.keychainNeeds().stateFolders, "only the keychain folder is writable")
+        assertEquals(home.root, home.keychainNeeds().home)
+        val (command, profile) = wrapped.single()
+        assertEquals(listOf("/usr/bin/security", "unlock-keychain", "-p", "", home.keychain.toString()), command.argv)
+        assertEquals(home.root.toString(), command.environment["HOME"])
+        assertEquals(marker, profile)
     }
 
     @Test

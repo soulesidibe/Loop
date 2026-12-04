@@ -72,14 +72,15 @@ class ClaudeCodeRealSandboxTest {
                 """.trimMargin(),
             )
             val workflow = workflowLoader(env, project).load(file).getOrThrow()
-            claudeCodeLoginRefusal(workflow, host.loopHome, env)?.let { fail(it) }
+            val sandbox = runnerSandboxFor(workflow, host).getOrThrow()
+            claudeCodeLoginRefusal(workflow, sandbox, env)?.let { fail(it) }
             val runner =
                 runnerFor(
                     workflow,
                     host.runnerPlugins.getOrThrow(),
                     hostEnv = env,
                     allowedEnvNames = agentEnvAllowedNames(workflow),
-                    sandbox = runnerSandboxFor(workflow, host).getOrThrow(),
+                    sandbox = sandbox,
                 )
             val workspace = project.resolve("workspaces").resolve(id).createDirectories()
             val login = host.home.resolve("Library/Keychains/login.keychain-db")

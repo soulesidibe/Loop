@@ -17,6 +17,7 @@ import loop.api.RiskReviewer
 import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.Sandbox
+import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
@@ -110,5 +111,7 @@ class ReviewerDenialsTest {
             workspace: Path,
             process: RunnerProcess,
         ): SandboxProfile = error("no process starts")
+
+        override fun agentHome(needs: SandboxNeeds): SandboxProfile = error("no process starts")
     }
 }

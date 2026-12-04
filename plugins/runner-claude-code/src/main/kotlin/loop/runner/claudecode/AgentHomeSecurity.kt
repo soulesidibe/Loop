@@ -1,5 +1,6 @@
 package loop.runner.claudecode
 
+import loop.api.RunnerSandbox
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxProfile
@@ -40,9 +41,21 @@ class AgentHomeSecurity(
         }
     }
 
-    private companion object {
-        const val SECURITY = "/usr/bin/security"
-        const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
-        const val TIMEOUT_SECONDS = 30L
+    companion object {
+        /**
+         * The `security` of [home] that unlocks its keychain and looks its login item up, wrapped by the sandbox of
+         * [runnerSandbox] inside the agent home's profile ([ClaudeAgentHome.keychainNeeds]): an agent can write the
+         * keychain folder, so `security` must never read that file with more reach than an agent. Throws when the profile
+         * cannot be built.
+         */
+        fun sandboxed(
+            home: ClaudeAgentHome,
+            hostEnv: Map<String, String>,
+            runnerSandbox: RunnerSandbox,
+        ): AgentHomeSecurity = AgentHomeSecurity(home, hostEnv, runnerSandbox.sandbox, runnerSandbox.agentHome(home.keychainNeeds()))
+
+        private const val SECURITY = "/usr/bin/security"
+        private const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+        private const val TIMEOUT_SECONDS = 30L
     }
 }

@@ -109,6 +109,16 @@ class ClaudeAgentHome(
         )
 
     /**
+     * What `security` needs to unlock the agent keychain and look its login item up ([unlock], [hasLogin]), which Loop
+     * runs inside a profile of the agent home, since an agent can write the keychain folder: of the home folder only the
+     * agent home readable, so a keychain file an agent replaced with a link to the owner's login keychain is denied, only
+     * the keychain folder writable (`security` makes a lock file there), its config never, and the mach services of
+     * [MACH_SERVICES].
+     */
+    fun keychainNeeds(): SandboxNeeds =
+        SandboxNeeds(home = root, stateFolders = listOf(keychains), config = config, machServices = MACH_SERVICES)
+
+    /**
      * What the setup of the keychain needs ([createKeychain]): the agent home readable and writable whole, its
      * preferences included, where `security` keeps the search list and the default keychain of that `HOME`, and the
      * mach services of [MACH_SERVICES], `com.apple.SecurityServer` among them.

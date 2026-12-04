@@ -118,10 +118,14 @@ class SignInClaudeCodeCommand(
             }
         val sandbox = provider.create()
         setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv, host.excludeFromBackup).onFailure { fail(it.message.orEmpty()) }
+        // An agent can write the keychain folder, so security unlocks it inside the agent home's profile.
+        val keychainProfile =
+            Profiles
+                .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
+                .getOrElse { fail("cannot build the profile that unlocks the agent keychain: ${it.sentence()}") }
         home
-            .unlock(
-                AgentHomeSecurity(home, host.rawEnv),
-            ).onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
+            .unlock(AgentHomeSecurity(home, host.rawEnv, sandbox, keychainProfile))
+            .onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
         val temp = Files.createTempDirectory(paths.userTemp, TEMP_PREFIX)
         try {
             val claudeFiles = listOf(claude, runCatching { claude.toRealPath() }.getOrDefault(claude)).distinct()

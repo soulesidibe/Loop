@@ -29,6 +29,8 @@ public class FakeRunnerSandbox(
         process: RunnerProcess,
     ): SandboxProfile = SandboxProfile().also { declared += process }
 
+    override fun agentHome(needs: SandboxNeeds): SandboxProfile = SandboxProfile()
+
     override fun environment(
         ctx: AttemptContext,
         env: Map<String, String>,

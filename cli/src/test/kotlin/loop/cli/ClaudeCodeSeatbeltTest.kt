@@ -11,6 +11,8 @@ import loop.api.RiskReviewer
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
 import loop.api.SandboxProvider
 import loop.core.events.SandboxDenied
 import loop.core.sandbox.AttemptPaths
@@ -85,10 +87,13 @@ class ClaudeCodeSeatbeltTest {
     private val sharedLoopHome: Path by lazy { base.resolve("shared/loop-home").createDirectories() }
 
     /**
-     * The agent home of [sharedLoopHome], set up as the sign in command sets it up and holding a stand in login, made by
-     * the first case that needs it.
+     * The agent home of [sharedLoopHome], set up as the sign in command sets it up and holding a stand in login, made
+     * before the class takes the log, since its `security` runs read no denial.
      */
-    private val shared: ClaudeAgentHome by lazy { signedIn(sharedLoopHome) }
+    private lateinit var shared: ClaudeAgentHome
+
+    /** The owner's paths, for the profile of the test's own `security` runs ([security]). */
+    private lateinit var ownerPaths: HostPaths
 
     /** Every keychain a case made, with the `HOME` it was made with, deleted at the class's end. */
     private val keychains = ConcurrentLinkedQueue<Pair<Path, Path>>()
@@ -97,20 +102,22 @@ class ClaudeCodeSeatbeltTest {
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
-        logHold = RealSeatbelt.holdLog(ClaudeCodeSeatbeltTest::class.java)
         ownerKeychains = ownerKeychainDomain()
         // Not under the user temporary folder or a `/tmp/loop` prefix, which every profile closes or denies.
         base = Files.createTempDirectory(Path.of("/private/tmp"), "cc-seatbelt-").toRealPath()
         sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == SEATBELT }.create()
         launcher = classpathLauncher(base.resolve("launcher/bin/loop"))
+        val owner = Path.of(System.getProperty("user.home")).toRealPath()
+        ownerPaths = paths(owner)
+        shared = signedIn(sharedLoopHome)
+        logHold = RealSeatbelt.holdLog(ClaudeCodeSeatbeltTest::class.java)
     }
 
     @AfterAll
     fun tearDown() {
         val failures = mutableListOf<Throwable>()
         for ((keychain, home) in keychains.filter { it.first.exists() }) {
-            runCatching { host("/usr/bin/security", "delete-keychain", keychain.toString(), env = mapOf("HOME" to home.toString())) }
-                .onFailure { failures.add(it) }
+            runCatching { security(home, "delete-keychain", keychain.toString()) }.onFailure { failures.add(it) }
         }
         runCatching { if (::base.isInitialized) base.toFile().deleteRecursively() }.onFailure { failures.add(it) }
         runCatching {
@@ -233,8 +240,7 @@ class ClaudeCodeSeatbeltTest {
         val agentHome = shared
         // A stand in for the owner's login keychain, made with the test's HOME and holding one item.
         val login = home.resolve("Library/Keychains").createDirectories().resolve("login.keychain-db")
-        security(home, "create-keychain", "-p", "", login.toString())
-        keychains.add(login to home)
+        makeKeychain(home, login)
         security(home, "add-generic-password", "-A", "-a", user, "-s", "loop-probe", "-w", "owner-secret", login.toString())
         val workspaceRoot = root.resolve("workspaces").createDirectories()
         val workspace = workspaceRoot.resolve("t-1").createDirectories()
@@ -250,36 +256,100 @@ class ClaudeCodeSeatbeltTest {
                     paths,
                 ).getOrThrow()
         val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user, "TMPDIR" to temp.toString())
+        // One sandboxed process for the three reads, so the class waits for one denial read only.
+        val script =
+            "cat '$login' > /dev/null 2>&1; echo \"cat=${'$'}?\"\n" +
+                "/usr/bin/security find-generic-password -s loop-probe -w '$login' 2>&1; echo \"security=${'$'}?\"\n" +
+                "item=${'$'}(/usr/bin/security find-generic-password -s '${agentHome.service}' -w '${agentHome.keychain}')\n" +
+                "echo \"agent=${'$'}?\"; echo \"agent_item=${'$'}item\"\n"
 
-        fun probe(script: String): Probe {
-            val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
-            try {
-                val builder = ProcessBuilder(wrapped.argv).directory(workspace.toFile()).redirectErrorStream(true)
-                builder.environment().clear()
-                builder.environment().putAll(wrapped.environment)
-                val process = builder.redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start()
-                val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
-                if (!process.waitFor(PROBE_SECONDS, TimeUnit.SECONDS)) {
-                    process.destroyForcibly()
-                    fail("$script did not end within $PROBE_SECONDS seconds")
-                }
-                return Probe(process.exitValue(), output.get(PROBE_SECONDS, TimeUnit.SECONDS), wrapped.denials())
-            } finally {
-                wrapped.release()
+        // The denial is read from the stored log, best effort (m5-38): the probe runs again only when it is missing.
+        val probe =
+            generateSequence { probe(profile, workspace, env, script) }
+                .take(DENIAL_TRIES)
+                .firstOrNull { probe -> probe.denials.any { it.operation.startsWith("file-read") && it.target == login.toString() } }
+                ?: fail("no read of $login was denied in $DENIAL_TRIES tries")
+        val said = probe.output.lines()
+
+        assertTrue(said.any { it.startsWith("cat=") && it != "cat=0" }, "cat read the login keychain: $probe")
+        assertTrue(said.any { it.startsWith("security=") && it != "security=0" }, "security read the login keychain: $probe")
+        assertFalse("owner-secret" in probe.output, "$probe")
+        assertTrue("agent_item=$STAND_IN_LOGIN" in said, "security did not read the agent keychain's item: $probe")
+        assertTrue("agent=0" in said, "$probe")
+    }
+
+    @Test
+    fun `the agent home's config is unwritable in the agent, reviewer and sign in profiles, the login's keychain folder writable`() {
+        val root = base.resolve("config-writes").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        // An agent home of its own, its config written as before each start; no keychain needed to build the profiles.
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        agentHome.globalConfig.writeText("{}\n")
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        // The session's folder, the process's temporary folder, holding its config folder, as the runner lays it out.
+        val session = root.resolve("session").createDirectories()
+        val sessionConfig = session.resolve("config")
+        agentHome.prepareSession(sessionConfig)
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome)
+        val needs = agentHome.needs(sessionConfig)
+        val signInTemp = root.resolve("sign-in-tmp").createDirectories()
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "sign in" to
+                    Profiles
+                        .agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.signInNeeds(), loopHome, signInTemp, paths)
+                        .getOrThrow(),
+            )
+        val config =
+            listOf(
+                ".claude/settings.json",
+                ".claude/CLAUDE.md",
+                ".claude/agents/planted.md",
+                ".claude/skills/planted.md",
+                ".claude/commands/planted.md",
+                ".claude/plugins/planted.json",
+                "Library/Preferences/planted.plist",
+            ).map(agentHome.root::resolve)
+        val sessionConfigFiles =
+            listOf("settings.json", "CLAUDE.md", "agents/planted.md", "skills/planted.md", "commands/planted.md", "plugins/planted.json")
+                .map(sessionConfig::resolve)
+        val keychainFolder = agentHome.keychains.resolve("probe.lock")
+        val loginConfig = listOf(agentHome.globalConfig, agentHome.configDir.resolve(".claude.json.tmp.1.probe"))
+        val sessionLogin = listOf(sessionConfig.resolve(".claude.json"), sessionConfig.resolve(".claude.json.tmp.1.probe"))
+        val targets = config + sessionConfigFiles + loginConfig + sessionLogin + listOf(keychainFolder)
+        val script =
+            "for target in ${targets.joinToString(" ") { "'$it'" }}; do\n" +
+                "  if (echo planted > \"${'$'}target\") 2> /dev/null; then echo \"wrote ${'$'}target\"; " +
+                "else echo \"refused ${'$'}target\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user, "TMPDIR" to session.toString())
+
+        // Only the exits are checked, so no case waits for the denials.
+        val wrote =
+            profiles.mapValues { (name, profile) ->
+                val cwd = if (name == "sign in") agentHome.root else workspace
+                val probe = probe(profile, cwd, env, script, readDenials = false)
+                val lines = probe.output.lines().filter { it.isNotBlank() }
+                assertEquals(targets.size, lines.size, "$name: $probe")
+                lines.filter { it.startsWith("wrote ") }.map { Path.of(it.removePrefix("wrote ")) }.toSet()
             }
+
+        for ((name, written) in wrote) {
+            assertEquals(emptySet(), written.intersect((config + sessionConfigFiles).toSet()), "$name wrote config")
+            assertTrue(keychainFolder in written, "$name could not write the keychain folder: $written")
         }
-
-        val cat = probe("cat '$login' > /dev/null")
-        val read = probe("/usr/bin/security find-generic-password -s loop-probe -w '$login'")
-        val agent = probe("/usr/bin/security find-generic-password -s '${agentHome.service}' -w '${agentHome.keychain}'")
-
-        assertNotEquals(0, cat.exit, "$cat")
-        assertTrue(cat.denials.any { it.operation.startsWith("file-read") && it.target == login.toString() }, "$cat")
-        assertNotEquals(0, read.exit, "$read")
-        assertFalse("owner-secret" in read.output, "$read")
-        assertTrue(read.denials.any { it.operation.startsWith("file-read") && it.target == login.toString() }, "$read")
-        assertEquals(0, agent.exit, "$agent")
-        assertEquals(STAND_IN_LOGIN, agent.output.trim(), "$agent")
+        assertEquals(sessionLogin.toSet() + setOf(keychainFolder), wrote.getValue("agent"), "the agent writes only these")
+        assertEquals(sessionLogin.toSet() + setOf(keychainFolder), wrote.getValue("reviewer"), "the reviewer writes only these")
+        assertEquals(loginConfig.toSet() + setOf(keychainFolder), wrote.getValue("sign in"), "the sign in writes only these")
+        assertEquals("{}\n", agentHome.settings.readText())
+        assertEquals("{}\n", sessionConfig.resolve("settings.json").readText())
+        assertFalse(agentHome.configDir.resolve("CLAUDE.md").exists())
     }
 
     @Test
@@ -322,7 +392,9 @@ class ClaudeCodeSeatbeltTest {
             agentHome.keychain.toString(),
         )
         security(agentHome.root, "lock-keychain", agentHome.keychain.toString())
-        agentHome.unlock(AgentHomeSecurity(agentHome, mapOf("USER" to user))).getOrThrow()
+        val keychainProfile =
+            Profiles.agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.keychainNeeds(), loopHome, null, paths(home)).getOrThrow()
+        agentHome.unlock(AgentHomeSecurity(agentHome, mapOf("USER" to user), sandbox, keychainProfile)).getOrThrow()
         assertEquals(
             STAND_IN_LOGIN,
             security(agentHome.root, "find-generic-password", "-s", agentHome.service, "-w", agentHome.keychain.toString()).trim(),
@@ -337,25 +409,26 @@ class ClaudeCodeSeatbeltTest {
         // A stand in agent keychain with no login item, made by security with the agent home as HOME.
         val agentHome = ClaudeAgentHome.of(fixture.loopHome)
         agentHome.keychains.createDirectories()
-        security(agentHome.root, "create-keychain", "-p", "", agentHome.keychain.toString())
-        keychains.add(agentHome.keychain to agentHome.root)
+        makeKeychain(agentHome.root, agentHome.keychain)
         val claude = executable(root.resolve("claude-bin/claude"), "#!/bin/sh\necho started > '${root.resolve("started")}'\n")
         fixture.workflow.writeText(claudeWorkflow(claude))
         fixture.issue("t-1")
         TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         val workflow = workflowLoader(hostEnv(fixture.homeDir, fixture.loopHome, root), root).load(fixture.workflow).getOrThrow()
+        val tmp = root.resolve("tmp").createDirectories()
+        val runnerSandbox = runnerSandboxFor(workflow, host(fixture, tmp)).getOrThrow()
         val calls = ConcurrentLinkedQueue<List<String>>()
-        val recording =
+        // The refusal's own security, inside the agent home's profile, its calls recorded.
+        val recording = { home: ClaudeAgentHome ->
+            val security = AgentHomeSecurity.sandboxed(home, mapOf("USER" to user), runnerSandbox!!)
             ClaudeAgentHome.SecurityCommand { args ->
                 calls.add(args)
-                AgentHomeSecurity(agentHome, mapOf("USER" to user)).run(args)
+                security.run(args)
             }
+        }
 
-        val refusal = claudeCodeLoginRefusal(workflow, fixture.loopHome, mapOf("USER" to user), recording)
-        val result =
-            LoopCommand(
-                host(fixture, root.resolve("tmp").createDirectories()),
-            ).test(listOf("run", fixture.workflow.toString(), "--once"))
+        val refusal = claudeCodeLoginRefusal(workflow, runnerSandbox, mapOf("USER" to user), recording)
+        val result = LoopCommand(host(fixture, tmp)).test(listOf("run", fixture.workflow.toString(), "--once"))
         security(
             agentHome.root,
             "add-generic-password",
@@ -368,7 +441,41 @@ class ClaudeCodeSeatbeltTest {
             STAND_IN_LOGIN,
             agentHome.keychain.toString(),
         )
-        val signedIn = claudeCodeLoginRefusal(workflow, fixture.loopHome, mapOf("USER" to user), recording)
+        val signedIn = claudeCodeLoginRefusal(workflow, runnerSandbox, mapOf("USER" to user), recording)
+        // An agent can write the keychain folder: a keychain file it made a link to the owner's login keychain, which holds
+        // a login item of that name, is read inside the agent home's profile, so the link is denied and the refusal stands.
+        // In a LOOP_HOME of its own, since securityd keeps what it knows of a keychain by its path.
+        val linkedLoopHome = root.resolve("linked-loop-home").createDirectories()
+        val linkedHome = ClaudeAgentHome.of(linkedLoopHome)
+        val login =
+            fixture.homeDir
+                .resolve("Library/Keychains")
+                .createDirectories()
+                .resolve("login.keychain-db")
+        makeKeychain(fixture.homeDir, login)
+        security(
+            fixture.homeDir,
+            "add-generic-password",
+            "-A",
+            "-a",
+            user,
+            "-s",
+            linkedHome.service,
+            "-w",
+            STAND_IN_LOGIN,
+            login.toString(),
+        )
+        Files.createSymbolicLink(linkedHome.keychains.createDirectories().resolve(linkedHome.keychain.fileName), login)
+        val linkedSandbox =
+            runnerSandboxFor(
+                workflow,
+                Host(env = hostEnv(fixture.homeDir, linkedLoopHome, tmp), launcherProperty = null, userHome = fixture.homeDir.toString()),
+            ).getOrThrow()
+        val linked = claudeCodeLoginRefusal(workflow, linkedSandbox, mapOf("USER" to user), recording)
+        // The same lookup through the link, outside any profile, finds the item; inside the agent home's profile it cannot.
+        val find = listOf("find-generic-password", "-s", linkedHome.service, linkedHome.keychain.toString())
+        val outside = AgentHomeSecurity(linkedHome, mapOf("USER" to user)).run(find)
+        val inside = AgentHomeSecurity.sandboxed(linkedHome, mapOf("USER" to user), linkedSandbox!!).run(find)
 
         assertContains(refusal.orEmpty(), ClaudeAgentHome.SIGN_IN_COMMAND)
         assertNotEquals(0, result.statusCode, result.output)
@@ -376,6 +483,9 @@ class ClaudeCodeSeatbeltTest {
         assertFalse(root.resolve("started").exists(), "Claude Code started with no login")
         assertEquals("todo", fixture.stateOf("t-1"))
         assertNull(signedIn, "the refusal stands with a login item")
+        assertTrue(ClaudeAgentHome.SIGN_IN_COMMAND in linked.orEmpty(), "Claude Code would start on a linked keychain: $linked")
+        assertEquals(0, outside.exitCode, "the item is not found through the link outside the sandbox: $outside")
+        assertNotEquals(0, inside.exitCode, "security read a linked keychain inside the agent home's profile: $inside")
         assertTrue(calls.any { it.first() == "find-generic-password" }, "$calls")
         assertTrue(calls.none { "-w" in it || "-g" in it }, "a login value was read: $calls")
     }
@@ -637,11 +747,73 @@ class ClaudeCodeSeatbeltTest {
 
     private fun mode(path: Path): String = PosixFilePermissions.toString(Files.getPosixFilePermissions(path))
 
-    /** Runs `security` with [home] as `HOME`, so whatever it keeps goes to that home, never the owner's. */
+    /**
+     * Runs `security` with [home] as `HOME`, so whatever it keeps goes to that home, inside a profile that writes only
+     * [home] and denies the owner's `~/Library/Keychains`, the owner's home closed: a mistake can never change the
+     * owner's keychains, search list or default keychain. Fails when it exits non zero.
+     */
     private fun security(
         home: Path,
         vararg args: String,
-    ): String = host("/usr/bin/security", *args, env = mapOf("HOME" to home.toString()))
+    ): String = securityShell(home, (listOf("/usr/bin/security") + args).joinToString(" ") { "'${it.replace("'", "'\\''")}'" })
+
+    /**
+     * Makes [keychain] with an empty password and sets it as the only keychain of [home]'s search list in the same
+     * run, so the search list `security` changes is that of [home] alone.
+     */
+    private fun makeKeychain(
+        home: Path,
+        keychain: Path,
+    ) {
+        securityShell(
+            home,
+            "/usr/bin/security create-keychain -p '' '$keychain' && /usr/bin/security list-keychains -d user -s '$keychain'",
+        )
+        keychains.add(keychain to home)
+    }
+
+    /** Runs the shell [script] of `security` calls as [security] does; fails when it exits non zero. */
+    private fun securityShell(
+        home: Path,
+        script: String,
+    ): String {
+        val needs = SandboxNeeds(home = home, stateFolders = listOf(home), machServices = ClaudeAgentHome.MACH_SERVICES)
+        val profile =
+            Profiles.agentHome(SandboxConfig(SEATBELT), DenyList(), needs, base.resolve("no-loop-home"), null, ownerPaths).getOrThrow()
+        val env = mapOf("HOME" to home.toString(), "PATH" to SYSTEM_PATH, "USER" to user, "LOGNAME" to user)
+        val probe = probe(profile, home, env, script, readDenials = false)
+        if (probe.exit != 0) fail("$script failed with HOME $home, exit ${probe.exit}: ${probe.output}")
+        return probe.output
+    }
+
+    /**
+     * Runs the shell [script] in [cwd] with [env], wrapped by the real sandbox under [profile], and gives its exit, its
+     * output and, when [readDenials], what the sandbox denied it, which waits for the stored log.
+     */
+    private fun probe(
+        profile: SandboxProfile,
+        cwd: Path,
+        env: Map<String, String>,
+        script: String,
+        readDenials: Boolean = true,
+    ): Probe {
+        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), cwd, env), profile)
+        try {
+            val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).redirectErrorStream(true)
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val process = builder.redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start()
+            val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+            if (!process.waitFor(PROBE_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                fail("$script did not end within $PROBE_SECONDS seconds")
+            }
+            val denials = if (readDenials) wrapped.denials() else emptyList()
+            return Probe(process.exitValue(), output.get(PROBE_SECONDS, TimeUnit.SECONDS), denials)
+        } finally {
+            wrapped.release()
+        }
+    }
 
     private fun searchList(home: Path): List<String> =
         security(home, "list-keychains", "-d", "user").lines().map { it.trim().removeSurrounding("\"") }.filter { it.isNotEmpty() }
@@ -693,6 +865,9 @@ class ClaudeCodeSeatbeltTest {
         const val SEATBELT = "seatbelt"
         const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
         const val PROBE_SECONDS = 60L
+
+        /** How many times a probe runs when the denial it expects is missing from the stored log (m5-38). */
+        const val DENIAL_TRIES = 2
 
         /** The value of every stand in login item, never Claude Code's. */
         val STAND_IN_LOGIN = "stand-in-login-" + UUID.randomUUID()
