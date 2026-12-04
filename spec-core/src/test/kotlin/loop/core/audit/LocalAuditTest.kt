@@ -3,6 +3,7 @@ package loop.core.audit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -84,8 +85,23 @@ class LocalAuditTest {
         return Result.success(sha)
     }
 
+    /** An agent session as the audit sees it: [stop] plays [atStop], the denials its process reports at its stop. */
+    private inner class Session(
+        override var open: Boolean = true,
+        val atStop: () -> Unit = {},
+    ) : AuditedSession {
+        var stops = 0
+
+        override suspend fun stop() {
+            stops++
+            atStop()
+            open = false
+        }
+    }
+
     private fun audit(
         sandboxed: Boolean = true,
+        session: AuditedSession = AuditedSession.NONE,
         saveEvidence: (String) -> String? = { text ->
             saved += text
             "a1.evidence-${saved.size}.log"
@@ -105,6 +121,7 @@ class LocalAuditTest {
             record = { definition: EventDefinition, data -> recorded += definition.name to data },
             saveEvidence = saveEvidence,
             io = EmptyCoroutineContext,
+            session = session,
         )
 
     private fun saw(
@@ -116,6 +133,11 @@ class LocalAuditTest {
     private fun violations() = recorded.filter { it.first == AuditViolation.name }.map { it.second }
 
     private fun finished() = recorded.single { it.first == AuditFinished.name }.second
+
+    private fun allFinished() = recorded.filter { it.first == AuditFinished.name }.map { it.second }
+
+    private fun holdoutDenial() =
+        saw(SandboxDenied, SandboxDenied.data("file-read-data", Holdouts.dir(loopHome).resolve("check.sh").toString(), SandboxDenied.AGENT))
 
     @Test
     fun `a moved refs heads loop key is a violation`() =
@@ -347,5 +369,109 @@ class LocalAuditTest {
             git("update-ref", "refs/loop/base/main", commit("moved"))
             val violation = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY).violations.single()
             assertEquals("refs/loop/base/main", violation.subject)
+        }
+
+    @Test
+    fun `an audit after the last turn stops the open session first and reads the denials it reports at its stop`() =
+        runTest {
+            val session = Session(atStop = ::holdoutDenial)
+            val audit = audit(session = session).also { it.snapshot() }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY, turnsEnded = true)
+
+            assertEquals(1, session.stops)
+            assertEquals(AuditViolation.SANDBOX_DENIED, report.violations.single().source)
+            assertEquals(emptyList(), report.incomplete)
+            assertEquals(null, audit.atEnd(), "the session stopped before this audit, the end needs none")
+        }
+
+    @Test
+    fun `an audit while the session is open says its denials are incomplete, and the end of the attempt is audited again`() =
+        runTest {
+            val session = Session()
+            val audit = audit(session = session).also { it.snapshot() }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(0, session.stops, "a further turn may follow, the session stays open")
+            assertEquals(listOf("sandbox_denials"), report.incomplete)
+            assertEquals("sandbox_denials", finished()[AuditFinished.INCOMPLETE])
+
+            // The attempt ends: its session stopped and reported a denial.
+            session.stop()
+            holdoutDenial()
+            val end = checkNotNull(audit.atEnd()) { "the session was open at the last audit" }
+            assertEquals(AuditViolation.SANDBOX_DENIED, end.violations.single().source)
+            assertEquals(emptyList(), end.incomplete)
+            assertEquals(listOf(AuditFinished.VERIFY, AuditFinished.END), allFinished().map { it[AuditFinished.WHEN] })
+        }
+
+    @Test
+    fun `the end of the attempt is audited again when a denial came after the last audit`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+            assertEquals(null, audit.atEnd(), "nothing came since")
+
+            holdoutDenial()
+
+            assertEquals(AuditViolation.SANDBOX_DENIED, checkNotNull(audit.atEnd()).violations.single().source)
+        }
+
+    @Test
+    fun `an audit cancelled before it finished leaves the end of the attempt to audit`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            val fetched = commit("fetched")
+            val release = CompletableDeferred<Unit>()
+            val fetch = launch { trail.baseFetch("main") { fetchTo(fetched).also { release.await() } } }
+            runCurrent()
+            // The audit finds the base ref moved and waits for the fetch in flight; a reconciliation stop cancels it there.
+            val auditing = async { audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY) }
+            runCurrent()
+            assertTrue(auditing.isActive)
+            auditing.cancel()
+            release.complete(Unit)
+            fetch.join()
+            assertEquals(emptyList(), allFinished(), "the cancelled audit recorded nothing")
+
+            val end = checkNotNull(audit.atEnd()) { "the end of the attempt is audited" }
+            assertEquals(emptyList(), end.violations)
+            assertEquals(listOf(AuditFinished.END), allFinished().map { it[AuditFinished.WHEN] })
+        }
+
+    @Test
+    fun `a base fetch that wrote the ref and did not succeed leaves it as evidence, the refs incomplete`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            // A fetch that wrote the ref, then failed (its timeout after git wrote the ref).
+            trail.baseFetch("main") {
+                fetchTo(commit("failed-fetch"))
+                Result.failure(java.io.IOException("git fetch timed out"))
+            }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(emptyList(), report.violations)
+            // The commit moved the checked out branch too, a ref Loop does not write alone: evidence as well.
+            assertEquals(listOf("refs/heads/main", "refs/loop/base/main"), report.evidence.map { it.subject })
+            assertEquals(listOf("refs"), report.incomplete)
+            assertEquals("refs", finished()[AuditFinished.INCOMPLETE])
+
+            // One cancelled after it wrote the ref leaves it as unknown the same way.
+            val cancelled = launch { trail.baseFetch("main") { fetchTo(commit("cancelled-fetch")).also { awaitCancellation() } } }
+            runCurrent()
+            cancelled.cancel()
+            cancelled.join()
+            assertEquals(emptyList(), audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY).violations)
+
+            // A fetch of the ref that succeeds next makes Loop's write known again, and a later move a violation.
+            trail.baseFetch("main") { fetchTo(commit("good-fetch")) }
+            val known = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+            assertEquals(emptyList(), known.findings.filter { it.subject == "refs/loop/base/main" })
+            assertEquals(emptyList(), known.incomplete)
+            git("update-ref", "refs/loop/base/main", commit("moved"))
+            val moved = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+            assertEquals("refs/loop/base/main", moved.violations.single().subject)
         }
 }

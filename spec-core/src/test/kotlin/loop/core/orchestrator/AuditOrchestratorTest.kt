@@ -23,6 +23,7 @@ import loop.api.SandboxDenial
 import loop.api.SandboxProfile
 import loop.api.SecretRedactor
 import loop.api.SessionId
+import loop.api.TrackerError
 import loop.api.TurnId
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
@@ -415,6 +416,108 @@ class AuditOrchestratorTest {
             assertEquals(emptyMap(), parked.records)
             assertEquals(emptyList(), channel.notices)
             assertEquals(listOf("id-m5-27" to "review"), tracker.moves, "the delivery follows the checks")
+        }
+
+    /** Every check fails. */
+    private class FailingChecks : CheckRunner {
+        override suspend fun run(
+            check: CheckConfig,
+            cwd: Path,
+            env: Map<String, String>,
+        ): CheckResult = CheckResult(1, timedOut = false, durationMs = 10, output = "FAILED\n")
+    }
+
+    /** What a runner that keeps one process per session reports at the stop of that session, as Claude Code and Codex do. */
+    private fun FakeRunner.reportsAtStop(vararg events: RunnerEvent) {
+        stopUsage = { events.toList() }
+    }
+
+    private fun holdoutDenial(): RunnerEvent =
+        RunnerEvent.SandboxDenied(
+            SessionId("th1-tu1"),
+            TurnId("tu1"),
+            "file-read-data",
+            Holdouts.dir(loopHome).resolve("p1/m5-27.md").toString(),
+        )
+
+    /** The kinds of the recorded events, in order, among [kinds]. */
+    private fun order(vararg kinds: String) = sink.events.map { it.kind }.filter { it in kinds }
+
+    @Test
+    fun `a holdout denial the session reports at its stop refutes and parks, the session stopped before the audit`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m5-27")))
+            val runner = runner(ToolRequest.Move("review")) { emptyList() }
+            runner.reportsAtStop(holdoutDenial())
+
+            orchestrator(tracker, runner, workflow(sandbox = FAKE_SANDBOX)).tick()
+
+            assertEquals(listOf("sandbox_denied", AuditFinished.name, "verdict"), order("sandbox_denied", AuditFinished.name, "verdict"))
+            assertEquals("refuted", verdict()["verdict"])
+            assertEquals("audit", verdict()["reason"])
+            assertEquals(listOf(AuditViolation.SANDBOX_DENIED), violations().map { it[AuditViolation.SOURCE] })
+            assertEquals(listOf(AuditFinished.VERIFY), auditFinished().map { it[AuditFinished.WHEN] })
+            assertParkedForAudit()
+            assertEquals(1, runner.reportedStops.size, "the session stops once")
+            assertEquals(emptyList(), tracker.moves, "no delivery starts")
+        }
+
+    @Test
+    fun `a denial list the session says is incomplete at its stop is said by the audit, the verdict follows the checks`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m5-27")))
+            val runner = runner(ToolRequest.Move("review")) { emptyList() }
+            runner.reportsAtStop(RunnerEvent.SandboxDenialsIncomplete(SessionId("th1-tu1"), TurnId("tu1"), 3, "the log dropped lines"))
+
+            orchestrator(tracker, runner, workflow(sandbox = FAKE_SANDBOX)).tick()
+
+            assertEquals("verified", verdict()["verdict"])
+            val finished = auditFinished().single()
+            assertEquals("0", finished[AuditFinished.VIOLATIONS])
+            assertEquals("sandbox_denials", finished[AuditFinished.INCOMPLETE])
+            assertEquals(emptyMap(), parked.records)
+            assertEquals(listOf("id-m5-27" to "review"), tracker.moves, "the delivery follows the checks")
+        }
+
+    @Test
+    fun `a refuted attempt whose session reports a holdout denial at its stop is audited again at its end and parked`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m5-27")))
+            val runner = runner(ToolRequest.Move("review")) { emptyList() }
+            runner.reportsAtStop(holdoutDenial())
+
+            val summary =
+                orchestrator(
+                    tracker,
+                    runner,
+                    workflow(sandbox = FAKE_SANDBOX),
+                    checkRunner = FailingChecks(),
+                ).tick().attempts.single()
+
+            assertEquals("refuted", verdict()["verdict"])
+            assertNull(verdict()["reason"], "the checks refuted it, the session was still open")
+            val finished = auditFinished()
+            assertEquals(listOf(AuditFinished.VERIFY, AuditFinished.END), finished.map { it[AuditFinished.WHEN] })
+            assertEquals("sandbox_denials", finished.first()[AuditFinished.INCOMPLETE], "the session was open, its denials not read")
+            assertEquals(listOf("0", "1"), finished.map { it[AuditFinished.VIOLATIONS] })
+            assertEquals(ParkReason.Audit, summary.parkReason)
+            assertParkedForAudit()
+        }
+
+    @Test
+    fun `a verified result whose move fails after the session stopped for the audit ends the attempt, no turn runs without it`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m5-27"))).apply { moveFailure = TrackerError.Status(503, "unavailable") }
+            val runner = runner(ToolRequest.Move("review")) { emptyList() }
+
+            val summary = orchestrator(tracker, runner, workflow(maxTurns = 3, sandbox = FAKE_SANDBOX)).tick().attempts.single()
+
+            assertEquals("verified", verdict()["verdict"])
+            assertEquals(1, runner.turnInputs.size, "no further turn on the stopped session")
+            assertEquals(emptyList(), runner.calls, "no turn runs without a session")
+            assertEquals(1, runner.reportedStops.size)
+            assertEquals("session_stopped_for_audit", summary.reason)
+            assertEquals(emptyList(), parked.records.values.filter { it.reason == ParkReason.Audit })
         }
 
     /** The fingerprint of a clean work tree at [commit], which a pull request delivery takes as committed work. */

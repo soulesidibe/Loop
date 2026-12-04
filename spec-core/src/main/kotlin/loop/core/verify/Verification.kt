@@ -311,7 +311,8 @@ class Verification(
      * delivers a pull request and the work tree was clean before the checks, it is restored to its commit after
      * them, so a file a check rewrote or created never refutes a later verification (m2-25). Last, the [audit] runs
      * (m5-27): a violation makes the verdict `refuted` with the reason `audit` whatever the checks said, its findings
-     * the agent's.
+     * the agent's. Before a verdict other than `refuted`, which ends the agent's turns, the audit stops the agent's
+     * session, so the sandbox denials its process reports at its stop are audited before anything is delivered.
      */
     suspend fun verify(): Boolean {
         prepare()
@@ -431,8 +432,9 @@ class Verification(
             verdict = UNVERIFIED
             unverified = redactor.redact(deliverable.reason).take(REASON_MAX)
         }
-        // m5-27: the audit, after the holdouts, refutes the attempt on a violation whatever the checks said.
-        val audited = audit?.run(protectedPaths.takeIf { diffPolicyRan }, AuditFinished.VERIFY)
+        // m5-27: the audit, after the holdouts, refutes the attempt on a violation whatever the checks said. A verdict
+        // other than refuted ends the agent's turns, so the audit first stops the session whose stop reports denials.
+        val audited = audit?.run(protectedPaths.takeIf { diffPolicyRan }, AuditFinished.VERIFY, turnsEnded = verdict != REFUTED)
         auditReport = audited
         val auditRefutes = audited?.violated == true
         if (audited != null && auditRefutes) {
