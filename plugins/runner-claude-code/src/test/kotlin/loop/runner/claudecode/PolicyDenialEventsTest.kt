@@ -6,9 +6,9 @@ import loop.api.RunnerEvent
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.DenyMatcher
-import loop.runner.process.KeychainProbes
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -46,29 +46,23 @@ class PolicyDenialEventsTest {
     }
 
     @Test
-    fun `Loop-234 a token read of a probe keychain is token_read_probe, a relative one and any other stay token_read`() {
+    fun `Loop-234 high 4, Claude Code learns of a denial at the turn's end, so a probe keychain read stays token_read`() {
         val workspace = createTempDirectory("loop-probe")
-        val probes = KeychainProbes.of(workspace, mapOf("HOME" to "/home/u"), workingFolder = null)
+        val probe = workspace.resolve("t.keychain-db").also { it.writeText("probe") }
         val list = DENY_LIST + DenyEntry(DenyEntry.TOKEN_READ_PROBE, DenyClass.Evidence, emptyList())
-        val matcher = DenyMatcher(list, probes)
-
-        fun idOf(command: String) = StreamJsonMapper.denialId(bash(command), matcher, hidden, launcher = null)
-
-        assertEquals("token_read_probe", idOf("security find-generic-password -s x -w $workspace/t.keychain-db"))
-        assertEquals("token_read", idOf("security find-generic-password -s x -w t.keychain-db"))
-        assertEquals("token_read", idOf("security find-generic-password -s x -w"))
-        assertEquals("token_read", idOf("gh auth token"))
+        val command = "security find-generic-password -s x -w $probe"
+        assertEquals("token_read", StreamJsonMapper.denialId(bash(command), DenyMatcher(list), hidden, launcher = null))
         val result =
             StreamLine.Result(
                 "success",
                 isError = false,
                 usage = null,
-                permissionDenials = listOf(bash("security find-generic-password -w $workspace/k")),
+                permissionDenials = listOf(bash(command), bash("security find-generic-password -s x -w t.keychain-db")),
             )
-        val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 0, hidden, list, null, probes)
+        val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 0, hidden, list, null)
         assertEquals(
-            RunnerEvent.PolicyDenied(SESSION, TURN, "token_read_probe", "security find-generic-password -w $workspace/k"),
-            events.first(),
+            listOf("token_read", "token_read"),
+            events.filterIsInstance<RunnerEvent.PolicyDenied>().map { it.id },
         )
     }
 
