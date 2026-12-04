@@ -6,8 +6,10 @@ import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
+import loop.api.IncompleteDenialsException
 import loop.api.Sandbox
 import loop.api.SandboxCommand
+import loop.api.SandboxDenial
 import loop.api.SandboxedCommand
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
@@ -53,6 +55,22 @@ fun setUpAgentHome(
     }
 
 private const val SEATBELT = "seatbelt"
+
+/**
+ * What the sign in says of the sandbox's denials [read] of `claude auth login`: a line per denial, then, when the read was
+ * incomplete or failed, a line saying so, since the list may then miss some.
+ */
+internal fun signInDenialLines(read: Result<List<SandboxDenial>>): List<String> {
+    val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
+    return denials.map { "$SIGN_IN_PREFIX: the sandbox denied ${it.operation} on ${it.target}." } +
+        listOfNotNull(
+            read.exceptionOrNull()?.let {
+                "$SIGN_IN_PREFIX: the sandbox's denials could not all be read, so this list may miss some: ${it.sentence()}."
+            },
+        )
+}
+
+private const val SIGN_IN_PREFIX = "loop sign-in claude-code"
 
 /** `loop sign-in <runtime>`: signs a runtime in in its agent home of Loop's (m5-19). */
 class SignInCommand(
@@ -137,9 +155,7 @@ class SignInClaudeCodeCommand(
             builder.environment().clear()
             builder.environment().putAll(wrapped.environment)
             val code = builder.start().waitFor()
-            runCatching { wrapped.denials() }.getOrNull()?.forEach { denial ->
-                echo(redact("loop sign-in claude-code: the sandbox denied ${denial.operation} on ${denial.target}."), err = true)
-            }
+            signInDenialLines(runCatching { wrapped.denials() }).forEach { echo(redact(it), err = true) }
             return code
         } finally {
             wrapped.release()

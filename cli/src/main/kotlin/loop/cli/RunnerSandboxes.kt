@@ -1,11 +1,14 @@
 package loop.cli
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import loop.api.AttemptContext
 import loop.api.IncompleteDenialsException
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RiskReview
+import loop.api.RiskReviewError
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
 import loop.api.RunId
@@ -217,8 +220,9 @@ class RecordingRunnerSandbox(
 /**
  * The merge risk [reviewer] whose sandbox denials are recorded where its process starts (m5-19): once a review ended,
  * each denial its process read through [sandbox] is a `sandbox_denied` event of the kind `reviewer`, an incomplete read a
- * `sandbox_denials_incomplete`, of the attempt the request names, recorded as [record] says. The review's answer stands
- * whatever the record gives.
+ * `sandbox_denials_incomplete`, of the attempt the request names, recorded as [record] says. A reviewer stopped before it
+ * ended, on its timeout or a cancellation, read none: that is a `sandbox_denials_incomplete` too. The review's answer
+ * stands whatever the record gives.
  */
 class ReviewerDenials(
     private val reviewer: RiskReviewer,
@@ -238,29 +242,51 @@ class ReviewerDenials(
     )
 
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
+        var ended = false
         try {
-            return reviewer.review(request)
+            return reviewer.review(request).also { ended = it.exceptionOrNull() !is RiskReviewError.Timeout }
         } finally {
-            val redactor = record.redactor
-            for (read in sandbox.take(request.workspace)) {
-                val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
-                denials.forEach { denial ->
-                    record.sink(
-                        event(
-                            SandboxDenied,
-                            request,
-                            SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.REVIEWER),
-                        ),
-                    )
-                }
-                read.exceptionOrNull()?.let { error ->
-                    val reason = redactor.redact(error.message ?: error::class.simpleName.orEmpty())
-                    record.sink(
-                        event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, reason, SandboxDenied.REVIEWER)),
-                    )
-                }
+            // A cancelled review records too: the sink suspends, and the coroutine is already cancelled.
+            withContext(NonCancellable) { recordDenials(request, stopped = !ended) }
+        }
+    }
+
+    /**
+     * Records the denials read of [request]'s processes and, when the reviewer was [stopped] before it ended (its timeout,
+     * a cancellation or an error), that its denials were not read ([DENIALS_UNREAD]), as the runner does for a killed agent.
+     */
+    private suspend fun recordDenials(
+        request: RiskReviewRequest,
+        stopped: Boolean,
+    ) {
+        val redactor = record.redactor
+        if (stopped) {
+            record.sink(
+                event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, DENIALS_UNREAD, SandboxDenied.REVIEWER)),
+            )
+        }
+        for (read in sandbox.take(request.workspace)) {
+            val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
+            denials.forEach { denial ->
+                record.sink(
+                    event(
+                        SandboxDenied,
+                        request,
+                        SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.REVIEWER),
+                    ),
+                )
+            }
+            read.exceptionOrNull()?.let { error ->
+                val reason = redactor.redact(error.message ?: error::class.simpleName.orEmpty())
+                record.sink(
+                    event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, reason, SandboxDenied.REVIEWER)),
+                )
             }
         }
+    }
+
+    private companion object {
+        const val DENIALS_UNREAD = "the reviewer was stopped before it ended, its sandbox denials were not read"
     }
 
     private fun event(
