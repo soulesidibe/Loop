@@ -218,8 +218,12 @@ class RiskReviewerWarningTest {
         fixture.workflow.writeText(fixture.workflow.readText().replace("sandbox:\n  kind: none\n", "sandbox:\n  kind: $kind\n"))
     }
 
+    /**
+     * The name is m5-19's. Since m5-22a only the Codex model is still refused: the Gemini reviewer runs in the read only
+     * profile, so its refusal is lifted, and the next case checks the reviewer it gets.
+     */
     @Test
-    fun `m5-19 a Codex reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
+    fun `m5-19 a Codex or Gemini reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
         useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
         withSandbox("seatbelt")
 
@@ -228,6 +232,11 @@ class RiskReviewerWarningTest {
                 "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none",
             reviewerSandboxRefusal(workflow()),
         )
+
+        fixture.writeWorkflow()
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gemini-4-neon-high"))
+        withSandbox("seatbelt")
+        assertNull(reviewerSandboxRefusal(workflow()), "m5-22a lifted the refusal of the Gemini reviewer")
     }
 
     @Test
