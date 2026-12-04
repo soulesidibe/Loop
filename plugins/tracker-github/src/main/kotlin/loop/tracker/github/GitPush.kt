@@ -18,6 +18,8 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 
@@ -141,8 +143,9 @@ class GitPush(
 
     /**
      * Runs [block] with the path of a bare repository to create, in a new temporary folder for the [what] (push or
-     * fetch), deleted afterwards whatever happens.
+     * fetch), deleted afterwards whatever happens, a link in it as the link only.
      */
+    @OptIn(ExperimentalPathApi::class)
     private suspend fun <T> temporary(
         what: String,
         block: suspend (Path) -> T,
@@ -156,7 +159,7 @@ class GitPush(
         try {
             return block(dir.resolve("$what.git"))
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { runCatching { dir.toFile().deleteRecursively() } }
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
         }
     }
 

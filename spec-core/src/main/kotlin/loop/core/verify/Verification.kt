@@ -52,6 +52,7 @@ import loop.core.workflow.TokenCounters
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workflow.acceptanceCommandsUntrusted
+import loop.core.workspace.LinkedWorkspace
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
 import loop.core.events.JudgmentCalls as JudgmentCallsEvent
@@ -392,8 +393,18 @@ class Verification(
             }
             break
         }
+        // m5-23: a check that swapped the workspace for a link gets nothing restored, listed or delivered in the target.
+        val linked = LinkedWorkspace.reason(workspace)
+        if (linked != null) {
+            verdict = UNVERIFIED
+            findings = null
+            unverified = redactor.redact("the checks left the workspace swapped: $linked").take(REASON_MAX)
+            log.log(LogLevel.ERROR, "workspace", LogOutcome.FAILED, logContext(), reason = unverified)
+        }
         // m2-25: what a check wrote is not the agent's work, so a work tree clean before the checks is clean after them.
-        if (!plain && deliversPullRequest && WorkspaceFingerprint.committedHead(fingerprint) != null) restoreWorkTree()
+        if (linked == null && !plain && deliversPullRequest && WorkspaceFingerprint.committedHead(fingerprint) != null) {
+            restoreWorkTree()
+        }
         // m2-25: a pull request carries only commits, so a verified work tree that holds more is refuted.
         val uncommitted = uncommittedAtStart?.takeIf { verdict == VERIFIED }
         if (uncommitted != null) {

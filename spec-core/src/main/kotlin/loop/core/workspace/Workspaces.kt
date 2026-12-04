@@ -10,7 +10,7 @@ import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Plain directory workspaces under [root], one per workspace key. An existing
- * directory is reused as is. The workspace path must be strictly inside the
+ * directory is reused as is, never a link to one (m5-23). The workspace path must be strictly inside the
  * root once symlinks are resolved (spec 9.5). Hooks are run by [WorkspaceManager].
  */
 class Workspaces(
@@ -24,6 +24,8 @@ class Workspaces(
             checkInside(realRoot, path, key)
             if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
                 checkInside(realRoot, path.toRealPath(), key)
+                // m5-23: a sandboxed agent or check can swap its workspace for a link to another one, never reused.
+                LinkedWorkspace.reason(path, realRoot)?.let { throw WorkspaceError.Io(it) }
                 if (!Files.isDirectory(path)) {
                     throw WorkspaceError.Io("workspace path $path exists and is not a directory")
                 }

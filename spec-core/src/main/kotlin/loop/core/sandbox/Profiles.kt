@@ -8,6 +8,7 @@ import loop.api.SandboxProfile
 import loop.core.secrets.KeychainSecrets
 import loop.core.verify.Holdouts
 import loop.core.workflow.WorkflowError
+import loop.core.workspace.LinkedWorkspace
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isDirectory
@@ -379,15 +380,7 @@ object Profiles {
      * workspace for a link, to the home folder or to another workspace, and every rule of the next profile would follow
      * it. A workspace outside the root is checked against its parent folder. Null when the workspace is a real folder.
      */
-    private fun linkedWorkspace(attempt: AttemptPaths): String? {
-        val workspace = attempt.workspace.toAbsolutePath().normalize()
-        val root = attempt.workspaceRoot.toAbsolutePath().normalize()
-        val base = (if (workspace.startsWith(root) && workspace != root) root else workspace.parent) ?: return null
-        val expected = real(base).resolve(base.relativize(workspace))
-        val actual = real(workspace)
-        if (actual == expected) return null
-        return "the workspace $workspace is a link, or sits in one, to $actual; remove it so Loop makes the workspace again"
-    }
+    private fun linkedWorkspace(attempt: AttemptPaths): String? = LinkedWorkspace.reason(attempt.workspace, attempt.workspaceRoot)
 
     /**
      * Why the [attempt]'s own paths cannot be the profile's exceptions: one of them, its workspace, its temporary folder

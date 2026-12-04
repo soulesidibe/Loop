@@ -71,6 +71,17 @@ class WorkspacesTest {
     }
 
     @Test
+    fun `a symlink at the workspace path pointing to another workspace is rejected, never reused (m5-23)`() {
+        val other = workspaces.prepare(WorkspaceKey("m1-01")).getOrThrow().path
+        root.resolve("m1-02").createSymbolicLinkPointingTo(other)
+
+        val error = workspaces.prepare(WorkspaceKey("m1-02")).exceptionOrNull()
+
+        assertIs<WorkspaceError.Io>(error)
+        assertTrue("is a link" in error.message.orEmpty(), error.message)
+    }
+
+    @Test
     fun `a regular file at the workspace path fails`() {
         root.resolve("m1-02").writeText("not a directory")
 
