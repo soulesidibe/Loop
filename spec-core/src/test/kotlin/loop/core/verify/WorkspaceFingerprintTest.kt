@@ -3,11 +3,13 @@ package loop.core.verify
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createSymbolicLinkPointingTo
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -246,5 +248,27 @@ class WorkspaceFingerprintTest {
 
         assertTrue(WorkspaceFingerprint.restore(workspace).isFailure)
         assertEquals("one\n", workspace.resolve("a.txt").readText())
+    }
+
+    @Test
+    fun `a workspace swapped for a link to a repository is refused, and the target's uncommitted and untracked files survive (m5-23)`() {
+        repo()
+        workspace.resolve("a.txt").writeText("uncommitted work\n")
+        workspace.resolve("untracked.txt").writeText("untracked work\n")
+        val parent = createTempDirectory("loop-fingerprint-root").toRealPath()
+        val swapped = parent.resolve("Loop-1")
+        swapped.createSymbolicLinkPointingTo(workspace)
+
+        val restored = WorkspaceFingerprint.restore(swapped)
+        val read = WorkspaceFingerprint.of(swapped)
+        val tree = WorkspaceFingerprint.tree(swapped)
+        val listed = WorkspaceFingerprint.uncommitted(swapped)
+
+        for (result in listOf(restored, read, tree, listed)) {
+            assertTrue(result.isFailure, "a linked workspace is refused, got $result")
+            assertContains(result.exceptionOrNull()?.message.orEmpty(), "is a link")
+        }
+        assertEquals("uncommitted work\n", workspace.resolve("a.txt").readText())
+        assertEquals("untracked work\n", workspace.resolve("untracked.txt").readText())
     }
 }

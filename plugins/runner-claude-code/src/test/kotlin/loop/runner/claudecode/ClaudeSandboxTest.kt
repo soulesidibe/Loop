@@ -234,6 +234,29 @@ class ClaudeSandboxTest {
     }
 
     @Test
+    fun `a keychain or a folder of the agent home replaced by a link is refused, its target's mode never changed`() {
+        val security = ClaudeAgentHome.SecurityCommand { ClaudeAgentHome.Outcome(0, "") }
+        val ownerFile = ownerHome.resolve("notes.txt").also { it.writeText("mine") }
+        val ownerFolder = ownerHome.resolve("Projects").createDirectories()
+        Files.setPosixFilePermissions(ownerFile, PosixFilePermissions.fromString("rw-r--r--"))
+        Files.setPosixFilePermissions(ownerFolder, PosixFilePermissions.fromString("rwxr-xr-x"))
+
+        home.keychains.createDirectories()
+        Files.createSymbolicLink(home.keychain, ownerFile)
+        val linkedKeychain = home.createKeychain(security)
+
+        Files.delete(home.keychain)
+        Files.delete(home.keychains)
+        Files.createSymbolicLink(home.keychains, ownerFolder)
+        val linkedFolder = home.createKeychain(security)
+
+        assertTrue(linkedKeychain.isFailure, "a keychain that is a link was used")
+        assertTrue(linkedFolder.isFailure, "a keychain folder that is a link was used")
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(ownerFile)))
+        assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(ownerFolder)))
+    }
+
+    @Test
     fun `auto memory is off in the runner's environment and the reviewer's`() {
         val claude = FakeClaude(root.resolve("claude").createDirectories())
         run(runner(claude, FakeRunnerSandbox(loopHome)))

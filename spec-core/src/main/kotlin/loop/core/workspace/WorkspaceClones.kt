@@ -264,7 +264,7 @@ class WorkspaceClones(
                 }
                 land(repository.resolve("objects"), objects)
             } finally {
-                runCatching { dir.toFile().deleteRecursively() }
+                runCatching { delete(dir) }
             }
             val type = git.run(projectDir, "cat-file", "-t", sha)
             if (type.code != 0 || type.stdout.trim() != "commit") {

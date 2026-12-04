@@ -23,6 +23,7 @@ import loop.core.events.CheckFinished
 import loop.core.events.EventDefinition
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
+import loop.core.events.Verdict
 import loop.core.kinds.IssueKind
 import loop.core.log.KeyValueLog
 import loop.core.log.LogContext
@@ -38,14 +39,18 @@ import loop.core.sandbox.SandboxConfig
 import loop.core.waiting.Wait
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
+import loop.core.workflow.DeliveryConfig
+import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
 import loop.core.workflow.LiveTrackers
+import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -103,6 +108,7 @@ class CheckSandboxDeniedTest {
     private class FakeHost(
         override val tracker: FakeTracker,
         override val loopHome: Path,
+        override val fingerprinter: Fingerprinter = Fingerprinter { Result.success("git:abc123") },
     ) : VerificationHost {
         override val projectId = ProjectId("p")
         override val runId = RunId("r-1")
@@ -112,7 +118,6 @@ class CheckSandboxDeniedTest {
 
         // Real time: the checks start real processes, whose timeout must not run on the test's virtual clock.
         override val io = Dispatchers.IO
-        override val fingerprinter = Fingerprinter { Result.success("git:abc123") }
         override val evidence = EvidenceWriter.NONE
         override val frozenCommands = FrozenAcceptanceCommands.NONE
         override val model: String? = null
@@ -146,6 +151,7 @@ class CheckSandboxDeniedTest {
     private fun verification(
         kind: KindConfig,
         checks: CheckRunner,
+        fingerprinter: Fingerprinter? = null,
     ): Verification {
         val workflow =
             WorkflowFile(
@@ -173,7 +179,7 @@ class CheckSandboxDeniedTest {
             { definition, data -> recorded += definition.name to data },
             { LogContext() },
             blockedReason = null,
-            host = FakeHost(tracker, loopHome),
+            host = fingerprinter?.let { FakeHost(tracker, loopHome, it) } ?: FakeHost(tracker, loopHome),
         )
     }
 
@@ -293,11 +299,13 @@ class CheckSandboxDeniedTest {
         val other = checks.newTemp()
 
         assertTrue(mine.fileName.toString().startsWith(Profiles.LOOP_ENTRY_PREFIX), mine.toString())
-        val profile = checks.profile(CheckProcess.CHECK, workspace, mine)
-        val denied = profile.denied.filter { it.match == Match.Prefix }.map { it.path }
-        assertTrue(denied.any { other.toString().startsWith(it) }, "the other check's folder $other is not denied: $denied")
-        assertFalse(profile.exceptions.any { other.toString().startsWith(it.path) }, "the other check's folder is excepted")
-        assertTrue(profile.exceptions.any { it.path == mine.toString() }, "the check's own folder is not excepted")
+        for (process in listOf(CheckProcess.CHECK, CheckProcess.HOLDOUT)) {
+            val profile = checks.profile(process, workspace, mine)
+            val denied = profile.denied.filter { it.match == Match.Prefix }.map { it.path }
+            assertTrue(denied.any { other.toString().startsWith(it) }, "$process: the other check's folder $other is not denied: $denied")
+            assertFalse(profile.exceptions.any { other.toString().startsWith(it.path) }, "$process: the other check's folder is excepted")
+            assertTrue(profile.exceptions.any { it.path == mine.toString() }, "$process: the check's own folder is not excepted")
+        }
     }
 
     @Test
@@ -314,6 +322,48 @@ class CheckSandboxDeniedTest {
         listOf(home, root).forEach { folder ->
             assertFalse(profile.readable.any { it.path == folder.toString() }, "$folder is readable through the alternates")
         }
+    }
+
+    @Test
+    fun `a check that swaps the workspace for a link to a repository fails the verification, and the repository's work survives`() =
+        // Real time: the check and git are real processes, whose timeout must not run on runTest's virtual clock.
+        runBlocking {
+            git(workspace, "init", "-q")
+            workspace.resolve("a.txt").writeText("one\n")
+            git(workspace, "add", ".")
+            git(workspace, "commit", "-q", "-m", "first")
+            val target = root.resolve("operator-checkout").createDirectories()
+            git(target, "init", "-q")
+            target.resolve("a.txt").writeText("committed\n")
+            git(target, "add", ".")
+            git(target, "commit", "-q", "-m", "first")
+            target.resolve("a.txt").writeText("uncommitted work\n")
+            target.resolve("untracked.txt").writeText("untracked work\n")
+            val swap = "mv '$workspace' '${root.resolve("moved")}' && ln -s '$target' '$workspace'"
+            val pullRequest = DeliveryConfig(DeliveryPolicy.Human, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
+            val kind = KindConfig(listOf(CheckConfig.Command(swap)), delivery = pullRequest)
+
+            val verified = verification(kind, runner(FakeSandbox()), WorkspaceFingerprint).verify()
+
+            assertFalse(verified, recorded.toString())
+            val verdict = recorded.last { it.first == Verdict.name }.second
+            assertEquals(Verification.UNVERIFIED, verdict[Verdict.VERDICT])
+            assertTrue("is a link" in verdict[Verdict.REASON].orEmpty(), verdict.toString())
+            assertEquals("uncommitted work\n", target.resolve("a.txt").readText())
+            assertEquals("untracked work\n", target.resolve("untracked.txt").readText())
+        }
+
+    private fun git(
+        dir: Path,
+        vararg args: String,
+    ) {
+        val process =
+            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
+                .directory(dir.toFile())
+                .redirectErrorStream(true)
+                .start()
+        val output = process.inputStream.bufferedReader().readText()
+        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
     }
 
     /** Whether a process under [profile] reads the holdout folder: it is an exception, and not a secret. */

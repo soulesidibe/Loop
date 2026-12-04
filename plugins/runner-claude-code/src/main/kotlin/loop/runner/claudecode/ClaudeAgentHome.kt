@@ -4,8 +4,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import loop.api.SandboxNeeds
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.text.Normalizer
@@ -188,11 +190,12 @@ class ClaudeAgentHome(
     fun createKeychain(security: SecurityCommand): Result<Unit> =
         runCatching {
             listOf(root, keychains, preferences).forEach(::ownFolder)
+            refuseLink(keychain)
             if (!keychain.exists()) security.require(listOf("create-keychain", "-p", "", keychain.toString()))
             security.require(listOf("list-keychains", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("default-keychain", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("set-keychain-settings", keychain.toString()))
-            Files.setPosixFilePermissions(keychain, PosixFilePermissions.fromString(FILE_MODE))
+            ownMode(keychain, FILE_MODE)
         }
 
     /**
@@ -248,8 +251,28 @@ class ClaudeAgentHome(
 
     /** A folder of the agent home, made when missing, mode 0700. */
     private fun ownFolder(folder: Path) {
+        refuseLink(folder)
         folder.createDirectories()
-        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
+        ownMode(folder, FOLDER_MODE)
+    }
+
+    /**
+     * Fails when [path] is a link. The agent writes the keychain folder, so it can swap the keychain, or a folder, for a
+     * link to a file of the owner's, whose mode Loop would then change.
+     */
+    private fun refuseLink(path: Path) {
+        check(!Files.isSymbolicLink(path)) { "$path is a link, not what Loop made; remove it so Loop makes it again" }
+    }
+
+    /** Sets the [mode] of [path] itself, never through a link. */
+    private fun ownMode(
+        path: Path,
+        mode: String,
+    ) {
+        refuseLink(path)
+        Files
+            .getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+            .setPermissions(PosixFilePermissions.fromString(mode))
     }
 
     /** Writes [text] to [file] through a temporary file beside it and a rename. */

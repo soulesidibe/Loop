@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.core.workspace.LinkedWorkspace
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -75,7 +76,7 @@ open class WorkspaceFingerprinter(
 
     override fun of(workspace: Path): Result<String> =
         try {
-            val root = workspace.toRealPath()
+            val root = realWorkspace(workspace)
             Result.success(if (isGitTop(root)) git(root) else "tree:${treeHash(root)}")
         } catch (e: Exception) {
             // Files.walk throws UncheckedIOException, a process start IOException: both mean no fingerprint.
@@ -85,7 +86,7 @@ open class WorkspaceFingerprinter(
     /** `tree:<hash>` of [workspace] even when it is the top of a git work tree (m4-20), for a `workspace: plain` kind. */
     override fun tree(workspace: Path): Result<String> =
         try {
-            Result.success("tree:${treeHash(workspace.toRealPath())}")
+            Result.success("tree:${treeHash(realWorkspace(workspace))}")
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -96,7 +97,7 @@ open class WorkspaceFingerprinter(
      */
     override fun uncommitted(workspace: Path): Result<UncommittedFiles> =
         try {
-            val root = workspace.toRealPath()
+            val root = realWorkspace(workspace)
             if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
             val hasHead = gitText(root, "rev-parse", "--verify", "-q", "HEAD").first == 0
             val changed =
@@ -120,7 +121,7 @@ open class WorkspaceFingerprinter(
      */
     override fun restore(workspace: Path): Result<Unit> =
         try {
-            val root = workspace.toRealPath()
+            val root = realWorkspace(workspace)
             if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
             if (gitText(root, "rev-parse", "--verify", "-q", "HEAD").first != 0) throw IOException("$root has no commit")
             gitInto(root, digest(), "restore", "--source=HEAD", "--staged", "--worktree", "--quiet", *PATHS)
@@ -140,6 +141,16 @@ open class WorkspaceFingerprinter(
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    /**
+     * The real path of [workspace], or an [IOException] when it is a link or sits in one (m5-23): a check or an agent
+     * that swapped its workspace for a link to the project's checkout never gets that checkout restored, its files
+     * deleted or its state read.
+     */
+    private fun realWorkspace(workspace: Path): Path {
+        LinkedWorkspace.reason(workspace)?.let { throw IOException(it) }
+        return workspace.toRealPath()
+    }
 
     private fun isEmptyFolder(dir: Path): Boolean =
         Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && Files.list(dir).use { !it.findFirst().isPresent }
