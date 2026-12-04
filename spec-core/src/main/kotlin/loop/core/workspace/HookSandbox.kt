@@ -11,6 +11,7 @@ import loop.core.sandbox.SandboxConfig
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
@@ -41,11 +42,12 @@ class HookSandbox(
 
     /**
      * A new temporary folder for one hook run, mode 0700, named for this Loop's process. The first one swept the folders
-     * a Loop that is gone left behind ([sweep]). Throws when the host paths cannot be read or the folder cannot be made.
+     * a Loop that is gone left behind ([sweep]), what it could not delete said on one `loop:` line through [warn]. Throws
+     * when the host paths cannot be read or the folder cannot be made.
      */
-    fun newTemp(): Path {
+    fun newTemp(warn: (String) -> Unit = {}): Path {
         val root = tempRoot ?: host().getOrThrow().userTemp
-        if (swept.compareAndSet(false, true)) sweep(root)
+        if (swept.compareAndSet(false, true)) sweep(root, warn)
         return Files.createTempDirectory(root, "$TEMP_PREFIX$PID_MARK${ProcessHandle.current().pid()}-", OWNER_ONLY)
     }
 
@@ -104,22 +106,41 @@ class HookSandbox(
          * of reach (`loop-hook-gone-*`), and every temporary folder (`loop-hook-p<pid>-*`) whose Loop, the process of its
          * PID, is gone, through [remove]. A folder of a Loop still running, another run beside this one included, stays,
          * and so does an entry of another name. A PID reused by another process only keeps a folder longer. Never throws:
-         * an entry another Loop deletes at the same time, or one that cannot be deleted, is left for a later sweep.
+         * an entry another Loop deletes at the same time is left to it, and what cannot be listed or deleted is left for a
+         * later sweep and said on one `loop:` line through [warn].
          */
-        fun sweep(root: Path): List<Path> {
+        fun sweep(
+            root: Path,
+            warn: (String) -> Unit = {},
+        ): List<Path> {
             val entries =
-                runCatching { Files.newDirectoryStream(root, "$TEMP_PREFIX*").use { it.toList() } }.getOrDefault(emptyList())
-            return entries.filter { entry ->
-                val name = entry.fileName.toString().removePrefix(TEMP_PREFIX)
-                runCatching {
-                    when {
-                        name.startsWith(GONE_MARK) -> deleteOutOfReach(entry)
-                        ownerGone(name) -> remove(entry)
-                        else -> return@runCatching false
+                runCatching { Files.newDirectoryStream(root, "$TEMP_PREFIX*").use { it.toList() } }.getOrElse {
+                    warn("loop: cannot list $root to sweep the temporary folders of hooks: ${it.message ?: it}")
+                    return emptyList()
+                }
+            val failed = mutableListOf<String>()
+            val deleted =
+                entries.filter { entry ->
+                    val name = entry.fileName.toString().removePrefix(TEMP_PREFIX)
+                    try {
+                        when {
+                            name.startsWith(GONE_MARK) -> deleteOutOfReach(entry)
+                            ownerGone(name) -> remove(entry)
+                            else -> return@filter false
+                        }
+                        true
+                    } catch (e: NoSuchFileException) {
+                        false
+                    } catch (e: Exception) {
+                        failed += "${entry.fileName} (${e.message ?: e})"
+                        false
                     }
-                    true
-                }.getOrDefault(false)
+                }
+            if (failed.isNotEmpty()) {
+                val what = failed.joinToString("; ")
+                warn("loop: cannot sweep ${failed.size} temporary folders of hooks in $root, a later run tries again: $what")
             }
+            return deleted
         }
 
         /** Whether [name], a temporary folder's name less [TEMP_PREFIX], is `p<pid>-*` with no process of that PID. */

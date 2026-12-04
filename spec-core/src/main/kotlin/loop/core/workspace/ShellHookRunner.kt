@@ -85,7 +85,7 @@ class ShellHookRunner(
         val kind = sandbox.sandbox.kind
         val temp =
             try {
-                withContext(Dispatchers.IO) { sandbox.newTemp() }
+                withContext(Dispatchers.IO) { sandbox.newTemp(warn) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

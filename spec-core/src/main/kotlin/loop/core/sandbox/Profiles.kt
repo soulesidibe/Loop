@@ -9,6 +9,7 @@ import loop.core.secrets.KeychainSecrets
 import loop.core.verify.Holdouts
 import loop.core.workflow.WorkflowError
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -169,13 +170,12 @@ object Profiles {
     private val GIT_GLOBAL_CONFIG = listOf(".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes")
 
     /**
-     * What a hook may write in the project's git folder (m5-24, narrowed in round 2 of the review of #220): the issue
-     * branches Loop's hook scripts make, `loop/<key>` with their reflogs, which the spec names, and the lock of
-     * `scripts/hooks/worktree-lock.sh`, whose prefix covers its `.takeover` guard and a stale lock moved aside
-     * (`.stale.<pid>`). The clone mode hooks need only the lock. Not the other refs, `packed-refs` or the objects, so a
-     * hook moves neither the operator's branches nor Loop's base refs (`refs/loop/`).
+     * The only entry a hook may write in the project's git folder (m5-24, narrowed in rounds 2 and 4 of the review of
+     * #220): the lock of `scripts/hooks/worktree-lock.sh`, whose prefix covers its `.takeover` guard and a stale lock moved
+     * aside (`.stale.<pid>`). The clone mode hooks need nothing else there, and the worktree mode, which writes branches,
+     * is refused under a sandbox (m5-20). No ref, not even the issue branches: Loop's own git writes `refs/heads/loop/` and
+     * its reflogs host side between hooks, so a link a hook planted there would send that write anywhere.
      */
-    private val GIT_WRITABLE_FOLDERS = listOf("refs/heads/loop", "logs/refs/heads/loop")
     private const val HOOK_LOCK = "loop-worktree-hooks.lock"
 
     /**
@@ -208,13 +208,13 @@ object Profiles {
      * The hook profile (m5-24, story 153), built from the agent's with no runner needs, for the workspace hooks
      * (`after_create`, `before_run`, `after_run`, `before_remove`) run in the [attempt]'s workspace of the [project], the
      * folder of `WORKFLOW.md`. On top of the agent's rules, in the project's git folder ([gitFolder]) only what Loop's hook
-     * scripts need is writable ([GIT_WRITABLE_FOLDERS], the lock), and never what git runs or takes its orders from
+     * scripts need is writable ([HOOK_LOCK]), and never what git runs or takes its orders from
      * ([GIT_ORDER_FOLDERS], [GIT_ORDER_FILES]), the worktree records included. The project is readable, `.loop/issues/` and
      * `.git/config` included, since it holds the scripts Loop's own workflow runs, and so are git's global config files,
      * never writable, since git stops on a global config it cannot read. Every other path of the project stays unwritable,
      * the other workspaces in it denied, and `~/.profile`, which may export what the hook environment strips, unreadable.
-     * Fails like [agent], when Loop's keychain file sits inside the project, and when an entry of the git folder it makes
-     * writable is a symbolic link ([plantedLink]).
+     * Fails like [agent], when Loop's keychain file sits inside the project, and when an entry of the hook lock, or a path
+     * inside one, is a symbolic link or cannot be listed ([plantedLink]).
      */
     fun hook(
         sandbox: SandboxConfig,
@@ -223,20 +223,15 @@ object Profiles {
         host: HostPaths,
         project: Path,
     ): Result<SandboxProfile> {
-        // The git folder is resolved once, then its writable entries are named by text from it, never resolved: a hook
-        // can make each of them a link, which a profile built through it would open to the next hook (review round 3 of
-        // #220). A link there is refused as well, so no hook runs beside one.
+        // The git folder is resolved once, then the lock is named by text from it, never resolved: a hook can make it a
+        // link, which a profile built through it would open to the next hook (review round 3 of #220). A link there, or
+        // inside the lock folder, is refused as well, so no hook runs beside one.
         val git = gitFolder(project)?.let(::real)
         git?.let(::plantedLink)?.let { return Result.failure(IllegalArgumentException(it)) }
         val extra =
             Extra(
                 opened = listOf("the project folder" to listOf(project)),
-                writable =
-                    git
-                        ?.let { folder ->
-                            GIT_WRITABLE_FOLDERS.map { SandboxPath(folder.resolve(it).toString(), Match.Subpath) } +
-                                SandboxPath(folder.resolve(HOOK_LOCK).toString(), Match.Prefix)
-                        }.orEmpty(),
+                writable = listOfNotNull(git).map { SandboxPath(it.resolve(HOOK_LOCK).toString(), Match.Prefix) },
                 readable =
                     listOf(subpath(project)) + listOfNotNull(git).map(::subpath) + GIT_GLOBAL_CONFIG.map { literal(host.home.resolve(it)) },
                 readOnly =
@@ -250,15 +245,30 @@ object Profiles {
     }
 
     /**
-     * Why no hook may run with the real git folder [git]: one of the entries the hook profile makes writable there, an
-     * issue branch folder of [GIT_WRITABLE_FOLDERS] or an entry of the hook lock's prefix, is a symbolic link. Loop's hook
-     * scripts never make one, so a link there was planted by an earlier hook. Null when none is.
+     * Why no hook may run with the real git folder [git]: an entry of the hook lock's prefix, the only entries the hook
+     * profile makes writable there, or a path inside one, is a symbolic link, or cannot be listed and could hide one.
+     * Loop's hook scripts never make a link there, so one was planted by an earlier hook. Null when none is.
      */
     private fun plantedLink(git: Path): String? {
-        val locks = runCatching { Files.newDirectoryStream(git, "$HOOK_LOCK*").use { it.toList() } }.getOrDefault(emptyList())
-        val link = (GIT_WRITABLE_FOLDERS.map(git::resolve) + locks.sorted()).firstOrNull(Files::isSymbolicLink) ?: return null
-        return "$link is a symbolic link, which Loop's hook scripts never make, so an earlier hook planted it; the hook " +
-            "profile refuses to start a hook beside it: remove the link"
+        val refusal = "the hook profile refuses to start a hook"
+        val locks =
+            runCatching { Files.newDirectoryStream(git, "$HOOK_LOCK*").use { it.toList() } }
+                .getOrElse { return "cannot list $git to look for a planted link, so $refusal: ${it.message ?: it}" }
+        for (lock in locks.sorted()) {
+            // A walk that never follows a link, so it sees each one as itself. A lock another hook releases meanwhile
+            // vanishes under it, which is no link: the rules, named by text, stay the guard either way.
+            val link =
+                runCatching { Files.walk(lock).use { all -> all.filter(Files::isSymbolicLink).findFirst().orElse(null) } }
+                    .getOrElse {
+                        if (it is NoSuchFileException || it.cause is NoSuchFileException) return@getOrElse null
+                        return "cannot list $lock to look for a planted link, so $refusal: ${it.message ?: it}"
+                    }
+            if (link != null) {
+                return "$link is a symbolic link, which Loop's hook scripts never make, so an earlier hook planted it; " +
+                    "$refusal beside it: remove the link"
+            }
+        }
+        return null
     }
 
     /**
