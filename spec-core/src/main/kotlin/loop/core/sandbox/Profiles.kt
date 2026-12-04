@@ -222,15 +222,19 @@ object Profiles {
         host: HostPaths,
         project: Path,
     ): Result<SandboxProfile> {
-        val git = gitFolder(project)
+        // The git folder is resolved once, then its writable entries are named by text from it, never resolved: a hook
+        // can make each of them a link, which a profile built through it would open to the next hook (review round 3 of
+        // #220). A link there is refused as well, so no hook runs beside one.
+        val git = gitFolder(project)?.let(::real)
+        git?.let(::plantedLink)?.let { return Result.failure(IllegalArgumentException(it)) }
         val extra =
             Extra(
                 opened = listOf("the project folder" to listOf(project)),
                 writable =
                     git
                         ?.let { folder ->
-                            GIT_WRITABLE_FOLDERS.map { subpath(folder.resolve(it)) } +
-                                SandboxPath(real(folder.resolve(HOOK_LOCK)).toString(), Match.Prefix)
+                            GIT_WRITABLE_FOLDERS.map { SandboxPath(folder.resolve(it).toString(), Match.Subpath) } +
+                                SandboxPath(folder.resolve(HOOK_LOCK).toString(), Match.Prefix)
                         }.orEmpty(),
                 readable =
                     listOf(subpath(project)) + listOfNotNull(git).map(::subpath) + GIT_GLOBAL_CONFIG.map { literal(host.home.resolve(it)) },
@@ -242,6 +246,18 @@ object Profiles {
                 process = "a hook",
             )
         return build(Process.AGENT, sandbox, deny, SandboxNeeds.NONE, attempt, host, extra)
+    }
+
+    /**
+     * Why no hook may run with the real git folder [git]: one of the entries the hook profile makes writable there, an
+     * issue branch folder of [GIT_WRITABLE_FOLDERS] or an entry of the hook lock's prefix, is a symbolic link. Loop's hook
+     * scripts never make one, so a link there was planted by an earlier hook. Null when none is.
+     */
+    private fun plantedLink(git: Path): String? {
+        val locks = runCatching { Files.newDirectoryStream(git, "$HOOK_LOCK*").use { it.toList() } }.getOrDefault(emptyList())
+        val link = (GIT_WRITABLE_FOLDERS.map(git::resolve) + locks.sorted()).firstOrNull(Files::isSymbolicLink) ?: return null
+        return "$link is a symbolic link, which Loop's hook scripts never make, so an earlier hook planted it; the hook " +
+            "profile refuses to start a hook beside it: remove the link"
     }
 
     /**

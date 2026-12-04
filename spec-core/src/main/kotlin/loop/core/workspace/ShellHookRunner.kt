@@ -19,14 +19,7 @@ import loop.core.process.SessionProcess
 import loop.core.process.ShellResult
 import loop.core.process.ShellRun
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
-import java.util.UUID
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -41,8 +34,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * m5-24: with a [sandbox], the workspace hooks ([HookSandbox.HOOKS]) run wrapped by it in the hook profile with `sh -c`,
  * since the profile denies the `~/.profile` a login shell reads, each with a temporary folder of its own as `TMPDIR`,
- * removed once it ended. Once the shell exited and its group was stopped, the
- * sandbox's denials come back on [HookResult.denials], at most [maxDenials] of them, waited for at most
+ * removed once it ended, a failure said on a `loop:` line through [warn]. Once the shell exited and its group was
+ * stopped, the sandbox's denials come back on [HookResult.denials], at most [maxDenials] of them, waited for at most
  * [denialsTimeout]; past the cap, or when the sandbox fails or does not answer in time, [HookResult.denialsIncomplete]
  * says so. A stopped hook asks for none. A profile that cannot be built or applied fails the start, naming why. The notice
  * hooks run unwrapped, the sandbox on or not.
@@ -58,6 +51,7 @@ class ShellHookRunner(
     private val sandbox: HookSandbox? = null,
     private val denialsTimeout: Duration = DENIALS_TIMEOUT,
     private val maxDenials: Int = MAX_DENIALS,
+    private val warn: (String) -> Unit = { line -> System.err.println(line) },
 ) : HookRunner {
     private val shell = ShellRun(grace, drainTimeout, start = start)
 
@@ -91,9 +85,11 @@ class ShellHookRunner(
         val kind = sandbox.sandbox.kind
         val temp =
             try {
-                withContext(Dispatchers.IO) { Files.createTempDirectory(sandbox.tempRoot, HookSandbox.TEMP_PREFIX, OWNER_ONLY) }
-            } catch (e: IOException) {
-                return notStarted(hook, timeoutMs, "loop: cannot make the temporary folder of the hook: ${e.message}")
+                withContext(Dispatchers.IO) { sandbox.newTemp() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return notStarted(hook, timeoutMs, "loop: cannot make the temporary folder of the hook: ${e.message ?: e}")
             }
         var wrapped: SandboxedCommand? = null
         var wrapError: String? = null
@@ -135,18 +131,12 @@ class ShellHookRunner(
     }
 
     /**
-     * Removes the hook's temporary folder [temp] host side without following a link (Loop-244). A process the hook left
-     * running keeps the hook profile, which may write [temp], so the folder first moves out of its reach (Loop-246): a
-     * rename to a fresh Loop entry beside it, `loop-hook-gone-*`, which no profile excepts, then a delete that removes a
-     * link itself and never what it points to. A failure is ignored, so it never hides the hook's result.
+     * Removes the hook's temporary folder [temp] out of reach and without following a link ([HookSandbox.remove]). A
+     * failure is said on a `loop:` line through [warn], never on the hook's result; the next Loop's sweep deletes it.
      */
-    @OptIn(ExperimentalPathApi::class)
     private fun removeTemp(temp: Path) {
-        runCatching {
-            if (!Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) return
-            val gone = temp.resolveSibling("${HookSandbox.TEMP_PREFIX}$GONE_PREFIX${UUID.randomUUID()}")
-            Files.move(temp, gone, StandardCopyOption.ATOMIC_MOVE)
-            if (Files.exists(gone, LinkOption.NOFOLLOW_LINKS)) gone.deleteRecursively()
+        runCatching { HookSandbox.remove(temp) }.onFailure {
+            warn("loop: cannot remove the temporary folder $temp of a hook, the next run sweeps it: ${it.message ?: it}")
         }
     }
 
@@ -218,11 +208,6 @@ class ShellHookRunner(
          * seconds, up to about 10 more for a burst (m5-38), so this only bounds a sandbox that hangs.
          */
         val DENIALS_TIMEOUT: Duration = 1.minutes
-
-        /** What follows [HookSandbox.TEMP_PREFIX] in the name of a hook's temporary folder moved out of reach. */
-        private const val GONE_PREFIX = "gone-"
-
-        private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
     }
 }
 

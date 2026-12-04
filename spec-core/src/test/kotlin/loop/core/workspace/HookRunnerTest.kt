@@ -38,7 +38,9 @@ import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.deleteExisting
@@ -378,7 +380,10 @@ class HookRunnerTest {
     }
 
     /** m5-24: the hook sandbox of a workflow with a sandbox, over [sandbox], its host paths under the test's root. */
-    private fun hookSandbox(sandbox: Sandbox): HookSandbox {
+    private fun hookSandbox(
+        sandbox: Sandbox,
+        tempRoot: Path? = root.resolve("tmp").createDirectories(),
+    ): HookSandbox {
         // Outside the project, which the hook profile reads, as Loop's keychain file must be.
         val hostHome = createTempDirectory("loop-hooks-home").toRealPath()
         val hostPaths =
@@ -397,7 +402,7 @@ class HookRunnerTest {
             workspaceRoot = workspace.parent,
             loopHome = hostHome.resolve(".loop"),
             host = { Result.success(hostPaths) },
-            tempRoot = root.resolve("tmp").createDirectories(),
+            tempRoot = tempRoot,
         )
     }
 
@@ -638,6 +643,75 @@ class HookRunnerTest {
         assertEquals("kept", outside.resolve("kept.txt").readText(), "what the link points to is kept")
         val left = Files.list(temp.parent).use { list -> list.toList().filter { it.fileName.toString().startsWith("loop-hook-gone-") } }
         assertEquals(emptyList(), left, "the folder moved out of reach is removed too")
+    }
+
+    @Test
+    fun `m5-24 a hook's temporary folder sits in the host's user temporary folder, named for the Loop that made it`() {
+        // Review round 3 of #220: every profile denies Loop's entries there, whatever TMPDIR Loop itself was given.
+        val sandbox = RecordingSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, tempRoot = null))
+
+        val result = runBlocking { runner.run(HookName.AFTER_CREATE, "true", workspace, env, 10_000) }
+
+        assertTrue(result.ok, result.toString())
+        assertEquals(root.resolve("T"), sandbox.temp.parent, "the host's user temporary folder")
+        val name = sandbox.temp.fileName.toString()
+        assertTrue(name.startsWith("loop-hook-p${ProcessHandle.current().pid()}-"), name)
+        assertFalse(sandbox.temp.exists())
+    }
+
+    @Test
+    fun `m5-24 the first sandboxed hook sweeps the temporary folders a gone Loop left, never a live one's or a link's target`() {
+        val tempRoot = root.resolve("tmp").createDirectories()
+        val outside = root.resolve("outside").createDirectories()
+        outside.resolve("kept.txt").writeText("kept")
+        val dead = ProcessBuilder("true").start().apply { waitFor() }.pid()
+        val live = ProcessHandle.current().pid()
+
+        fun folder(name: String): Path =
+            tempRoot.resolve(name).createDirectories().also {
+                it.resolve("file").writeText("left")
+                Files.createSymbolicLink(it.resolve("link"), outside)
+            }
+        val gone = folder("loop-hook-gone-0b7c")
+        val crashed = folder("loop-hook-p$dead-123")
+        val linked = Files.createSymbolicLink(tempRoot.resolve("loop-hook-p$dead-456"), outside)
+        val running = folder("loop-hook-p$live-789")
+        val unknown = folder("loop-hook-x")
+        val sandbox = RecordingSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, tempRoot = tempRoot))
+
+        val results = (1..2).map { runBlocking { runner.run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) } }
+
+        assertTrue(results.all { it.ok }, results.toString())
+        listOf(gone, crashed, linked).forEach { assertFalse(Files.exists(it, LinkOption.NOFOLLOW_LINKS), "$it is swept") }
+        assertTrue(running.exists(), "a folder of a Loop still running stays")
+        assertTrue(unknown.exists(), "a folder whose name is not one of Loop's hook folders stays")
+        assertEquals(listOf("kept.txt"), Files.list(outside).use { list -> list.toList().map { it.fileName.toString() } })
+        assertEquals(
+            setOf("loop-hook-p$live-789", "loop-hook-x"),
+            Files.list(tempRoot).use { list -> list.toList().map { it.fileName.toString() }.toSet() },
+        )
+    }
+
+    @Test
+    fun `m5-24 a temporary folder Loop cannot remove is said on a loop line, the hook's result kept`() {
+        val tempRoot = root.resolve("tmp").createDirectories()
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val sandbox = RecordingSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, tempRoot = tempRoot), warn = { lines += it })
+
+        try {
+            // The hook takes the write right of the folder its temporary folder sits in, so Loop cannot move it away.
+            val result = runBlocking { runner.run(HookName.AFTER_RUN, "chmod 500 '$tempRoot'", workspace, env, 10_000) }
+
+            assertTrue(result.ok, result.toString())
+            val line = lines.single()
+            assertTrue(line.startsWith("loop: "), line)
+            assertContains(line, sandbox.temp.toString())
+        } finally {
+            Files.setPosixFilePermissions(tempRoot, PosixFilePermissions.fromString("rwx------"))
+        }
     }
 
     /**
