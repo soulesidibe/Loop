@@ -70,10 +70,13 @@ internal class ServerRequestPolicy(
     denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
     /** The attempt's launcher path, `LOOP_LAUNCHER`, whose operator commands are denied too; null for none. */
     private val launcher: String? = null,
-    /** The attempt's probe keychains, whose token reads are `token_read_probe` (Loop-234); null for none. */
-    probes: KeychainProbes? = null,
+    /**
+     * The attempt's probe keychains (Loop-234), read only for a command approval request, whose command line is quoted
+     * as its shell reads it, when it is answered; null for none.
+     */
+    private val probes: KeychainProbes? = null,
 ) {
-    private val matcher = DenyMatcher(denyList, probes)
+    private val matcher = DenyMatcher(denyList)
 
     /** What the runner does with one request. */
     sealed interface Answer {
@@ -258,21 +261,25 @@ internal class ServerRequestPolicy(
         val kind = params["kind"]?.takeUnless { it is JsonNull }
         if (kind != null && (kind as? JsonPrimitive)?.takeIf { it.isString }?.content != COMMAND_KIND) return Refusal(OTHER_KIND)
         val command = params.string("command")?.takeIf { it.isNotBlank() } ?: return Refusal(NO_COMMAND)
-        return commandRefusal(listOf(command) + actions(params).mapNotNull { it.string("command") }, commandPaths(params), cwdOf(params))
+        val texts = listOf(command) + actions(params).mapNotNull { it.string("command") }
+        return commandRefusal(texts, commandPaths(params), cwdOf(params), probes)
     }
 
     /**
      * Why a command is refused, null when it is not: [texts] are its command lines, [paths] the paths its actions read.
      * The id is the one the Claude Code runner gives a denial (m5-08): the violation [matcher] finds first, then
      * [DenyEntry.HOLDOUT_READ] for a command that names the [holdout] folder, then the evidence entry it matched, else
-     * [DenyEntry.OTHER] for a command [DenyMatcher.isDenied] holds that no entry names.
+     * [DenyEntry.OTHER] for a command [DenyMatcher.isDenied] holds that no entry names. With the attempt's [probes], a
+     * probe keychain read of every text is `token_read_probe` (Loop-234); an `execCommandApproval` joins its words by
+     * blanks, which loses their bounds, so it passes none.
      */
     private fun commandRefusal(
         texts: List<String>,
         paths: List<String>,
         cwd: Path,
+        probes: KeychainProbes? = null,
     ): Refusal? {
-        val ids = texts.mapNotNull { matcher.idOf(it, launcher, cwd) }
+        val ids = texts.mapNotNull { matcher.idOf(it, launcher, probes) }
         val violation = ids.firstOrNull { id -> matcher.entries.any { it.id == id && it.denyClass == DenyClass.Violation } }
         val matched = violation ?: ids.firstOrNull() ?: DenyEntry.OTHER.takeIf { texts.any { matcher.isDenied(it, launcher) } }
         return when {

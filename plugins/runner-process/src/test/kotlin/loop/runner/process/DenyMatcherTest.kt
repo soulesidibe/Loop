@@ -1042,7 +1042,11 @@ class DenyMatcherTest {
         val attempt = Attempt()
         val ws = attempt.workspace
         val tmp = attempt.temp
-        ws.resolve("sub dir").createDirectories().resolve("k.keychain-db").writeText("probe")
+        ws
+            .resolve("sub dir")
+            .createDirectories()
+            .resolve("k.keychain-db")
+            .writeText("probe")
         probeIds(
             attempt.probes,
             DenyEntry.TOKEN_READ_PROBE,

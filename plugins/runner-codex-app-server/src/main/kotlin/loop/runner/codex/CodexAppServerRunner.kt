@@ -377,7 +377,7 @@ class CodexAppServerRunner internal constructor(
                 settings.readOnly,
                 settings.denyList,
                 ctx.env[LoopClientTools.ENV_LAUNCHER],
-                // Loop-234: a probe keychain is one in the workspace or a temp folder entry made since the session opened.
+                // Loop-234: with no sandbox the agent's TMPDIR is the host's, shared, so only the workspace holds probes.
                 KeychainProbes.of(ctx.workspace, hostEnv),
             )
 
