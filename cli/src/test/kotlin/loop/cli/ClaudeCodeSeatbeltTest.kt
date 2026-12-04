@@ -728,8 +728,8 @@ class ClaudeCodeSeatbeltTest {
      * The outcome of the first of at most [DENIAL_TRIES] runs of [run], given the try's number from 1, that [denied]
      * accepts. Denials are read from the stored log, best effort and a lower bound (m5-38): a line can reach the store
      * late or be dropped under a burst, so a run whose expected denial is missing runs again after [SETTLE_MILLIS], and
-     * only then. A missing denial is never proof of anything: [run] checks on every try that the operation itself
-     * failed, and when no try shows the denial, the case fails with what [describe] says of each try.
+     * only then. A missing denial is never proof of anything: when no try shows the denial, the case fails with what
+     * [describe] says of each try, and a case checks that the operation itself failed, in [run] or on the outcome given.
      */
     private fun <T> untilDenied(
         what: String,
