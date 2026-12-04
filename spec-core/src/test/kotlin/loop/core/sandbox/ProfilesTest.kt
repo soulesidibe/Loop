@@ -185,11 +185,15 @@ class ProfilesTest {
 
     @Test
     fun `the workspace, its scratch folder, the attempt's temporary folder, the runner's state folder and sandbox writable are writable`() {
-        val writable = profile().writable
+        workspace.resolve(".scratch").createDirectories()
+        val profile = profile()
+        val writable = profile.writable
 
-        listOf(workspace, workspace.resolve(".scratch"), attemptTemp, state, home.resolve(".gradle"), userTemp, userCache).forEach {
+        listOf(workspace, attemptTemp, state, home.resolve(".gradle"), userTemp, userCache).forEach {
             assertContains(writable, subpath(it), "$it writable")
         }
+        assertTrue(writable(profile, workspace.resolve(".scratch/gradle-daemon/x")), "the workspace's own scratch folder is writable")
+        assertFalse(writable.any { it.path.endsWith("/.scratch") }, "the scratch folder needs no rule of its own")
         listOf("/dev/null", "/dev/zero", "/dev/dtracehelper").forEach { assertContains(writable, SandboxPath(it, Match.Literal)) }
         assertContains(writable, SandboxPath("/dev/fd", Match.Subpath))
         assertFalse(covers(writable, home.resolve("Documents")), "nothing else of the home folder is writable")
@@ -357,7 +361,9 @@ class ProfilesTest {
         val reviewer = reviewer(SandboxNeeds()).getOrThrow()
         val signIn = signIn().getOrThrow()
 
-        for ((name, built) in listOf("agent" to agent, "reviewer" to reviewer, "sign in" to signIn)) {
+        // m5-23: the check and holdout profiles too, so the entry of the default workspace root's parent stays where it is.
+        val profiles = listOf("agent" to agent, "reviewer" to reviewer, "sign in" to signIn, "check" to check(), "holdout" to holdout())
+        for ((name, built) in profiles) {
             listOf(userTemp, userCache).forEach {
                 assertContains(built.readOnly, literal(it), "$name: $it itself is never writable")
                 assertFalse(writable(built, it), "$name writes the node of $it")
@@ -390,6 +396,70 @@ class ProfilesTest {
             val refused = Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, paths, host).exceptionOrNull()
             assertIs<IllegalArgumentException>(refused, named)
             assertContains(refused.message.orEmpty(), named)
+        }
+    }
+
+    /** The agent's, the reviewer's, the check's and the holdout check's profile of [paths], or why each was refused. */
+    private fun fourProfiles(paths: AttemptPaths): Map<String, Result<SandboxProfile>> =
+        mapOf(
+            "agent" to Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, paths, host),
+            "reviewer" to Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, paths, host),
+            "check" to Profiles.check(sandbox, DenyList(), paths, host),
+            "holdout" to Profiles.holdout(sandbox, DenyList(), paths, host),
+        )
+
+    @Test
+    fun `a scratch folder that links out of the workspace opens nothing of its target, write or read`() {
+        val documents = home.resolve("Documents").createDirectories()
+        Files.createSymbolicLink(workspace.resolve(".scratch"), home)
+
+        val writers = fourProfiles(attempt).filterKeys { it != "reviewer" }
+        writers.forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            listOf(home.resolve(".zshrc"), documents.resolve("x"), home.resolve(".gradle/init.d/evil.gradle")).forEach {
+                assertFalse(writable(profile, it), "the $name profile writes $it through the scratch link")
+            }
+            assertFalse(readable(profile, home.resolve(".zshrc")), "the $name profile reads the home folder through the scratch link")
+            assertFalse(covers(profile.writable + profile.readable, home), "the $name profile names the link's target")
+        }
+    }
+
+    @Test
+    fun `a workspace that is a link is refused in the four profiles, to a folder outside the root or to another workspace`() {
+        val documents = home.resolve("Documents").createDirectories()
+        val other = workspaceRoot.resolve("Loop-132").createDirectories()
+        val toDocuments = Files.createSymbolicLink(workspaceRoot.resolve("Loop-133"), documents)
+        val toOther = Files.createSymbolicLink(workspaceRoot.resolve("Loop-134"), other)
+
+        for (link in listOf(toDocuments, toOther)) {
+            fourProfiles(attempt.copy(workspace = link)).forEach { (name, built) ->
+                val refused = built.exceptionOrNull()
+                assertIs<IllegalArgumentException>(refused, "the $name profile of the workspace $link")
+                assertContains(refused.message.orEmpty(), "is a link")
+            }
+        }
+        fourProfiles(attempt).forEach { (name, built) -> assertTrue(built.isSuccess, "the $name profile of a real workspace: $built") }
+    }
+
+    @Test
+    fun `the workspace itself is pinned in the four profiles, so no process moves it away and leaves a link in its place`() {
+        fourProfiles(attempt).forEach { (name, built) ->
+            assertEquals(listOf(literal(workspace)), built.getOrThrow().pinned, "the $name profile")
+        }
+    }
+
+    @Test
+    fun `every rule of the workspace names the one real path its link check resolved, given through a linked root`() {
+        val linkedRoot = Files.createSymbolicLink(root.resolve("workspaces-link"), workspaceRoot)
+        val throughLink = attempt.copy(workspace = linkedRoot.resolve(workspace.fileName), workspaceRoot = linkedRoot)
+
+        fourProfiles(throughLink).forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions + profile.pinned
+            val named = rules.filter { it.path == workspace.toString() || it.path.startsWith("$linkedRoot") }
+            assertTrue(named.isNotEmpty(), "the $name profile names its workspace")
+            assertTrue(named.all { it.path == workspace.toString() }, "the $name profile names the workspace by another path: $named")
+            assertEquals(listOf(literal(workspace)), profile.pinned, "the $name profile")
         }
     }
 
@@ -702,5 +772,95 @@ class ProfilesTest {
         val none = mapOf("GRADLE_OPTS" to "-Xmx2g")
         assertEquals(none, Profiles.environment(SandboxConfig(SandboxConfig.NONE), none, workspace, attemptTemp))
         assertEquals(none, Profiles.environment(null, none, workspace, attemptTemp))
+    }
+
+    /** What an iOS resource could grant a check (m5-26): a DerivedData folder of its own, outside the workspace. */
+    private val granted: Path = home.resolve("Library/Developer/Xcode/DerivedData/Loop-131").createDirectories()
+
+    private fun check() = Profiles.check(sandbox, DenyList(), attempt, host, granted = listOf(granted)).getOrThrow()
+
+    private fun holdout() = Profiles.holdout(sandbox, DenyList(), attempt, host, granted = listOf(granted)).getOrThrow()
+
+    private val holdoutFile: Path = loopHome.resolve("holdout/Loop-131/acceptance.sh")
+
+    @Test
+    fun `the check profile writes the agent's writable paths and a resource's granted paths, and never reads the holdout folder`() {
+        val profile = check()
+
+        listOf(
+            workspace.resolve("src/Main.kt"),
+            workspace.resolve(".scratch/x"),
+            attemptTemp.resolve("x"),
+            home.resolve(".gradle/caches/x"),
+            userTemp.resolve("x"),
+            userCache.resolve("x"),
+            granted.resolve("Build/x"),
+        ).forEach { assertTrue(writable(profile, it), "the check writes $it") }
+        listOf(state.resolve("x"), home.resolve("Documents/x"), home.resolve(".gradle/init.d/x"), workspaceRoot.resolve("Loop-132/x"))
+            .forEach { assertFalse(writable(profile, it), "the check writes $it") }
+        assertFalse(readable(profile, holdoutFile), "the check reads the holdout folder")
+        assertContains(profile.secrets, subpath(loopHome.resolve("holdout")))
+        listOf(
+            home.resolve(".ssh/id_ed25519"),
+            home.resolve("Library/Keychains/login.keychain-db"),
+            home.resolve("Library/Keychains/loop.keychain-db"),
+            loopHome.resolve("attempts/x/tool-config.json"),
+            userTemp.resolve("loop/a1b2c3d4.sock"),
+            settings,
+            login,
+        ).forEach { assertFalse(readable(profile, it), "the check reads $it") }
+    }
+
+    @Test
+    fun `the check profile denies gh, the credential helpers and the three operations, reaches no broker and keeps the network rule`() {
+        bin.resolve("gh").writeText("#!/bin/sh\n")
+        val profile = check()
+
+        assertContains(profile.deniedExecutables, literal(bin.resolve("gh")))
+        assertContains(profile.deniedExecutables, SandboxPath("$gitCore/git-credential-", Match.Prefix))
+        assertEquals(Profiles.DENIED_OPERATIONS, profile.deniedOperations)
+        assertEquals(emptyList(), profile.unixSockets)
+        assertEquals(SandboxNetwork.BEFORE_PROXY, profile.network)
+        assertEquals(Profiles.CHECK_MACH_SERVICES, profile.machServices)
+        assertFalse("com.apple.SecurityServer" in profile.machServices, "a check never asks the keychain server")
+        assertFalse(profile.pseudoTerminal)
+        assertContains(profile.denied, subpath(home.resolve(".gradle/daemon")))
+    }
+
+    @Test
+    fun `a check and a holdout check open the terminal device, which reaches no terminal in their own session, the agent never`() {
+        val tty = Path.of("/dev/tty")
+
+        assertTrue(writable(check(), tty), "the check opens /dev/tty")
+        assertTrue(writable(holdout(), tty), "the holdout opens /dev/tty")
+        assertFalse(writable(profile(), tty), "the agent opens /dev/tty")
+    }
+
+    @Test
+    fun `the holdout profile alone reads the holdout folder, and never writes it`() {
+        val profile = holdout()
+
+        assertTrue(readable(profile, holdoutFile), "the holdout reads its folder")
+        assertFalse(writable(profile, holdoutFile), "the holdout writes its folder")
+        assertTrue(writable(profile, workspace.resolve("src/Main.kt")), "the holdout writes the workspace like a check")
+        assertTrue(writable(profile, granted.resolve("Build/x")), "the holdout writes a resource's granted path like a check")
+        listOf(loopHome.resolve("attempts/x/tool-config.json"), home.resolve(".ssh/id_ed25519"), home.resolve("Library/Keychains/x"))
+            .forEach { assertFalse(readable(profile, it), "the holdout reads $it") }
+        val others =
+            mapOf(
+                "agent" to profile(),
+                "reviewer" to reviewer(claudeNeeds).getOrThrow(),
+                "check" to check(),
+            )
+        others.forEach { (name, other) -> assertFalse(readable(other, holdoutFile), "the $name profile reads the holdout folder") }
+    }
+
+    @Test
+    fun `a resource's granted path that holds Loop's keychain file is refused`() {
+        val refused =
+            Profiles.check(sandbox, DenyList(), attempt, host, granted = listOf(home.resolve("Library"))).exceptionOrNull()
+
+        assertIs<WorkflowError.InvalidConfig>(refused)
+        assertContains(refused.message.orEmpty(), "the paths a resource grants")
     }
 }

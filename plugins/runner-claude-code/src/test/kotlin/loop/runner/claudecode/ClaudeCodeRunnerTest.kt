@@ -35,10 +35,12 @@ import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -1208,6 +1210,21 @@ class ClaudeCodeRunnerTest {
             Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
             folder.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `a link claude leaves in its settings folder never makes Loop delete the link's target, and the folder goes`() {
+        val victim = createTempDirectory("loop-victim").resolve("Documents").createDirectories()
+        val file = victim.resolve("thesis.txt").also { it.writeText("keep me") }
+        val claude = FakeClaude(bin, after = "ln -s '$victim' \"\$(dirname \"\$settings\")/l\"")
+
+        val events = run(runner(claude))
+
+        val folder = Path.of(assertNotNull(claude.argAfter("--settings"))).parent
+        assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
+        assertTrue(file.exists(), "Loop deleted the target of a link left in the settings folder")
+        assertEquals("keep me", file.readText())
+        assertFalse(Files.exists(folder, LinkOption.NOFOLLOW_LINKS), "the settings folder stayed")
     }
 
     @Test

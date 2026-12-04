@@ -220,6 +220,56 @@ class ClaudeSandboxTest {
     }
 
     @Test
+    fun `a link an agent leaves in a folder Loop empties never makes Loop delete the link's target`() {
+        val victim = ownerHome.resolve("Documents/victim").createDirectories()
+        val file = victim.resolve("thesis.txt").also { it.writeText("keep me") }
+        val session = root.resolve("user-temp/loop-claude-issue-1/config")
+        home.configDir.createDirectories()
+        Files.createSymbolicLink(home.configDir.resolve("agents"), victim)
+        val skills = home.configDir.resolve("skills").createDirectories()
+        Files.createSymbolicLink(skills.resolve("l"), victim)
+        session.createDirectories()
+        Files.createSymbolicLink(session.resolve("shell-snapshots"), victim)
+        val sessionEnv = session.resolve("session-env").createDirectories()
+        Files.createSymbolicLink(sessionEnv.resolve("l"), victim)
+
+        home.writeConfig()
+        home.prepareSession(session)
+
+        assertTrue(file.exists(), "Loop deleted the target of a link left in a folder it empties")
+        assertEquals("keep me", file.readText())
+        val emptiedFolders =
+            listOf("agents", "skills").map(home.configDir::resolve) + listOf("shell-snapshots", "session-env").map(session::resolve)
+        for (emptied in emptiedFolders) {
+            assertFalse(Files.isSymbolicLink(emptied), "$emptied is still a link")
+            assertEquals(emptyList(), Files.list(emptied).use { it.toList() }, "$emptied is not empty")
+        }
+    }
+
+    @Test
+    fun `a keychain or a folder of the agent home replaced by a link is refused, its target's mode never changed`() {
+        val security = ClaudeAgentHome.SecurityCommand { ClaudeAgentHome.Outcome(0, "") }
+        val ownerFile = ownerHome.resolve("notes.txt").also { it.writeText("mine") }
+        val ownerFolder = ownerHome.resolve("Projects").createDirectories()
+        Files.setPosixFilePermissions(ownerFile, PosixFilePermissions.fromString("rw-r--r--"))
+        Files.setPosixFilePermissions(ownerFolder, PosixFilePermissions.fromString("rwxr-xr-x"))
+
+        home.keychains.createDirectories()
+        Files.createSymbolicLink(home.keychain, ownerFile)
+        val linkedKeychain = home.createKeychain(security)
+
+        Files.delete(home.keychain)
+        Files.delete(home.keychains)
+        Files.createSymbolicLink(home.keychains, ownerFolder)
+        val linkedFolder = home.createKeychain(security)
+
+        assertTrue(linkedKeychain.isFailure, "a keychain that is a link was used")
+        assertTrue(linkedFolder.isFailure, "a keychain folder that is a link was used")
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(ownerFile)))
+        assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(ownerFolder)))
+    }
+
+    @Test
     fun `auto memory is off in the runner's environment and the reviewer's`() {
         val claude = FakeClaude(root.resolve("claude").createDirectories())
         run(runner(claude, FakeRunnerSandbox(loopHome)))
