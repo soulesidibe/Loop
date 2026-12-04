@@ -1093,8 +1093,8 @@ class Orchestrator(
             claimed += issue.id
             running[issue.id] = issue.state.normalized()
             executions[issue.id] = Execution(issue)
-            // Loop-221: the base is read at the first dispatch and kept; [holdOnBase] moved it when no pull request nor
-            // workspace held it.
+            // Loop-221: the base is read at the first dispatch and kept; [holdOnBase] moved it when no pull request, workspace
+            // nor project branch loop/<key> held it.
             IssueBase.of(effective, issue)?.let { issueBases.putIfAbsent(issue.id, it) }
             retryAttempts[issue.id]?.let { dispatchAttempts[issue.id] = it }
             retryKinds[issue.id]?.let { dispatchRetryKinds[issue.id] = it }
@@ -1217,7 +1217,8 @@ class Orchestrator(
      * An issue that holds a base from an earlier dispatch, or from its wait, and now resolves to another (its milestone
      * moved or was remapped) is looked up on the old base, read only: an open pull request there parks it with
      * `base_changed <old> <new>` and nothing changes on the provider; so does a workspace of the issue, started from the
-     * old base; neither, and it moves to the new base. Then an issue
+     * old base, and the project's `loop/<key>` branch, which holds work started from it; none of the three, and it moves
+     * to the new base. Then an issue
      * whose base is a mapped release branch is dispatched only when that branch exists on the remote: `base_missing
      * <branch>` when it does not, `base_unreadable <branch>` when the read fails. Never the default base in its place.
      */
@@ -1259,10 +1260,26 @@ class Orchestrator(
                         held += issue.id
                         continue
                     }
-                if (started != null) {
+                // So does the project's loop/<key>: a new clone starts at it, and the worktree hooks reuse it.
+                val carried =
+                    if (started != null) {
+                        "the workspace ${key.value} was started from $kept"
+                    } else {
+                        val owned =
+                            projectHoldsBranch(workflow, WorkspaceClones.branch(key)).getOrElse { error ->
+                                skips[issue] =
+                                    redactor
+                                        .redact("${IssueBase.CHANGED} $kept $base: cannot read the project's branches, ${error.describe()}")
+                                        .take(REASON_MAX)
+                                held += issue.id
+                                continue
+                            }
+                        if (owned) "the project's branch ${WorkspaceClones.branch(key)} holds work started from $kept" else null
+                    }
+                if (carried != null) {
                     val error =
-                        "${IssueBase.CHANGED} $kept $base: the workspace ${key.value} was started from $kept, remove the " +
-                            "workspace or put the milestone back, then loop resume"
+                        "${IssueBase.CHANGED} $kept $base: $carried, remove the workspace and the branch " +
+                            "${WorkspaceClones.branch(key)} of the project, or put the milestone back, then loop resume"
                     retries.parkNow(issue, null, ParkReason.BaseChanged, mapOf(IssueParked.ERROR to error))
                     held += issue.id
                     continue
@@ -1281,6 +1298,30 @@ class Orchestrator(
         }
         return held
     }
+
+    /**
+     * Loop-221: whether the project repository of [workflow] has the branch [branch]; a failure when git cannot tell,
+     * such as a project that is no repository.
+     */
+    private suspend fun projectHoldsBranch(
+        workflow: WorkflowFile,
+        branch: String,
+    ): Result<Boolean> =
+        try {
+            val outcome = withContext(io) { scopedGit.run(workflow.path.parent, "show-ref", "--verify", "--quiet", "refs/heads/$branch") }
+            when (outcome.code) {
+                0 -> Result.success(true)
+                1 -> Result.success(false)
+                else ->
+                    Result.failure(
+                        IOException("git show-ref exited ${outcome.code}: ${outcome.stderr.lineSequence().firstOrNull().orEmpty()}"),
+                    )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
 
     /**
      * Records an issue level `candidate_skipped` event for each skipped candidate whose reason
@@ -3184,6 +3225,8 @@ class Orchestrator(
                 return Executed(AttemptOutcome.Failed, reason)
             }
             val start = cloneStart(fetchedBase, configuredBase)
+            // Loop-221: the base Loop last gave the clone, read before prepare writes this attempt's in its place.
+            val earlierBase = earlierCloneBase(key)
             // bl-04: the phase is recorded once the folder exists, before after_create and before_run, as plan 10.1 shows it.
             var phaseRecorded = false
             val workspace =
@@ -3208,7 +3251,9 @@ class Orchestrator(
                     log.log(LogLevel.WARN, "clone_branch_checked_out", LogOutcome.COMPLETED, logContext(), reason = reason)
                 }
             }
-            if (!workspace.createdNow && fetchedBase != null) reusedCloneOffBase(key, fetchedBase)?.let { return it }
+            if (!workspace.createdNow && fetchedBase != null && earlierBase != null) {
+                reusedCloneOffBase(key, earlierBase, fetchedBase)?.let { return it }
+            }
             this.workspace = workspace
             this.env = hookEnv
             val beforeRun = workspaces.beforeRun(workspace, hookEnv, hooks)
@@ -4536,15 +4581,10 @@ class Orchestrator(
         }
 
         /**
-         * Loop-221: with `milestone_bases`, a reused clone whose start commit, its keep ref, is not in the fetched base
-         * [fetched] was started from another base, such as a release branch before a restart that lost the kept base:
-         * the attempt parks with `base_changed` naming both, and the agent never works it from the new base. A failed
-         * read fails the attempt. Null when the clone is in the base, outside clone mode and without a map.
+         * Loop-221: with `milestone_bases` in clone mode, the base commit Loop last wrote for the clone of [key], its base
+         * keep ref in the project, null when it has none, git cannot read it, outside clone mode and without a map.
          */
-        private suspend fun reusedCloneOffBase(
-            key: WorkspaceKey,
-            fetched: String,
-        ): Executed? {
+        private suspend fun earlierCloneBase(key: WorkspaceKey): String? {
             if (workspaces.clones == null || issueBase == null) return null
             if (workflow.config.kinds
                     ?.code
@@ -4555,24 +4595,40 @@ class Orchestrator(
             ) {
                 return null
             }
-            val keep = WorkspaceClones.keepRef(key)
+            return resolveGitCommit(workflow.path.parent, WorkspaceClones.baseKeepRef(key))
+        }
+
+        /**
+         * Loop-221: a reused clone whose earlier base [earlier], the base Loop last gave it ([earlierCloneBase]), is not
+         * in the fetched base [fetched] was worked from another base, such as a release branch before a restart that
+         * lost the kept base: the attempt parks with `base_changed` naming both, and the agent never works it from the
+         * new base. Its start commit is not compared, since a clone starts at the project's `loop/<key>` when it exists,
+         * which holds the issue's own work. A failed read fails the attempt. Null when the earlier base is in [fetched].
+         */
+        private suspend fun reusedCloneOffBase(
+            key: WorkspaceKey,
+            earlier: String,
+            fetched: String,
+        ): Executed? {
             val code =
                 try {
-                    withContext(io) { scopedGit.run(workflow.path.parent, "merge-base", "--is-ancestor", keep, fetched).code }
+                    withContext(io) { scopedGit.run(workflow.path.parent, "merge-base", "--is-ancestor", earlier, fetched).code }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     -1
                 }
             if (code == 0) return null
+            val was = MergeCheck.short(earlier)
             if (code != 1) {
-                val reason = "cannot tell whether the clone ${key.value} was started from $issueBase, git cannot read $keep"
+                val reason = "cannot tell whether the clone ${key.value}, last given the base $was, can be worked from $issueBase"
                 return Executed(AttemptOutcome.Failed, reason)
             }
-            val start = resolveGitCommit(workflow.path.parent, keep)?.let(MergeCheck::short) ?: keep
+            val branch = WorkspaceClones.branch(key)
             val error =
-                "${IssueBase.CHANGED} $start $issueBase: the clone ${key.value} was started at $start, which is not in " +
-                    "$issueBase at ${MergeCheck.short(fetched)}, remove the workspace or put the milestone back, then loop resume"
+                "${IssueBase.CHANGED} $was $issueBase: the clone ${key.value} was last given the base $was, which is not in " +
+                    "$issueBase at ${MergeCheck.short(fetched)}, remove the workspace and the branch $branch of the project, " +
+                    "or put the milestone back, then loop resume"
             return Executed(AttemptOutcome.Failed, error, parkReason = ParkReason.BaseChanged, parkData = mapOf(IssueParked.ERROR to error))
         }
 
