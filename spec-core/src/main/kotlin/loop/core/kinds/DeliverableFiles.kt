@@ -1,6 +1,7 @@
 package loop.core.kinds
 
 import loop.core.verify.ProtectedPaths
+import loop.core.workspace.LinkedWorkspace
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -156,6 +157,8 @@ object DeliverableFiles {
         val globs = deliverable.globs
         if (globs.isEmpty()) return null
         return try {
+            // m5-23: a workspace a check swapped for a link is never listed through it.
+            LinkedWorkspace.reason(workspace)?.let { throw IOException(it) }
             deliverable.report?.let { report(workspace, it, kind.config.requireSections) }
                 ?: DeliverableListing.Listed(globs, list(workspace, globs))
         } catch (e: IOException) {

@@ -20,6 +20,8 @@ import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.runner.process.ProcessGroupLauncher
+import loop.runner.process.SecurityCommand
+import loop.runner.process.SecurityOutcome
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -153,13 +155,19 @@ class ClaudeSandboxTest {
         runBlocking { withTimeout(20.seconds) { runner.run(context("t-2"), "Work on t-2").toList() } }
 
         val (first, again, other) = sandbox.processes.map { it.temp }
-        assertEquals(first, again, "the processes of one issue share its folder, so a resume finds its transcript")
-        assertFalse(first == other, "another issue, another folder")
-        for (folder in listOf(first, other)) {
-            assertEquals(root.resolve("user-temp"), folder.parent)
+        // Loop-246: kept across its processes under a fresh name at each start, which no profile of a process still running names.
+        assertFalse(first == again, "each start moves the issue's folder")
+        assertFalse(first.exists(), "the old name is gone")
+        assertEquals(first.parent, again.parent, "the processes of one issue share its holder, so a resume finds its transcript")
+        assertFalse(first.parent == other.parent, "another issue, another holder")
+        for (folder in listOf(again, other)) {
+            val holder = folder.parent
+            assertEquals(root.resolve("user-temp"), holder.parent)
             // The prefix every profile denies but the attempt's own temporary folder (Profiles.LOOP_ENTRY_PREFIX).
-            assertTrue(folder.fileName.toString().startsWith("loop-claude-issue-"), "$folder")
-            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(folder)), "$folder is 0700")
+            assertTrue(holder.fileName.toString().startsWith("loop-claude-issue-"), "$holder")
+            for (path in listOf(holder, folder, folder.resolve("tmp"), folder.resolve("config"))) {
+                assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(path)), "$path is 0700")
+            }
         }
         val needs = sandbox.processes.first().needs
         assertEquals(listOf(home.keychains), needs.stateFolders, "of the shared agent home only the keychain folder is writable")
@@ -198,12 +206,69 @@ class ClaudeSandboxTest {
 
         run(runner)
 
-        assertEquals("{}", config.resolve("settings.json").readText().trim())
-        assertFalse(config.resolve("CLAUDE.md").exists(), "CLAUDE.md removed")
-        planted.forEach { assertFalse(it.exists(), "$it removed") }
-        assertTrue(transcript.exists(), "the transcripts stay, for a resume")
-        val global = Json.parseToJsonElement(config.resolve(".claude.json").readText()).jsonObject
+        // Loop-246: the folder moved to a fresh name before Loop prepared it.
+        val moved =
+            sandbox.processes
+                .last()
+                .temp
+                .resolve("config")
+        assertFalse(config.exists(), "the old name is gone")
+        assertEquals("{}", moved.resolve("settings.json").readText().trim())
+        assertFalse(moved.resolve("CLAUDE.md").exists(), "CLAUDE.md removed")
+        planted.map { moved.resolve(config.relativize(it)) }.forEach { assertFalse(it.exists(), "$it removed") }
+        assertTrue(moved.resolve(config.relativize(transcript)).exists(), "the transcripts stay, for a resume")
+        val global = Json.parseToJsonElement(moved.resolve(".claude.json").readText()).jsonObject
         assertEquals(setOf("oauthAccount"), global.keys, "the agent home's account, its config keys reset")
+    }
+
+    @Test
+    fun `a link an agent leaves in a folder Loop empties never makes Loop delete the link's target`() {
+        val victim = ownerHome.resolve("Documents/victim").createDirectories()
+        val file = victim.resolve("thesis.txt").also { it.writeText("keep me") }
+        val session = root.resolve("user-temp/loop-claude-issue-1/config")
+        home.configDir.createDirectories()
+        Files.createSymbolicLink(home.configDir.resolve("agents"), victim)
+        val skills = home.configDir.resolve("skills").createDirectories()
+        Files.createSymbolicLink(skills.resolve("l"), victim)
+        session.createDirectories()
+        Files.createSymbolicLink(session.resolve("shell-snapshots"), victim)
+        val sessionEnv = session.resolve("session-env").createDirectories()
+        Files.createSymbolicLink(sessionEnv.resolve("l"), victim)
+
+        home.writeConfig()
+        home.prepareSession(session)
+
+        assertTrue(file.exists(), "Loop deleted the target of a link left in a folder it empties")
+        assertEquals("keep me", file.readText())
+        val emptiedFolders =
+            listOf("agents", "skills").map(home.configDir::resolve) + listOf("shell-snapshots", "session-env").map(session::resolve)
+        for (emptied in emptiedFolders) {
+            assertFalse(Files.isSymbolicLink(emptied), "$emptied is still a link")
+            assertEquals(emptyList(), Files.list(emptied).use { it.toList() }, "$emptied is not empty")
+        }
+    }
+
+    @Test
+    fun `a keychain or a folder of the agent home replaced by a link is refused, its target's mode never changed`() {
+        val security = SecurityCommand { SecurityOutcome(0, "") }
+        val ownerFile = ownerHome.resolve("notes.txt").also { it.writeText("mine") }
+        val ownerFolder = ownerHome.resolve("Projects").createDirectories()
+        Files.setPosixFilePermissions(ownerFile, PosixFilePermissions.fromString("rw-r--r--"))
+        Files.setPosixFilePermissions(ownerFolder, PosixFilePermissions.fromString("rwxr-xr-x"))
+
+        home.keychains.createDirectories()
+        Files.createSymbolicLink(home.keychain, ownerFile)
+        val linkedKeychain = home.createKeychain(security)
+
+        Files.delete(home.keychain)
+        Files.delete(home.keychains)
+        Files.createSymbolicLink(home.keychains, ownerFolder)
+        val linkedFolder = home.createKeychain(security)
+
+        assertTrue(linkedKeychain.isFailure, "a keychain that is a link was used")
+        assertTrue(linkedFolder.isFailure, "a keychain folder that is a link was used")
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(ownerFile)))
+        assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(ownerFolder)))
     }
 
     @Test

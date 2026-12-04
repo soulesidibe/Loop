@@ -136,6 +136,9 @@ public data class SandboxNetwork(
  * - [denied] is unreadable and unwritable whatever allows it, but for the attempt's own [exceptions], which are readable
  *   again, and writable again when also under [writable] and not under [readOnly] (the attempt's settings file).
  * - [secrets] is unreadable and unwritable whatever any other rule says, the [exceptions] included.
+ * - The [pinned] folders stay where they are whatever any other rule says (m5-23): nothing deletes, renames or makes
+ *   the entry itself, so no process moves its workspace away and leaves a link in its place, while what they hold stays
+ *   as the rules above say. Only literal paths.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
  *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
@@ -157,6 +160,7 @@ public data class SandboxProfile(
     public val unixSockets: List<String> = emptyList(),
     public val network: SandboxNetwork = SandboxNetwork.BEFORE_PROXY,
     public val pseudoTerminal: Boolean = false,
+    public val pinned: List<SandboxPath> = emptyList(),
 )
 
 /**
@@ -174,6 +178,10 @@ public data class SandboxProfile(
  *
  * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, for the
  * proxy's allow list (m5-33). Until the proxy lands, outbound connections stay open and no profile reads them.
+ *
+ * The [unixSockets] are the system's sockets the runtime connects to, beside the attempt's broker socket, which stays the
+ * only socket of Loop's a profile reaches (m5-21): Codex resolves its model API's name through the DNS resolver's socket
+ * `/private/var/run/mDNSResponder`. Each by its real path, connected to by that literal path.
  */
 public data class SandboxNeeds(
     public val stateFolders: List<Path> = emptyList(),
@@ -184,6 +192,7 @@ public data class SandboxNeeds(
     public val stateFiles: List<Path> = emptyList(),
     public val config: List<Path> = emptyList(),
     public val hosts: List<String> = emptyList(),
+    public val unixSockets: List<Path> = emptyList(),
 ) {
     public companion object {
         /** A runtime that needs nothing beyond the attempt's own paths. */
@@ -206,6 +215,12 @@ public interface RunnerSandbox {
      * (Claude Code's `claude-code-home`, m5-19).
      */
     public val loopHome: Path
+
+    /**
+     * The host's user temporary folder, `DARWIN_USER_TEMP_DIR` on macOS, which no profile can rename or replace (m5-21):
+     * where a runner keeps the folders of its issues, Codex's `loop-codex-issue-` folders for example.
+     */
+    public val userTemp: Path
 
     /**
      * The environment of one sandboxed process of the attempt [ctx], from the [env] it would get: its own temporary

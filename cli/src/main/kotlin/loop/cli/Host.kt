@@ -35,6 +35,7 @@ import loop.runner.claudecode.ClaudeCodePreflight
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.claudecode.ClaudeCodeSettings
 import loop.runner.claudecode.PreflightResult
+import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
 import loop.runner.process.AgentHome
@@ -90,6 +91,8 @@ class Host(
      * took 11 seconds on an empty folder; tests fake it.
      */
     val excludeFromBackup: (AgentHome) -> Result<Unit> = AgentHome::excludeFromBackup,
+    /** m5-21: the same for Codex's agent home, for `loop sign-in codex`; tests fake it. */
+    val excludeCodexHomeFromBackup: (CodexAgentHome) -> Result<Unit> = CodexAgentHome::excludeFromBackup,
     /**
      * m5-22a: the runner plugins this host uses instead of those it finds, null to find them; tests give a provider that
      * declares a capability its runner does not declare yet.
@@ -661,32 +664,13 @@ fun sandboxRefusal(
         "would run outside it. Use a runner that can, or set sandbox.kind to none"
 }
 
-/**
- * Why the merge risk reviewer of [workflow] cannot run under its `sandbox:` block (m5-19): a sandbox kind other than
- * `none` with a reviewer that runs (`policy: auto` with merge and a `risk.reviewer`) whose runtime is Codex's, which
- * cannot run in a sandbox yet, so it would review outside it. `loop run` refuses to start, like for a runner
- * ([sandboxRefusal]). Null when it can: Claude Code's reviewer runs in the read only profile since m5-19, Gemini's
- * since m5-22a.
- */
-fun reviewerSandboxRefusal(workflow: WorkflowFile): String? {
-    val sandbox = workflow.config.sandbox?.takeUnless { it.none } ?: return null
-    val model = riskReviewerModel(workflow) ?: return null
-    if (riskReviewerRuntime(workflow) != RiskReviewerRuntime.Codex) return null
-    return "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the ${sandbox.kind} sandbox yet, so it " +
-        "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none"
-}
-
-/**
- * The model of the merge risk reviewer of [workflow] when the reviewer runs: `policy: auto` with merge and a
- * `risk.reviewer`. Null when no reviewer runs.
- */
-fun riskReviewerModel(workflow: WorkflowFile): String? {
+/** Whether a merge risk reviewer of [workflow] runs: `policy: auto` with merge and a `risk.reviewer`. */
+fun riskReviewerRuns(workflow: WorkflowFile): Boolean {
     val delivery =
         workflow.config.kinds
             ?.code
-            ?.delivery ?: return null
-    if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null) return null
-    return delivery.risk.reviewer
+            ?.delivery ?: return false
+    return delivery.policy == DeliveryPolicy.Auto && delivery.pullRequest?.merge != null && delivery.risk.reviewer != null
 }
 
 /**
@@ -701,11 +685,9 @@ fun riskReviewerModel(workflow: WorkflowFile): String? {
  * [agentEnvAllowedNames]) and its runtime's own names (m5-11), and it refuses reads under [holdoutDir], like an agent.
  * Claude Code's states the workflow's deny list in its settings too (Loop-163).
  *
- * m5-19: with a [sandbox], Claude Code's reviewer runs in its read only profile, and the denials of its process are
- * recorded here, where it starts, as `sandbox_denied` events of the kind `reviewer` through [denials], since a reviewer
- * has no event stream ([ReviewerDenials]). Gemini's does too since m5-22a. Codex's reviewer cannot run in a sandbox yet:
- * `loop run` refuses to start with one under a sandbox ([reviewerSandboxRefusal]); after a reload that names one, there
- * is no reviewer, so it never runs outside the sandbox, every result waits for `loop approve`, and [reloadWarnings] says so.
+ * m5-19: with a [sandbox], Claude Code's reviewer runs in its read only profile, Gemini's since m5-22a and Codex's since
+ * m5-21; the denials of its process are recorded here, where it starts, as `sandbox_denied` events of the kind `reviewer`
+ * through [denials], since a reviewer has no event stream ([ReviewerDenials]).
  */
 fun riskReviewerFor(
     workflow: WorkflowFile,
@@ -728,21 +710,26 @@ fun riskReviewerFor(
             val reviewer = geminiReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir, recording)
             if (reviewer != null && recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
         }
-        RiskReviewerRuntime.Codex -> if (sandbox == null) codexReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir) else null
+        RiskReviewerRuntime.Codex -> {
+            val recording = sandbox?.let { RecordingRunnerSandbox(it) }
+            val reviewer = codexReviewer(workflow, hostEnv, allowedEnvNames, holdoutDir, recording)
+            if (reviewer != null && recording != null && denials != null) ReviewerDenials(reviewer, recording, denials) else reviewer
+        }
     }
 
-/** Codex's merge risk reviewer of [workflow], outside any sandbox, see [riskReviewerFor]. */
+/** Codex's merge risk reviewer of [workflow], wrapped by [sandbox] when there is one (m5-21), see [riskReviewerFor]. */
 private fun codexReviewer(
     workflow: WorkflowFile,
     hostEnv: Map<String, String>,
     allowedEnvNames: Set<String>,
     holdoutDir: Path?,
+    sandbox: RunnerSandbox?,
 ): RiskReviewer? {
     val settings = codexReviewerSettings(workflow, holdoutDir).getOrNull()
     val argv = settings?.argv
     return argv?.let { resolveCommand(it.first(), hostEnv) }?.let { program ->
         val command = CodexAppServerSettings.commandOf(listOf(program) + argv.drop(1))
-        CodexRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames)
+        CodexRiskReviewer(settings.copy(command = command), hostEnv, allowedEnvNames, sandbox)
     }
 }
 
@@ -861,8 +848,6 @@ fun riskReviewerWarning(
     if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null) return null
     val model = delivery.risk.reviewer ?: return null
     val runtime = riskReviewerRuntime(workflow)
-    // m5-19: a reviewer that cannot run in the sandbox refuses the start instead ([reviewerSandboxRefusal]).
-    if (reviewerSandboxRefusal(workflow) != null) return null
     if (runtime == RiskReviewerRuntime.Codex) {
         codexReviewerSettings(workflow).exceptionOrNull()?.let {
             return "kinds.code.delivery.risk.reviewer is $model, but runners.codex cannot be read (${it.message}), so no " +
@@ -1041,12 +1026,7 @@ fun reloadWarnings(
         shortSecretNames(reloaded, env)
             .filter { it !in known }
             .map(::shortSecretWarning)
-    // m5-19: a reload that names a reviewer the sandbox cannot run gets none, so every result waits for loop approve.
-    val reviewer =
-        reviewerSandboxRefusal(reloaded)?.takeIf { reviewerSandboxRefusal(previous) != it }?.let {
-            "$it. Until loop run is restarted no merge risk reviewer runs, so every result waits for loop approve"
-        }
-    return tracker + unknown + short + listOfNotNull(reviewer)
+    return tracker + unknown + short
 }
 
 private fun secretRefs(

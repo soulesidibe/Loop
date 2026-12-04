@@ -95,6 +95,7 @@ class ReviewerDenialsTest {
     private object NoSandbox : RunnerSandbox {
         override val sandbox: Sandbox get() = error("no process starts")
         override val loopHome: Path = Path.of("/tmp/no-loop-home")
+        override val userTemp: Path = Path.of("/tmp/no-user-temp")
 
         override fun environment(
             ctx: AttemptContext,

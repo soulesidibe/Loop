@@ -1,6 +1,7 @@
 package loop.cli
 
 import com.github.ajalt.clikt.testing.test
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import loop.api.AttemptId
 import loop.api.ProjectId
@@ -24,7 +25,12 @@ import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.PreflightResult
+import loop.runner.claudecode.SessionHolder
 import loop.runner.process.AgentHomeSecurity
+import loop.runner.process.LaunchSpec
+import loop.runner.process.ProcessEvent
+import loop.runner.process.ProcessGroupLauncher
+import loop.runner.process.SandboxLaunch
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
@@ -558,6 +564,156 @@ class ClaudeCodeSeatbeltTest {
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
     }
 
+    @Test
+    fun `a process left in the agent profile swaps the session's config for a link while Loop prepares it, the owner's folder unchanged`() {
+        val root = base.resolve("session-race").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        agentHome.globalConfig.writeText("{}\n")
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        // The stand in owner folder: what each step of the session's preparation would change through a link.
+        val owner = root.resolve("owner").createDirectories()
+        Files.setPosixFilePermissions(owner, PosixFilePermissions.fromString("rwxr-xr-x"))
+        owner.resolve("CLAUDE.md").writeText("owner's notes\n")
+        owner.resolve("settings.json").writeText("{\"owner\":true}\n")
+        owner
+            .resolve("agents")
+            .createDirectories()
+            .resolve("keep.md")
+            .writeText("owner's agent\n")
+        owner
+            .resolve("session-env")
+            .createDirectories()
+            .resolve("keep.sh")
+            .writeText("owner's script\n")
+        val before = tree(owner)
+        // The issue's holder, outside every writable path of the profile, as `loop-claude-issue-<hash>` is in the user
+        // temporary folder under the `loop` prefix every profile denies.
+        val holder = SessionHolder(root.resolve("holder"))
+        val watchers = mutableListOf<Long>()
+        val failures = mutableListOf<Throwable>()
+        try {
+            var session = holder.claim()
+            agentHome.prepareSession(session.resolve("config"))
+            repeat(RACE_STARTS) {
+                // The agent of this start leaves a double forked, setsid watcher that swaps `config` for a link to the
+                // owner's folder and back, from inside the folder and by its absolute path.
+                val profile =
+                    Profiles
+                        .agent(
+                            SandboxConfig(SEATBELT),
+                            DenyList(),
+                            agentHome.needs(session.resolve("config")),
+                            AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome),
+                            paths(home),
+                        ).getOrThrow()
+                val pid = leaveWatcher(profile, workspace, session, owner, agentHome)
+                watchers += pid
+                // The real launcher's group clean up after `Exited` leaves the watcher alive: the bound the docs state.
+                assertTrue(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "the watcher $pid did not outlive its start")
+                Thread.sleep(RACE_PAUSE_MS)
+                // The next start, while the watcher runs.
+                val next =
+                    runCatching {
+                        holder.claim().also { agentHome.prepareSession(it.resolve("config")) }
+                    }.onFailure { failures.add(it) }.getOrNull()
+                assertEquals(before, tree(owner), "start ${it + 2} changed the owner's folder")
+                if (next != null) {
+                    val config = next.resolve("config")
+                    assertTrue(Files.isDirectory(config, java.nio.file.LinkOption.NOFOLLOW_LINKS), "$config is a real folder")
+                    assertEquals("{}\n", config.resolve("settings.json").readText())
+                    assertFalse(next == session, "each start moves the session to a fresh path")
+                    session = next
+                }
+            }
+        } finally {
+            watchers.forEach { pid -> ProcessHandle.of(pid).ifPresent { it.destroyForcibly() } }
+        }
+        assertEquals(before, tree(owner), "the owner's folder changed")
+        assertEquals(emptyList(), failures.map { it.toString() }, "a start that fails is allowed, none is expected here")
+    }
+
+    /**
+     * Starts, through the real process group launcher wrapped by [profile], a perl that double forks and calls `setsid`,
+     * as an agent's background command may, then swaps `config` of [session] for a link to [owner] and back for at most
+     * [WATCHER_SECONDS], until a swap is denied, and gives the watcher's pid once its start has `Exited`.
+     */
+    private fun leaveWatcher(
+        profile: SandboxProfile,
+        workspace: Path,
+        session: Path,
+        owner: Path,
+        agentHome: ClaudeAgentHome,
+    ): Long {
+        val pidFile = session.resolve("tmp").createDirectories().resolve("watcher.pid")
+        val script =
+            "my (\$root, \$owner, \$pidFile, \$seconds) = @ARGV;\n" +
+                "fork and exit; POSIX::setsid(); fork and exit;\n" +
+                "open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');\n" +
+                "open(my \$f, '>', \"\$pidFile.tmp\") or die; print \$f \"\$\$\\n\"; close(\$f); rename(\"\$pidFile.tmp\", \$pidFile);\n" +
+                "chdir(\$root) or die;\n" +
+                "my \$end = time + \$seconds;\n" +
+                "while (time < \$end) {\n" +
+                "  if (!rename('config', 'config.away') && \$!{EPERM}) {\n" +
+                // Denied: the folder moved out of reach. Plant at the path the profile still names, once, then stop, so
+                // the denials of a busy loop never flood the unified log the next start's denials are read from.
+                "    mkdir(\$root); symlink(\$owner, \"\$root/config\"); symlink(\$owner, \"\$root/tmp\"); last;\n" +
+                "  }\n" +
+                "  symlink(\$owner, 'config');\n" +
+                "  select(undef, undef, undef, 0.001);\n" +
+                "  unlink('config'); rename('config.away', 'config');\n" +
+                "}\n"
+        val env =
+            mapOf(
+                "HOME" to agentHome.root.toString(),
+                "PATH" to SYSTEM_PATH,
+                "USER" to user,
+                "TMPDIR" to session.resolve("tmp").toString(),
+            )
+        val argv =
+            listOf("/usr/bin/perl", "-MPOSIX", "-e", script, session.toString(), owner.toString(), pidFile.toString(), "$WATCHER_SECONDS")
+        val events =
+            runBlocking {
+                kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
+                    ProcessGroupLauncher()
+                        .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(sandbox, profile)))
+                        .toList()
+                }
+            }
+        val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
+        assertEquals(0, exited.exitCode, "the watcher's start: $events")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+        while (!pidFile.exists()) {
+            if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
+            Thread.sleep(RACE_PAUSE_MS)
+        }
+        return pidFile.readText().trim().toLong()
+    }
+
+    /** Every entry of [folder], its own mode included, with its type, mode and content, links never followed. */
+    private fun tree(folder: Path): Map<String, String> =
+        Files.walk(folder).use { paths ->
+            paths
+                .toList()
+                .associate { path ->
+                    val link = Files.isSymbolicLink(path)
+                    val kind =
+                        if (link) {
+                            "link"
+                        } else if (Files.isDirectory(path)) {
+                            "folder"
+                        } else {
+                            "file"
+                        }
+                    val mode = if (link) "" else mode(path)
+                    val content = if (kind == "file") path.readText() else ""
+                    folder.relativize(path).toString() to "$kind $mode $content"
+                }
+        }
+
     /** A folder of the owner's only, mode 0700, as the broker wants its folder. */
     private fun folder(path: Path): Path {
         Files.createDirectory(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
@@ -867,6 +1023,15 @@ class ClaudeCodeSeatbeltTest {
         const val SEATBELT = "seatbelt"
         const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
         const val PROBE_SECONDS = 60L
+
+        /** How many starts of one issue race a watcher the start before left (Loop-246). */
+        const val RACE_STARTS = 10
+
+        /** How long the test lets a watcher swap before the next start, and its poll for the watcher's pid file. */
+        const val RACE_PAUSE_MS = 50L
+
+        /** The most a watcher runs, should the test fail to kill it. */
+        const val WATCHER_SECONDS = 120
 
         /** How many times a probe runs when the denial it expects is missing from the stored log (m5-38). */
         const val DENIAL_TRIES = 2

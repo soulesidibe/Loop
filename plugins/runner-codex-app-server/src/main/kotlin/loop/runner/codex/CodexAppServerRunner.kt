@@ -29,6 +29,8 @@ import loop.api.RunnerCapabilities
 import loop.api.RunnerConfigException
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.RunnerSandbox
+import loop.api.SandboxCommand
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.codex.protocol.CodexJson
@@ -38,9 +40,11 @@ import loop.runner.codex.protocol.v2.TurnError
 import loop.runner.codex.protocol.v2.TurnStatus
 import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
+import loop.runner.process.SandboxLaunch
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
 import java.nio.file.Path
@@ -300,19 +304,31 @@ class CodexAppServerRunner internal constructor(
     /** Measures the timeouts; a seam for tests on virtual time. */
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val stopGrace: Duration = STOP_GRACE,
+    /** m5-21: how every process starts in the host's sandbox, null when the workflow's `sandbox.kind` is `none`. */
+    private val sandbox: CodexSandbox? = null,
 ) : AgentRunner {
     constructor(
         settings: CodexAppServerSettings,
         hostEnv: Map<String, String> = System.getenv(),
         allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
-    ) : this(settings, hostEnv, allowedEnvNames, addedEnv, ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch)
+        runnerSandbox: RunnerSandbox? = null,
+    ) : this(
+        settings,
+        hostEnv,
+        allowedEnvNames,
+        addedEnv,
+        ProcessGroupLauncher(maxLineBytes = ProtocolFraming.MAX_LINE_BYTES)::launch,
+        stopGrace = if (runnerSandbox != null) STOP_GRACE + SANDBOX_SETTLE else STOP_GRACE,
+        sandbox = runnerSandbox?.let { CodexSandbox(it) },
+    )
 
     /**
      * Continuation on one thread (m3-19); Loop's tools as client tools the runner declares to the server, the Codex
      * way (plan 6.3, m3-22); usage from `thread/tokenUsage/updated` (m3-21); no cost, which Codex does not report, so dollar
-     * budgets do not hold for this runner; occupancy from the `last` usage of the session's thread (m3-23); no sandbox,
-     * since the thread runs with `danger-full-access`.
+     * budgets do not hold for this runner; occupancy from the `last` usage of the session's thread (m3-23); and the
+     * sandbox (m5-21): given a [RunnerSandbox], every app server and every `loop tool mcp` child starts wrapped by it, and
+     * its denials are reported. The thread keeps `danger-full-access`, since Loop's profile is the boundary.
      */
     override val capabilities: RunnerCapabilities = CAPABILITIES
 
@@ -323,8 +339,22 @@ class CodexAppServerRunner internal constructor(
         flow {
             val session = CodexSession(ctx)
             try {
-                emitAll(session.runTurn(prompt, 1))
+                if (sandbox == null) {
+                    // Kind none: the terminal event first, then the stop in the finally, as before m5-21.
+                    emitAll(session.runTurn(prompt, 1))
+                } else {
+                    session.runTurn(prompt, 1).collect { event ->
+                        if (event.isTerminal()) {
+                            // m5-21: what the sandbox denied the app server is known once it ended, so it comes before the end.
+                            val reports = mutableListOf<RunnerEvent>()
+                            session.stop { reports += it }
+                            reports.forEach { emit(it) }
+                        }
+                        emit(event)
+                    }
+                }
             } finally {
+                // After a cancel or a failure the collector is gone, so nothing can be reported any more.
                 session.stop()
             }
         }
@@ -350,6 +380,10 @@ class CodexAppServerRunner internal constructor(
         val events: Channel<ProcessEvent>,
         val stdin: Channel<String>,
         val handshake: StartupHandshake,
+        /** m5-21: the launch of its profile in the sandbox, which the `loop tool mcp` child of a tool call starts under too. */
+        val launch: SandboxLaunch? = null,
+        /** m5-21: its environment, which the `loop tool mcp` child of a tool call gets. */
+        val environment: Map<String, String> = emptyMap(),
     ) {
         lateinit var job: Job
         var stdoutLines = 0
@@ -376,6 +410,8 @@ class CodexAppServerRunner internal constructor(
                 settings.readOnly,
                 settings.denyList,
                 ctx.env[LoopClientTools.ENV_LAUNCHER],
+                // Loop-234: with no sandbox the agent's TMPDIR is the host's, shared, so only the workspace holds probes.
+                KeychainProbes.of(ctx.workspace, hostEnv),
             )
 
         // Usage and rate limits of the whole session, kept across turns, so a later turn's usage replaces the earlier (m3-21).
@@ -390,6 +426,12 @@ class CodexAppServerRunner internal constructor(
         // The turn being collected, the one an interrupt ends (m3-23).
         @Volatile private var running: Turn? = null
 
+        // m5-21: the ids of the latest turn, which the denials read at the stop are reported with.
+        @Volatile private var latest: Pair<SessionId, TurnId>? = null
+
+        // m5-21: the issue's own folder in the sandbox, made at the first start.
+        private var folder: CodexSandbox.Folder? = null
+
         override fun runTurn(
             input: String,
             turn: Int,
@@ -399,31 +441,77 @@ class CodexAppServerRunner internal constructor(
             running?.interrupt()
         }
 
-        override suspend fun stop() {
+        override suspend fun stop() = stop {}
+
+        /**
+         * m5-21: ends the session like [stop], and gives [report] what the sandbox denied the app server once it exited,
+         * with the ids of the latest turn, or that its denials were not read when the stop grace ended first.
+         */
+        override suspend fun stop(report: suspend (RunnerEvent) -> Unit) {
             withContext(NonCancellable) {
                 val process = live
                 live = null
+                val reports = mutableListOf<RunnerEvent>()
                 if (process != null) {
                     process.stdin.close()
                     // A real app server ends once its stdin closes; the launcher then cleans its group up.
-                    withTimeoutOrNull(stopGrace) { while (!process.events.receiveCatching().isClosed) continue }
+                    val read =
+                        withTimeoutOrNull(stopGrace) {
+                            while (true) {
+                                val next = process.events.receiveCatching()
+                                if (next.isClosed) break
+                                val event = next.getOrNull()
+                                if (event is ProcessEvent.Exited) latest?.let { (s, t) -> reports += CodexSandbox.denials(event, s, t) }
+                            }
+                        }
+                    if (read == null && process.launch != null) {
+                        latest?.let { (s, t) -> reports += RunnerEvent.SandboxDenialsIncomplete(s, t, null, DENIALS_UNREAD) }
+                    }
                     process.job.cancelAndJoin()
                 }
                 scope.cancel()
+                // m5-21: the review's own folder goes with its session; an issue's stays for its later attempts.
+                if (settings.readOnly) {
+                    folder?.let { own ->
+                        folder = null
+                        // Never through a link: the reviewer's profile writes the folder, so it may hold one.
+                        runCatching { checkNotNull(sandbox).discard(own) }.onFailure {
+                            reports +=
+                                RunnerEvent.Output(
+                                    Stream.Stderr,
+                                    "${LOOP_PREFIX}could not delete the codex review folder ${own.root}: ${it.message ?: it::class.simpleName}",
+                                )
+                        }
+                    }
+                }
+                reports.forEach { report(it) }
             }
         }
 
-        /** Starts the app server, with a handshake of its own; its events are read by the turns. */
-        private fun spawn(): LiveProcess {
+        /**
+         * Starts the app server, with a handshake of its own, wrapped in the agent profile by [boxed] in the sandbox; its
+         * events are read by the turns.
+         */
+        private fun spawn(boxed: Boxed?): LiveProcess {
             val handshake =
-                StartupHandshake(ctx.workspace, loopVersion, settings.strictMcp, ready?.tools?.specs, settings.model, settings.readOnly)
-            val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED), handshake)
+                StartupHandshake(
+                    ctx.workspace,
+                    loopVersion,
+                    settings.strictMcp,
+                    ready?.tools?.specs,
+                    settings.model,
+                    settings.readOnly,
+                    sandboxed = boxed != null,
+                )
+            val environment = boxed?.environment ?: agentEnv()
+            val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED), handshake, boxed?.launch, environment)
             val spec =
                 LaunchSpec(
                     argv = settings.argv,
                     cwd = ctx.workspace,
-                    environment = agentEnv(),
+                    environment = environment,
                     stdinLines = process.stdin,
+                    sandbox = boxed?.launch,
                 )
             process.job =
                 scope.launch {
@@ -439,6 +527,23 @@ class CodexAppServerRunner internal constructor(
                 }
             live = process
             return process
+        }
+
+        /**
+         * m5-21: the profile and environment of a new app server in the sandbox, null without one: the agent's in the
+         * issue's own folder, or with [CodexAppServerSettings.readOnly] the reviewer's in a folder of the review's, which
+         * [stop] deletes. Throws when the folder or the profile cannot be made.
+         */
+        private fun boxed(): Boxed? {
+            val box = sandbox ?: return null
+            val own = folder ?: (if (settings.readOnly) box.reviewFolder() else box.issueFolder(ctx)).also { folder = it }
+            box.prepare(
+                own,
+                reviewed = ctx.workspace.takeIf { settings.readOnly },
+                workspace = ctx.workspace.takeUnless { settings.readOnly },
+            )
+            val launch = if (settings.readOnly) box.reviewer(ctx.workspace, own) else box.agent(ctx, own)
+            return Boxed(launch, box.environment(ctx.takeUnless { settings.readOnly }, agentEnv(), own))
         }
 
         /** The env of the app server, and of `loop tool mcp` for a client tool call, see [CodexAppServerRunner]. */
@@ -575,7 +680,14 @@ class CodexAppServerRunner internal constructor(
                 resume: String?,
             ) {
                 if (resume != null) telemetry.resume(resume)
-                val process = spawn()
+                // m5-21: in the sandbox, the app server starts in its profile, with the issue's own folder.
+                val boxed =
+                    try {
+                        boxed()
+                    } catch (e: Exception) {
+                        return fail(null, "$SANDBOX_FAILED: ${e.message ?: e}")
+                    }
+                val process = spawn(boxed)
                 process.stdin.send(process.handshake.start(input, resume))
                 read(process, input)
             }
@@ -638,10 +750,13 @@ class CodexAppServerRunner internal constructor(
                         is ProcessEvent.Started -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             if (live === process) live = null
-                            return fail(null, agentNotFound(event.message))
+                            val wrapFailed = process.launch != null && SANDBOX_WRAP in event.message
+                            return fail(null, if (wrapFailed) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message))
                         }
                         is ProcessEvent.Exited -> {
                             if (live === process) live = null
+                            // m5-21: what the sandbox denied the app server, known once it ended.
+                            CodexSandbox.denials(event, sessionId, turnId).forEach { denial -> out { denial } }
                             if (!respawned && threadKnown && handshake.pendingMethod == TURN_START) return respawn(null, input)
                             val reason =
                                 when {
@@ -723,9 +838,15 @@ class CodexAppServerRunner internal constructor(
                 call: ServerRequestPolicy.Answer.CallTool,
             ) {
                 val runner = checkNotNull(toolCall) { "a tool call is answered only when the thread declared Loop's tools" }
-                val env = agentEnv() + mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
-                val reply = runner.call(call.tool, call.arguments, ctx.workspace, env)
-                process.stdin.send(requests.toolResult(call.id, reply.success, reply.text))
+                val env = process.environment + mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
+                // m5-21: in the sandbox, `loop tool mcp` starts in the app server's profile, so it reaches the broker's socket only.
+                val wrap = process.launch?.let { launch -> { command: SandboxCommand -> CodexSandbox.wrap(launch, command) } }
+                val reply = runner.call(call.tool, call.arguments, ctx.workspace, env, wrap)
+                reply.answerWith { process.stdin.send(requests.toolResult(call.id, it.success, it.text)) }
+                // Once the call is answered, what the sandbox denied `loop tool mcp`, as the agent's.
+                reply.sandboxed?.let { wrapped ->
+                    withContext(Dispatchers.IO) { CodexSandbox.denials(wrapped, sessionId, turnId) }.forEach { out(it) }
+                }
                 val outcome = if (reply.success) "" else ", refused"
                 out(
                     RunnerEvent.Output(
@@ -770,6 +891,7 @@ class CodexAppServerRunner internal constructor(
             /** Emits the turn's start event, then what was held before it. */
             private suspend fun start() {
                 started = true
+                latest = sessionId to turnId
                 val event =
                     if (turn == 1) {
                         RunnerEvent.SessionStarted(sessionId, threadId, turnId, threadId.takeIf { threadKnown })
@@ -787,6 +909,7 @@ class CodexAppServerRunner internal constructor(
 
             private suspend fun end(event: RunnerEvent) {
                 if (!started) start()
+                latest = sessionId to turnId
                 ended = true
                 out.emit(event)
             }
@@ -813,6 +936,8 @@ class CodexAppServerRunner internal constructor(
                     val queued = process.events.tryReceive().getOrNull() ?: break
                     if (queued is ProcessEvent.Line) out(echoed(queued))
                 }
+                // m5-21: a killed app server's denials are never read.
+                if (process.launch != null) out(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
                 end(event)
             }
         }
@@ -845,6 +970,15 @@ class CodexAppServerRunner internal constructor(
             // SerializationException is an IllegalArgumentException, and so is a wrong JSON type for a member.
             null
         }
+
+    /** m5-21: the profile an app server starts under in the sandbox, and its environment. */
+    private class Boxed(
+        val launch: SandboxLaunch,
+        val environment: Map<String, String>,
+    )
+
+    private fun RunnerEvent.isTerminal(): Boolean =
+        this is RunnerEvent.TurnCompleted || this is RunnerEvent.TurnFailed || this is RunnerEvent.TurnInputRequired
 
     /** Frames one stdout [line] and hands the frame to [onFrame]. */
     private fun frame(line: String): Frame = ProtocolFraming.decode(line).also(onFrame)
@@ -884,6 +1018,21 @@ class CodexAppServerRunner internal constructor(
         /** How long a stopped app server has to exit once its stdin closed, before its group is killed. */
         val STOP_GRACE = 5.seconds
 
+        /**
+         * m5-21: what the stop grace gets in the sandbox, the wait for the denials once the app server exited, about 1 to 2
+         * seconds for the Seatbelt provider's markers and up to about 10 more after a burst (m5-38), as for Claude Code.
+         */
+        val SANDBOX_SETTLE = 15.seconds
+
+        /** m5-21: the reason of a turn whose app server the sandbox could not wrap, or whose profile could not be built. */
+        const val SANDBOX_FAILED = "sandbox_failed"
+
+        /** The launcher's message when the sandbox could not wrap the command, see ProcessGroupLauncher. */
+        const val SANDBOX_WRAP = "sandbox cannot wrap the command"
+
+        /** m5-21: why the denials of a sandboxed app server that was killed are not known. */
+        const val DENIALS_UNREAD = "the codex app server was killed before it ended, its sandbox denials were not read"
+
         val CAPABILITIES =
             RunnerCapabilities(
                 continuation = true,
@@ -891,7 +1040,7 @@ class CodexAppServerRunner internal constructor(
                 usage = true,
                 cost = false,
                 occupancy = true,
-                sandbox = false,
+                sandbox = true,
             )
     }
 }

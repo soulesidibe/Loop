@@ -13,11 +13,13 @@ import loop.api.DenyClass
 import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.ProtectedWorkspaceRoots
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -39,6 +41,7 @@ class AcpPermissionPolicyTest {
     private fun policy(
         strictMcp: Boolean = true,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        probes: KeychainProbes? = null,
     ): AcpPermissionPolicy =
         AcpPermissionPolicy(
             workspace = workspace,
@@ -47,6 +50,7 @@ class AcpPermissionPolicyTest {
             strictMcp = strictMcp,
             launcher = customLauncher,
             denyList = denyList,
+            probes = probes,
         )
 
     private fun commandRequest(command: String): AcpFrame.Request =
@@ -670,6 +674,51 @@ class AcpPermissionPolicyTest {
         // The note names the id, never the command.
         val note = (policy(denyList = DENY_LIST).answer(commandRequest("make deploy")) as AcpPermissionPolicy.Answer.Write).note
         assertTrue("deploy" in note && "make" !in note, note)
+    }
+
+    @Test
+    fun `Loop-234 a token read of a keychain file in the workspace is refused as token_read_probe, any other stays token_read`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val keychains = home.resolve("Library/Keychains").createDirectories()
+        val login = keychains.resolve("login.keychain-db").also { it.writeText("login") }
+        val probes = KeychainProbes.of(workspace, mapOf("HOME" to home.toString()), quoted = false)
+        val cases =
+            listOf(
+                "security find-generic-password -s x -w $workspace/t.keychain-db" to "token_read_probe",
+                "security find-generic-password -s x -w t.keychain-db" to "token_read",
+                // The agent may split a line another way than a shell: a quote, a tab or two spaces are no probe.
+                "security find-generic-password -s 'x' -w $workspace/t.keychain-db" to "token_read",
+                "security find-generic-password -s  x -w $workspace/t.keychain-db" to "token_read",
+                "security find-generic-password -s x -w" to "token_read",
+                "security find-generic-password -s x -w $login" to "token_read",
+                "gh auth token" to "token_read",
+                // High 1 of the PR 242 review, an ANSI C quoted word.
+                "security find-generic-password -s x -w \$'\\x2f${login.toString().removePrefix("/")}'" to "token_read",
+                // High 2, a brace the shell expands into a second keychain.
+                "security find-generic-password -s x -w $workspace/t.keychain-db {,$login}" to "token_read",
+                // High 3, a relative keychain in a folder a cd or a find moved to.
+                "c=cd; \$c $keychains; security find-generic-password -s x -w login.keychain-db" to "token_read",
+                "find $keychains -execdir security find-generic-password -w login.keychain-db \\;" to "token_read",
+            )
+        for ((command, id) in cases) {
+            val write =
+                assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST, probes = probes).answer(commandRequest(command)))
+            assertEquals(AcpPermissionPolicy.Denial(id, command), write.denial, command)
+            assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, command)
+        }
+        // A command array is joined by blanks, which loses the bounds of its words: `-s` takes the whole word here.
+        val words = listOf("security", "find-generic-password", "-s", "x $workspace/t.keychain-db")
+        val array =
+            permissionRequest(
+                toolCall =
+                    buildJsonObject {
+                        put("name", "run_command")
+                        put("kind", "execute")
+                        put("rawInput", buildJsonObject { put("command", JsonArray(words.map { JsonPrimitive(it) })) })
+                    },
+            )
+        val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST, probes = probes).answer(array))
+        assertEquals(DenyEntry.TOKEN_READ, write.denial?.id)
     }
 
     @Test
