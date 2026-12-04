@@ -110,6 +110,28 @@ fun interface CheckRunner {
     companion object {
         /** Refuses every check, so an orchestrator without a check runner never lets an unchecked move through. */
         val NONE: CheckRunner = CheckRunner { _, _, _ -> CheckResult(null, false, 0, startError = "no check runner") }
+
+        /**
+         * A runner that hands the kind of process of each check on to [block] (m5-23), for a wrapper around a sandboxed
+         * runner: a check it is asked to run with no kind is a visible [CheckProcess.CHECK].
+         */
+        fun byProcess(
+            block: suspend (check: CheckConfig, cwd: Path, env: Map<String, String>, process: CheckProcess) -> CheckResult,
+        ): CheckRunner =
+            object : CheckRunner {
+                override suspend fun run(
+                    check: CheckConfig,
+                    cwd: Path,
+                    env: Map<String, String>,
+                ): CheckResult = block(check, cwd, env, CheckProcess.CHECK)
+
+                override suspend fun run(
+                    check: CheckConfig,
+                    cwd: Path,
+                    env: Map<String, String>,
+                    process: CheckProcess,
+                ): CheckResult = block(check, cwd, env, process)
+            }
     }
 }
 
