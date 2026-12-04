@@ -434,6 +434,7 @@ class GitHubTracker(
                     item.string("html_url")?.let { put("url", it) }
                 },
             area = area.area,
+            milestone = (item["milestone"] as? JsonObject)?.string("title")?.trim()?.takeIf { it.isNotEmpty() },
         ).also { issue -> item.commentCount()?.let { commentCounts[issue.id] = it } ?: commentCounts.remove(issue.id) }
     }
 

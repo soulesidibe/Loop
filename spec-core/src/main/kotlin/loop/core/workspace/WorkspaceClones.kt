@@ -40,6 +40,8 @@ class WorkspaceClones(
      * the project's `HEAD`; the clone's own `loop/<key>`, which `git clone` makes when the project has it checked out,
      * is reset there (bl-246). The clone gets no `origin` remote, the project's local `user.name` and `user.email` when
      * set, and the project the keep ref of [key] at the start commit. No sparse pattern: that is the hooks' job.
+     * Loop-221: a clone that does not start at the project's `loop/<key>` deletes the base keep ref of [key] a removed
+     * clone left ([baseKeepRef]), so no check reads that stale base as this clone's.
      *
      * The clone is built in a sibling folder ([building]) and moved into place only once every step is done, so a
      * kill half way never leaves a half made clone at [workspace]; the next build clears what such a kill left. A
@@ -65,8 +67,9 @@ class WorkspaceClones(
         }
         clearStaleWorktree(workspace, cancellation)
         val branch = branch(key)
+        val own = projectCommit("refs/heads/$branch", cancellation)
         val start =
-            projectCommit("refs/heads/$branch", cancellation)
+            own
                 ?: base?.let {
                     projectCommit(it, cancellation) ?: throw IOException("the base $it is not a commit of the project at $projectDir")
                 }
@@ -76,6 +79,11 @@ class WorkspaceClones(
         delete(building)
         try {
             check(git.run(projectDir, "update-ref", keepRef(key), start, cancellation = cancellation), "write ${keepRef(key)}")
+            // Loop-221: the base a removed clone was last given tells where a new one starts only when it starts at the
+            // project's loop/<key>, that clone's work; else it is stale, and the base check would compare it.
+            if (own == null && projectCommit(baseKeepRef(key), cancellation) != null) {
+                check(git.run(projectDir, "update-ref", "-d", baseKeepRef(key), cancellation = cancellation), "delete ${baseKeepRef(key)}")
+            }
             val clone =
                 git.run(
                     projectDir,

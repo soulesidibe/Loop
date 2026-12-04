@@ -46,9 +46,11 @@ class PullRequestConfigTest {
     private fun write(
         pullRequest: String?,
         tracker: String = "files",
+        guards: String? = null,
     ): Path =
         folder.resolve("WORKFLOW.md").also {
             val line = pullRequest?.let { "\n    delivery:\n      pull_request: $it" }.orEmpty()
+            val guardsLine = guards?.let { "\n|      guards: $it" }.orEmpty()
             it.writeText(
                 """
                 |---
@@ -62,7 +64,7 @@ class PullRequestConfigTest {
                 |kinds:
                 |  code:$line
                 |    verify:
-                |      checks: []
+                |      checks: []$guardsLine
                 |---
                 |Prompt
                 """.trimMargin(),
@@ -84,12 +86,84 @@ class PullRequestConfigTest {
     private fun failure(
         pullRequest: String,
         tracker: String = "files",
-    ): Throwable = checkNotNull(loader.load(write(pullRequest, tracker)).exceptionOrNull())
+        guards: String? = null,
+    ): Throwable = checkNotNull(loader.load(write(pullRequest, tracker, guards)).exceptionOrNull())
 
     private fun error(
         pullRequest: String,
         tracker: String = "files",
-    ): String = assertIs<WorkflowError.InvalidConfig>(failure(pullRequest, tracker)).message!!
+        guards: String? = null,
+    ): String = assertIs<WorkflowError.InvalidConfig>(failure(pullRequest, tracker, guards)).message!!
+
+    @Test
+    fun `Loop-221 milestone_bases maps milestone titles to branch names, none by default`() {
+        assertEquals(emptyMap(), config("{ repo: acme/widgets, token: \$LOOP_PR_TOKEN }")?.milestoneBases)
+        assertEquals(
+            mapOf("M5" to "release/m5", "Milestone 6" to "release/m6"),
+            config("{ repo: acme/widgets, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5, \"Milestone 6\": \" release/m6 \" } }")
+                ?.milestoneBases,
+        )
+    }
+
+    @Test
+    fun `Loop-221 milestone_bases refuses a value that is not a map and a branch name git or GitPush would not take`() {
+        val prefix = "kinds.code.delivery.pull_request.milestone_bases"
+        assertEquals(
+            "$prefix must be a map of milestone title to branch name",
+            error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: [M5] }"),
+        )
+        for (bad in listOf("release/..m5", "release m5", "-release", "release/", "release/m5.lock", "\"\"")) {
+            assertEquals(
+                "$prefix.M5 must be a branch name, got \"${bad.trim('"')}\"",
+                error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: $bad } }"),
+                bad,
+            )
+        }
+        assertEquals(
+            "$prefix.M5 must be a branch name, got a map",
+            error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: { a: b } } }"),
+        )
+    }
+
+    @Test
+    fun `Loop-221 milestone_bases refuses two titles that are the same once trimmed, never letting the last one win`() {
+        assertEquals(
+            "kinds.code.delivery.pull_request.milestone_bases holds the milestone title M5 twice once trimmed",
+            error("{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5, \" M5 \": release/m6 } }"),
+        )
+    }
+
+    @Test
+    fun `Loop-221 a workflow that sets both milestone_bases and verify guards base is refused, naming both keys`() {
+        val message =
+            error(
+                "{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5 } }",
+                guards = "{ protect: [WORKFLOW.md], base: main }",
+            )
+
+        assertEquals(
+            "kinds.code.delivery.pull_request.milestone_bases and kinds.code.verify.guards.base cannot both be set: an issue of a " +
+                "release branch diffed against the guards base would count every commit of its milestone as the agent's",
+            message,
+        )
+        // Guards without their own base are fine: the base of each issue is its milestone's.
+        val loaded =
+            loader
+                .load(
+                    write(
+                        "{ repo: a/b, token: \$LOOP_PR_TOKEN, milestone_bases: { M5: release/m5 } }",
+                        guards = "{ protect: [WORKFLOW.md] }",
+                    ),
+                ).getOrThrow()
+        assertEquals(
+            mapOf("M5" to "release/m5"),
+            loaded.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest
+                ?.milestoneBases,
+        )
+    }
 
     @Test
     fun `without pull_request there is no pull request delivery`() {
