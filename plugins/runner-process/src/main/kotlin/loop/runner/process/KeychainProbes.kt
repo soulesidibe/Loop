@@ -20,6 +20,12 @@ import java.util.Locale
 class KeychainProbes(
     folders: List<Path>,
     keychains: List<Path>,
+    /**
+     * False for a runner whose agent may split a command line another way than a shell does, `acp`: the line must then
+     * be its words joined by single spaces, with no quote, tab or leading or trailing blank, which every way of
+     * splitting reads alike.
+     */
+    private val quoted: Boolean = true,
 ) {
     /**
      * The attempt's folders, its workspace and its own temporary folder, each as given with its real path when the
@@ -43,10 +49,11 @@ class KeychainProbes(
      * redirection or newline. The words are `security` or `/usr/bin/security`, the subcommand, its options as its
      * `getopt` reads them, then the keychain. One shell wrapper is read, `<shell> -c '<script>'` or `-lc`, as Codex
      * gives its commands, its script by the same rules. Any other program, `env`, `find`, `xargs` or `eval` among them,
-     * is no probe.
+     * is no probe. Without [quoted], see there.
      */
     fun reads(command: String): Boolean {
         val words = wordsOf(command) ?: return false
+        if (!quoted && command != words.joinToString(" ")) return false
         val script = words.takeIf { it.size == 3 && it[0] in SHELLS && it[1] in SCRIPT_OPTIONS }?.get(2)
         val call = if (script == null) words else wordsOf(script) ?: return false
         return keychainOf(call)?.let(::covers) ?: false
@@ -170,17 +177,18 @@ class KeychainProbes(
          * The probes of the attempt in [workspace] with its own temporary folder [temp], null for a runner with none
          * (Codex and `acp` run with no sandbox, their `TMPDIR` the host's, shared). Never a probe: `~/Library/Keychains`
          * of `HOME` of the host [env] and of the JVM's home, the system's keychains, and Loop's keychain file,
-         * [LOOP_KEYCHAIN] of [env] when absolute.
+         * [LOOP_KEYCHAIN] of [env] when absolute. [quoted] as the constructor takes it.
          */
         fun of(
             workspace: Path,
             env: Map<String, String>,
             temp: Path? = null,
+            quoted: Boolean = true,
         ): KeychainProbes {
             val homes = listOfNotNull(env["HOME"], System.getProperty("user.home")).filter { it.startsWith("/") }.map(Path::of)
             val loopKeychain = env[LOOP_KEYCHAIN]?.takeIf { it.startsWith("/") }?.let(Path::of)
             val keychains = homes.map { it.resolve(KEYCHAINS) } + SYSTEM_KEYCHAINS.map(Path::of) + listOfNotNull(loopKeychain)
-            return KeychainProbes(listOfNotNull(workspace, temp), keychains.distinct())
+            return KeychainProbes(listOfNotNull(workspace, temp), keychains.distinct(), quoted)
         }
 
         /** The words of [text] with their quotes removed, null when a character is not plain or a quote stays open. */

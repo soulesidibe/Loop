@@ -1227,4 +1227,23 @@ class DenyMatcherTest {
         Files.createSymbolicLink(ws, attempt.outside)
         probeIds(attempt.probes, DenyEntry.TOKEN_READ, "security find-generic-password -s x -w $ws/t.keychain-db")
     }
+
+    @Test
+    fun `Loop-234 for an agent that may split a line another way than a shell, only single spaces and no quote are read`() {
+        val attempt = Attempt()
+        val ws = attempt.workspace
+        val plain = KeychainProbes.of(ws, mapOf("HOME" to attempt.home.toString()), quoted = false)
+        probeIds(plain, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password -s x -w $ws/t.keychain-db")
+        probeIds(
+            plain,
+            DenyEntry.TOKEN_READ,
+            // Split on single spaces, `-s` takes the empty word and `x` is a relative keychain.
+            "security find-generic-password -s  x $ws/t.keychain-db",
+            "security find-generic-password -s x\t$ws/t.keychain-db",
+            "security find-generic-password -s 'a b' $ws/t.keychain-db",
+            "security find-generic-password -s x -w \"$ws/t.keychain-db\"",
+            " security find-generic-password -s x -w $ws/t.keychain-db",
+            "/bin/zsh -lc 'security find-generic-password -s x -w $ws/t.keychain-db'",
+        )
+    }
 }

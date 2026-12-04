@@ -681,11 +681,14 @@ class AcpPermissionPolicyTest {
         workspace.resolve("t.keychain-db").writeText("probe")
         val keychains = home.resolve("Library/Keychains").createDirectories()
         val login = keychains.resolve("login.keychain-db").also { it.writeText("login") }
-        val probes = KeychainProbes.of(workspace, mapOf("HOME" to home.toString()))
+        val probes = KeychainProbes.of(workspace, mapOf("HOME" to home.toString()), quoted = false)
         val cases =
             listOf(
                 "security find-generic-password -s x -w $workspace/t.keychain-db" to "token_read_probe",
                 "security find-generic-password -s x -w t.keychain-db" to "token_read",
+                // The agent may split a line another way than a shell: a quote, a tab or two spaces are no probe.
+                "security find-generic-password -s 'x' -w $workspace/t.keychain-db" to "token_read",
+                "security find-generic-password -s  x -w $workspace/t.keychain-db" to "token_read",
                 "security find-generic-password -s x -w" to "token_read",
                 "security find-generic-password -s x -w $login" to "token_read",
                 "gh auth token" to "token_read",
