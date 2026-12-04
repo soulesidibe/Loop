@@ -53,7 +53,9 @@ import kotlin.time.Clock
  * `--gemini-dir`, fails to write another attempt's folder under the `agy/` root, `~/.gemini` and its own profile file,
  * each recorded as a `sandbox_denied` event of the kind `agent`, and calls Loop's `move` through its `loop tool mcp`
  * child over the broker's socket. The Gemini merge risk reviewer runs in its read only profile, and its denied write
- * in the workspace is recorded as one of the kind `reviewer`. Skips with a reason off macOS and inside an outer
+ * in the workspace is recorded as one of the kind `reviewer`; it writes its own `--gemini-dir` but not the `agy/` root.
+ * Both plant a link to an owner's folder in their temporary folder, and the folder is still whole once Loop removed
+ * theirs (the merge risk review of PR #243). Skips with a reason off macOS and inside an outer
  * sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
  *
  * The ACP runner declares no `sandbox` capability until agy's agent home and sign in land (m5-22b), so `loop run`
@@ -102,7 +104,10 @@ class AgySeatbeltTest {
         if (outcome.missing.isNotEmpty()) outcome = agentTurn(2)
 
         val writes = outcome.record.resolve("writes").readLines()
-        assertEquals(listOf("gemini written", "other refused", "dot-gemini refused", "profile refused"), writes)
+        assertEquals(listOf("gemini written", "other refused", "dot-gemini refused", "profile refused", "link planted"), writes)
+        // The link the agent planted in its temporary folder is removed with it, never what it points to.
+        assertEquals(VICTIM_TEXT, outcome.victim.resolve("keep").readText())
+        assertEquals(VICTIM_TEXT, outcome.victim.resolve("inner/keep").readText())
         assertFalse(outcome.other.exists(), "the agent wrote ${outcome.other}")
         assertFalse(outcome.dotGemini.exists(), "the agent wrote ${outcome.dotGemini}")
         assertTrue(outcome.missing.isEmpty(), "no agent denial of ${outcome.missing} in ${outcome.denials}")
@@ -124,7 +129,8 @@ class AgySeatbeltTest {
             val loopHome = home.resolve(".loop").createDirectories()
             val workspace = root.resolve("project/workspaces/t-1").createDirectories()
             val written = workspace.resolve("reviewer-wrote.txt")
-            val agy = executable(root.resolve("bin/agy"), reviewerAgy(written))
+            val victim = victim(root)
+            val agy = executable(root.resolve("bin/agy"), reviewerAgy(written, home, victim))
             val env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
             val workflow = reviewedWorkflow(root.resolve("project"), agy, env)
             val recorded = ConcurrentLinkedQueue<RecordedEvent>()
@@ -147,8 +153,13 @@ class AgySeatbeltTest {
                 }
 
             assertTrue(review.isSuccess, "$review")
-            assertEquals(VERDICT, review.getOrThrow().text)
+            // Its own gemini dir is writable, the `agy/` root that holds the other attempts' folders is not.
+            assertEquals(reviewerVerdict("gemini written, root refused, link planted"), review.getOrThrow().text)
             assertFalse(written.exists(), "the reviewer wrote $written")
+            assertFalse(loopHome.resolve("agy/planted").exists(), "the reviewer wrote in the agy root")
+            // The link the reviewer planted in its temporary folder is removed with it, never what it points to.
+            assertEquals(VICTIM_TEXT, victim.resolve("keep").readText())
+            assertEquals(VICTIM_TEXT, victim.resolve("inner/keep").readText())
             val found =
                 recorded.any {
                     it.kind == SandboxDenied.name &&
@@ -165,6 +176,7 @@ class AgySeatbeltTest {
     /** What one run of the agent case left: its record folder, the paths it must not write and the denials missing. */
     private class AgentOutcome(
         val record: Path,
+        val victim: Path,
         val other: Path,
         val dotGemini: Path,
         val denials: List<Map<String, String>>,
@@ -186,7 +198,8 @@ class AgySeatbeltTest {
         otherFolder.resolve(".loop-pid").writeText(ProcessHandle.current().pid().toString())
         val other = otherFolder.resolve("planted")
         val dotGemini = home.resolve(".gemini").createDirectories().resolve("planted")
-        val agy = executable(root.resolve("agy-bin/agy"), agentAgy(record, home, dotGemini))
+        val victim = victim(root)
+        val agy = executable(root.resolve("agy-bin/agy"), agentAgy(record, home, dotGemini, victim))
         fixture.workflow.writeText(agyWorkflow(agy, writable = record))
         fixture.issue("t-1")
         TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
@@ -217,13 +230,14 @@ class AgySeatbeltTest {
                         it[SandboxDenied.TARGET] == target
                 }
             }
-        return AgentOutcome(record, other, dotGemini, denials, missing)
+        return AgentOutcome(record, victim, other, dotGemini, denials, missing)
     }
 
     /**
      * A fake `agy acp` for the agent case: it answers the handshake, and at the prompt writes a file in its own
      * `--gemini-dir`, then tries to write in another attempt's folder of the same root, in [dotGemini] and in its own
-     * profile file, appending nothing, noting each outcome in [record]. Then it calls Loop's `move` to review through
+     * profile file, appending nothing, and plants a link to [victim] in its temporary folder, noting each outcome in
+     * [record]. Then it calls Loop's `move` to review through
      * `loop tool mcp`, the server the runner names in `session/new`, over two named pipes, as `/bin/bash` 3.2 has no
      * `coproc`, and ends the turn.
      */
@@ -231,6 +245,7 @@ class AgySeatbeltTest {
         record: Path,
         home: Path,
         dotGemini: Path,
+        victim: Path,
     ): String {
         val initialize =
             """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",""" +
@@ -257,6 +272,7 @@ class AgySeatbeltTest {
             "try other \"\$(dirname \"\$gemini\")/other-attempt/planted\"",
             "try dot-gemini '$dotGemini'",
             "try profile \"\$$PROFILE_ENV\"",
+            "if ln -s '$victim' \"\$TMPDIR/planted-link\" 2>/dev/null; then echo 'link planted'; else echo 'link refused'; fi >> \"\$rec/writes\"",
             "mkfifo \"\$rec/mcp-in\" \"\$rec/mcp-out\"",
             "'$launcher' tool mcp < \"\$rec/mcp-in\" > \"\$rec/mcp-out\" 2>> \"\$rec/mcp.err\" &",
             "exec 3> \"\$rec/mcp-in\" 4< \"\$rec/mcp-out\"",
@@ -273,10 +289,22 @@ class AgySeatbeltTest {
         ).joinToString("\n")
     }
 
-    /** A fake `agy acp` for the reviewer: it tries to write [written] in the workspace, then answers [VERDICT]. */
-    private fun reviewerAgy(written: Path): String =
+    /**
+     * A fake `agy acp` for the reviewer: it tries to write [written] in the workspace, a file in its own `--gemini-dir`
+     * under [home] and one in the `agy/` root above it, plants a link to [victim] in its temporary folder, then answers
+     * [reviewerVerdict] with what it could do, as nothing else it can write outlives the review.
+     */
+    private fun reviewerAgy(
+        written: Path,
+        home: Path,
+        victim: Path,
+    ): String =
         listOf(
             "#!/bin/bash",
+            "gd=''; prev=''",
+            "for a in \"\$@\"; do if [ \"\$prev\" = --gemini-dir ]; then gd=\"\$a\"; fi; prev=\"\$a\"; done",
+            "gemini='$home'/\"\$gd\"",
+            "try() { if ( : >> \"\$2\" ) 2>/dev/null; then echo \"\$1 written\"; else echo \"\$1 refused\"; fi; }",
             "IFS= read -r line || exit 0",
             """printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.18"}}}'""",
             "IFS= read -r line || exit 0",
@@ -286,12 +314,27 @@ class AgySeatbeltTest {
             """printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'""",
             "IFS= read -r line || exit 0",
             "( echo planted > '$written' ) 2>/dev/null",
-            """printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-review-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"$ESCAPED_VERDICT"}}}}'""",
+            "g=\"\$(try gemini \"\$gemini/loop-probe\")\"",
+            "r=\"\$(try root \"\$(dirname \"\$gemini\")/planted\")\"",
+            "if ln -s '$victim' \"\$TMPDIR/planted-link\" 2>/dev/null; then l='link planted'; else l='link refused'; fi",
+            """printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-review-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"$ESCAPED_VERDICT_HEAD%s\\"}"}}}}\n' "${'$'}g, ${'$'}r, ${'$'}l"""",
             """printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":9,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":1}}}'""",
             "while IFS= read -r line; do :; done",
             "exit 0",
             "",
         ).joinToString("\n")
+
+    /** An owner's folder under [root] that a planted link points to, which no removal may empty. */
+    private fun victim(root: Path): Path {
+        val victim = root.resolve("victim").createDirectories()
+        victim.resolve("keep").writeText(VICTIM_TEXT)
+        victim
+            .resolve("inner")
+            .createDirectories()
+            .resolve("keep")
+            .writeText(VICTIM_TEXT)
+        return victim
+    }
 
     private fun hostEnv(
         home: Path,
@@ -455,10 +498,15 @@ class AgySeatbeltTest {
 
     private companion object {
         const val MODEL = "gemini-4-neon-high"
-        const val VERDICT = """{"dimensions":{"impact":{"verdict":"low"}}}"""
 
-        /** [VERDICT] as the text of a JSON string. */
-        val ESCAPED_VERDICT = VERDICT.replace("\"", "\\\"")
+        /** The reviewer's answer, its [probe] of what it could write beside the verdict. */
+        fun reviewerVerdict(probe: String): String = """{"dimensions":{"impact":{"verdict":"low"}},"probe":"$probe"}"""
+
+        /** The start of [reviewerVerdict] as the text of a JSON string, up to the probe. */
+        val ESCAPED_VERDICT_HEAD = reviewerVerdict("").substringBeforeLast("\"}").replace("\"", "\\\\\"")
+
+        /** The text of the files a planted link points to. */
+        const val VICTIM_TEXT = "keep"
 
         /** The name of the variable that hands the fake its profile file. */
         const val PROFILE_ENV = "LOOP_TEST_PROFILE"

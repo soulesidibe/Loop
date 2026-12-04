@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +116,10 @@ class AcpRunner internal constructor(
                 onWarn("level=warn event=acp_cleanup reason=\"${error.replace('"', '\'').replace('\n', ' ')}\"")
             }
         }
+        // m5-22a: the temporary folders of sandboxed processes that a crashed Loop left behind.
+        sandbox?.sweepStale()?.forEach { error ->
+            onWarn("level=warn event=acp_cleanup reason=\"${error.replace('"', '\'').replace('\n', ' ')}\"")
+        }
     }
 
     override val capabilities: RunnerCapabilities = CAPABILITIES
@@ -127,10 +132,19 @@ class AcpRunner internal constructor(
     ): Flow<RunnerEvent> =
         flow {
             val session = AcpSession(ctx)
+            if (sandbox == null) {
+                try {
+                    emitAll(session.runTurn(prompt, 1))
+                } finally {
+                    session.stop()
+                }
+                return@flow
+            }
             var stopped = false
             try {
-                // m5-22a: the process ends at the stop, so what the sandbox denied it is known only then: the session
-                // stops before the turn's end is emitted, and the denials come first, the end last.
+                // m5-22a: in the sandbox the process ends at the stop, so what the sandbox denied it is known only then:
+                // the session stops before the turn's end is emitted, the denials first, the end last, up to the stop
+                // grace later. Without a sandbox the end comes first, as before.
                 val ends = mutableListOf<RunnerEvent>()
                 session.runTurn(prompt, 1).collect { event -> if (event.isTurnEnd()) ends += event else emit(event) }
                 val reports = mutableListOf<RunnerEvent>()
@@ -263,7 +277,10 @@ class AcpRunner internal constructor(
         /** Why a guard ended this session (bl-230): a later turn then fails at once, never respawning `agy`. */
         @Volatile private var endedBy: String? = null
 
-        /** m5-22a: the temporary folders of this session's sandboxed processes, removed when it stops. */
+        /**
+         * m5-22a: the temporary folders of this session's sandboxed processes, each removed when its process ends, and
+         * any left removed when the session stops.
+         */
         private val temps = java.util.concurrent.CopyOnWriteArrayList<AgySandbox.Process>()
 
         override fun runTurn(
@@ -350,13 +367,19 @@ class AcpRunner internal constructor(
             val agentEnv = agentEnv(ctx)
             val argv = buildLaunchArgv(agentEnv, warnings)
             // m5-22a: in the sandbox, the process gets a temporary folder of its own and the profile the host builds.
+            var temp: AgySandbox.Process? = null
             val sandboxed =
                 sandbox?.let { box ->
                     runCatching {
-                        val temp = box.process().also { temps += it }
-                        box.environment(ctx, agentEnv, temp) to box.launch(ctx, temp, isolationDir?.path)
+                        val own =
+                            box.process().also {
+                                temp = it
+                                temps += it
+                            }
+                        box.environment(ctx, agentEnv, own) to box.launch(ctx, own, isolationDir?.path)
                     }
                 }
+            val ownTemp = temp
             val spec =
                 LaunchSpec(
                     argv = argv,
@@ -368,13 +391,12 @@ class AcpRunner internal constructor(
             val refused = sandboxed?.exceptionOrNull()
             process.job =
                 scope.launch {
-                    if (refused != null) {
-                        process.gone = true
-                        process.events.send(ProcessEvent.SpawnFailed("$SANDBOX_PROFILE: ${refused.message ?: refused}"))
-                        process.events.close()
-                        return@launch
-                    }
                     try {
+                        if (refused != null) {
+                            process.gone = true
+                            process.events.send(ProcessEvent.SpawnFailed("$SANDBOX_PROFILE: ${refused.message ?: refused}"))
+                            return@launch
+                        }
                         launchProcess(spec).collect {
                             if (it is ProcessEvent.Exited || it is ProcessEvent.SpawnFailed) process.gone = true
                             process.events.send(it)
@@ -385,6 +407,11 @@ class AcpRunner internal constructor(
                         process.events.close(e)
                     } finally {
                         process.gone = true
+                        // m5-22a: the process ended, its temporary folder goes now, not at the stop.
+                        ownTemp?.let { own ->
+                            own.delete()?.let { warn(ctx, it) }
+                            temps -= own
+                        }
                         process.events.close()
                     }
                 }
