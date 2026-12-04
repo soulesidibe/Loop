@@ -118,6 +118,7 @@ class InternalErrorTest {
                 "mcp",
                 "install",
                 "claude-code",
+                "agy",
                 "init",
                 "set",
             ),
