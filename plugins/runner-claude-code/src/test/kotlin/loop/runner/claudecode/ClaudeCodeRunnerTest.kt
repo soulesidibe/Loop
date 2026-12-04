@@ -1186,7 +1186,7 @@ class ClaudeCodeRunnerTest {
         val dir = bin.resolve("settings").createDirectories()
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-x------"))
         val settings = ClaudeCodeSettings(command = claude.script.toString())
-        val runner = ClaudeCodeRunner(settings, HOST_ENV, emptySet(), ProcessGroupLauncher()::launch) { dir }
+        val runner = ClaudeCodeRunner(settings, HOST_ENV, emptySet(), ProcessGroupLauncher()::launch, newSettingsDir = { dir })
 
         assertFails { run(runner) }
 

@@ -312,6 +312,9 @@ internal class AutoMergeGate(
                 risk.timeoutMs,
                 baseRef = base.takeIf { it.isNotEmpty() },
                 cloneWorkspace = CloneScope.of(workflow)?.covers(workspace) == true,
+                issueId = wait.issueId,
+                issueIdentifier = wait.identifier,
+                attemptId = wait.attemptId,
             )
         val answer =
             try {
