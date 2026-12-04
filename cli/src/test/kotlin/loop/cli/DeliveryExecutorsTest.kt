@@ -154,7 +154,10 @@ class DeliveryExecutorsTest {
         runBlocking {
             val value = "github_pat_m513DeliveryValue0123456789ab"
             val security = root.resolve("fake-security")
-            security.writeText("#!/bin/sh\n[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$value\" && exit 0\nexit 44\n")
+            // Loop-207: Loop unlocks its keychain file with the empty password before each read.
+            security.writeText(
+                "#!/bin/sh\n[ \"${'$'}1\" = unlock-keychain ] && exit 0\n[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$value\" && exit 0\nexit 44\n",
+            )
             Files.setPosixFilePermissions(security, PosixFilePermissions.fromString("rwx------"))
             val file = Files.createDirectories(root.resolve("keychain")).resolve("WORKFLOW.md")
             file.writeText(

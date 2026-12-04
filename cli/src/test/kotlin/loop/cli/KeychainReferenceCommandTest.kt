@@ -17,6 +17,8 @@ import java.sql.SQLException
 import java.time.Duration
 import java.util.Collections
 import java.util.zip.GZIPInputStream
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
 import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readBytes
@@ -55,18 +57,22 @@ class KeychainReferenceCommandTest {
 
     private val securityCalls: Path by lazy { root.resolve("security-calls.log") }
 
+    /** Loop-207: the unlocks of Loop's keychain file, which come before each read, logged apart from the reads. */
+    private val unlockCalls: Path by lazy { root.resolve("unlock-calls.log") }
+
     /** Loop-161: an item whose value reads like a variable reference, ` $OTHER_VARIABLE` with a leading space. */
     private val dollarService = "loop-m513-dollar"
 
     /**
      * The fake `security`: it logs its arguments and answers the item [service] with [value], [dollarService] with
-     * ` $OTHER_VARIABLE`, any other as missing.
+     * ` $OTHER_VARIABLE`, any other as missing. Loop-207: it unlocks any file with the empty password, logging that apart.
      */
     private val security: Path by lazy {
         root.resolve("fake-security").also { script ->
             script.writeText(
                 """
                 |#!/bin/sh
+                |if [ "${'$'}1" = unlock-keychain ]; then echo "$*" >> "$unlockCalls"; exit 0; fi
                 |echo "$*" >> "$securityCalls"
                 |if [ "${'$'}3" = "$service" ]; then printf '%s\n' "$value"; exit 0; fi
                 |if [ "${'$'}3" = "$dollarService" ]; then printf '%s\n' ' ${'$'}$OTHER_VARIABLE'; exit 0; fi
@@ -169,7 +175,65 @@ class KeychainReferenceCommandTest {
             fixture.loop("run", fixture.workflow.toString(), "--once", properties = mapOf(Host.SECURITY_PROPERTY to security.toString()))
 
         assertEquals(1, result.exitCode, result.toString())
-        assertContains(result.stderr, "tracker.provider.token: the Keychain item loop-m513-absent is not in the Keychain")
+        assertContains(
+            result.stderr,
+            "tracker.provider.token: the Keychain item loop-m513-absent is not in Loop's keychain file ${fixture.keychainFile}",
+        )
+    }
+
+    @Test
+    fun `an existing keychain file LOOP_KEYCHAIN names reaches security as its last argument, unlocked first`() {
+        githubProject(token = "keychain:loop-m513-absent")
+        val named =
+            root
+                .resolve("elsewhere")
+                .createDirectories()
+                .resolve("named.keychain-db")
+                .createFile()
+
+        val result =
+            fixture.loop(
+                "run",
+                fixture.workflow.toString(),
+                "--once",
+                env = mapOf("LOOP_KEYCHAIN" to named.toString()),
+                properties = mapOf(Host.SECURITY_PROPERTY to security.toString()),
+            )
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertEquals(
+            listOf("find-generic-password -s loop-m513-absent -w $named"),
+            securityCalls.readText().lines().filter { it.isNotBlank() },
+        )
+        assertEquals(listOf("unlock-keychain -p  $named"), unlockCalls.readText().lines().filter { it.isNotBlank() })
+        assertContains(result.stderr, "tracker.provider.token: the Keychain item loop-m513-absent is not in Loop's keychain file $named")
+    }
+
+    @Test
+    fun `loop run refuses a relative LOOP_KEYCHAIN at preflight, never resolved against its folder, and runs no security`() {
+        githubProject()
+        fixture.projectDir
+            .resolve("keys")
+            .createDirectories()
+            .resolve("loop.keychain-db")
+            .createFile()
+
+        val result =
+            fixture.loop(
+                "run",
+                fixture.workflow.toString(),
+                "--once",
+                env = mapOf("LOOP_KEYCHAIN" to "keys/loop.keychain-db"),
+                properties = mapOf(Host.SECURITY_PROPERTY to security.toString()),
+            )
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "tracker.provider.token: the Keychain item $service could not be read, LOOP_KEYCHAIN must be an absolute path, " +
+                "got \"keys/loop.keychain-db\"",
+        )
+        assertFalse(securityCalls.exists() || unlockCalls.exists(), "security ran")
     }
 
     @Test
