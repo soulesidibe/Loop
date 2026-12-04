@@ -7,6 +7,7 @@ import com.charleskorn.kaml.YamlNode
 import com.charleskorn.kaml.YamlNull
 import com.charleskorn.kaml.YamlScalar
 import com.charleskorn.kaml.YamlTaggedNode
+import loop.api.BranchName
 import loop.api.IssueTextTrust
 import loop.api.MergeMethod
 import loop.api.PluginProfile
@@ -633,6 +634,16 @@ class WorkflowLoader(
         val deliverable = parseDeliverable(kindKey, kind)
         val requireSections = parseRequireSections(kindKey, verify, deliverable)
         val delivery = parseDelivery(kindKey, kind, trackerKind, deferred, keychainRefs, deliverable)
+        // Loop-221: an issue's base is its milestone's, so one guards base for every issue would diff a release branch
+        // issue against it and count every commit of its milestone as the agent's.
+        if (delivery.pullRequest?.milestoneBases?.isNotEmpty() == true &&
+            verify.child("guards", "$kindKey.verify.guards").node("base") != null
+        ) {
+            throw WorkflowError.InvalidConfig(
+                "$kindKey.delivery.pull_request.milestone_bases and $kindKey.verify.guards.base cannot both be set: an issue of " +
+                    "a release branch diffed against the guards base would count every commit of its milestone as the agent's",
+            )
+        }
         val match = parseMatch(kindKey, kind, trackerIds) ?: if (name == KindsConfig.CODE) KindMatch.DEFAULT else null
         return KindConfig(
             checks,
@@ -1325,7 +1336,44 @@ class WorkflowLoader(
             apiUrl = apiUrl,
             merge = parseMerge(kindKey, pullRequest),
             allowClassicToken = pullRequest.boolean("$prefix.allow_classic_token", "allow_classic_token") ?: false,
+            milestoneBases = parseMilestoneBases(prefix, pullRequest),
         )
+    }
+
+    /**
+     * Loop-221: `pull_request.milestone_bases`, empty when absent. Present, a map from milestone title to branch name,
+     * each title and name trimmed, each name one [BranchName.isBase] takes, the rule of the delivery's fetch. Two titles
+     * the same once trimmed are refused, so no mapping silently wins over another.
+     */
+    private fun parseMilestoneBases(
+        prefix: String,
+        pullRequest: YamlMap,
+    ): Map<String, String> {
+        val name = "$prefix.milestone_bases"
+        val node =
+            pullRequest.entries.entries
+                .firstOrNull { it.key.content == "milestone_bases" }
+                ?.value
+        val map =
+            when (node) {
+                null, is YamlNull -> return emptyMap()
+                is YamlMap -> node
+                else -> throw WorkflowError.InvalidConfig("$name must be a map of milestone title to branch name")
+            }
+        val bases = linkedMapOf<String, String>()
+        for ((key, value) in map.entries.entries) {
+            val title = key.content.trim()
+            if (title.isEmpty()) throw WorkflowError.InvalidConfig("$name must not hold a blank milestone title")
+            if (title in bases) throw WorkflowError.InvalidConfig("$name holds the milestone title $title twice once trimmed")
+            val branch =
+                (value as? YamlScalar)?.content?.trim()
+                    ?: throw WorkflowError.InvalidConfig(
+                        "$name.$title must be a branch name, got ${if (value is YamlMap) "a map" else "a list"}",
+                    )
+            if (!BranchName.isBase(branch)) throw WorkflowError.InvalidConfig("$name.$title must be a branch name, got \"$branch\"")
+            bases[title] = branch
+        }
+        return bases
     }
 
     /**

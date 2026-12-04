@@ -117,14 +117,29 @@ class GitHubPullRequests(
      * are those of [GitHubClient.send], a missing base a 404 [TrackerError.Status].
      */
     suspend fun baseTip(): String {
-        if (!GitPush.isBaseName(base)) throw TrackerError.Rejected("\"$base\" is not a branch name Loop reads. Nothing was sent")
-        val url = URI("${client.apiUrl}/repos/$owner/$repo/git/ref/heads/${base.split('/').joinToString("/") { encode(it) }}")
+        val url = baseRefUrl()
         val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for a ref read")
         val item = GitHubClient.parse(response.body, url) as? JsonObject ?: throw TrackerError.Malformed(url.toString())
         val ref = item.string("ref")
         if (ref != null && ref != "refs/heads/$base") throw TrackerError.Malformed(url.toString())
         return (item["object"] as? JsonObject)?.string("sha")?.takeIf { COMMIT_ID.matches(it) }
             ?: throw TrackerError.Malformed(url.toString())
+    }
+
+    /**
+     * Loop-221: whether [base] exists on GitHub, false when its ref is answered 404; a read of [baseTip] otherwise, whose
+     * failures it shares.
+     */
+    suspend fun baseExists(): Boolean {
+        val url = baseRefUrl()
+        client.send("GET", url, absent = setOf(NOT_FOUND)) ?: return false
+        return true
+    }
+
+    /** The ref of [base] on the API, refused before any request when [base] is no branch name Loop reads. */
+    private fun baseRefUrl(): URI {
+        if (!GitPush.isBaseName(base)) throw TrackerError.Rejected("\"$base\" is not a branch name Loop reads. Nothing was sent")
+        return URI("${client.apiUrl}/repos/$owner/$repo/git/ref/heads/${base.split('/').joinToString("/") { encode(it) }}")
     }
 
     /**

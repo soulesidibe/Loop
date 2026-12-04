@@ -522,6 +522,22 @@ class GitHubPullRequestsTest {
         }
 
     @Test
+    fun `Loop-221 the base exists when its ref reads, is missing on a 404, and any other failure is the read's`() =
+        runTest {
+            github.on(baseRefUrl, FakeGitHub.response(200, """{"ref":"refs/heads/main","object":{"sha":"$mergeSha"}}"""))
+            assertEquals(true, delivery().baseExists().getOrThrow())
+            assertEquals(listOf("GET" to baseRefUrl), github.requests.map { it.method to it.url })
+
+            github.on(baseRefUrl, FakeGitHub.response(404, """{"message":"Not Found"}"""))
+            assertEquals(false, delivery().baseExists().getOrThrow())
+
+            github.on(baseRefUrl, FakeGitHub.response(401, """{"message":"Bad credentials"}"""))
+            assertIs<DeliveryError.Rejected>(delivery().baseExists().exceptionOrNull())
+            github.on(baseRefUrl, FakeGitHub.response(502, "Bad Gateway"))
+            assertIs<DeliveryError.Unavailable>(delivery().baseExists().exceptionOrNull())
+        }
+
+    @Test
     fun `the base tip of a base with a slash keeps the slash in the ref path`() =
         runTest {
             val url = "${FakeGitHub.API}/repos/${FakeGitHub.REPO}/git/ref/heads/release/2026.11"
