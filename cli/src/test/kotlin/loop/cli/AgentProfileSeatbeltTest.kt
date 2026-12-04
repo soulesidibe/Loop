@@ -27,7 +27,6 @@ import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
 import org.junit.jupiter.api.parallel.ResourceAccessMode
 import org.junit.jupiter.api.parallel.ResourceLock
-import org.junit.jupiter.api.parallel.ResourceLockTarget
 import org.opentest4j.TestAbortedException
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -37,11 +36,14 @@ import java.io.PrintStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Locale
 import java.util.ServiceLoader
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
@@ -72,7 +74,6 @@ import kotlin.test.fail
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Execution(ExecutionMode.CONCURRENT)
 @ExtendWith(FailuresOnConsole::class)
-@ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ, target = ResourceLockTarget.CHILDREN)
 class AgentProfileSeatbeltTest {
     private lateinit var root: Path
     private lateinit var home: Path
@@ -103,6 +104,7 @@ class AgentProfileSeatbeltTest {
     private lateinit var profile: SandboxProfile
     private lateinit var env: Map<String, String>
     private lateinit var simulator: SimulatorBoot
+    private lateinit var logHold: RealSeatbelt.LogHold
     private var madeBrokerFolder = false
     private val secret = "probe-secret-" + UUID.randomUUID()
 
@@ -112,6 +114,7 @@ class AgentProfileSeatbeltTest {
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
+        logHold = RealSeatbelt.holdLog(AgentProfileSeatbeltTest::class.java)
         // The owner's keychain search list and default keychain, which the class must leave as it found them.
         userKeychains = userKeychainDomain()
         // First, so a first boot, minutes on the CI runner, overlaps the setup and every other case.
@@ -364,6 +367,7 @@ class AgentProfileSeatbeltTest {
         runCatching { if (::simulator.isInitialized) simulator.close() }.onFailure { failures.add(it) }
         runCatching { if (::root.isInitialized) removeProbeFiles() }.onFailure { failures.add(it) }
         runCatching { if (::userKeychains.isInitialized) assertUserKeychainsKept() }.onFailure { failures.add(it) }
+        runCatching { if (::logHold.isInitialized) logHold.release() }.onFailure { failures.add(it) }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach(first::addSuppressed)
             throw first
@@ -809,77 +813,70 @@ class AgentProfileSeatbeltTest {
         script: String,
         timeoutSeconds: Long = 120,
     ): Outcome {
-        RealSeatbelt.probes.acquire()
-        try {
-            val wrapped =
-                try {
-                    sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
-                } catch (e: SandboxException) {
-                    throw AssertionError("the seatbelt sandbox refused to wrap the probe `$script`: ${e.message}", e)
-                }
+        val wrapped =
             try {
-                // perl puts the probe in a process group of its own, then execs sandbox-exec: the group id is the pid.
-                val builder =
-                    ProcessBuilder(listOf("/usr/bin/perl", "-e", OWN_GROUP) + wrapped.argv)
-                        .directory(workspace.toFile())
-                        .redirectErrorStream(true)
-                        .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                builder.environment().clear()
-                builder.environment().putAll(wrapped.environment)
-                val process = builder.start()
-                val read = ByteArrayOutputStream()
-                val output =
-                    CompletableFuture.runAsync {
-                        val chunk = ByteArray(8_192)
-                        while (true) {
-                            val count = process.inputStream.read(chunk)
-                            if (count < 0) break
-                            synchronized(read) { read.write(chunk, 0, count) }
-                        }
-                    }
-                if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                    // The whole group, then what left it; then what the probe printed and what Seatbelt denied it so far.
-                    val killed = host("/bin/kill", "-s", "KILL", "--", "-${process.pid()}", check = false)
-                    process.descendants().forEach { it.destroyForcibly() }
-                    process.destroyForcibly()
-                    process.waitFor(10, TimeUnit.SECONDS)
-                    val printed = synchronized(read) { read.toByteArray().decodeToString() }
-                    val seen =
-                        runCatching { wrapped.denials() }.recoverCatching { failure ->
-                            if (failure is IncompleteDenialsException) failure.denials else throw failure
-                        }
-                    fail(
-                        "the probe did not end within $timeoutSeconds seconds, its process group ${process.pid()} killed" +
-                            (if (killed.isBlank()) "" else " ($killed)") +
-                            ": $script\n  output so far: ${printed.take(MAX_SHOWN)}\n  denials so far: " +
-                            seen.fold(
-                                { denials ->
-                                    denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ") { "${it.operation} ${it.target}" }
-                                },
-                                { "not read, ${it.message}" },
-                            ),
-                    )
-                }
-                output.get(10, TimeUnit.SECONDS)
-                val printed = synchronized(read) { read.toByteArray().decodeToString() }
-                val reading = System.nanoTime()
-                val denials =
-                    try {
-                        wrapped.denials()
-                    } catch (e: IncompleteDenialsException) {
-                        val outcome = Outcome(process.exitValue(), printed, e.denials)
-                        fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
-                    }
-                val readMillis = (System.nanoTime() - reading) / 1_000_000
-                val outcome = Outcome(process.exitValue(), printed, denials)
-                // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
-                println("probe: $script\n  denials read in $readMillis ms\n  ${outcome.describe()}")
-                return outcome
-            } finally {
-                wrapped.release()
+                sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
+            } catch (e: SandboxException) {
+                throw AssertionError("the seatbelt sandbox refused to wrap the probe `$script`: ${e.message}", e)
             }
+        try {
+            // perl puts the probe in a process group of its own, then execs sandbox-exec: the group id is the pid.
+            val builder =
+                ProcessBuilder(listOf("/usr/bin/perl", "-e", OWN_GROUP) + wrapped.argv)
+                    .directory(workspace.toFile())
+                    .redirectErrorStream(true)
+                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val process = builder.start()
+            val read = ByteArrayOutputStream()
+            val output =
+                CompletableFuture.runAsync {
+                    val chunk = ByteArray(8_192)
+                    while (true) {
+                        val count = process.inputStream.read(chunk)
+                        if (count < 0) break
+                        synchronized(read) { read.write(chunk, 0, count) }
+                    }
+                }
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                // The whole group, then what left it; then what the probe printed and what Seatbelt denied it so far.
+                val killed = host("/bin/kill", "-s", "KILL", "--", "-${process.pid()}", check = false)
+                process.descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+                process.waitFor(10, TimeUnit.SECONDS)
+                val printed = synchronized(read) { read.toByteArray().decodeToString() }
+                val seen =
+                    runCatching { wrapped.denials() }.recoverCatching { failure ->
+                        if (failure is IncompleteDenialsException) failure.denials else throw failure
+                    }
+                fail(
+                    "the probe did not end within $timeoutSeconds seconds, its process group ${process.pid()} killed" +
+                        (if (killed.isBlank()) "" else " ($killed)") +
+                        ": $script\n  output so far: ${printed.take(MAX_SHOWN)}\n  denials so far: " +
+                        seen.fold(
+                            { denials -> denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ") { "${it.operation} ${it.target}" } },
+                            { "not read, ${it.message}" },
+                        ),
+                )
+            }
+            output.get(10, TimeUnit.SECONDS)
+            val printed = synchronized(read) { read.toByteArray().decodeToString() }
+            val reading = System.nanoTime()
+            val denials =
+                try {
+                    wrapped.denials()
+                } catch (e: IncompleteDenialsException) {
+                    val outcome = Outcome(process.exitValue(), printed, e.denials)
+                    fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
+                }
+            val readMillis = (System.nanoTime() - reading) / 1_000_000
+            val outcome = Outcome(process.exitValue(), printed, denials)
+            // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
+            println("probe: $script\n  denials read in $readMillis ms\n  ${outcome.describe()}")
+            return outcome
         } finally {
-            RealSeatbelt.probes.release()
+            wrapped.release()
         }
     }
 
@@ -1005,30 +1002,82 @@ class AgentProfileSeatbeltTest {
  * Whether a real `sandbox-exec` can apply a profile here, a copy of `loop.sandbox.seatbelt.RealSeatbelt`, since `cli`
  * has no test source of the provider's module. Skips the calling test with a reason off macOS and inside an outer
  * sandbox (`sandbox_apply: Operation not permitted`), and fails it instead when `LOOP_SEATBELT_REQUIRED` is set.
+ *
+ * It also lends the unified log to one real Seatbelt class of the cli at a time ([holdLog], m5-19): both read their
+ * denials from it, and a class beside the other lost expected denials.
  */
 internal object RealSeatbelt {
     const val REQUIRED = "LOOP_SEATBELT_REQUIRED"
-
-    /**
-     * The unified log the real Seatbelt cases of the cli read their denials from (m5-19). The cases of
-     * AgentProfileSeatbeltTest take it [ResourceAccessMode.READ], so they run at the same time as each other. Each case
-     * of ClaudeCodeSeatbeltTest that starts a sandboxed process takes it [ResourceAccessMode.READ_WRITE] and runs alone.
-     * With the two classes at once, the stored log gave a probe's denials late: a read that found both of its markers
-     * lacked some denials logged between them, which the log showed seconds later. AgentProfileSeatbeltTest lost an
-     * expected denial that way in 2 runs of 5 on a 10 core arm64 Mac, and once on the x64 CI runner, and in none of 11
-     * runs alone. With the classes apart and [probes], none was lost in 10 runs. Holding a permit per case instead of
-     * the lock still lost one in 22 runs.
-     */
-    const val LOG_LOCK = "real-seatbelt-unified-log"
-
-    /**
-     * How many probes of AgentProfileSeatbeltTest run under `sandbox-exec` at once, the cli's test parallelism. Cases
-     * waiting for [LOG_LOCK] make JUnit start more threads, so once a Claude Code case frees it, 21 probes ran at once
-     * on a 10 core Mac (7 at most with the class alone), and lost denials the same way. Each probe holds a permit from
-     * its start to the read of its denials.
-     */
-    val probes = Semaphore((Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6))
     private val SANDBOX_EXEC = Path.of("/usr/bin/sandbox-exec")
+
+    /**
+     * The unified log, held by one real Seatbelt class of the cli at a time. With AgentProfileSeatbeltTest and
+     * ClaudeCodeSeatbeltTest at once, a probe of the first lost an expected denial: in both CI runs of m5-19 that ran
+     * them together (each with a real `tmutil addexclusion` beside the probes), the read of `.git-credentials` by
+     * `git-credential-store`; locally 2 runs of 5, each missing denial found in the stored log afterwards, with its
+     * probe's tag and between its markers, so it reached the store after the read. The profile was not the cause: the
+     * SBPL of that probe has the same rules in the same order as on main, its deny of `.git-credentials` tagged and
+     * logged. With the classes apart a probe still lost one about once in 10 runs, which the provider's settle re-read
+     * on every read now catches (m5-19, `UnifiedLog`).
+     *
+     * A class takes the log in its `@BeforeAll` and gives it back in its `@AfterAll`, so no case waits on a lock: within
+     * a class, cases run in parallel as before.
+     */
+    private val log = Semaphore(1, true)
+
+    private val console = PrintStream(FileOutputStream(FileDescriptor.err), true)
+
+    /**
+     * Waits until no other real Seatbelt class of the cli holds the unified log, then holds it for [owner]. The wait is
+     * a managed block, so JUnit's pool runs the other class's cases on as many threads as before while this one waits.
+     */
+    fun holdLog(owner: Class<*>): LogHold {
+        val asked = System.nanoTime()
+        ForkJoinPool.managedBlock(
+            object : ForkJoinPool.ManagedBlocker {
+                private var held = false
+
+                override fun block(): Boolean {
+                    if (!held) {
+                        log.acquire()
+                        held = true
+                    }
+                    return true
+                }
+
+                override fun isReleasable(): Boolean {
+                    if (!held) held = log.tryAcquire()
+                    return held
+                }
+            },
+        )
+        return LogHold(owner.simpleName, asked)
+    }
+
+    /** The unified log held by one class, since [asked] when it asked for it. */
+    class LogHold internal constructor(
+        private val owner: String,
+        private val asked: Long,
+    ) {
+        private val held = System.nanoTime()
+        private val released = AtomicBoolean(false)
+
+        /**
+         * Gives the log back, once, and writes how long the class waited for it and held it to the test JVM's
+         * descriptor 2, which reaches the build's output, the CI log included.
+         */
+        fun release() {
+            if (!released.compareAndSet(false, true)) return
+            log.release()
+            val now = System.nanoTime()
+            console.println(
+                "$owner held the unified log for ${seconds(now - held)} s, after waiting ${seconds(held - asked)} s " +
+                    "for the other real Seatbelt class of the cli",
+            )
+        }
+
+        private fun seconds(nanos: Long) = "%.1f".format(Locale.ROOT, nanos / 1e9)
+    }
 
     private val skipReason: String? by lazy { skipReason() }
 
