@@ -140,7 +140,7 @@ class ClaudeAgentHome(
         replace(settings, SETTINGS_JSON)
         configDir.resolve(CLAUDE_MD).deleteIfExists()
         EMPTIED.map(configDir::resolve).forEach { folder ->
-            emptyOut(folder)
+            deleteTree(folder)
             ownFolder(folder)
         }
         resetGlobalConfig()
@@ -157,7 +157,7 @@ class ClaudeAgentHome(
         replace(sessionConfig.resolve(SETTINGS), SETTINGS_JSON)
         sessionConfig.resolve(CLAUDE_MD).deleteIfExists()
         (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach { folder ->
-            emptyOut(folder)
+            deleteTree(folder)
             ownFolder(folder)
         }
         replace(sessionConfig.resolve(GLOBAL_CONFIG), withoutConfigKeys(globalConfig).toString())
@@ -241,12 +241,12 @@ class ClaudeAgentHome(
         }
 
     /**
-     * Deletes [folder] and what it holds, a link as the link only: an agent can write these folders, and
-     * `File.deleteRecursively` follows a link, so a link to a folder of the home would make Loop delete its files.
+     * Deletes [folder] and what it holds, nothing to do when it is not there. The agent writes it, so it may be a link:
+     * the link itself is deleted, never followed (Loop-244).
      */
     @OptIn(ExperimentalPathApi::class)
-    private fun emptyOut(folder: Path) {
-        folder.deleteRecursively()
+    private fun deleteTree(folder: Path) {
+        if (Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) folder.deleteRecursively()
     }
 
     /** A folder of the agent home, made when missing, mode 0700. */

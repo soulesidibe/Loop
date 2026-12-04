@@ -18,6 +18,7 @@ import loop.core.sandbox.SandboxConfig
 import loop.runner.claudecode.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
@@ -186,10 +187,10 @@ class SignInClaudeCodeCommand(
 }
 
 /**
- * Removes the sign in's temporary folder [temp], which `claude auth login` wrote in the sandbox, without following a link
- * it left there: `File.deleteRecursively` would delete the files of the folder a link names, outside the sandbox.
+ * Deletes the sign in's temporary folder [temp] and what it holds. `claude auth login` wrote it in the sandbox, so a link
+ * in it is deleted, never followed (Loop-244). A failure is ignored, so it never hides the sign in's result.
  */
 @OptIn(ExperimentalPathApi::class)
 internal fun removeSignInTemp(temp: Path) {
-    runCatching { temp.deleteRecursively() }
+    runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
 }

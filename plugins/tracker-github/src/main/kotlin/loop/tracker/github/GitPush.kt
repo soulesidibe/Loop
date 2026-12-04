@@ -143,9 +143,8 @@ class GitPush(
 
     /**
      * Runs [block] with the path of a bare repository to create, in a new temporary folder for the [what] (push or
-     * fetch), deleted afterwards whatever happens, a link in it as the link only.
+     * fetch), deleted afterwards whatever happens.
      */
-    @OptIn(ExperimentalPathApi::class)
     private suspend fun <T> temporary(
         what: String,
         block: suspend (Path) -> T,
@@ -159,8 +158,14 @@ class GitPush(
         try {
             return block(dir.resolve("$what.git"))
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteTree(dir) } }
         }
+    }
+
+    /** Deletes [dir] and what it holds, links deleted and never followed (Loop-244); nothing to do when it is not there. */
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteTree(dir: Path) {
+        if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursively()
     }
 
     /** The object format of the project repository, `sha1` or `sha256`. */
