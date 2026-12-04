@@ -20,8 +20,13 @@ import loop.core.process.ShellResult
 import loop.core.process.ShellRun
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.UUID
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -123,8 +128,24 @@ class ShellHookRunner(
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
                 wrapped?.let { runCatching { it.release() } }
-                runCatching { temp.toFile().deleteRecursively() }
+                removeTemp(temp)
             }
+        }
+    }
+
+    /**
+     * Removes the hook's temporary folder [temp] host side without following a link (Loop-244). A process the hook left
+     * running keeps the hook profile, which may write [temp], so the folder first moves out of its reach (Loop-246): a
+     * rename to a fresh Loop entry beside it, `loop-hook-gone-*`, which no profile excepts, then a delete that removes a
+     * link itself and never what it points to. A failure is ignored, so it never hides the hook's result.
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private fun removeTemp(temp: Path) {
+        runCatching {
+            if (!Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) return
+            val gone = temp.resolveSibling("${HookSandbox.TEMP_PREFIX}$GONE_PREFIX${UUID.randomUUID()}")
+            Files.move(temp, gone, StandardCopyOption.ATOMIC_MOVE)
+            if (Files.exists(gone, LinkOption.NOFOLLOW_LINKS)) gone.deleteRecursively()
         }
     }
 
@@ -196,6 +217,9 @@ class ShellHookRunner(
          * seconds, up to about 10 more for a burst (m5-38), so this only bounds a sandbox that hangs.
          */
         val DENIALS_TIMEOUT: Duration = 1.minutes
+
+        /** What follows [HookSandbox.TEMP_PREFIX] in the name of a hook's temporary folder moved out of reach. */
+        private const val GONE_PREFIX = "gone-"
 
         private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
     }

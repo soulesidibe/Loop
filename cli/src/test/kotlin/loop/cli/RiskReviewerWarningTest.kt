@@ -1,6 +1,17 @@
 package loop.cli
 
+import loop.api.AttemptContext
+import loop.api.ProjectId
+import loop.api.Redactor
+import loop.api.RunnerProcess
+import loop.api.RunnerSandbox
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
 import loop.core.workflow.WorkflowFile
+import loop.runner.acp.GeminiRiskReviewer
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -11,7 +22,9 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.time.Clock
 
 /**
  * m4-06: the merge risk reviewer runs through the Claude Code command whatever `runner.kind` is, so under `policy: auto`
@@ -205,19 +218,40 @@ class RiskReviewerWarningTest {
         fixture.workflow.writeText(fixture.workflow.readText().replace("sandbox:\n  kind: none\n", "sandbox:\n  kind: $kind\n"))
     }
 
+    /**
+     * The name is m5-19's. Since m5-22a only the Codex model is still refused: the Gemini reviewer runs in the read only
+     * profile, so its refusal is lifted, and the next case checks the reviewer it gets.
+     */
     @Test
     fun `m5-19 a Codex or Gemini reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
-        for (model in listOf("gpt-6.1-sol", "gemini-4-neon-high")) {
-            useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", model))
-            withSandbox("seatbelt")
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gpt-6.1-sol"))
+        withSandbox("seatbelt")
 
-            assertEquals(
-                "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
-                    "would review outside it. Name a Claude model there, or set sandbox.kind to none",
-                reviewerSandboxRefusal(workflow()),
-            )
-            fixture.writeWorkflow()
-        }
+        assertEquals(
+            "kinds.code.delivery.risk.reviewer is gpt-6.1-sol, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
+                "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none",
+            reviewerSandboxRefusal(workflow()),
+        )
+
+        fixture.writeWorkflow()
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gemini-4-neon-high"))
+        withSandbox("seatbelt")
+        assertNull(reviewerSandboxRefusal(workflow()), "m5-22a lifted the refusal of the Gemini reviewer")
+    }
+
+    @Test
+    fun `m5-22a a Gemini reviewer model under a sandbox is no longer refused, and gets a reviewer wrapped by the sandbox`() {
+        val bin = root.resolve("bin-agy")
+        executable(bin.resolve("agy"))
+        useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", "gemini-4-neon-high"))
+        withSandbox("seatbelt")
+        val workflow = workflow()
+
+        assertNull(reviewerSandboxRefusal(workflow), "the Gemini reviewer runs in the read only profile")
+        val sandbox = StubRunnerSandbox(root.resolve("loop-home"))
+        val records = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
+        assertIs<ReviewerDenials>(riskReviewerFor(workflow, mapOf("PATH" to "$bin"), emptySet(), sandbox = sandbox, denials = records))
+        assertIs<GeminiRiskReviewer>(riskReviewerFor(workflow, mapOf("PATH" to "$bin"), emptySet(), sandbox = sandbox))
     }
 
     @Test
@@ -250,7 +284,7 @@ class RiskReviewerWarningTest {
         assertContains(
             reloadWarnings(previous, reloaded, emptyMap()),
             "kinds.code.delivery.risk.reviewer is gpt-6.1-sol, whose reviewer cannot run in the seatbelt sandbox yet, so it " +
-                "would review outside it. Name a Claude model there, or set sandbox.kind to none. Until loop run is " +
+                "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none. Until loop run is " +
                 "restarted no merge risk reviewer runs, so every result waits for loop approve",
         )
         assertEquals(emptyList(), reloadWarnings(reloaded, reloaded, emptyMap()).filter { "risk.reviewer" in it })
@@ -272,5 +306,38 @@ class RiskReviewerWarningTest {
                 "        repo: acme/widgets\n" +
                 "        token: \$LOOP_PR_TOKEN\n" +
                 "        base: main\n" + MERGE
+    }
+
+    /** A sandbox the reviewer is handed but never starts a process with in these cases. */
+    private class StubRunnerSandbox(
+        override val loopHome: Path,
+    ) : RunnerSandbox {
+        override val sandbox: Sandbox =
+            object : Sandbox {
+                override val kind: String = "seatbelt"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = error("no process starts in these cases")
+            }
+
+        override fun environment(
+            ctx: AttemptContext,
+            env: Map<String, String>,
+            temp: Path,
+        ): Map<String, String> = env
+
+        override fun agent(
+            ctx: AttemptContext,
+            process: RunnerProcess,
+        ): SandboxProfile = SandboxProfile()
+
+        override fun reviewer(
+            workspace: Path,
+            process: RunnerProcess,
+        ): SandboxProfile = SandboxProfile()
+
+        override fun agentHome(needs: SandboxNeeds): SandboxProfile = SandboxProfile()
     }
 }
