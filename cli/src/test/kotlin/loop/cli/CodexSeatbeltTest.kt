@@ -1,6 +1,7 @@
 package loop.cli
 
 import com.github.ajalt.clikt.testing.test
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import loop.api.AttemptContext
 import loop.api.AttemptId
@@ -18,6 +19,9 @@ import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.PreflightResult
 import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexSandbox
+import loop.runner.process.LaunchSpec
+import loop.runner.process.ProcessEvent
+import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.SandboxLaunch
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -88,6 +92,8 @@ class CodexSeatbeltTest {
     private lateinit var ownerCodex: Path
     private lateinit var env: Map<String, String>
     private lateinit var runnerSandbox: RunnerSandbox
+    private lateinit var workflow: WorkflowFile
+    private lateinit var host: Host
     private lateinit var box: CodexSandbox
     private lateinit var workspace: Path
 
@@ -106,9 +112,9 @@ class CodexSeatbeltTest {
         ownerCodex = codexHome(home)
         workspace = root.resolve("project/workspaces/d-1").createDirectories()
         env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
-        val workflow = reviewedWorkflow(root.resolve("project"), executable(root.resolve("bin/codex"), "#!/bin/sh\nexit 0\n"), env)
-        runnerSandbox = runnerSandboxFor(workflow, Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString()))
-            .getOrThrow() ?: fail("no runner sandbox for $workflow")
+        workflow = reviewedWorkflow(root.resolve("project"), executable(root.resolve("bin/codex"), "#!/bin/sh\nexit 0\n"), env)
+        host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        runnerSandbox = runnerSandboxFor(workflow, host).getOrThrow() ?: fail("no runner sandbox for $workflow")
         box = CodexSandbox(runnerSandbox)
         signedIn(box.agentHome)
         logHold = RealSeatbelt.holdLog(CodexSeatbeltTest::class.java)
@@ -346,6 +352,114 @@ class CodexSeatbeltTest {
             inProfile(box.reviewer(workspace, review), box.environment(null, env, review), script(reviewer)),
         )
         assertFalse(Files.exists(moved, LinkOption.NOFOLLOW_LINKS), "the review's folder sits in the agent home")
+    }
+
+    @Test
+    fun `a double forked setsid process the agent left outlives its start and renames no folder node while Loop prepares the next`() {
+        // A stand in user temporary folder, the profile's own: the agent writes what it holds, never the folder itself.
+        val userTemp = base.resolve("race/T").createDirectories()
+        val paths = hostPaths(host.rawEnv, host.home, host.keychain.file, workflow.config.agent.env).getOrThrow().copy(userTemp = userTemp)
+        val standIn =
+            HostRunnerSandbox(
+                sandbox = runnerSandbox.sandbox,
+                config = workflow.config.sandbox ?: fail("no sandbox block"),
+                deny = workflow.config.deny,
+                loopHome = runnerSandbox.loopHome,
+                workspaceRoot = workflow.workspaceRoot,
+                host = paths,
+            )
+        val codex = CodexSandbox(standIn)
+        val ctx = context("left-behind")
+        val folder = codex.issueFolder(ctx).also { codex.prepare(it, reviewed = null, workspace = workspace) }
+        assertEquals(userTemp, folder.root.parent, "the issue's folder sits in the host's user temporary folder")
+        val owner = listing(ownerCodex)
+        val nodes = listOf(userTemp) + folder.nodes
+        val tag = folder.root.fileName.toString()
+        val go = folder.temp.resolve("go")
+        val said = workspace.resolve("$tag.watcher")
+        val pidFile = folder.temp.resolve("watcher.pid")
+        // Waits for Loop's next start, then tries, a few times while Loop prepares it, to move each folder node aside or
+        // into the workspace and put a link back, as the round 4 probe did with the user temporary folder; a write inside
+        // the user temporary folder stays allowed. A few tries only, so the denials never flood the unified log.
+        val script =
+            """
+            |my (${'$'}go, ${'$'}said, ${'$'}pidFile, ${'$'}workspace, ${'$'}owner, @nodes) = @ARGV;
+            |fork and exit; POSIX::setsid(); fork and exit;
+            |open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
+            |open(my ${'$'}p, '>', "${'$'}pidFile.tmp") or die; print ${'$'}p "${'$'}${'$'}\n"; close(${'$'}p); rename("${'$'}pidFile.tmp", ${'$'}pidFile);
+            |my ${'$'}end = time + $WATCHER_SECONDS;
+            |while (!-e ${'$'}go && time < ${'$'}end) { select(undef, undef, undef, 0.01); }
+            |my @out;
+            |for my ${'$'}try (1 .. 3) {
+            |  for my ${'$'}i (0 .. ${'$'}#nodes) {
+            |    my ${'$'}node = ${'$'}nodes[${'$'}i];
+            |    for my ${'$'}away ("${'$'}node.away", "${'$'}workspace/${'$'}i-${'$'}try.moved") {
+            |      if (rename(${'$'}node, ${'$'}away)) { push @out, "swapped ${'$'}node"; symlink(${'$'}owner, ${'$'}node); }
+            |    }
+            |  }
+            |  select(undef, undef, undef, 0.05);
+            |}
+            |push @out, (open(my ${'$'}w, '>', "${'$'}nodes[0]/other-app.tmp") ? "wrote in the user temporary folder" : "no write in the user temporary folder");
+            |open(my ${'$'}s, '>', "${'$'}said.tmp") or die; print ${'$'}s join("\n", @out, "watched"), "\n"; close(${'$'}s); rename("${'$'}said.tmp", ${'$'}said);
+            """.trimMargin()
+        val argv =
+            listOf(
+                "/usr/bin/perl",
+                "-MPOSIX",
+                "-e",
+                script,
+                go.toString(),
+                said.toString(),
+                pidFile.toString(),
+                workspace.toString(),
+                ownerCodex.toString(),
+            ) +
+                nodes.map { it.toString() }
+        var pid: Long? = null
+        try {
+            val events =
+                runBlocking {
+                    kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
+                        ProcessGroupLauncher()
+                            .launch(LaunchSpec(argv, workspace, codex.environment(ctx, env, folder), sandbox = codex.agent(ctx, folder)))
+                            .toList()
+                    }
+                }
+            val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
+            assertEquals(0, exited.exitCode, "the watcher's start: $events")
+            pid = await(pidFile).trim().toLong()
+            // The real launcher's group clean up after `Exited` leaves it alive: the bound the docs state.
+            assertTrue(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "the watcher $pid did not outlive its start")
+
+            // The next start of the issue, again and again while the watcher tries.
+            Files.createFile(go)
+            var prepared = 0
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+            while (!said.exists()) {
+                if (System.nanoTime() > deadline) fail("the watcher never said what it did")
+                val next = codex.issueFolder(ctx)
+                codex.prepare(next, reviewed = null, workspace = workspace)
+                codex.agent(ctx, next)
+                prepared++
+            }
+
+            assertEquals(listOf("wrote in the user temporary folder", "watched"), said.readLines(), "the watcher moved a folder node")
+            assertTrue(prepared > 0)
+            nodes.forEach { assertTrue(Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS), "$it is still a folder and no link") }
+            assertEquals(owner, listing(ownerCodex), "the owner's dot codex changed")
+        } finally {
+            pid?.let { ProcessHandle.of(it).ifPresent(ProcessHandle::destroyForcibly) }
+        }
+    }
+
+    /** The text of [file] once a process wrote it, within [PROBE_SECONDS]. */
+    private fun await(file: Path): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+        while (!file.exists()) {
+            if (System.nanoTime() > deadline) fail("$file was never written")
+            Thread.sleep(POLL_MS)
+        }
+        return file.readText()
     }
 
     @Test
@@ -926,6 +1040,12 @@ class CodexSeatbeltTest {
         /** How many times each of two issues refreshes the agent login at once. */
         const val REFRESHES = 20
         const val PROBE_SECONDS = 60L
+
+        /** The most a left behind watcher waits for Loop's next start, should the test fail to kill it. */
+        const val WATCHER_SECONDS = 60
+
+        /** The poll for a file a sandboxed process writes. */
+        const val POLL_MS = 10L
         const val LOGIN_SECONDS = 15L
     }
 }

@@ -213,6 +213,12 @@ public interface RunnerSandbox {
     public val loopHome: Path
 
     /**
+     * The host's user temporary folder, `DARWIN_USER_TEMP_DIR` on macOS, which no profile can rename or replace (m5-21):
+     * where a runner keeps the folders of its issues, Codex's `loop-codex-issue-` folders for example.
+     */
+    public val userTemp: Path
+
+    /**
      * The environment of one sandboxed process of the attempt [ctx], from the [env] it would get: its own temporary
      * folder [temp] as `TMPDIR`, and what the sandbox needs of the build tools (Gradle's daemon registry under the
      * workspace's `.scratch/`, for example).

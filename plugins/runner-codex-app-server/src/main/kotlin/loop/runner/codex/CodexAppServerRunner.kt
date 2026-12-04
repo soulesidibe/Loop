@@ -475,7 +475,7 @@ class CodexAppServerRunner internal constructor(
                     folder?.let { own ->
                         folder = null
                         // Never through a link: the reviewer's profile writes the folder, so it may hold one.
-                        runCatching { HostFolders.delete(own.root) }.onFailure {
+                        runCatching { checkNotNull(sandbox).discard(own) }.onFailure {
                             reports +=
                                 RunnerEvent.Output(
                                     Stream.Stderr,

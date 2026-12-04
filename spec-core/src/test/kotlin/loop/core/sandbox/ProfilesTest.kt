@@ -352,6 +352,25 @@ class ProfilesTest {
     }
 
     @Test
+    fun `m5-21 no profile renames, deletes or replaces the user temporary and cache folders themselves, what they hold keeps its rules`() {
+        val agent = profile()
+        val reviewer = reviewer(SandboxNeeds()).getOrThrow()
+        val signIn = signIn().getOrThrow()
+
+        for ((name, built) in listOf("agent" to agent, "reviewer" to reviewer, "sign in" to signIn)) {
+            listOf(userTemp, userCache).forEach {
+                assertContains(built.readOnly, literal(it), "$name: $it itself is never writable")
+                assertFalse(writable(built, it), "$name writes the node of $it")
+            }
+        }
+        // A literal rule on a folder leaves its entries alone: the agent still writes the rest of both folders.
+        assertTrue(writable(agent, userTemp.resolve("other-app.tmp")), "the rest of the user temporary folder")
+        assertTrue(writable(agent, userCache.resolve("other-app/x")), "the rest of the user cache folder")
+        assertTrue(writable(agent, attemptTemp.resolve("x")), "the attempt's own temporary folder")
+        assertTrue(writable(reviewer, issueFolder.resolve("x")), "the reviewer's own temporary folder")
+    }
+
+    @Test
     fun `the attempt's own settings file, which carries its deny list, is readable and never writable`() {
         val profile = profile()
 

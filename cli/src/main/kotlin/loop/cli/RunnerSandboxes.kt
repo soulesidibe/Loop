@@ -59,6 +59,8 @@ class HostRunnerSandbox(
     private val host: HostPaths,
     private val launcherHome: Path? = null,
 ) : RunnerSandbox {
+    override val userTemp: Path get() = host.userTemp
+
     override fun environment(
         ctx: AttemptContext,
         env: Map<String, String>,

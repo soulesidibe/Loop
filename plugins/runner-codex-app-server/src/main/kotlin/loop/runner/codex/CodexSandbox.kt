@@ -14,10 +14,14 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -47,8 +51,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CodexSandbox(
     private val runnerSandbox: RunnerSandbox,
-    /** Where the issues' folders go, the host's temporary folder. */
-    private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    /**
+     * Where the issues' folders go, the host's user temporary folder ([RunnerSandbox.userTemp]), which no profile can
+     * rename or replace; refused when it is a link.
+     */
+    private val tempRoot: Path = runnerSandbox.userTemp,
 ) {
     /** The agent home of the host's `LOOP_HOME`, whose login every issue's Codex home links to. */
     val agentHome: CodexAgentHome = CodexAgentHome.of(runnerSandbox.loopHome)
@@ -87,9 +94,10 @@ class CodexSandbox(
      * The folder of the issue of [ctx]: `loop-codex-issue-` and a hash of `LOOP_HOME`, its project and issue in the host's temporary
      * folder, mode 0700, made when missing and kept across the attempts of the issue, which never run at once, so a later
      * attempt resumes its thread. The first call also sweeps the issue folders whose workspace is gone ([sweep]). Throws
-     * when the folder, its Codex home or its temporary folder is a link or not a folder.
+     * when the temporary root, the folder, its Codex home or its temporary folder is a link or not a folder.
      */
     fun issueFolder(ctx: AttemptContext): Folder {
+        HostFolders.check(tempRoot)
         // LOOP_HOME too: two places running the same workflow each link the folder's login to their own agent login.
         val key = "${runnerSandbox.loopHome.toAbsolutePath().normalize()}\n${ctx.projectId.value}\n${ctx.issue.id}"
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -98,8 +106,20 @@ class CodexSandbox(
         return folder(root)
     }
 
-    /** A folder of its own for one review, under the `loop` prefix too; the reviewer deletes it once the review ended. */
-    fun reviewFolder(): Folder = folder(Files.createTempDirectory(tempRoot, REVIEW_PREFIX))
+    /**
+     * A folder of its own for one review, under the `loop` prefix too; the reviewer [discard]s it once the review ended.
+     * Throws when the temporary root is a link.
+     */
+    fun reviewFolder(): Folder {
+        HostFolders.check(tempRoot)
+        return folder(Files.createTempDirectory(tempRoot, REVIEW_PREFIX))
+    }
+
+    /** Deletes [folder], moved out of every profile's reach first, never through a link ([HostFolders.delete]). */
+    fun discard(folder: Folder) {
+        HostFolders.check(tempRoot)
+        HostFolders.delete(folder.root, staging = tempRoot)
+    }
 
     private fun folder(root: Path): Folder =
         Folder(root).also {
@@ -111,28 +131,47 @@ class CodexSandbox(
 
     /**
      * Deletes the issue folders of the temporary folder whose recorded workspace is gone, but [keep]: Loop removes an
-     * issue's workspace once the issue is closed (its terminal cleanup), so its Codex home goes too. A folder with no
-     * record, or whose workspace is there, stays; nothing is followed through a link. The record sits in Loop's own
-     * folder ([Folder.loop]), which no profile writes, so no agent points it elsewhere. Never throws: a folder another
-     * run deletes at the same time, or one that cannot be read, is left for a later sweep.
+     * issue's workspace once the issue is closed (its terminal cleanup), so its Codex home goes too. The record sits in
+     * Loop's own folder ([Folder.loop]), which no profile writes, so no agent points it elsewhere; a folder with no record,
+     * or whose workspace is there, stays. A folder with no Loop's own folder was made by an earlier build, its record at
+     * its root: it goes when that record is missing or names a workspace that is gone, once it is [SWEEP_GRACE] old, so a
+     * folder another Loop is making right now, its own folder not made yet, stays. A record is read without following a
+     * link, a link is never followed, and a folder is moved out of every profile's reach before it is deleted
+     * ([HostFolders.delete]). Never throws: a folder another run deletes at the same time, or one that cannot be read, is
+     * left for a later sweep.
      */
     fun sweep(keep: Path? = null): List<Path> {
         val entries =
             runCatching { Files.newDirectoryStream(tempRoot, "$ISSUE_PREFIX*").use { it.toList() } }.getOrDefault(emptyList())
+        val now = Instant.now()
         return entries.filter { root ->
             runCatching {
                 if (root == keep || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
                 val folder = Folder(root)
-                if (!Files.isDirectory(folder.loop, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
-                val record = folder.workspace
-                if (!Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
-                val workspace = Files.readString(record).trim().takeIf { it.isNotEmpty() } ?: return@runCatching false
-                if (Files.exists(Path.of(workspace), LinkOption.NOFOLLOW_LINKS)) return@runCatching false
-                HostFolders.delete(root)
-                true
+                val gone =
+                    if (Files.isDirectory(folder.loop, LinkOption.NOFOLLOW_LINKS)) {
+                        record(folder.workspace)?.let { !Files.exists(it, LinkOption.NOFOLLOW_LINKS) } ?: false
+                    } else {
+                        val modified = Files.getLastModifiedTime(root, LinkOption.NOFOLLOW_LINKS).toInstant()
+                        Duration.between(modified, now) >= SWEEP_GRACE &&
+                            (record(root.resolve(WORKSPACE))?.let { !Files.exists(it, LinkOption.NOFOLLOW_LINKS) } ?: true)
+                    }
+                if (gone) HostFolders.delete(root, staging = tempRoot)
+                gone
             }.getOrDefault(false)
         }
     }
+
+    /** The workspace [file] records, null when it is missing, a link, empty or unreadable. */
+    private fun record(file: Path): Path? =
+        runCatching {
+            Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
+                val buffer = ByteBuffer.allocate(RECORD_BYTES)
+                var read = 0
+                while (read >= 0 && buffer.hasRemaining()) read = channel.read(buffer)
+                String(buffer.array(), 0, buffer.position(), Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }?.let { Path.of(it) }
+            }
+        }.getOrNull()
 
     /**
      * Prepares the Codex home of [folder] before each start, after checking that the folder, its Codex home and its
@@ -141,7 +180,8 @@ class CodexSandbox(
      * a temporary file and a rename, with, for a review of the workspace [reviewed], that workspace untrusted by its path
      * and its real path, so Codex loads no `.codex/config.toml` or `AGENTS.md` an agent planted there (the probe of
      * 2026-12-04); the rest of [CONFIG] deleted, which an agent could plant by putting a folder of its own in place of the
-     * Codex home; `auth.json` a link to the agent login, remade when it is anything else. For an issue, [workspace] is
+     * Codex home, moved into Loop's own folder before it is deleted; `auth.json` a link to the agent login, remade when it
+     * is anything else by a rename over it, so a process that recreates it meanwhile fails nothing ([HostFolders.link]). For an issue, [workspace] is
      * recorded for the [sweep]. Throws when it cannot, or when a folder is a link.
      */
     fun prepare(
@@ -159,11 +199,10 @@ class CodexSandbox(
                 .distinct()
         val config = CONFIG_TOML + untrusted.joinToString("") { "\n[projects.${tomlString(it.toString())}]\ntrust_level = \"untrusted\"\n" }
         HostFolders.replace(folder.home.resolve(CONFIG_FILE), config, staging = folder.loop)
-        CONFIG.filter { it != CONFIG_FILE }.forEach { HostFolders.delete(folder.home.resolve(it)) }
+        CONFIG.filter { it != CONFIG_FILE }.forEach { HostFolders.delete(folder.home.resolve(it), staging = folder.loop) }
         val link = folder.home.resolve(AUTH)
         if (!Files.isSymbolicLink(link) || Files.readSymbolicLink(link) != agentHome.login) {
-            HostFolders.delete(link)
-            Files.createSymbolicLink(link, agentHome.login)
+            HostFolders.link(link, agentHome.login, staging = folder.loop)
         }
         workspace?.let { HostFolders.replace(folder.workspace, it.toAbsolutePath().normalize().toString() + "\n", staging = folder.loop) }
     }
@@ -273,6 +312,15 @@ class CodexSandbox(
         private const val WORKSPACE = "workspace"
         private const val LOOP = "loop"
         private const val ISSUE_DIGITS = 16
+
+        /** The most a workspace record holds: a path. */
+        private const val RECORD_BYTES = 64 * 1024
+
+        /**
+         * How old a folder with no Loop's own folder must be before the [sweep] deletes it: a Loop making an issue's folder
+         * makes its own folder within milliseconds, so an hour old folder without one is an earlier build's.
+         */
+        val SWEEP_GRACE: Duration = Duration.ofHours(1)
 
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
         const val ISSUE_PREFIX = "loop-codex-issue-"
