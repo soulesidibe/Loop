@@ -39,6 +39,8 @@ import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.ShellGroupSignaller
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.UUID
 import kotlin.io.path.ExperimentalPathApi
@@ -1113,15 +1115,15 @@ class ClaudeCodeRunner internal constructor(
         var waking = false
 
         /**
-         * Deletes the settings folder, once, without following a link in it; returns the line to report when it could not
-         * be deleted.
+         * Deletes the settings folder, once, links deleted and never followed (Loop-244); returns the line to report when
+         * it could not be deleted.
          */
         @OptIn(ExperimentalPathApi::class)
         fun deleteSettings(): String? {
             val dir = settingsDir ?: return null
             settingsDir = null
-            val deleted = runCatching { dir.deleteRecursively() }.isSuccess
-            return if (deleted) null else "${LOOP_PREFIX}could not delete the claude-code settings folder $dir"
+            val deleted = runCatching { if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursively() }
+            return if (deleted.isSuccess) null else "${LOOP_PREFIX}could not delete the claude-code settings folder $dir"
         }
     }
 
