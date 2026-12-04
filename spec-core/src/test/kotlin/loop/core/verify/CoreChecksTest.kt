@@ -47,6 +47,26 @@ class CoreChecksTest {
         workspace.resolve(name).also { it.parent.createDirectories() }.writeText(text)
     }
 
+    @Test
+    fun `a workspace swapped for a link could not run its core checks, which never read the link's target (m5-23)`() {
+        write("docs/usage.md", "# Usage\n")
+        val swapped = createTempDirectory("loop-core-check-root").toRealPath().resolve("Loop-1")
+        Files.createSymbolicLink(swapped, workspace)
+        val checks =
+            listOf(
+                CheckConfig.FileExists("docs/usage.md"),
+                CheckConfig.FileMatches("docs/usage.md", "Usage"),
+                CheckConfig.DiffPolicy(emptyList(), "main"),
+            )
+
+        for (check in checks) {
+            val result = runBlocking { runner.run(check, swapped, env()) }
+
+            assertNotNull(result.couldNotRun, "$check ran in the link's target: $result")
+            assertContains(result.couldNotRun.orEmpty(), "is a link")
+        }
+    }
+
     // file_exists
 
     @Test

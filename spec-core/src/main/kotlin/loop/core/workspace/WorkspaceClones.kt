@@ -427,8 +427,11 @@ class WorkspaceClones(
             ?.trim()
             ?.takeIf { COMMIT_ID.matches(it) }
 
-    /** The real path of the project's object folder, shared by its worktrees. */
-    private fun projectObjects(): Path {
+    /**
+     * The real path of the project's object folder, shared by its worktrees: the only folder a clone's alternates may
+     * name for a profile to read it (send back M1 of PR #230).
+     */
+    fun projectObjects(): Path {
         val common = git.run(projectDir, "rev-parse", "--git-common-dir")
         check(common, "find the repository at $projectDir")
         return projectDir.resolve(common.stdout.trim()).resolve("objects").toRealPath()

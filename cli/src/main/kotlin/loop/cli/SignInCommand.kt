@@ -179,7 +179,7 @@ class SignInClaudeCodeCommand(
             }
             echo("Claude Code is signed in in ${home.keychain}.")
         } finally {
-            deleteTemp(temp)
+            removeSignInTemp(temp)
         }
     }
 
@@ -193,20 +193,20 @@ class SignInClaudeCodeCommand(
 
     private fun fail(message: String): Nothing = throw StartupFailure(message)
 
-    /**
-     * Deletes the sign in's temporary folder [temp] and what it holds. The sign in could write it, so a link in it is
-     * deleted, never followed (Loop-244). A failure is ignored, so it never hides the sign in's result.
-     */
-    @OptIn(ExperimentalPathApi::class)
-    private fun deleteTemp(temp: Path) {
-        runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
-    }
-
     private companion object {
         const val DEFAULT_COMMAND = "claude"
         const val TEMP_PREFIX = "claude-sign-in-"
         val BASIC_NAMES = listOf("PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL")
     }
+}
+
+/**
+ * Deletes the sign in's temporary folder [temp] and what it holds. `claude auth login` wrote it in the sandbox, so a link
+ * in it is deleted, never followed (Loop-244). A failure is ignored, so it never hides the sign in's result.
+ */
+@OptIn(ExperimentalPathApi::class)
+internal fun removeSignInTemp(temp: Path) {
+    runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
 }
 
 /**
