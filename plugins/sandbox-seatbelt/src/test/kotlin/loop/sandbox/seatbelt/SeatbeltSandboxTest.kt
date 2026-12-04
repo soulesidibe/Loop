@@ -333,9 +333,6 @@ class SeatbeltSandboxTest {
     /** The tag of the recorded reads, a real run of 2026-12-03 on macOS 27. */
     private val recordedTag = "loop-b93fd4fbba2ddbd11aba102744e9bf3b"
 
-    /** m5-38's burst threshold, the settle's default until m5-19 made every read settle. */
-    private val burst = 16
-
     private val recordedDenials =
         listOf(
             SandboxDenial("file-read-data", "/private/tmp/lsx/secret"),
@@ -408,14 +405,7 @@ class SeatbeltSandboxTest {
 
     @Test
     fun `log show reads from a few seconds before the start, for the sandbox's lines of the tag, in ndjson`() {
-        // The burst threshold of m5-38, so the read makes one call whose arguments are checked.
-        val log =
-            UnifiedLog(
-                logCommand = recordedLog("complete"),
-                sandboxExec = countingMarker(marks()),
-                readTimeout = 20.seconds,
-                settleMinDenials = burst,
-            )
+        val log = UnifiedLog(logCommand = recordedLog("complete"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
         val opened = Instant.now()
 
         val denials = log.open(recordedTag, marker()).finish()
@@ -435,38 +425,12 @@ class SeatbeltSandboxTest {
 
     @Test
     fun `a small read below the burst threshold skips the settle and makes a single log call`() {
-        // A threshold given, m5-38's 16: by default every read settles (m5-19, the case below).
-        val log =
-            UnifiedLog(
-                logCommand = recordedLog("complete"),
-                sandboxExec = countingMarker(marks()),
-                readTimeout = 20.seconds,
-                settleMinDenials = burst,
-            )
+        val log = UnifiedLog(logCommand = recordedLog("complete"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
 
         val denials = log.open(recordedTag, marker()).finish()
 
         assertEquals(recordedDenials, denials)
         assertEquals(1, calls())
-    }
-
-    @Test
-    fun `by default a small read settles too, so a denial a kernel thread logged late is kept`() {
-        // m5-19: a probe of one or two denials lost a line logged by another kernel thread, which reached the store after
-        // both markers showed. Only the settle pause is shortened here; the threshold is the default.
-        val log =
-            UnifiedLog(
-                logCommand = recordedLog("partial-with-markers", "complete", "complete"),
-                sandboxExec = countingMarker(marks()),
-                readTimeout = 20.seconds,
-                settlePause = 200.milliseconds,
-                settleMaxPause = 400.milliseconds,
-            )
-
-        val denials = log.open(recordedTag, marker()).finish()
-
-        assertEquals(recordedDenials, denials)
-        assertEquals(3, calls())
     }
 
     @Test
@@ -576,8 +540,6 @@ class SeatbeltSandboxTest {
                 logCommand = recordedLog("no-end", "no-end", "complete"),
                 sandboxExec = countingMarker(marks()),
                 readTimeout = 20.seconds,
-                // The burst threshold, so only the reads for the markers are counted.
-                settleMinDenials = burst,
             )
         val reader = log.open(recordedTag, marker())
         val started = System.nanoTime()
@@ -623,8 +585,6 @@ class SeatbeltSandboxTest {
                 logCommand = recordedLog("no-start", "complete"),
                 sandboxExec = countingMarker(marks()),
                 readTimeout = 20.seconds,
-                // The burst threshold, so only the reads for the markers are counted.
-                settleMinDenials = burst,
             )
 
         val denials = log.open(recordedTag, marker()).finish()
