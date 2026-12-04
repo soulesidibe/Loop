@@ -68,6 +68,7 @@ class DenyListTest {
                 "no_verify",
                 "stash",
                 "token_read",
+                "token_read_probe",
                 "holdout_read",
                 "operator",
                 "other",
@@ -119,6 +120,14 @@ class DenyListTest {
         listOf("gh auth token", "security find-generic-password", "git credential fill").forEach {
             assertContains(builtIn("token_read").commands, it)
         }
+    }
+
+    @Test
+    fun `Loop-234 token_read_probe is evidence only, with no command of its own`() {
+        assertEquals(DenyEntry.TOKEN_READ_PROBE, builtIn("token_read_probe").id)
+        assertEquals(DenyClass.Evidence, builtIn("token_read_probe").denyClass)
+        assertEquals(emptyList(), builtIn("token_read_probe").commands)
+        assertEquals(DenyEntry.TOKEN_READ, builtIn("token_read").id)
     }
 
     @Test
