@@ -554,9 +554,14 @@ class AgentProfileSeatbeltTest {
     @Test
     fun `a credential helper that is a link to git runs as git, and still reads no credential`() {
         val helper = gitExecPath.resolve("git-credential-store")
-        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
+        val first = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
+        val run =
+            first.withDenial {
+                it.target == home.resolve(".git-credentials").toString() ||
+                    it.operation.startsWith("process-exec") && it.target.startsWith(gitExecPath.parent.parent.toString())
+            }
 
-        assertFalse(secret in run.output, "the helper read the credential")
+        assertFalse(secret in first.output || secret in run.output, "the helper read the credential")
         assertTrue(
             run.denials.any { it.target == home.resolve(".git-credentials").toString() } ||
                 run.denials.any { it.operation.startsWith("process-exec") && it.target.startsWith(gitExecPath.parent.parent.toString()) },
@@ -791,18 +796,38 @@ class AgentProfileSeatbeltTest {
         val exit: Int,
         val output: String,
         val denials: List<SandboxDenial>,
+        /** Runs the same probe again, for [withDenial]. */
+        val again: (() -> Outcome)? = null,
     ) {
         fun describe(): String =
             "exit $exit, output: ${output.take(MAX_SHOWN)}, denials: " +
                 denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ") { "${it.operation} ${it.target}" }
 
-        /** The command failed and Seatbelt denied it at least one operation that [expected] accepts. */
+        /**
+         * This outcome, or when the command failed without a denial that [expected] accepts, the outcome of the same
+         * probe run again, at most [DENIAL_RETRIES] more times. The provider's denials are best effort (m5-38): a line can
+         * reach the stored log after its read, so a probe whose expected denial is missing is run again, and only then. A
+         * command that succeeded is never run again.
+         */
+        fun withDenial(expected: (SandboxDenial) -> Boolean): Outcome {
+            var outcome = this
+            repeat(DENIAL_RETRIES) {
+                val rerun = outcome.again
+                if (outcome.exit == 0 || outcome.denials.any(expected) || rerun == null) return outcome
+                println("probe: the expected denial is missing, the probe runs again\n  ${outcome.describe()}")
+                outcome = rerun()
+            }
+            return outcome
+        }
+
+        /** The command failed and Seatbelt denied it at least one operation that [expected] accepts, see [withDenial]. */
         fun assertDenied(
             what: String,
             expected: (SandboxDenial) -> Boolean,
         ) {
-            assertTrue(exit != 0, "$what succeeded: ${describe()}")
-            assertTrue(denials.any(expected), "$what failed without the expected denial: ${describe()}")
+            val outcome = withDenial(expected)
+            assertTrue(outcome.exit != 0, "$what succeeded: ${outcome.describe()}")
+            assertTrue(outcome.denials.any(expected), "$what failed without the expected denial: ${outcome.describe()}")
         }
 
         fun assertSucceeded() = assertEquals(0, exit, describe())
@@ -871,7 +896,7 @@ class AgentProfileSeatbeltTest {
                     fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
                 }
             val readMillis = (System.nanoTime() - reading) / 1_000_000
-            val outcome = Outcome(process.exitValue(), printed, denials)
+            val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, timeoutSeconds) }
             // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
             println("probe: $script\n  denials read in $readMillis ms\n  ${outcome.describe()}")
             return outcome
@@ -941,6 +966,10 @@ class AgentProfileSeatbeltTest {
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
+
+        /** How many more times a probe whose expected denial is missing runs again, see `Outcome.withDenial`. */
+        const val DENIAL_RETRIES = 2
+
         const val KEYCHAIN_PASSWORD = "probe"
 
         /** Makes the process a process group leader, then execs its arguments. */
@@ -1017,8 +1046,8 @@ internal object RealSeatbelt {
      * `git-credential-store`; locally 2 runs of 5, each missing denial found in the stored log afterwards, with its
      * probe's tag and between its markers, so it reached the store after the read. The profile was not the cause: the
      * SBPL of that probe has the same rules in the same order as on main, its deny of `.git-credentials` tagged and
-     * logged. With the classes apart a probe still lost one about once in 10 runs, which the provider's settle re-read
-     * on every read now catches (m5-19, `UnifiedLog`).
+     * logged. With the classes apart a probe still lost one about once in 10 runs, also on main, so a probe whose
+     * expected denial is missing runs again (`Outcome.withDenial`), and the provider keeps m5-38's settle threshold.
      *
      * A class takes the log in its `@BeforeAll` and gives it back in its `@AfterAll`, so no case waits on a lock: within
      * a class, cases run in parallel as before.
