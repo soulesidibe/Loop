@@ -64,6 +64,8 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
+import loop.core.audit.AttemptAudit
+import loop.core.audit.AttemptAudits
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.delivery.AutoMerge
@@ -471,6 +473,8 @@ class Orchestrator(
      * the attempt ends. Null, for tests that run no tool, gives no broker env.
      */
     private val broker: AttemptBroker? = null,
+    /** m5-27: the audits of the run's attempts; the cli gives the host's paths and the trail its tool broker records through. */
+    private val audits: AttemptAudits = AttemptAudits(),
 ) {
     /**
      * bl-253: the clone workspaces of the workflow in effect, read at each git call: with `workspace.git: clone`, every
@@ -596,7 +600,7 @@ class Orchestrator(
     }
 
     /** The sink every event goes through, the retry coordinator's too; the observer sees each one first. */
-    private val sink: EventSink = ObservedSink(sink, observer)
+    private val sink: EventSink = ObservedSink(audits.watching(sink), observer)
 
     /** m3-16: the machine limits of each tick, the machine slots of this process and the machine day budget. */
     private val machineGate = MachineGate(machine, log, clock, newId)
@@ -1366,6 +1370,8 @@ class Orchestrator(
                 if (!held) retries.afterAttempt(issue, summary, effective)
             } else {
                 retries.onReconciled(issue.id, reconciled)
+                // m5-27: a stopped attempt whose audit found a violation parks at once, like one that ended.
+                summary.parkReason?.let { retries.parkNow(summary.refreshedIssue ?: issue, summary.attemptId, it, summary.parkData) }
                 // Spec 8.5: after the attempt closed, so the agent and after_run are done with the workspace.
                 if (reconciled == ExitReason.TERMINAL) removeWorkspace(summary.refreshedIssue ?: issue)
             }
@@ -1873,7 +1879,7 @@ class Orchestrator(
                 } catch (e: Exception) {
                     Executed(AttemptOutcome.Failed, "internal error: ${e.describe()}")
                 }
-            closing = if (executed == null) checkNotNull(stop).closing() else closingOf(attempt, executed)
+            closing = attempt.audited(if (executed == null) checkNotNull(stop).closing() else closingOf(attempt, executed))
         } finally {
             withContext(NonCancellable) {
                 val end =
@@ -1914,6 +1920,7 @@ class Orchestrator(
                             attempt.close(end, startedAt)
                         } finally {
                             attempt.forgetBrokerToken()
+                            attempt.audit?.close()
                         }
                     }
                 }
@@ -2678,6 +2685,10 @@ class Orchestrator(
         /** The verification of that result (m4-22), whose verified state a second result of the drain delivers. */
         private var submittedVerification: Verification? = null
 
+        /** The audit of this attempt (m5-27), set before the agent's first turn. */
+        var audit: AttemptAudit? = null
+            private set
+
         /** The findings of a refutation in this drain, for the guidance of the next turn (m2-06); reset per drain. */
         private var drainFindings: VerifyFindings? = null
 
@@ -2974,6 +2985,7 @@ class Orchestrator(
                 ::movedItTo,
                 blockedReason = issue.blockedReason,
                 freezes = true,
+                audit = audit,
                 host = verificationHost,
             )
         }
@@ -3396,6 +3408,8 @@ class Orchestrator(
             // An issue or a day already past its budget parks before a turn spends more (m2-20).
             checkBudgets()
             if (breach != null) return budgetEnd(turns = 0)
+            // m5-27: the audit of the attempt, the project's refs read before the agent's first turn.
+            audit = newAudit(key.value).also { it.snapshot() }
             val resume = networkResume.choose(issue.id, workflow.runner.kind, workflow.config.context.softLimit)
             session = NetworkResume.open(runner, ctx, resume)
             val executed =
@@ -3817,6 +3831,7 @@ class Orchestrator(
                     // check; the close path drain then finds the queue empty (m2-03).
                     if (workflow.config.kinds != null) drainRequests()
                     recordFinishing(turn)
+                    auditEnd(number)?.let { return it }
                     unverifiedEnd(number)?.let { return it }
                     approvalEnd(number)?.let { return it }
                     askEnd(number)?.let { return it }
@@ -3827,6 +3842,10 @@ class Orchestrator(
                 // The turn completed normally and its process group is dead: apply its tool requests, then
                 // the refresh below sees the moved state (m1-23).
                 drainRequests()
+                auditEnd(number)?.let {
+                    recordFinishing(turn)
+                    return it
+                }
                 unverifiedEnd(number)?.let {
                     recordFinishing(turn)
                     return it
@@ -4070,6 +4089,49 @@ class Orchestrator(
         }
 
         /**
+         * How an attempt ends after the turn [number] whose drain verified a result the audit refuted (m5-27): no further
+         * turn, the issue parked at once with the reason `audit`, with no retry. Null when the audit found no violation.
+         */
+        private fun auditEnd(number: Int): Executed? {
+            val report = submittedVerification?.auditReport?.takeIf { it.violated } ?: return null
+            submittedVerification?.findings?.let { verifyFindings[issue.id] = it.text }
+            return Executed(AttemptOutcome.Failed, AttemptAudit.REASON, turns = number, parkReason = ParkReason.Audit, parkData = report.parkData())
+        }
+
+        /**
+         * [closing] once the attempt that ended without a result is audited on its own (m5-27): parked at once with the
+         * reason `audit` on a violation, its findings for the next attempt. An attempt that waits for a human is not.
+         */
+        suspend fun audited(closing: Closing): Closing {
+            val waits = closing.exitReason == ExitReason.WAITING_APPROVAL || closing.exitReason == ExitReason.WAITING_ASK
+            if (closing.parkReason == ParkReason.Audit || waits) return closing
+            val report = audit?.atEnd()?.takeIf { it.violated } ?: return closing
+            verifyFindings[issue.id] = VerifyFindings.audit(report, redactor).text
+            return closing.copy(
+                outcome = AttemptOutcome.Failed,
+                reason = AttemptAudit.REASON,
+                exitReason = null,
+                parkReason = ParkReason.Audit,
+                parkData = report.parkData(),
+            )
+        }
+
+        /** The audit of this attempt in the workspace of [key] (m5-27). */
+        private fun newAudit(key: String): AttemptAudit =
+            audits.of(
+                attemptId,
+                workflow,
+                loopHome,
+                key,
+                clones = workspaces.clones != null,
+                git = scopedGit,
+                redactor = redactor,
+                record = { definition, data -> record(definition, data = data) },
+                saveEvidence = { text -> evidence.writeAudit(projectId, attemptId, text) },
+                io = io,
+            )
+
+        /**
          * How an attempt ends after the turn [number] whose drain gave an `unverified` verdict (m2-08): it runs no
          * further turn and parks the issue with the reason `unverified`, like a budget park, without taking one of
          * the `retries.max_attempts`. Null when the latest verdict is not `unverified`.
@@ -4134,6 +4196,7 @@ class Orchestrator(
             start: () -> Flow<RunnerEvent>,
         ) {
             ledger.startTurn()
+            audit?.turnRan()
             val startedAt = clock.now()
             try {
                 collectTurn(turn, start())

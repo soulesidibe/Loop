@@ -70,10 +70,33 @@ class AttemptAudit(
             "$WORKSPACE_BASE_PREFIX$key",
         )
 
+    /** True once [snapshot] ran, so the agent may have run. */
+    private var opened = false
+
+    /** True when the last [run] came after the attempt's last turn, so the end of the attempt needs no audit of its own. */
+    private var covered = false
+
     /** Reads the project's refs, before the agent's first turn, and starts keeping the attempt's events. */
     suspend fun snapshot() {
         trail.open(attemptId)
         before = refs().getOrNull()
+        opened = true
+    }
+
+    /** A turn of the agent ran since the last [run]: the end of the attempt is audited again. */
+    fun turnRan() {
+        covered = false
+    }
+
+    /**
+     * The audit of an attempt that ends without a result (failed, max turns, stopped), on its own: none when no turn ran
+     * since the last [run], which a verification ran after the last turn, or when the agent never ran.
+     */
+    suspend fun atEnd(): AuditReport? = if (!opened || covered) null else run(protectedPaths = null, stage = AuditFinished.END)
+
+    /** Drops what the trail kept of the attempt, at its end. */
+    fun close() {
+        trail.forget(attemptId)
     }
 
     /**
@@ -85,6 +108,7 @@ class AttemptAudit(
         protectedPaths: List<String>?,
         stage: String,
     ): AuditReport {
+        covered = true
         val events = trail.events(attemptId)
         val findings = mutableListOf<AuditFinding>()
         val notAudited = mutableListOf<String>()
