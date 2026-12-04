@@ -545,6 +545,29 @@ class ProfilesTest {
     }
 
     @Test
+    fun `m5-21 Codex's sign in reaches its declared DNS socket and writes only its login in the agent home, its config never`() {
+        val codexAgentHome = loopHome.resolve("codex-home").createDirectories()
+        val needs =
+            SandboxNeeds(
+                home = codexAgentHome,
+                stateFiles = listOf("auth.json", ".auth-", "auth.lock").map(codexAgentHome::resolve),
+                config = listOf("config.toml", "AGENTS.md").map(codexAgentHome::resolve),
+                unixSockets = listOf(dnsSocket),
+            )
+
+        val profile = Profiles.agentHome(sandbox, DenyList(), needs, loopHome, signInTemp, host).getOrThrow()
+
+        assertEquals(listOf(dnsSocket.toString()), profile.unixSockets, "the sign in resolves the login's host, and reaches no broker")
+        listOf("auth.json", "auth.json.lock", ".auth-Ab12Cd", "auth.lock").forEach {
+            assertTrue(writable(profile, codexAgentHome.resolve(it)), "$it writable")
+        }
+        listOf("config.toml", "AGENTS.md", "sessions/x").forEach {
+            assertFalse(writable(profile, codexAgentHome.resolve(it)), "$it unwritable")
+        }
+        assertFalse(readable(profile, codexHome.resolve("auth.json")), "the owner's own Codex login")
+    }
+
+    @Test
     fun `the agent home setup writes only the agent home, never the owner's preferences`() {
         val profile = setup().getOrThrow()
 

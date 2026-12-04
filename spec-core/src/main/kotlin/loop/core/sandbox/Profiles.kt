@@ -126,7 +126,8 @@ object Profiles {
      * [needs] and [temp]; `~/Library/Keychains`, `LOOP_HOME` ([loopHome]) but the agent home, Loop's entries in the
      * temporary folders and the Gradle daemons denied, the secrets unreadable, the executables of [deny] and the
      * [DENIED_OPERATIONS] refused. The owner's `~/Library/Preferences` is never writable, so a mistake of `security` cannot
-     * change the owner's search list or default keychain. Fails when [needs] has no agent home or the agent home is or
+     * change the owner's search list or default keychain. The system's sockets [needs] declares are reachable (m5-21,
+     * Codex's sign in resolves its login's host), never a broker's. Fails when [needs] has no agent home or the agent home is or
      * holds a denied folder or the home folder.
      */
     fun agentHome(
@@ -181,6 +182,8 @@ object Profiles {
                 machServices = needs.machServices,
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
+                // m5-21: the system sockets the runtime declares, the DNS resolver's for Codex's sign in; never a broker.
+                unixSockets = needs.unixSockets.map { real(it).toString() }.distinct(),
             ),
         )
     }
