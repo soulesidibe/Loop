@@ -263,9 +263,24 @@ class RunCommand(
         val holdoutDir = Holdouts.dir(host.loopHome)
         // m3-04: the startup preflight loaded the workflow through these plugins, so they were found.
         val runnerPlugins = host.runnerPlugins.getOrThrow()
+        // m5-19: under a sandbox kind other than none, every process of the runner and of the reviewer is wrapped by it.
+        val runnerSandbox = runnerSandboxFor(workflow, host).getOrElse { fail("cannot build the sandbox of the runner: ${it.sentence()}") }
         val runnerOf = { wf: WorkflowFile ->
-            runnerFor(wf, runnerPlugins, hostEnv = host.rawEnv, allowedEnvNames = agentEnvAllowedNames(wf), holdoutDir = holdoutDir)
+            runnerFor(
+                wf,
+                runnerPlugins,
+                hostEnv = host.rawEnv,
+                allowedEnvNames = agentEnvAllowedNames(wf),
+                holdoutDir = holdoutDir,
+                sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+            )
         }
+        // m5-19: a runner that cannot run in the sandbox the workflow asks for never starts outside it.
+        sandboxRefusal(workflow, runnerOf(workflow).capabilities)?.let { fail(it) }
+        // m5-19: nor does a merge risk reviewer that cannot run in it.
+        reviewerSandboxRefusal(workflow)?.let { fail(it) }
+        // m5-19: Claude Code in the sandbox reads its login from its agent keychain only, so it must be signed in there.
+        claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
@@ -529,7 +544,22 @@ class RunCommand(
                     deliveryFor = DeliveryExecutors(host.rawEnv, gitHub = gitHub)::of,
                     // m2-28: the auto merge gate reads the delivered attempt's events, and its reviewer is read only.
                     attemptEvents = { attempt -> store.eventsForAttempt(attempt).map { events -> events.map { it.event } } },
-                    riskReviewerFor = { wf -> riskReviewerFor(wf, host.rawEnv, agentEnvAllowedNames(wf), holdoutDir) },
+                    // m5-19: in the sandbox, the reviewer's denials are recorded as events of the attempt it reviews.
+                    riskReviewerFor = { wf ->
+                        riskReviewerFor(
+                            wf,
+                            host.rawEnv,
+                            agentEnvAllowedNames(wf),
+                            holdoutDir,
+                            sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+                            denials =
+                                ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
+                                    sink.record(event).onFailure { error ->
+                                        log.log(LogLevel.WARN, "sandbox", LogOutcome.FAILED, context, reason = error.sentence())
+                                    }
+                                },
+                        )
+                    },
                     // m3-16: the machine limits of <LOOP_HOME>/config.yaml and the machine slots of the shared store.
                     // bl-101: a run file a claim cannot read counts its slots, with a warning once until it reads again.
                     machine =
