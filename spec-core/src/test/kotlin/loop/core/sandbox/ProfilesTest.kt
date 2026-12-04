@@ -651,13 +651,26 @@ class ProfilesTest {
         val writable = profile.writable
 
         assertContains(writable, subpath(hookWorkspace))
-        listOf("refs", "logs", "objects", "worktrees").forEach { assertContains(writable, subpath(projectGit.resolve(it)), it) }
-        listOf("refs/heads/loop/Loop-137", "logs/refs/heads/loop/Loop-137", "packed-refs", "packed-refs.lock").forEach {
-            assertTrue(writes(profile, projectGit.resolve(it)), "$it, which Loop's hook scripts write")
+        listOf("refs/heads/loop", "logs/refs/heads/loop").forEach { assertContains(writable, subpath(projectGit.resolve(it)), it) }
+        listOf("refs/heads/loop/Loop-137", "refs/heads/loop/Loop-137.lock", "logs/refs/heads/loop/Loop-137").forEach {
+            assertTrue(writes(profile, projectGit.resolve(it)), "$it, the issue branch Loop's hook scripts make")
         }
         listOf("loop-worktree-hooks.lock/pid", "loop-worktree-hooks.lock.takeover/pid", "loop-worktree-hooks.lock.stale.42").forEach {
             assertTrue(writes(profile, projectGit.resolve(it)), "$it, the lock of Loop's hook scripts")
         }
+        listOf(
+            "refs/heads/main",
+            "refs/heads/feature/x",
+            "refs/loop/base/main",
+            "refs/tags/v1",
+            "refs/remotes/origin/main",
+            "logs/HEAD",
+            "logs/refs/heads/main",
+            "objects/ab/cdef",
+            "objects/info/alternates",
+            "packed-refs",
+            "packed-refs.lock",
+        ).forEach { assertFalse(writes(profile, projectGit.resolve(it)), "$it, which no hook script needs, is not writable") }
         val inProject = writable.filter { Path.of(it.path).startsWith(project) }.map { Path.of(it.path) }
         assertTrue(
             inProject.all { it == hookWorkspace || it == hookWorkspace.resolve(".scratch") || it.startsWith(projectGit) },
@@ -678,12 +691,12 @@ class ProfilesTest {
         listOf("HEAD", "index", "description", "FETCH_HEAD").forEach {
             assertFalse(writes(profile, projectGit.resolve(it)), "$it, which no hook script writes, is not writable")
         }
-        listOf("hooks", "info", "modules").forEach { assertContains(profile.readOnly, subpath(projectGit.resolve(it)), it) }
+        listOf("hooks", "info", "modules", "worktrees").forEach { assertContains(profile.readOnly, subpath(projectGit.resolve(it)), it) }
         listOf("config", "config.worktree").forEach { assertContains(profile.readOnly, literal(projectGit.resolve(it)), it) }
     }
 
     @Test
-    fun `m5-24 the hook profile never writes the records of another live worktree, only stale ones and its own`() {
+    fun `m5-24 no path under the git folder's worktrees is writable to a hook, whatever allows the git folder`() {
         val worktrees = projectGit.resolve("worktrees")
         val operator = home.resolve("PROJECTS/app-feature").createDirectories()
         operator.resolve(".git").writeText("gitdir: ${worktrees.resolve("app-feature")}\n")
@@ -691,16 +704,14 @@ class ProfilesTest {
         record(worktrees.resolve("gone"), home.resolve("PROJECTS/removed"))
         hookWorkspace.resolve(".git").writeText("gitdir: ${worktrees.resolve("Loop-137")}\n")
         record(worktrees.resolve("Loop-137"), hookWorkspace)
-        val profile = hookProfile()
+        val paths =
+            listOf("", "evil", "evil/gitdir", "evil/config.worktree", "evil/locked", "gone/gitdir", "gone/config.worktree") +
+                listOf("Loop-137/config.worktree", "Loop-137/gitdir", "app-feature/config.worktree", "app-feature/HEAD")
 
-        listOf("config.worktree", "HEAD", "index", "locked", "info/sparse-checkout").forEach {
-            assertFalse(writes(profile, worktrees.resolve("app-feature/$it")), "the live worktree's $it is not writable")
+        listOf(hookProfile(), hookProfile(config = sandbox.copy(writable = listOf(projectGit)))).forEach { profile ->
+            paths.forEach { assertFalse(writes(profile, worktrees.resolve(it)), "worktrees/$it is not writable") }
+            assertContains(profile.readOnly, subpath(worktrees))
         }
-        assertFalse(writes(profile, worktrees.resolve("app-feature")), "nor can its record be moved aside")
-        assertFalse(writes(profile, worktrees), "nor the folder of the records")
-        assertTrue(writes(profile, worktrees.resolve("gone/gitdir")), "a stale record, which worktree prune removes")
-        assertTrue(writes(profile, worktrees.resolve("Loop-137/config.worktree")), "the hook's own workspace's record")
-        assertTrue(writes(profile, worktrees.resolve("Loop-138/HEAD")), "a record worktree add makes")
     }
 
     /** A worktree record [entry] of git, whose `gitdir` names the `.git` of the work tree [tree]. */
@@ -778,7 +789,7 @@ class ProfilesTest {
             setOf(workspace, workspace.resolve(".scratch")),
             writable.map { Path.of(it.path) }.filter { it.startsWith(plain) }.toSet(),
         )
-        assertContains(hookProfile(folder = linked).writable, subpath(common.resolve("refs")))
+        assertContains(hookProfile(folder = linked).writable, subpath(common.resolve("refs/heads/loop")))
         assertFalse(writes(hookProfile(folder = linked), common.resolve("config")))
         assertFalse(writes(hookProfile(folder = linked), own.resolve("config.worktree")), "the project's own worktree record")
         assertFalse(writes(hookProfile(folder = linked), own.resolve("HEAD")))

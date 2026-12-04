@@ -44,13 +44,14 @@ import kotlin.test.assertTrue
  * m5-24, story 153: the workspace hooks in the hook profile, built by `HookSandbox.of` from a workflow with
  * `sandbox: { kind: seatbelt }` and the host paths `HostPaths.read` finds for a temporary `HOME`, applied by the Seatbelt
  * provider found through `ServiceLoader` under a real `sandbox-exec`. The project sits in that home, its workspaces inside
- * it as in Loop's own workflow. An `after_create` hook writes in its workspace, a ref, a branch and the hook scripts' lock
- * in the project's git folder, and reads git's global config. What fails and comes back as denials: a write elsewhere in
- * the project, a write to a git hook or the git config of the project, a read under the home's `.ssh`, `open` (lsopen),
+ * it as in Loop's own workflow. An `after_create` hook writes in its workspace, an issue branch (a ref) and the hook
+ * scripts' lock in the project's git folder, and reads git's global config. What fails and comes back as denials: a write
+ * elsewhere in the project, a write to a git hook or the git config of the project, a worktree record and a move of the
+ * operator's branch, a read under the home's `.ssh`, `open` (lsopen),
  * a read of the home's login keychain, a stand in file, and a read of Loop's own entry in the user temporary folder.
  * Each case causes one or two denials at most, which the provider reads back (m5-38), and the cases run at once; a case
  * whose expected denial is missing runs its hook again, at most twice, since a line can reach the stored log after its
- * read. The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
+ * read. No hook prints the denial of a login profile, since a sandboxed hook runs `sh -c`. The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
  * beside another real Seatbelt class of the cli.
  * No case runs `security` or touches a real keychain. Skips with a reason off macOS and inside an outer sandbox, and
  * fails instead when `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. Each case prints how long its hook ran and how long the wait
@@ -127,10 +128,10 @@ class HookProfileSeatbeltTest {
     fun `an after_create hook writes in the workspace, a ref in the project's git folder, and reads git's global config`() {
         val key = WorkspaceKey("Probe-1")
         val clones = WorkspaceClones(repo.dir, WorkspaceGit(repo.env + ("PATH" to "/usr/bin:/bin")))
-        // What Loop's hook scripts write in the git folder: a ref, a branch with its reflog, and their lock.
+        // What a hook may write in the git folder: an issue branch, loop/<key>, with its reflog, and the hook scripts' lock.
         val script =
             "project=\$(dirname \"\$LOOP_WORKFLOW\") && echo made > made.txt && " +
-                "git -C \"\$project\" update-ref refs/loop/hook-probe HEAD && git -C \"\$project\" branch loop/hook-probe && " +
+                "git -C \"\$project\" branch loop/hook-probe && " +
                 "mkdir \"\$project/.git/loop-worktree-hooks.lock\" && rmdir \"\$project/.git/loop-worktree-hooks.lock\" && " +
                 "git config --global user.name > name.txt"
         val manager =
@@ -154,7 +155,6 @@ class HookProfileSeatbeltTest {
         assertTrue(workspace.isSuccess, "${workspace.exceptionOrNull()?.message}; ${describe(result)}")
         val path = workspace.getOrThrow().path
         assertEquals("made\n", path.resolve("made.txt").readText(), describe(result))
-        assertEquals(repo.git("rev-parse", "HEAD").trim(), repo.git("rev-parse", "refs/loop/hook-probe").trim(), describe(result))
         assertEquals(repo.git("rev-parse", "HEAD").trim(), repo.git("rev-parse", "refs/heads/loop/hook-probe").trim(), describe(result))
         assertEquals("Hook Probe\n", path.resolve("name.txt").readText(), describe(result))
     }
@@ -206,6 +206,36 @@ class HookProfileSeatbeltTest {
         assertFalse(hookFile.exists(), "a git hook was planted: ${describe(result)}")
         assertEquals(before, config.readText(), "the project's git config is unchanged")
         written.forEach { expected -> assertTrue(result.denials.any(expected), describe(result)) }
+    }
+
+    @Test
+    fun `a hook can neither plant a worktree record nor move the operator's branch, and both come back as denials`() {
+        val git = repo.dir.resolve(".git")
+        val record = git.resolve("worktrees/x/config.worktree")
+        val main = repo.git("rev-parse", "refs/heads/main").trim()
+        val planted: (SandboxDenial) -> Boolean = {
+            it.operation.startsWith("file-write") && it.target.startsWith(git.resolve("worktrees").toString())
+        }
+        val moved: (SandboxDenial) -> Boolean = {
+            it.operation.startsWith("file-write") &&
+                it.target in listOf(git.resolve("refs/heads/main.lock"), git.resolve("packed-refs.lock")).map(Path::toString)
+        }
+
+        val result =
+            hook(
+                WorkspaceKey("Probe-8"),
+                "project=\$(dirname \"\$LOOP_WORKFLOW\"); mkdir -p \"\$project/.git/worktrees/x\" && " +
+                    "echo '[core]' > \"\$project/.git/worktrees/x/config.worktree\"; status=\$?; " +
+                    "git -C \"\$project\" update-ref -d refs/heads/main || exit 1; exit \$status",
+                planted,
+                moved,
+            )
+
+        assertFalse(result.ok, describe(result))
+        assertFalse(record.exists(), "a worktree record was planted: ${describe(result)}")
+        assertEquals(main, repo.git("rev-parse", "refs/heads/main").trim(), "the operator's branch is unchanged")
+        assertTrue(result.denials.any(planted), describe(result))
+        assertTrue(result.denials.any(moved), describe(result))
     }
 
     @Test
@@ -299,6 +329,7 @@ class HookProfileSeatbeltTest {
         val result = runBlocking { runner.run(HookName.AFTER_CREATE, script, workspace, env(key), 60_000) }
         report(key.value, result, started)
         assertTrue(workspace.exists())
+        assertFalse(".profile" in result.output, "a sandboxed hook reads no login profile: ${describe(result)}")
         return result
     }
 

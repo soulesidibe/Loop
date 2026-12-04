@@ -39,8 +39,9 @@ import kotlin.time.Duration.Companion.seconds
  * (`hooks.env_allow` less the names the workflow references, [loop.core.workflow.WorkflowConfig.hookEnvAllowed]), then
  * the caller's variables, the `LOOP_*` ones of [hookEnv], then the [HOOK_GIT_PINS].
  *
- * m5-24: with a [sandbox], the workspace hooks ([HookSandbox.HOOKS]) run wrapped by it in the hook profile, each with a
- * temporary folder of its own as `TMPDIR`, removed once it ended. Once the shell exited and its group was stopped, the
+ * m5-24: with a [sandbox], the workspace hooks ([HookSandbox.HOOKS]) run wrapped by it in the hook profile with `sh -c`,
+ * since the profile denies the `~/.profile` a login shell reads, each with a temporary folder of its own as `TMPDIR`,
+ * removed once it ended. Once the shell exited and its group was stopped, the
  * sandbox's denials come back on [HookResult.denials], at most [maxDenials] of them, waited for at most
  * [denialsTimeout]; past the cap, or when the sandbox fails or does not answer in time, [HookResult.denialsIncomplete]
  * says so. A stopped hook asks for none. A profile that cannot be built or applied fails the start, naming why. The notice
@@ -58,7 +59,7 @@ class ShellHookRunner(
     private val denialsTimeout: Duration = DENIALS_TIMEOUT,
     private val maxDenials: Int = MAX_DENIALS,
 ) : HookRunner {
-    private val shell = ShellRun(grace, drainTimeout, start)
+    private val shell = ShellRun(grace, drainTimeout, start = start)
 
     override suspend fun run(
         hook: HookName,
@@ -102,7 +103,7 @@ class ShellHookRunner(
                     return notStarted(hook, timeoutMs, "loop: cannot build the hook profile of the $kind sandbox: ${it.message}")
                 }
             val wrapping =
-                ShellRun(grace, drainTimeout) { argv, dir, env ->
+                ShellRun(grace, drainTimeout, login = false) { argv, dir, env ->
                     val command =
                         try {
                             sandbox.sandbox.wrap(SandboxCommand(argv, dir, env), profile)

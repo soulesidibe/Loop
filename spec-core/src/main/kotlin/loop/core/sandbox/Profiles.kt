@@ -169,25 +169,24 @@ object Profiles {
     private val GIT_GLOBAL_CONFIG = listOf(".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes")
 
     /**
-     * What Loop's hook scripts write in the project's git folder (m5-24): the refs, their logs and the objects of the
-     * issue branch, the worktree records of `git worktree add` and `prune`, `packed-refs` when git packs or deletes a ref,
-     * and the lock of `scripts/hooks/worktree-lock.sh`, whose prefix covers its `.takeover` guard and a stale lock moved
-     * aside (`.stale.<pid>`).
+     * What a hook may write in the project's git folder (m5-24, narrowed in round 2 of the review of #220): the issue
+     * branches Loop's hook scripts make, `loop/<key>` with their reflogs, which the spec names, and the lock of
+     * `scripts/hooks/worktree-lock.sh`, whose prefix covers its `.takeover` guard and a stale lock moved aside
+     * (`.stale.<pid>`). The clone mode hooks need only the lock. Not the other refs, `packed-refs` or the objects, so a
+     * hook moves neither the operator's branches nor Loop's base refs (`refs/loop/`).
      */
-    private val GIT_WRITABLE_FOLDERS = listOf("refs", "logs", "objects", "worktrees")
-    private val GIT_WRITABLE_FILES = listOf("packed-refs", "packed-refs.lock")
+    private val GIT_WRITABLE_FOLDERS = listOf("refs/heads/loop", "logs/refs/heads/loop")
     private const val HOOK_LOCK = "loop-worktree-hooks.lock"
 
     /**
      * What git runs, or takes its orders from, in a git folder: never writable by a hook, whatever allows it, so a hook
      * cannot plant a git hook, a `core.hooksPath`, a `core.fsmonitor` or an include that the operator's own git runs later
-     * outside any sandbox. Folders, then files.
+     * outside any sandbox. `worktrees` is whole: a record's `config.worktree` is read by git in the work tree its
+     * `gitdir` names, and `git worktree repair` points a folder of the operator at a planted record, so no path in it is
+     * writable, a stale record or the workspace's own included. Folders, then files.
      */
-    private val GIT_ORDER_FOLDERS = listOf("hooks", "info", "modules")
+    private val GIT_ORDER_FOLDERS = listOf("hooks", "info", "modules", "worktrees")
     private val GIT_ORDER_FILES = listOf("config", "config.worktree")
-    private const val WORKTREES = "worktrees"
-    private const val WORKTREE_GITDIR = "gitdir"
-    private const val WORKTREE_LOCKED = "locked"
 
     /** The characters `xargs` leaves alone in a word, besides letters and digits. */
     private const val GRADLE_SAFE = "-_./:=@+,%"
@@ -209,13 +208,12 @@ object Profiles {
      * The hook profile (m5-24, story 153), built from the agent's with no runner needs, for the workspace hooks
      * (`after_create`, `before_run`, `after_run`, `before_remove`) run in the [attempt]'s workspace of the [project], the
      * folder of `WORKFLOW.md`. On top of the agent's rules, in the project's git folder ([gitFolder]) only what Loop's hook
-     * scripts write is writable ([GIT_WRITABLE_FOLDERS], [GIT_WRITABLE_FILES], the lock), and never what git runs or takes
-     * its orders from ([GIT_ORDER_FOLDERS], [GIT_ORDER_FILES]), nor the records of a live worktree other than the
-     * workspace's own, the project's own when it is a linked worktree included ([liveRecords]). The project is readable,
-     * since it holds the scripts Loop's own workflow runs, and so are git's global config files, never writable, since git
-     * stops on a global config it cannot read. Every other path of the project stays unwritable, the other workspaces in
-     * it denied, and `~/.profile`, which `sh -l` reads and may export what the hook environment strips, unreadable. Fails
-     * like [agent], and when Loop's keychain file sits inside the project.
+     * scripts need is writable ([GIT_WRITABLE_FOLDERS], the lock), and never what git runs or takes its orders from
+     * ([GIT_ORDER_FOLDERS], [GIT_ORDER_FILES]), the worktree records included. The project is readable, `.loop/issues/` and
+     * `.git/config` included, since it holds the scripts Loop's own workflow runs, and so are git's global config files,
+     * never writable, since git stops on a global config it cannot read. Every other path of the project stays unwritable,
+     * the other workspaces in it denied, and `~/.profile`, which may export what the hook environment strips, unreadable.
+     * Fails like [agent], and when Loop's keychain file sits inside the project.
      */
     fun hook(
         sandbox: SandboxConfig,
@@ -224,8 +222,7 @@ object Profiles {
         host: HostPaths,
         project: Path,
     ): Result<SandboxProfile> {
-        val own = gitDir(project)
-        val git = own?.let(::commonDir)
+        val git = gitFolder(project)
         val extra =
             Extra(
                 opened = listOf("the project folder" to listOf(project)),
@@ -233,7 +230,6 @@ object Profiles {
                     git
                         ?.let { folder ->
                             GIT_WRITABLE_FOLDERS.map { subpath(folder.resolve(it)) } +
-                                GIT_WRITABLE_FILES.map { literal(folder.resolve(it)) } +
                                 SandboxPath(real(folder.resolve(HOOK_LOCK)).toString(), Match.Prefix)
                         }.orEmpty(),
                 readable =
@@ -241,46 +237,11 @@ object Profiles {
                 readOnly =
                     git
                         ?.let { folder ->
-                            GIT_ORDER_FOLDERS.map { subpath(folder.resolve(it)) } + GIT_ORDER_FILES.map { literal(folder.resolve(it)) } +
-                                liveRecords(folder, own.takeIf { it != folder }, attempt.workspace)
+                            GIT_ORDER_FOLDERS.map { subpath(folder.resolve(it)) } + GIT_ORDER_FILES.map { literal(folder.resolve(it)) }
                         }.orEmpty(),
                 process = "a hook",
             )
         return build(Process.AGENT, sandbox, deny, SandboxNeeds.NONE, attempt, host, extra)
-    }
-
-    /**
-     * The worktree records in the git folder [git] a hook never writes: the record of each live worktree, whose `gitdir`
-     * names a `.git` that exists or that is locked, but the [workspace]'s own, and the project's own record [project] when
-     * it is a linked worktree, with the folder of the records itself, so no record is moved aside and made again. A stale
-     * record stays writable, which `git worktree prune` removes, and so does a record `git worktree add` makes.
-     */
-    private fun liveRecords(
-        git: Path,
-        project: Path?,
-        workspace: Path,
-    ): List<SandboxPath> {
-        val records = git.resolve(WORKTREES)
-        val entries = runCatching { records.listDirectoryEntries().filter { it.isDirectory() } }.getOrDefault(emptyList())
-        val ownTree = real(workspace)
-        val live =
-            entries.filter { entry ->
-                val named =
-                    runCatching { Files.readAllLines(entry.resolve(WORKTREE_GITDIR)) }
-                        .getOrNull()
-                        ?.firstOrNull()
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { entry.resolve(it).normalize() }
-                val tree = named?.parent
-                when {
-                    tree != null && real(tree) == ownTree -> false
-                    Files.exists(entry.resolve(WORKTREE_LOCKED)) -> true
-                    else -> named != null && Files.exists(named)
-                }
-            } + listOfNotNull(project?.takeIf { real(it).startsWith(real(records)) })
-        if (live.isEmpty()) return emptyList()
-        return listOf(literal(records)) + live.distinct().map(::subpath)
     }
 
     /**

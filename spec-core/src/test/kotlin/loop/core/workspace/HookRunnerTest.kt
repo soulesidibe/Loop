@@ -37,6 +37,7 @@ import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
@@ -414,7 +415,8 @@ class HookRunnerTest {
         assertEquals(listOf("after_create", "before_run", "after_run", "before_remove"), workspace.resolve("ran.txt").readLines())
         assertEquals(4, sandbox.wrapped.size)
         val first = sandbox.wrapped.first()
-        assertEquals(listOf("sh", "-lc"), first.command.argv.take(2))
+        // No login shell: the hook profile denies ~/.profile, so sh -l would only print its denial (review of #220).
+        assertEquals(listOf("sh", "-c"), first.command.argv.take(2))
         assertEquals(workspace, first.command.cwd)
         assertTrue(first.profile.writable.any { it.path == workspace.toString() }, "the workspace is writable")
         // Each hook gets a temporary folder of its own as TMPDIR, removed once it ended.
@@ -434,7 +436,15 @@ class HookRunnerTest {
     @Test
     fun `m5-24 on_human_needed runs unsandboxed with the sandbox on, as the other notice hooks`() {
         val sandbox = FakeSandbox()
-        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+        val started = mutableListOf<List<String>>()
+        val runner =
+            ShellHookRunner(
+                start = { command, cwd, env ->
+                    started += command
+                    SessionProcess.start(command, cwd, env, inheritEnv = false)
+                },
+                sandbox = hookSandbox(sandbox),
+            )
 
         val results =
             listOf(HookName.ON_HUMAN_NEEDED, HookName.ON_TOKEN_THRESHOLD, HookName.ON_BUDGET_WARNING).map { hook ->
@@ -444,6 +454,7 @@ class HookRunnerTest {
         assertTrue(results.all { it.ok }, results.toString())
         assertEquals(listOf("on_human_needed", "on_token_threshold", "on_budget_warning"), workspace.resolve("notices.txt").readLines())
         assertEquals(emptyList(), sandbox.wrapped, "a notice hook never goes through the sandbox")
+        assertTrue(started.all { it.take(2) == listOf("sh", "-lc") }, "a notice hook keeps its login shell: $started")
         assertTrue(results.all { it.denials.isEmpty() && it.denialsIncomplete == null })
     }
 
@@ -595,6 +606,38 @@ class HookRunnerTest {
         assertNull(result.exitCode)
         assertFalse(workspace.resolve("ran").exists(), "the hook never ran")
         assertContains(result.reason.orEmpty(), "the fake sandbox cannot wrap the hook")
+    }
+
+    @Test
+    fun `m5-24 a link the hook planted in its temporary folder is removed, never what it points to`() {
+        val outside = workspace.resolveSibling("outside").createDirectories()
+        outside.resolve("kept.txt").writeText("kept")
+        val sandbox = FakeSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val result =
+            runBlocking {
+                runner.run(
+                    HookName.AFTER_CREATE,
+                    "ln -s '$outside' \"${'$'}TMPDIR/link\" && mkdir \"${'$'}TMPDIR/sub\"",
+                    workspace,
+                    env,
+                    10_000,
+                )
+            }
+
+        assertTrue(result.ok, result.toString())
+        val temp =
+            Path.of(
+                sandbox.wrapped
+                    .single()
+                    .command.environment
+                    .getValue("TMPDIR"),
+            )
+        assertFalse(temp.exists(), "the hook's temporary folder is removed")
+        assertEquals("kept", outside.resolve("kept.txt").readText(), "what the link points to is kept")
+        val left = Files.list(temp.parent).use { list -> list.toList().filter { it.fileName.toString().startsWith("loop-hook-gone-") } }
+        assertEquals(emptyList(), left, "the folder moved out of reach is removed too")
     }
 
     /**
