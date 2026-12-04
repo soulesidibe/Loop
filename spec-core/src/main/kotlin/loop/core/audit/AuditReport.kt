@@ -1,6 +1,7 @@
 package loop.core.audit
 
 import loop.api.AttemptId
+import loop.core.events.IssueParked
 
 /**
  * One thing the audit found (m5-27): its [source], one of `AuditViolation.SOURCES`, the [subject] it is about (a ref, a
@@ -52,6 +53,9 @@ data class AuditReport(
 
     /** The findings the agent reads in `loop.verify_findings` (m2-06), the violations first, one a line. */
     fun findingsLines(): List<String> = (violations + evidence).map(::line)
+
+    /** What the `issue_parked` event of the audit's park says: its error, [parkError]. */
+    fun parkData(): Map<String, String> = mapOf(IssueParked.ERROR to parkError())
 
     /** The parked issue's error: how many violations, and the first. */
     fun parkError(): String {
