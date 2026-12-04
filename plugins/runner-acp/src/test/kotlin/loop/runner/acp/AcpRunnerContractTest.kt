@@ -28,13 +28,13 @@ import kotlin.test.assertTrue
 /**
  * Runs the full Loop [AgentRunnerContract] against [AcpRunner] with `preset: agy`. Since m5-22b the runner declares
  * the `sandbox` capability, so the contract's sandbox case runs the probe wrapped ([sandboxedRunner]); the cases below
- * observe what the sandboxed probe declares with a fake Seatbelt sandbox.
+ * observe what the sandboxed probe declares with a fake Seatbelt sandbox, since m5-22b in its agent home.
  */
 class AcpRunnerContractTest : AgentRunnerContract() {
     private var counter = 0
 
     @Test
-    fun `m5-22b with a fake seatbelt sandbox the probe runs in its agent home, its gemini dir its own folder, and reports a denial`() {
+    fun `m5-22a with a fake seatbelt sandbox the probe runs wrapped, declares its gemini dir, drops --sandbox and reports a denial`() {
         val denial = SandboxDenial("file-write-create", "/denied/by/the/fake")
         val fake = FakeRunnerSandbox(Files.createDirectories(scratch.resolve("loop-home")))
         val seatbelt = FakeSandbox(kind = "seatbelt", denials = listOf(denial))
