@@ -29,6 +29,7 @@ import loop.api.AttemptContext
 import loop.api.RunnerCapabilities
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.RunnerSandbox
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.HoldoutFolder
@@ -59,6 +60,13 @@ import kotlin.time.TimeSource
  *
  * With [AcpSettings.readOnly] (bl-205, the Gemini merge risk reviewer), the permission policy is read only, no
  * `mcpServers` are passed, a session never resumes and its isolated folder is removed when it stops, never kept.
+ *
+ * Sandbox (m5-22a): given a [RunnerSandbox], every process starts wrapped by it ([AgySandbox]), in the agent's profile,
+ * or in the reviewer's read only one under [AcpSettings.readOnly], with a temporary folder of its own, and without
+ * `--sandbox` under Seatbelt. What the sandbox denied a process is reported once it ended, as
+ * [RunnerEvent.SandboxDenied] events of the turn, at a stop too; a process killed before it ended, or one the stop
+ * grace gave up on, reports a [RunnerEvent.SandboxDenialsIncomplete] instead. The runner still declares no `sandbox`
+ * capability until agy's own agent home and sign in land (m5-22b), so `loop run` refuses it under a sandbox.
  */
 class AcpRunner internal constructor(
     internal val settings: AcpSettings,
@@ -79,19 +87,26 @@ class AcpRunner internal constructor(
     private val onWarn: (String) -> Unit = { line -> System.err.println(line) },
     /** Gives the time a quota reset timestamp is measured from; a seam for tests. */
     private val clock: Clock = Clock.System,
+    /** m5-22a: the host's sandbox every process starts wrapped by, null when the workflow's `sandbox.kind` is `none`. */
+    runnerSandbox: RunnerSandbox? = null,
 ) : AgentRunner {
     constructor(
         settings: AcpSettings,
         hostEnv: Map<String, String> = System.getenv(),
         allowedEnvNames: Set<String> = emptySet(),
         addedEnv: Map<String, String> = emptyMap(),
+        runnerSandbox: RunnerSandbox? = null,
     ) : this(
         settings = settings,
         hostEnv = hostEnv,
         allowedEnvNames = allowedEnvNames,
         addedEnv = addedEnv,
         launchProcess = ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
+        stopGrace = if (runnerSandbox != null) STOP_GRACE + SANDBOX_SETTLE else STOP_GRACE,
+        runnerSandbox = runnerSandbox,
     )
+
+    private val sandbox: AgySandbox? = runnerSandbox?.let { AgySandbox(it, reviewer = settings.readOnly) }
 
     init {
         // bl-230: the kept folders of issues that reached a terminal state, or of a dead Loop process, go at startup
@@ -101,6 +116,10 @@ class AcpRunner internal constructor(
             AgyIsolationDir.sweepStale(roots.home, roots.loopHome).forEach { error ->
                 onWarn("level=warn event=acp_cleanup reason=\"${error.replace('"', '\'').replace('\n', ' ')}\"")
             }
+        }
+        // m5-22a: the temporary folders of sandboxed processes that a crashed Loop left behind.
+        sandbox?.sweepStale()?.forEach { error ->
+            onWarn("level=warn event=acp_cleanup reason=\"${error.replace('"', '\'').replace('\n', ' ')}\"")
         }
     }
 
@@ -114,12 +133,33 @@ class AcpRunner internal constructor(
     ): Flow<RunnerEvent> =
         flow {
             val session = AcpSession(ctx)
+            if (sandbox == null) {
+                try {
+                    emitAll(session.runTurn(prompt, 1))
+                } finally {
+                    session.stop()
+                }
+                return@flow
+            }
+            var stopped = false
             try {
-                emitAll(session.runTurn(prompt, 1))
+                // m5-22a: in the sandbox the process ends at the stop, so what the sandbox denied it is known only then:
+                // the session stops before the turn's end is emitted, the denials first, the end last, up to the stop
+                // grace later. Without a sandbox the end comes first, as before.
+                val ends = mutableListOf<RunnerEvent>()
+                session.runTurn(prompt, 1).collect { event -> if (event.isTurnEnd()) ends += event else emit(event) }
+                val reports = mutableListOf<RunnerEvent>()
+                stopped = true
+                session.stop { reports += it }
+                reports.filter { it is RunnerEvent.SandboxDenied || it is RunnerEvent.SandboxDenialsIncomplete }.forEach { emit(it) }
+                ends.forEach { emit(it) }
             } finally {
-                session.stop()
+                if (!stopped) session.stop()
             }
         }
+
+    private fun RunnerEvent.isTurnEnd(): Boolean =
+        this is RunnerEvent.TurnCompleted || this is RunnerEvent.TurnFailed || this is RunnerEvent.TurnInputRequired
 
     override fun openSession(ctx: AttemptContext): AgentSession = AcpSession(ctx)
 
@@ -241,6 +281,12 @@ class AcpRunner internal constructor(
         /** Why a guard ended this session (bl-230): a later turn then fails at once, never respawning `agy`. */
         @Volatile private var endedBy: String? = null
 
+        /**
+         * m5-22a: the temporary folders of this session's sandboxed processes, each removed when its process ends, and
+         * any left removed when the session stops.
+         */
+        private val temps = java.util.concurrent.CopyOnWriteArrayList<AgySandbox.Process>()
+
         override fun runTurn(
             input: String,
             turn: Int,
@@ -269,6 +315,11 @@ class AcpRunner internal constructor(
                                     if (event is ProcessEvent.Line && event.stream == Stream.Stdout) {
                                         drainStoppedUsage(event.text)?.let { reports += it }
                                     }
+                                    // m5-22a: what the sandbox denied the process, known once it ended.
+                                    val ended = latest
+                                    if (event is ProcessEvent.Exited && ended != null) {
+                                        reports += AgySandbox.denials(event, ended.sessionId, ended.turnId)
+                                    }
                                 }
                             }
                         process.job.cancelAndJoin()
@@ -282,11 +333,16 @@ class AcpRunner internal constructor(
                                         wake = false,
                                         wakeMessages = 0,
                                     )
+                                if (sandbox != null) {
+                                    reports += RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD)
+                                }
                             }
                         }
                     }
                 } finally {
                     releaseIsolationDir()
+                    temps.forEach { temp -> temp.delete()?.let { warn(ctx, it) } }
+                    temps.clear()
                     scope.cancel()
                 }
             }
@@ -312,18 +368,39 @@ class AcpRunner internal constructor(
 
         private fun spawn(warnings: MutableList<String>): LiveProcess {
             val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED))
-            val env = agentEnv(ctx)
-            val argv = buildLaunchArgv(env, warnings)
+            val agentEnv = agentEnv(ctx)
+            val argv = buildLaunchArgv(agentEnv, warnings)
+            // m5-22a: in the sandbox, the process gets a temporary folder of its own and the profile the host builds.
+            var temp: AgySandbox.Process? = null
+            val sandboxed =
+                sandbox?.let { box ->
+                    runCatching {
+                        val own =
+                            box.process().also {
+                                temp = it
+                                temps += it
+                            }
+                        box.environment(ctx, agentEnv, own) to box.launch(ctx, own, isolationDir?.path)
+                    }
+                }
+            val ownTemp = temp
             val spec =
                 LaunchSpec(
                     argv = argv,
                     cwd = ctx.workspace,
-                    environment = env,
+                    environment = sandboxed?.getOrNull()?.first ?: agentEnv,
                     stdinLines = process.stdin,
+                    sandbox = sandboxed?.getOrNull()?.second,
                 )
+            val refused = sandboxed?.exceptionOrNull()
             process.job =
                 scope.launch {
                     try {
+                        if (refused != null) {
+                            process.gone = true
+                            process.events.send(ProcessEvent.SpawnFailed("$SANDBOX_PROFILE: ${refused.message ?: refused}"))
+                            return@launch
+                        }
                         launchProcess(spec).collect {
                             if (it is ProcessEvent.Exited || it is ProcessEvent.SpawnFailed) process.gone = true
                             process.events.send(it)
@@ -334,6 +411,11 @@ class AcpRunner internal constructor(
                         process.events.close(e)
                     } finally {
                         process.gone = true
+                        // m5-22a: the process ended, its temporary folder goes now, not at the stop.
+                        ownTemp?.let { own ->
+                            own.delete()?.let { warn(ctx, it) }
+                            temps -= own
+                        }
                         process.events.close()
                     }
                 }
@@ -354,7 +436,9 @@ class AcpRunner internal constructor(
                     ?: AgyIsolationDir
                         .create(homeDir = roots.home, loopHome = roots.loopHome, attemptId = ctx.attemptId.value)
                         .also { isolationDir = it }
-            return base + listOf(FLAG_DISABLE_TELEMETRY, FLAG_SANDBOX, FLAG_GEMINI_DIR, isolated.relativePath)
+            // m5-22a: agy's own Seatbelt profile fails nested in Loop's, which replaces it (the spec's open question 3).
+            val agySandbox = if (sandbox?.dropsAgySandbox == true) emptyList() else listOf(FLAG_SANDBOX)
+            return base + listOf(FLAG_DISABLE_TELEMETRY) + agySandbox + listOf(FLAG_GEMINI_DIR, isolated.relativePath)
         }
 
         private fun internalProtectedDirs(): List<HoldoutFolder> {
@@ -589,10 +673,14 @@ class AcpRunner internal constructor(
                         is ProcessEvent.Started -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             if (live === process) live = null
-                            return fail(null, agentNotFound(event.message))
+                            val sandboxFailed =
+                                sandbox != null && (SANDBOX_WRAP in event.message || event.message.startsWith(SANDBOX_PROFILE))
+                            return fail(null, if (sandboxFailed) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message))
                         }
                         is ProcessEvent.Exited -> {
                             if (live === process) live = null
+                            // m5-22a: what the sandbox denied the process, known once it ended, comes before the end.
+                            AgySandbox.denials(event, sessionId, turnId).forEach { out(it) }
                             val reason =
                                 when {
                                     event.exitCode == EXIT_COMMAND_NOT_FOUND && process.stdoutLines == 0 ->
@@ -856,10 +944,17 @@ class AcpRunner internal constructor(
 
             private suspend fun killAndDrain(process: LiveProcess) {
                 kill(process)
+                var exited = false
                 while (true) {
                     val queued = process.events.tryReceive().getOrNull() ?: break
                     if (queued is ProcessEvent.Line) out(echoed(queued))
+                    if (queued is ProcessEvent.Exited) {
+                        exited = true
+                        AgySandbox.denials(queued, sessionId, turnId).forEach { out(it) }
+                    }
                 }
+                // m5-22a: a killed process's denials are never read, so the audit must not read them as none.
+                if (sandbox != null && !exited) out(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
             }
         }
     }
@@ -906,6 +1001,24 @@ class AcpRunner internal constructor(
             )
 
         val STOP_GRACE: Duration = 5.seconds
+
+        /**
+         * m5-22a: what the stop grace gets in the sandbox, the wait for the denials once the process exited, about 1 to 2
+         * seconds for the Seatbelt provider's markers and up to about 10 more after a burst (m5-38), as Claude Code's.
+         */
+        val SANDBOX_SETTLE: Duration = 15.seconds
+
+        /** m5-22a: the reason of a turn whose process the sandbox could not wrap, or whose profile could not be built. */
+        const val SANDBOX_FAILED = "sandbox_failed"
+
+        /** The launcher's message when the sandbox could not wrap the command, see ProcessGroupLauncher. */
+        private const val SANDBOX_WRAP = "sandbox cannot wrap the command"
+
+        /** The start of the message of a process whose profile could not be built. */
+        private const val SANDBOX_PROFILE = "the sandbox profile cannot be built"
+
+        /** m5-22a: why the denials of a sandboxed process that was killed are not known. */
+        const val DENIALS_UNREAD = "the agy process was killed before it ended, its sandbox denials were not read"
 
         val CAPABILITIES: RunnerCapabilities =
             RunnerCapabilities(
