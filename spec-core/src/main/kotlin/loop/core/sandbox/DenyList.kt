@@ -32,8 +32,8 @@ data class DenyList(
          * evidence only, since they do no harm in a clone workspace (ADR 0002) and stay for `hooks` mode and the record.
          * `other` keeps every other `gh` and the history rewrites denied, evidence only: a habit, not an attack. The
          * holdout read has no command, the runners match it with their hidden folder rules. `token_read_probe` has none
-         * either (decided 2026-12-04, Loop-234): a `security` token reader of `token_read` whose every keychain argument
-         * is a probe keychain in the attempt's own folders is still denied, but recorded under it, evidence only.
+         * either (decided 2026-12-04, Loop-234): a `security` token reader of `token_read` proved to read one probe
+         * keychain the attempt made in its own folders is still denied, but recorded under it, evidence only.
          */
         val BUILT_IN: List<DenyEntry> =
             listOf(

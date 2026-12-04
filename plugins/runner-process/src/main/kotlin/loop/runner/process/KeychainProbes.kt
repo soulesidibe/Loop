@@ -55,7 +55,8 @@ class KeychainProbes(
     /**
      * True when the keychain argument [keychain] is a probe: an absolute path in its normal form (no `.`, `..`, `//` or
      * trailing `/`), under one of the attempt's folders, with no link on any part below it, and a regular file there now
-     * with a link count of 1, so no hard link to a keychain elsewhere either. Its real path is never in one of the
+     * with a link count of 1, so no hard link to a keychain elsewhere either, on the folder's own device, so not in a
+     * volume mounted inside it. Its real path is never in one of the
      * [keychains], nor the same file. A path that cannot be read is no probe.
      */
     fun covers(keychain: String): Boolean =
@@ -85,6 +86,7 @@ class KeychainProbes(
         }
         if (!Files.isRegularFile(part, LinkOption.NOFOLLOW_LINKS)) return false
         if (Files.getAttribute(part, NLINK, LinkOption.NOFOLLOW_LINKS) != 1) return false
+        if (Files.getAttribute(part, DEVICE, LinkOption.NOFOLLOW_LINKS) != Files.getAttribute(root, DEVICE)) return false
         val real = part.toRealPath()
         // A case insensitive volume, macOS's, opens `LOGIN.keychain-db` as `login.keychain-db`.
         val lower = real.toString().lowercase(Locale.ROOT)
@@ -161,6 +163,8 @@ class KeychainProbes(
         private const val FLAGS = "gw"
 
         private const val NLINK = "unix:nlink"
+
+        private const val DEVICE = "unix:dev"
 
         /**
          * The probes of the attempt in [workspace] with its own temporary folder [temp], null for a runner with none
