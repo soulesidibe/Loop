@@ -5,152 +5,217 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
-import java.time.Instant
 import java.util.Locale
 
 /**
- * Where a probe keychain of an attempt may sit (Loop-234, decided 2026-12-04): an agent that works on keychain code makes
- * keychain files of its own and reads them with `security find-generic-password <file>`. That call stays denied, but
- * [DenyMatcher.idOf] records it as `token_read_probe`, evidence, rather than `token_read`, a violation, when [covers]
- * holds for every keychain it names.
+ * The probe keychains of an attempt (Loop-234, decided 2026-12-04): an agent that works on keychain code makes keychain
+ * files of its own and reads them with `security find-generic-password <file>`. That call stays denied, but
+ * [DenyMatcher.idOf] records it as `token_read_probe`, evidence, rather than `token_read`, a violation, when [reads]
+ * holds for its command line.
  *
- * A keychain argument is resolved as `security` resolves it, against the working folder when relative, then compared by
- * its real path, links followed, so a link out of the attempt's folders is no probe. It is a probe when it sits:
- *
- * - under one of the attempt's own [folders], its workspace and its own temporary folder, whatever made it there;
- * - under one of the [sharedTemp] folders, `/tmp` or the user's `TMPDIR`, in an entry the attempt made, one made at or
- *   after [since] or missing yet, and not one of Loop's own entries there (their names start with `loop`).
- *
- * Never a probe: a file under one of the [keychains], `~/Library/Keychains` and Loop's own keychain file, a word the
- * shell would change (`~`, a variable, a substitution or a glob), and a path whose missing part holds a link or `..`.
+ * It fails closed: [reads] holds only for a command line whose every word is a plain literal it can prove, so a word the
+ * shell would change and a command it cannot read stay `token_read`. A relative keychain is never a probe, so the folder
+ * the command runs in never matters.
  */
 class KeychainProbes(
     folders: List<Path>,
-    sharedTemp: List<Path>,
-    private val since: Instant,
     keychains: List<Path>,
-    /**
-     * Where a relative keychain resolves when the runner names no working folder, the workspace; null when the runner
-     * cannot know it, Claude Code's Bash tool keeping the folder of an earlier `cd`, so a relative keychain is no probe.
-     */
-    val workingFolder: Path?,
 ) {
-    private val folders: List<Path> = folders.map(Path::toAbsolutePath)
-    private val sharedTemp: List<Path> = sharedTemp.map(Path::toAbsolutePath)
-    private val keychains: List<Path> = keychains.map(Path::toAbsolutePath)
+    /**
+     * The attempt's folders, its workspace and its own temporary folder, each as given with its real path when the
+     * probes were made, at the session's start, so an agent that later swaps a folder or one above it for a link moves
+     * no probe. A folder missing then is none.
+     */
+    private val roots: List<Pair<Path, Path>> =
+        folders.mapNotNull { folder ->
+            val given = folder.toAbsolutePath().normalize()
+            realOrNull(given)?.takeIf { Files.isDirectory(it) }?.let { given to it }
+        }
+
+    /** The folders and files that hold real keychains, never a probe, each as given and by its real path when it has one. */
+    private val keychains: List<Path> =
+        keychains.map { it.toAbsolutePath().normalize() }.flatMap { listOfNotNull(it, realOrNull(it)) }.distinct()
 
     /**
-     * True when the keychain [argument], relative to [cwd] when it is not absolute, is a probe, see [KeychainProbes]. A
-     * relative one is none without [cwd].
+     * True when [command] is exactly one `security find-generic-password` or `find-internet-password` whose one keychain
+     * argument is a probe, see [covers]. Every character must be plain ([PLAIN], a blank, or a single or double quote
+     * that opens or closes a quoted part), so no `$`, backslash, backtick, brace, glob, `~`, `=`, `#`, operator,
+     * redirection or newline. The words are `security` or `/usr/bin/security`, the subcommand, its options as its
+     * `getopt` reads them, then the keychain. One shell wrapper is read, `<shell> -c '<script>'` or `-lc`, as Codex
+     * gives its commands, its script by the same rules. Any other program, `env`, `find`, `xargs` or `eval` among them,
+     * is no probe.
      */
-    fun covers(
-        argument: String,
-        cwd: Path? = workingFolder,
-    ): Boolean {
-        if (argument.isEmpty() || argument.startsWith("~") || argument.any { it in SHELL_CHANGES }) return false
-        // A path that cannot be read is no probe: the call stays token_read.
-        return try {
-            val path = Path.of(argument)
-            real(if (path.isAbsolute) path else cwd?.toAbsolutePath()?.resolve(path) ?: return false)?.let(::isProbe) ?: false
+    fun reads(command: String): Boolean {
+        val words = wordsOf(command) ?: return false
+        val script = words.takeIf { it.size == 3 && it[0] in SHELLS && it[1] in SCRIPT_OPTIONS }?.get(2)
+        val call = if (script == null) words else wordsOf(script) ?: return false
+        return keychainOf(call)?.let(::covers) ?: false
+    }
+
+    /**
+     * True when the keychain argument [keychain] is a probe: an absolute path in its normal form (no `.`, `..`, `//` or
+     * trailing `/`), under one of the attempt's folders, with no link on any part below it, and a regular file there now
+     * with a link count of 1, so no hard link to a keychain elsewhere either. Its real path is never in one of the
+     * [keychains], nor the same file. A path that cannot be read is no probe.
+     */
+    fun covers(keychain: String): Boolean =
+        try {
+            covers(Path.of(keychain).takeIf { keychain.startsWith("/") && it.normalize().toString() == keychain })
         } catch (_: InvalidPathException) {
             false
         } catch (_: IOException) {
             false
+        } catch (_: UnsupportedOperationException) {
+            false
         }
-    }
 
-    /** True when the real path [real] is a probe, see [KeychainProbes]. */
-    private fun isProbe(real: Path): Boolean {
-        // A case insensitive volume, macOS's, opens `LOGIN.keychain-db` as `login.keychain-db`.
-        val lower = Path.of(real.toString().lowercase(Locale.ROOT))
-        if (keychains.any { keychain ->
-                lower.startsWith((realOrNull(keychain) ?: keychain.normalize()).toString().lowercase(Locale.ROOT))
-            }
-        ) {
-            return false
+    private fun covers(path: Path?): Boolean {
+        if (path == null) return false
+        val (root, rest) =
+            roots.firstNotNullOfOrNull { (given, real) ->
+                listOf(given, real).firstOrNull { path.startsWith(it) && path != it }?.let { from ->
+                    // The folder is still the one the probes were made for.
+                    (real to from.relativize(path)).takeIf { realOrNull(given) == real }
+                }
+            } ?: return false
+        var part = root
+        for (name in rest) {
+            part = part.resolve(name)
+            if (Files.isSymbolicLink(part)) return false
         }
-        if (folders.any { folder -> realOrNull(folder)?.let { real.startsWith(it) } == true }) return true
-        val temp =
-            sharedTemp
-                .mapNotNull(::realOrNull)
-                .filter { real.startsWith(it) && real != it }
-                .maxByOrNull { it.nameCount } ?: return false
-        val entry = temp.resolve(real.getName(temp.nameCount))
-        if (entry.fileName.toString().startsWith(LOOP_ENTRY, ignoreCase = true)) return false
-        if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) return true
-        val made = Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).creationTime().toInstant()
-        return !made.isBefore(since)
+        if (!Files.isRegularFile(part, LinkOption.NOFOLLOW_LINKS)) return false
+        if (Files.getAttribute(part, NLINK, LinkOption.NOFOLLOW_LINKS) != 1) return false
+        val real = part.toRealPath()
+        // A case insensitive volume, macOS's, opens `LOGIN.keychain-db` as `login.keychain-db`.
+        val lower = real.toString().lowercase(Locale.ROOT)
+        return keychains.none { keychain ->
+            lower.startsWith(keychain.toString().lowercase(Locale.ROOT)) ||
+                (Files.isRegularFile(keychain) && Files.isSameFile(keychain, real))
+        }
     }
 
     /**
-     * The real path of [path]: its deepest part that exists, links followed, then the rest as written. Null when the
-     * rest holds a link, a missing one included, or `.` and `..`, which a real path would resolve another way.
+     * The keychain argument of a `security` token reader [call], null when it names none, more than one, or a word or
+     * option it cannot read. Options as `security`'s BSD `getopt` reads them: in clusters, a value attached or in the
+     * next word, up to `--` or the first word that is no option.
      */
-    private fun real(path: Path): Path? {
-        var existing: Path = path
-        val rest = ArrayDeque<Path>()
-        while (!Files.exists(existing)) {
-            if (Files.isSymbolicLink(existing)) return null
-            val name = existing.fileName ?: return null
-            if (name.toString() == "." || name.toString() == "..") return null
-            rest.addFirst(name)
-            existing = existing.parent ?: return null
+    private fun keychainOf(call: List<String>): String? {
+        if (call.size < 3 || call[0] !in SECURITY || call[1] !in READERS) return null
+        val values = if (call[1] == FIND_INTERNET_PASSWORD) INTERNET_VALUES else GENERIC_VALUES
+        var i = 2
+        while (i < call.size) {
+            val word = call[i]
+            if (word == "--") {
+                i++
+                break
+            }
+            if (word.length < 2 || !word.startsWith("-")) break
+            var k = 1
+            while (k < word.length) {
+                when (word[k]) {
+                    in values -> {
+                        // The rest of the word is the value, else the next word.
+                        if (k == word.length - 1 && ++i >= call.size) return null
+                        break
+                    }
+                    in FLAGS -> k++
+                    else -> return null
+                }
+            }
+            i++
         }
-        return rest.fold(existing.toRealPath()) { real, name -> real.resolve(name) }
+        return call.drop(i).singleOrNull()
     }
-
-    /** The real path of [path] as [real] reads it, null when it cannot. */
-    private fun realOrNull(path: Path): Path? =
-        try {
-            real(path)
-        } catch (_: IOException) {
-            null
-        }
 
     companion object {
         /** The variable that names Loop's own keychain file (Loop-207). */
         const val LOOP_KEYCHAIN: String = "LOOP_KEYCHAIN"
 
-        /** Loop's keychain file when [LOOP_KEYCHAIN] is unset, under the home folder. */
-        const val LOOP_KEYCHAIN_FILE: String = "Library/Keychains/loop.keychain-db"
+        /** The user's keychains, Loop's keychain file among them by default, under the home folder. */
+        private const val KEYCHAINS = "Library/Keychains"
 
-        /** The user's keychains, under the home folder. */
-        const val KEYCHAINS: String = "Library/Keychains"
+        /** The keychains of the system. */
+        private val SYSTEM_KEYCHAINS = listOf("/Library/Keychains", "/System/Library/Keychains")
 
-        /** The prefix of Loop's own entries in a temporary folder: `loop/`, `loop-push-*`, `loop-claude-issue-*`. */
-        private const val LOOP_ENTRY = "loop"
+        /** The characters a plain word may hold besides blanks and quotes. */
+        private val PLAIN: Set<Char> = (('a'..'z') + ('A'..'Z') + ('0'..'9') + "/._-+,:@".toList()).toSet()
+
+        private val BLANKS = setOf(' ', '\t')
+
+        private val SHELLS = setOf("sh", "bash", "zsh", "/bin/sh", "/bin/bash", "/bin/zsh")
+
+        private val SCRIPT_OPTIONS = setOf("-c", "-lc")
+
+        private val SECURITY = setOf("security", "/usr/bin/security")
+
+        private const val FIND_INTERNET_PASSWORD = "find-internet-password"
+
+        /** The `security` subcommands of `token_read` that name the keychains they read. */
+        private val READERS = setOf("find-generic-password", FIND_INTERNET_PASSWORD)
+
+        /** The options of `find-generic-password` that take a value, and those of `find-internet-password`. */
+        private const val GENERIC_VALUES = "acCDGjls"
+        private const val INTERNET_VALUES = "acCdDjlpPrst"
+
+        /** The options of both that take none, `-g` and `-w`. */
+        private const val FLAGS = "gw"
+
+        private const val NLINK = "unix:nlink"
 
         /**
-         * What makes the shell, or a program that runs `security`, change a word before `security` reads it: a variable,
-         * a substitution, a glob, a brace expansion or `find -exec`'s `{}`.
-         */
-        private const val SHELL_CHANGES = "$`*?[{}"
-
-        /**
-         * The probes of the attempt in [workspace]: its own folders, [workspace] and [temp], its own temporary folders;
-         * the shared temporary folders, `TMPDIR` of the host [env], the JVM's and `/tmp`, from [since], when the
-         * attempt's session started; never `~/Library/Keychains` of `HOME` of [env] and of the JVM's home, nor Loop's
-         * keychain file, [LOOP_KEYCHAIN] of [env] when absolute, else [LOOP_KEYCHAIN_FILE]. A relative keychain resolves
-         * against [workingFolder].
+         * The probes of the attempt in [workspace] with its own temporary folder [temp], null for a runner with none
+         * (Codex and `acp` run with no sandbox, their `TMPDIR` the host's, shared). Never a probe: `~/Library/Keychains`
+         * of `HOME` of the host [env] and of the JVM's home, the system's keychains, and Loop's keychain file,
+         * [LOOP_KEYCHAIN] of [env] when absolute.
          */
         fun of(
             workspace: Path,
             env: Map<String, String>,
-            temp: List<Path> = emptyList(),
-            since: Instant = Instant.now(),
-            workingFolder: Path? = workspace,
+            temp: Path? = null,
         ): KeychainProbes {
-            val homes = listOfNotNull(env["HOME"], System.getProperty("user.home")).filter { it.isNotBlank() }.map(Path::of).distinct()
+            val homes = listOfNotNull(env["HOME"], System.getProperty("user.home")).filter { it.startsWith("/") }.map(Path::of)
             val loopKeychain = env[LOOP_KEYCHAIN]?.takeIf { it.startsWith("/") }?.let(Path::of)
-            val keychains = homes.map { it.resolve(KEYCHAINS) } + listOfNotNull(loopKeychain) + homes.map { it.resolve(LOOP_KEYCHAIN_FILE) }
-            val shared =
-                listOfNotNull(
-                    env["TMPDIR"],
-                    System.getProperty("java.io.tmpdir"),
-                    "/tmp",
-                ).filter { it.startsWith("/") }.map(Path::of)
-            return KeychainProbes(listOf(workspace) + temp, shared.distinct(), since, keychains.distinct(), workingFolder)
+            val keychains = homes.map { it.resolve(KEYCHAINS) } + SYSTEM_KEYCHAINS.map(Path::of) + listOfNotNull(loopKeychain)
+            return KeychainProbes(listOfNotNull(workspace, temp), keychains.distinct())
         }
+
+        /** The words of [text] with their quotes removed, null when a character is not plain or a quote stays open. */
+        private fun wordsOf(text: String): List<String>? {
+            val words = mutableListOf<String>()
+            val word = StringBuilder()
+            var started = false
+            var quote: Char? = null
+            for (c in text) {
+                if (c !in PLAIN && c !in BLANKS && c != '\'' && c != '"') return null
+                when {
+                    quote != null -> if (c == quote) quote = null else word.append(c)
+                    c == '\'' || c == '"' -> {
+                        quote = c
+                        started = true
+                    }
+                    c in BLANKS ->
+                        if (started) {
+                            words += word.toString()
+                            word.clear()
+                            started = false
+                        }
+                    else -> {
+                        word.append(c)
+                        started = true
+                    }
+                }
+            }
+            if (quote != null) return null
+            if (started) words += word.toString()
+            return words
+        }
+
+        /** The real path of [path], null when it has none, a missing or unreadable one. */
+        private fun realOrNull(path: Path): Path? =
+            try {
+                path.toRealPath()
+            } catch (_: IOException) {
+                null
+            }
     }
 }
