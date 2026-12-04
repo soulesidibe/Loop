@@ -7,6 +7,7 @@ import loop.api.RunnerSandbox
 import loop.api.SandboxNeeds
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SafeTree
 import loop.runner.process.SandboxLaunch
@@ -20,16 +21,21 @@ import java.nio.file.attribute.PosixFilePermissions
  * How `agy acp` runs in the host's sandbox (m5-22a): every process of a session, or of the Gemini merge risk reviewer,
  * starts wrapped by [runnerSandbox] in the agent's profile, or in the reviewer's read only one for a [reviewer] session.
  *
- * What the runtime needs ([needs]): the attempt's own `--gemini-dir` ([AgyIsolationDir]) is its home, readable and
- * writable, an exception to the deny on `LOOP_HOME` that holds it, so the `agy/` root and the folders of the other
- * attempts stay denied. Nothing else of the home folder is writable, `~/.gemini` included. The folder is per attempt:
- * a later attempt of the same issue loads a session from it only after [AgyIsolationDir.checkBeforeLoad], which
- * refuses anything `agy` and Loop do not write there, hooks and MCP servers included, and rewrites its settings.
+ * What `agy` needs (m5-22b, [launch]): its agent home ([AgyAgentHome]) as `HOME`, readable, of it only the keychain
+ * folder writable, so its login is read from the agent keychain and what it loads at start is Loop's; and the attempt's
+ * own `--gemini-dir` ([AgyIsolationDir]) as the process's folder, readable and writable, an exception to the deny on
+ * `LOOP_HOME` that holds it, so the `agy/` root and the folders of the other attempts stay denied, and its folder nodes
+ * read only, so a process the agent left running cannot swap them for a link. Nothing else of the home folder is
+ * writable, `~/.gemini` included. A later attempt of the same issue loads a session from that folder only after
+ * [AgyIsolationDir.checkBeforeLoad], which refuses anything `agy` and Loop do not write there, hooks and MCP servers
+ * included, and rewrites its settings. Before each start the agent home's config is rewritten and its keychain unlocked
+ * ([prepare]).
  *
- * Each process also gets a temporary folder of its own ([Process.temp]), `loop-agy-<pid>-` in the host's temporary
- * folder, `<pid>` Loop's, so under the `loop` prefix every profile denies but the attempt's own. It is removed when the
- * process ends, without following the links the process may have planted there ([Process.delete]), and the folders of a
- * Loop process that died before are swept when a runner starts ([sweepStale]).
+ * Each process also gets a temporary folder of its own ([Process.temp]): for `agy` a `.loop-tmp-` folder in its gemini
+ * dir, for another preset `loop-agy-<pid>-` in the host's temporary folder, `<pid>` Loop's, so under the `loop` prefix
+ * every profile denies but the attempt's own. It is removed when the process ends, without following the links the
+ * process may have planted there ([Process.delete]), and the folders of a Loop process that died before are swept when
+ * a runner starts ([sweepStale]).
  *
  * `agy acp --sandbox` is dropped under `kind: seatbelt` ([dropsAgySandbox]): it applies a Seatbelt profile of its own,
  * which fails nested in Loop's (the m5-05 spike's finding 1, the spec's open question 3).
@@ -39,61 +45,110 @@ internal class AgySandbox(
     private val reviewer: Boolean,
     /** Where the temporary folders go, the host's temporary folder. */
     private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    /** The host's environment, of which `security` gets `USER` and `LOGNAME`. */
+    hostEnv: Map<String, String> = System.getenv(),
+    /** m5-22b: agy's agent home, its `HOME` under the sandbox. */
+    val agentHome: AgyAgentHome = AgyAgentHome.of(runnerSandbox.loopHome),
+    /**
+     * Unlocks the agent keychain of the agent home, with `security` inside the agent home's profile
+     * ([loop.runner.process.AgentHome.keychainNeeds]), since an agent can write the keychain folder; a seam for tests.
+     */
+    private val unlock: (AgyAgentHome) -> Result<Unit> = { home ->
+        runCatching { AgentHomeSecurity.sandboxed(home, hostEnv, runnerSandbox) }.mapCatching { home.unlock(it).getOrThrow() }
+    },
 ) {
-    /** The temporary folder of one process, given as `TMPDIR`. */
+    /**
+     * The temporary folder of one process, given as `TMPDIR`: in the host's temporary folder, or for `agy` (m5-22b) in
+     * the session's own gemini dir, which the process can write, so it is moved into [quarantine], the agy root no agent
+     * can write, before it is removed.
+     */
     class Process(
         val temp: Path,
+        private val quarantine: Path? = null,
     ) {
+        /** True when the folder is in the session's gemini dir, so `agy` runs with the agent home as `HOME`. */
+        val inGeminiDir: Boolean get() = quarantine != null
+
         /**
          * Removes the folder without following a link: the process can write there, so a link it planted is removed,
          * never what it points to, and a link in place of the folder itself is refused, only the link removed. Null when
          * done, else why it could not.
          */
-        fun delete(): String? = deleteTree(temp, "could not remove the temporary folder $temp")
+        fun delete(): String? {
+            val prefix = "could not remove the temporary folder $temp"
+            return if (quarantine != null) SafeTree.remove(temp, quarantine, prefix) else deleteTree(temp, prefix)
+        }
+    }
+
+    /**
+     * Rewrites what `agy` loads in its agent home ([AgyAgentHome.writeConfig]) and unlocks its keychain, since a restart
+     * locks it, before each start of an `agy` process. Why the start is refused, naming the sign in, or null.
+     */
+    fun prepare(): String? {
+        runCatching { agentHome.writeConfig() }
+            .onFailure { return "could not rewrite the config of agy's agent home ${agentHome.root}: ${it.message}" }
+        return unlock(agentHome).exceptionOrNull()?.let {
+            "the agent keychain of ${agentHome.root} cannot be unlocked, run `${AgyAgentHome.SIGN_IN_COMMAND}`: ${it.message}"
+        }
     }
 
     /** True when `--sandbox` is left out of `agy acp`: under Seatbelt, where agy's own profile fails nested. */
     val dropsAgySandbox: Boolean get() = runnerSandbox.sandbox.kind == SEATBELT
 
-    /** A fresh temporary folder for one process, mode 0700, named after this Loop process (see [sweepStale]). */
-    fun process(): Process =
-        Process(
-            Files.createTempDirectory(
-                tempRoot,
-                "$TEMP_PREFIX${ProcessHandle.current().pid()}-",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(FOLDER_MODE)),
-            ),
-        )
+    /**
+     * A fresh temporary folder for one process, mode 0700, named after this Loop process (see [sweepStale]); for an
+     * `agy` session with its [geminiDir], a `.loop-tmp-` folder in it, the process's only writable folder.
+     */
+    fun process(geminiDir: AgyIsolationDir? = null): Process {
+        val mode = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(FOLDER_MODE))
+        val pid = ProcessHandle.current().pid()
+        return if (geminiDir != null) {
+            val prefix = "${AgyIsolationDir.PROCESS_TEMP_PREFIX}$pid-"
+            Process(Files.createTempDirectory(geminiDir.path, prefix, mode), quarantine = geminiDir.path.parent)
+        } else {
+            Process(Files.createTempDirectory(tempRoot, "$TEMP_PREFIX$pid-", mode))
+        }
+    }
 
     /** Removes the temporary folders that dead Loop processes left in [tempRoot]; why some could not go. */
     fun sweepStale(): List<String> = sweepStale(tempRoot)
 
     /**
      * The environment of a process of [ctx] in [process], from the agent environment [env]: what the host's sandbox adds
-     * for an agent ([RunnerSandbox.environment], `TMPDIR` among it), and only `TMPDIR` for the reviewer.
+     * for an agent ([RunnerSandbox.environment], `TMPDIR` among it), and only `TMPDIR` for the reviewer. An `agy` process
+     * also gets its agent home as `HOME` (m5-22b), so its login is read from the agent keychain.
      */
     fun environment(
         ctx: AttemptContext,
         env: Map<String, String>,
         process: Process,
-    ): Map<String, String> =
-        if (reviewer) {
-            env + (TMPDIR to process.temp.toString())
-        } else {
-            runnerSandbox.environment(ctx, env, process.temp)
-        }
+    ): Map<String, String> {
+        val base = if (reviewer) env + (TMPDIR to process.temp.toString()) else runnerSandbox.environment(ctx, env, process.temp)
+        return if (process.inGeminiDir) base + (HOME to agentHome.root.toString()) else base
+    }
 
     /**
      * The launch of a process of [ctx] in [process] whose `--gemini-dir` is [geminiDir], null for an ACP agent of
      * another preset, which declares no needs: the agent's profile, or the reviewer's in the workspace. Throws when the
      * profile cannot be built.
+     *
+     * An `agy` process (m5-22b) declares its agent home ([AgyAgentHome.needs]), readable, of it only the keychain folder
+     * writable, and its gemini dir as its own folder, writable and an exception to the deny on `LOOP_HOME`, so the `agy/`
+     * root and the folders of the other attempts stay denied. The gemini dir's folders Loop writes in
+     * ([AgyIsolationDir.nodes]) are read only by their literal path, so the process cannot rename them or put a link in
+     * their place.
      */
     fun launch(
         ctx: AttemptContext,
         process: Process,
-        geminiDir: Path?,
+        geminiDir: AgyIsolationDir?,
     ): SandboxLaunch {
-        val declared = RunnerProcess(process.temp, geminiDir?.let(::needs) ?: SandboxNeeds.NONE)
+        val declared =
+            if (geminiDir != null) {
+                RunnerProcess(geminiDir.path, agentHome.needs(), geminiDir.nodes)
+            } else {
+                RunnerProcess(process.temp, SandboxNeeds.NONE)
+            }
         val profile = if (reviewer) runnerSandbox.reviewer(ctx.workspace, declared) else runnerSandbox.agent(ctx, declared)
         return SandboxLaunch(runnerSandbox.sandbox, profile)
     }
@@ -145,10 +200,8 @@ internal class AgySandbox(
         ): String? = SafeTree.deleteTree(dir, prefix)
 
         private const val TMPDIR = "TMPDIR"
+        private const val HOME = "HOME"
         private const val FOLDER_MODE = "rwx------"
-
-        /** What `agy` needs whose `--gemini-dir` is [geminiDir]: that folder as its home, readable and writable whole. */
-        fun needs(geminiDir: Path): SandboxNeeds = SandboxNeeds(home = geminiDir, stateFolders = listOf(geminiDir), hosts = HOSTS)
 
         /**
          * The events of what the sandbox denied an `agy` process that [exited]: one [RunnerEvent.SandboxDenied] per

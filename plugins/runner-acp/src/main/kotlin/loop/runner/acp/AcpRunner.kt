@@ -64,8 +64,9 @@ import kotlin.time.TimeSource
  * or in the reviewer's read only one under [AcpSettings.readOnly], with a temporary folder of its own, and without
  * `--sandbox` under Seatbelt. What the sandbox denied a process is reported once it ended, as
  * [RunnerEvent.SandboxDenied] events of the turn, at a stop too; a process killed before it ended, or one the stop
- * grace gave up on, reports a [RunnerEvent.SandboxDenialsIncomplete] instead. The runner still declares no `sandbox`
- * capability until agy's own agent home and sign in land (m5-22b), so `loop run` refuses it under a sandbox.
+ * grace gave up on, reports a [RunnerEvent.SandboxDenialsIncomplete] instead. Since m5-22b `agy` runs with its own
+ * agent home ([AgyAgentHome]) as `HOME`, its login in the agent keychain, so the runner declares the `sandbox`
+ * capability.
  */
 class AcpRunner internal constructor(
     internal val settings: AcpSettings,
@@ -88,6 +89,8 @@ class AcpRunner internal constructor(
     private val clock: Clock = Clock.System,
     /** m5-22a: the host's sandbox every process starts wrapped by, null when the workflow's `sandbox.kind` is `none`. */
     runnerSandbox: RunnerSandbox? = null,
+    /** m5-22b: unlocks agy's agent keychain before each start, null for `security` in the agent home's profile; a seam for tests. */
+    unlockAgentHome: ((AgyAgentHome) -> Result<Unit>)? = null,
 ) : AgentRunner {
     constructor(
         settings: AcpSettings,
@@ -105,7 +108,14 @@ class AcpRunner internal constructor(
         runnerSandbox = runnerSandbox,
     )
 
-    private val sandbox: AgySandbox? = runnerSandbox?.let { AgySandbox(it, reviewer = settings.readOnly) }
+    private val sandbox: AgySandbox? =
+        runnerSandbox?.let { box ->
+            if (unlockAgentHome != null) {
+                AgySandbox(box, reviewer = settings.readOnly, hostEnv = hostEnv, unlock = unlockAgentHome)
+            } else {
+                AgySandbox(box, reviewer = settings.readOnly, hostEnv = hostEnv)
+            }
+        }
 
     init {
         // bl-230: the kept folders of issues that reached a terminal state, or of a dead Loop process, go at startup
@@ -176,7 +186,14 @@ class AcpRunner internal constructor(
         val roots = isolationRoots(agentEnv(ctx))
         AgyIsolationDir.sweepStale(roots.home, roots.loopHome).forEach { warn(ctx, it) }
         val kept =
-            AgyIsolationDir.findKept(roots.home, roots.loopHome, ctx.projectId.value, ctx.issue.id, runtimeSessionId)
+            AgyIsolationDir.findKept(
+                roots.home,
+                roots.loopHome,
+                ctx.projectId.value,
+                ctx.issue.id,
+                runtimeSessionId,
+                agentHome = sandbox?.agentHome?.root,
+            )
                 ?: return null
         return AcpSession(ctx, resumeFrom = runtimeSessionId, keptDir = kept)
     }
@@ -366,17 +383,21 @@ class AcpRunner internal constructor(
             val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED))
             val agentEnv = agentEnv(ctx)
             val argv = buildLaunchArgv(agentEnv, warnings)
-            // m5-22a: in the sandbox, the process gets a temporary folder of its own and the profile the host builds.
+            // m5-22a: in the sandbox, the process gets a temporary folder of its own and the profile the host builds. m5-22b:
+            // agy runs with its agent home as HOME, its config rewritten and its keychain unlocked before each start, and its
+            // temporary folder in its own gemini dir.
             var temp: AgySandbox.Process? = null
+            val geminiDir = isolationDir?.takeIf { settings.isAgyPreset }
             val sandboxed =
                 sandbox?.let { box ->
                     runCatching {
+                        if (geminiDir != null) box.prepare()?.let { throw IllegalStateException(it) }
                         val own =
-                            box.process().also {
+                            box.process(geminiDir).also {
                                 temp = it
                                 temps += it
                             }
-                        box.environment(ctx, agentEnv, own) to box.launch(ctx, own, isolationDir?.path)
+                        box.environment(ctx, agentEnv, own) to box.launch(ctx, own, geminiDir)
                     }
                 }
             val ownTemp = temp
@@ -430,8 +451,12 @@ class AcpRunner internal constructor(
             val isolated =
                 isolationDir
                     ?: AgyIsolationDir
-                        .create(homeDir = roots.home, loopHome = roots.loopHome, attemptId = ctx.attemptId.value)
-                        .also { isolationDir = it }
+                        .create(
+                            homeDir = roots.home,
+                            loopHome = roots.loopHome,
+                            attemptId = ctx.attemptId.value,
+                            agentHome = sandbox?.agentHome?.root,
+                        ).also { isolationDir = it }
             // m5-22a: agy's own Seatbelt profile fails nested in Loop's, which replaces it (the spec's open question 3).
             val agySandbox = if (sandbox?.dropsAgySandbox == true) emptyList() else listOf(FLAG_SANDBOX)
             return base + listOf(FLAG_DISABLE_TELEMETRY) + agySandbox + listOf(FLAG_GEMINI_DIR, isolated.relativePath)
@@ -1023,7 +1048,7 @@ class AcpRunner internal constructor(
                 usage = true,
                 cost = false,
                 occupancy = true,
-                sandbox = false,
+                sandbox = true,
             )
     }
 }

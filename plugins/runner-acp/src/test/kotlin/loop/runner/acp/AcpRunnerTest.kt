@@ -58,7 +58,7 @@ class AcpRunnerTest {
                 usage = true,
                 cost = false,
                 occupancy = true,
-                sandbox = false,
+                sandbox = true,
             ),
             runner.capabilities,
         )
