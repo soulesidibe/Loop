@@ -297,7 +297,9 @@ class CodexSandboxTest {
 
         val config = folder.home.resolve("config.toml").readText()
         assertEquals(listOf("trust_level = \"untrusted\""), config.lines().filter { it.startsWith("trust_level") }.distinct(), config)
-        assertEquals(2, config.lines().count { it.startsWith("trust_level") }, "its path and its real path, one key each")
+        // On macOS the temporary folder sits under /var, a link to /private/var, so the real path differs; on Linux it is the same.
+        val paths = setOf(workspace.toAbsolutePath().normalize(), workspace.toRealPath())
+        assertEquals(paths.size, config.lines().count { it.startsWith("trust_level") }, "one key per distinct path: $paths")
     }
 
     @Test
