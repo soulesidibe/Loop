@@ -168,7 +168,9 @@ object CoreChecks {
                 val count = if (guards.size == 1) "1 deny guard" else "${guards.size} deny guards"
                 failures += "$against breaks $count, ${andList(guards)}:\n" + findings.joinToString("\n")
             }
-            if (failures.isNotEmpty()) return@timed failed(failures.joinToString("\n"))
+            // m5-27: the protected paths it touched, which the audit reads as violations without running the check again.
+            val protectedTouched = touched.map { (change, glob) -> "${change.describe()} (protected by $glob)" }
+            if (failures.isNotEmpty()) return@timed failed(failures.joinToString("\n"), protectedTouched)
             val passes = mutableListOf<String>()
             if (check.protect.isNotEmpty()) {
                 val checked = changes.size + headOnly.size
@@ -180,7 +182,7 @@ object CoreChecks {
                 val count = if (read == 1) "1 changed test file" else "$read changed test files"
                 passes += "$against breaks no deny guard (${check.deny.joinToString(", ") { it.key }}): $count read."
             }
-            passed(passes.joinToString("\n"))
+            passed(passes.joinToString("\n"), protectedTouched)
         }
 
     /**
@@ -574,16 +576,26 @@ object CoreChecks {
         return if (real.startsWith(root)) Located.Found(real) else Located.Outside
     }
 
-    /** What a check found: [code] 0 or 1, or a [startError] when it could not run. */
+    /**
+     * What a check found: [code] 0 or 1, or a [startError] when it could not run. [protectedPaths] are the protected paths
+     * a `diff_policy` compared and found touched, null for any other check (m5-27).
+     */
     private class Outcome(
         val code: Int?,
         val output: String,
         val startError: String? = null,
+        val protectedPaths: List<String>? = null,
     )
 
-    private fun passed(output: String) = Outcome(0, output + "\n")
+    private fun passed(
+        output: String,
+        protectedPaths: List<String>? = null,
+    ) = Outcome(0, output + "\n", protectedPaths = protectedPaths)
 
-    private fun failed(output: String) = Outcome(1, output + "\n")
+    private fun failed(
+        output: String,
+        protectedPaths: List<String>? = null,
+    ) = Outcome(1, output + "\n", protectedPaths = protectedPaths)
 
     private fun couldNotRun(reason: String) = Outcome(null, "", startError = reason)
 
@@ -606,6 +618,7 @@ object CoreChecks {
             durationMs = durationMs,
             startError = outcome.startError,
             output = outcome.output,
+            protectedPaths = outcome.protectedPaths,
         )
     }
 

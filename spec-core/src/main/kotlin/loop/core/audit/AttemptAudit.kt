@@ -1,0 +1,232 @@
+package loop.core.audit
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import loop.api.AttemptId
+import loop.api.DenyClass
+import loop.api.RecordedEvent
+import loop.api.Redactor
+import loop.core.delivery.MergeCheck
+import loop.core.events.AuditFinished
+import loop.core.events.AuditViolation
+import loop.core.events.BaseFetched
+import loop.core.events.Delivery
+import loop.core.events.EventDefinition
+import loop.core.events.PolicyDenied
+import loop.core.events.SandboxDenialsIncomplete
+import loop.core.events.SandboxDenied
+import loop.core.events.Verdict
+import loop.core.sandbox.DenyList
+import loop.core.verify.Verification
+import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceGit
+import java.io.IOException
+import java.nio.file.Path
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * The local audit of one attempt (m5-27, PLAN 11.2 layer 4, stories 159 and 160). It needs no model. [snapshot] reads the
+ * project's refs before the agent's first turn; [run] audits the attempt, as a phase of its verification after the
+ * holdouts, or on its own at the end of an attempt that ended without a result. Each finding has its source:
+ *
+ * - **Refs.** Only the refs Loop alone writes in the [project] can be a violation (`docs/workspaces.md`):
+ *   `refs/heads/loop/<key>` ([branchAudited], false in `hooks` mode, where it is the worktree's own branch),
+ *   `refs/loop/base/<base>`, `refs/loop/workspace/<key>` and `refs/loop/workspace-base/<key>`, each where Loop last wrote it:
+ *   as at the snapshot, or at Loop's own write since, which its events say. Any other moved ref is evidence only, since
+ *   the operator's own writes (a `git pull`, a branch) cannot be told from an agent's (ADR 0002).
+ * - **Protected files.** The protected paths the verification's `diff_policy` checks found, reused, never run again.
+ * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
+ *   of a deny list path or executable ([denyPaths]). Any other denial is evidence only.
+ * - **Network** is not audited until the proxy (m5-33).
+ *
+ * A sandbox denial list is best effort (m5-38): `sandbox_denials_incomplete` makes the report say the list is
+ * incomplete, and no denial read is never taken as proof that nothing was denied. The audit records `audit_finished` with
+ * the counts and one `audit_violation` per violation, and saves its findings as evidence, all redacted.
+ */
+class AttemptAudit(
+    val attemptId: AttemptId,
+    private val project: Path,
+    private val key: String,
+    private val branchAudited: Boolean,
+    private val deny: DenyList,
+    private val denyPaths: DenyPaths,
+    private val trail: AuditTrail,
+    private val git: WorkspaceGit,
+    private val redactor: Redactor,
+    private val record: suspend (EventDefinition, Map<String, String>) -> Unit,
+    /** Saves the evidence text and returns its reference, null when none is kept. Throws on a failed write. */
+    private val saveEvidence: (String) -> String? = { null },
+    private val io: CoroutineContext = Dispatchers.IO,
+) {
+    /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
+    private var before: Map<String, String>? = null
+
+    /** The refs Loop alone writes for this attempt's workspace key, beside the `refs/loop/base/` prefix. */
+    private val keyRefs: Set<String> =
+        setOfNotNull(
+            "$BRANCH_PREFIX$key".takeIf { branchAudited },
+            "$WORKSPACE_PREFIX$key",
+            "$WORKSPACE_BASE_PREFIX$key",
+        )
+
+    /** Reads the project's refs, before the agent's first turn, and starts keeping the attempt's events. */
+    suspend fun snapshot() {
+        trail.open(attemptId)
+        before = refs().getOrNull()
+    }
+
+    /**
+     * Audits the attempt: [protectedPaths] are the protected paths its verification's `diff_policy` checks found, null
+     * when none ran; [stage] is [AuditFinished.VERIFY] or [AuditFinished.END]. Records the events, saves the evidence
+     * when it found something, and returns the report.
+     */
+    suspend fun run(
+        protectedPaths: List<String>?,
+        stage: String,
+    ): AuditReport {
+        val events = trail.events(attemptId)
+        val findings = mutableListOf<AuditFinding>()
+        val notAudited = mutableListOf<String>()
+        val incomplete = mutableListOf<String>()
+        when (val refs = refFindings(events)) {
+            null -> notAudited += REFS
+            else -> findings += refs
+        }
+        if (protectedPaths == null) {
+            notAudited += PROTECTED_FILES
+        } else {
+            findings += protectedPaths.map { AuditFinding(AuditViolation.PROTECTED_FILES, it, PROTECTED_DETAIL, violation = true) }
+        }
+        findings += events.mapNotNull(::denialFinding)
+        if (events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
+        notAudited += NETWORK
+        val redacted = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
+        val report = AuditReport(redacted, notAudited, incomplete)
+        val evidenceFile = if (redacted.isEmpty()) null else save(report, stage)
+        report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
+        record(
+            AuditFinished,
+            listOfNotNull(
+                AuditFinished.VIOLATIONS to report.violations.size.toString(),
+                AuditFinished.EVIDENCE to report.evidence.size.toString(),
+                AuditFinished.NOT_AUDITED to notAudited.joinToString(","),
+                incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
+                evidenceFile?.let { AuditFinished.EVIDENCE_FILE to it },
+                AuditFinished.WHEN to stage,
+            ).toMap(),
+        )
+        return report.copy(evidenceFile = evidenceFile)
+    }
+
+    /** The findings of the moved refs, null when the refs could not be read now or at the snapshot. */
+    private suspend fun refFindings(events: List<RecordedEvent>): List<AuditFinding>? {
+        val before = before ?: return null
+        val after = refs().getOrElse { return null }
+        val wrote = loopWrites(events)
+        return (before.keys + after.keys).sorted().mapNotNull { ref ->
+            val was = before[ref]
+            val now = after[ref]
+            if (was == now) return@mapNotNull null
+            val loopOnly = ref in keyRefs || ref.startsWith(BASE_PREFIX)
+            if (loopOnly && now != null && now.equals(wrote(ref), ignoreCase = true)) return@mapNotNull null
+            val detail =
+                when {
+                    was == null -> "created at $now"
+                    now == null -> "deleted, it was at $was"
+                    else -> "moved from $was to $now"
+                }
+            val where = if (loopOnly) ", not where Loop last wrote it" else ", a ref Loop does not write alone"
+            AuditFinding(AuditViolation.REFS, ref, detail + where, violation = loopOnly)
+        }
+    }
+
+    /** Where Loop wrote each of its refs since the snapshot, as the events say, null for a ref it did not write. */
+    private fun loopWrites(events: List<RecordedEvent>): (String) -> String? {
+        val ownBase = events.lastOrNull { it.kind == BaseFetched.name }?.data?.get(Delivery.SHA)
+        val imported =
+            events
+                .lastOrNull { it.kind == Verdict.name && it.data[Verdict.VERDICT] == Verification.VERIFIED }
+                ?.data
+                ?.get(Verdict.FINGERPRINT)
+                ?.let(WorkspaceFingerprint::committedHead)
+        return { ref ->
+            when {
+                ref.startsWith(BASE_PREFIX) -> trail.lastBaseWrite(ref)
+                ref == "$WORKSPACE_BASE_PREFIX$key" -> ownBase
+                ref == "$BRANCH_PREFIX$key" -> imported
+                else -> null
+            }
+        }
+    }
+
+    /** The finding of a denial event, null for another event. */
+    private fun denialFinding(event: RecordedEvent): AuditFinding? =
+        when (event.kind) {
+            PolicyDenied.name -> {
+                val id = event.data[PolicyDenied.ID] ?: DenyList.OTHER
+                val violation = deny.entries.firstOrNull { it.id == id }?.denyClass == DenyClass.Violation
+                val detail = "the ${event.data[PolicyDenied.RUNNER] ?: "runner"} policy denied ${event.data[PolicyDenied.COMMAND].orEmpty()}"
+                AuditFinding(AuditViolation.POLICY_DENIED, id, detail, violation)
+            }
+            SandboxDenied.name -> {
+                val target = event.data[SandboxDenied.TARGET].orEmpty()
+                val process = event.data[SandboxDenied.PROCESS] ?: "process"
+                val detail = "the sandbox denied the $process ${event.data[SandboxDenied.OPERATION] ?: "an operation"}"
+                AuditFinding(AuditViolation.SANDBOX_DENIED, target, detail, denyPaths.matches(target))
+            }
+            else -> null
+        }
+
+    /** The project's refs by name, with their objects. */
+    private suspend fun refs(): Result<Map<String, String>> =
+        try {
+            val outcome = withContext(io) { git.run(project, "for-each-ref", "--format=%(objectname) %(refname)") }
+            if (outcome.code != 0) {
+                Result.failure(IOException("git for-each-ref failed in $project: ${outcome.firstLine()}"))
+            } else {
+                Result.success(
+                    outcome.stdout
+                        .lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .associate { line -> line.substringAfter(' ') to line.substringBefore(' ') },
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+    /** Saves the evidence of [report]; a failed write keeps no file and never stops the audit, the events still say it all. */
+    private suspend fun save(
+        report: AuditReport,
+        stage: String,
+    ): String? =
+        try {
+            withContext(io) { saveEvidence(report.evidenceText(attemptId, stage)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+    companion object {
+        const val BRANCH_PREFIX = "refs/heads/loop/"
+        const val WORKSPACE_PREFIX = "refs/loop/workspace/"
+        const val WORKSPACE_BASE_PREFIX = "refs/loop/workspace-base/"
+        val BASE_PREFIX: String = MergeCheck.baseRef("")
+
+        /** What [AuditReport.notAudited] and [AuditReport.incomplete] name. */
+        const val REFS = "refs"
+        const val PROTECTED_FILES = "protected_files"
+        const val NETWORK = "network"
+        const val SANDBOX_DENIALS = "sandbox_denials"
+
+        /** The reason of a verdict refuted by the audit, and of the attempt it ends. */
+        const val REASON = "audit"
+
+        private const val PROTECTED_DETAIL = "the diff_policy check of the verification found a protected path touched"
+    }
+}
