@@ -29,8 +29,6 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
-import org.junit.jupiter.api.parallel.ResourceAccessMode
-import org.junit.jupiter.api.parallel.ResourceLock
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.ServerSocketChannel
@@ -66,10 +64,10 @@ import kotlin.time.Clock
  * class checks at its end that the owner's search list and default keychain are the same as before. Skips with a
  * reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
  *
- * Each case that starts a sandboxed process holds [RealSeatbelt.LOG_LOCK] alone, so it never runs beside another real
- * Seatbelt case of the cli, and the turn, the reviewer and the keychain cases share one agent home, set up once by the
- * first of them. `tmutil addexclusion`, about 11 seconds, runs once, in a case that starts no sandboxed process and so
- * holds no lock.
+ * The class holds the unified log from its start to its end ([RealSeatbelt.holdLog]), so it never runs beside
+ * AgentProfileSeatbeltTest, and its cases run in parallel. The turn, the reviewer and the keychain cases share one agent
+ * home, set up once by the first of them. No case runs the real `tmutil addexclusion`, about 11 seconds: the setup and
+ * the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner checks the real one.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Execution(ExecutionMode.CONCURRENT)
@@ -78,6 +76,7 @@ class ClaudeCodeSeatbeltTest {
     private lateinit var base: Path
     private lateinit var sandbox: Sandbox
     private lateinit var ownerKeychains: KeychainDomain
+    private lateinit var logHold: RealSeatbelt.LogHold
 
     /** The `loop` launcher the agent's `loop tool mcp` runs, built from the test's classpath: no `installDist` needed. */
     private lateinit var launcher: Path
@@ -87,7 +86,7 @@ class ClaudeCodeSeatbeltTest {
 
     /**
      * The agent home of [sharedLoopHome], set up as the sign in command sets it up and holding a stand in login, made by
-     * the first case that needs it, under [RealSeatbelt.LOG_LOCK] like every case that uses it.
+     * the first case that needs it.
      */
     private val shared: ClaudeAgentHome by lazy { signedIn(sharedLoopHome) }
 
@@ -98,6 +97,7 @@ class ClaudeCodeSeatbeltTest {
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
+        logHold = RealSeatbelt.holdLog(ClaudeCodeSeatbeltTest::class.java)
         ownerKeychains = ownerKeychainDomain()
         // Not under the user temporary folder or a `/tmp/loop` prefix, which every profile closes or denies.
         base = Files.createTempDirectory(Path.of("/private/tmp"), "cc-seatbelt-").toRealPath()
@@ -122,6 +122,7 @@ class ClaudeCodeSeatbeltTest {
                 )
             }
         }.onFailure { failures.add(it) }
+        runCatching { if (::logHold.isInitialized) logHold.release() }.onFailure { failures.add(it) }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach(first::addSuppressed)
             throw first
@@ -129,7 +130,6 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    @ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `a replayed turn runs in the agent profile, its loop tool mcp call reaches the broker, another socket is an agent denial`() {
         val root = base.resolve("turn").createDirectories()
         val fixture = LoopFixture(root, loopHome = sharedLoopHome)
@@ -176,7 +176,6 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    @ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `the reviewer's profile refuses a write in the workspace, recorded as a sandbox_denied event of kind reviewer`() {
         val root = base.resolve("reviewer").createDirectories()
         val home = root.resolve("home").createDirectories()
@@ -227,7 +226,6 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    @ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `in the agent profile the login keychain is unreadable by cat and security while security reads the agent keychain's item`() {
         val root = base.resolve("keychains").createDirectories()
         val home = root.resolve("home").createDirectories()
@@ -285,7 +283,6 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    @ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `the agent home's setup makes its keychain the default and only one of its HOME, modes 0700 and 0600, unlocked before a run`() {
         val root = base.resolve("setup").createDirectories()
         val home = root.resolve("home").createDirectories()
@@ -307,7 +304,7 @@ class ClaudeCodeSeatbeltTest {
         val keychain = agentHome.keychain.toRealPath().toString()
         assertEquals(listOf(keychain), searchList(agentHome.root).map { Path.of(it).toRealPath().toString() })
         assertEquals(keychain, Path.of(defaultKeychain(agentHome.root)).toRealPath().toString())
-        // Excluded from Time Machine: the real tmutil runs in the case of its own below.
+        // Excluded from Time Machine: ClaudeAgentHomeBackupTest of the runner runs the real tmutil.
         assertEquals(listOf(agentHome.root), excluded.toList())
         // The owner's preferences, the test home's here, are never written by the setup.
         assertFalse(home.resolve("Library/Preferences/com.apple.security.plist").exists())
@@ -334,7 +331,6 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    @ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `loop run refuses Claude Code in the sandbox while the agent keychain holds no login, naming the sign in, reading no value`() {
         val root = base.resolve("refusal").createDirectories()
         val fixture = LoopFixture(root)
@@ -385,7 +381,6 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    @ResourceLock(RealSeatbelt.LOG_LOCK, mode = ResourceAccessMode.READ_WRITE)
     fun `the sign in command rewrites the config first, then runs claude auth login in the agent home, the owner's home unreadable`() {
         val root = base.resolve("sign-in").createDirectories()
         val home = root.resolve("home").createDirectories()
@@ -451,16 +446,6 @@ class ClaudeCodeSeatbeltTest {
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
     }
 
-    @Test
-    fun `the agent home is excluded from Time Machine with tmutil`() {
-        val agentHome = ClaudeAgentHome.of(base.resolve("time-machine/loop-home"))
-        agentHome.root.createDirectories()
-
-        agentHome.excludeFromBackup().getOrThrow()
-
-        assertContains(host("/usr/bin/tmutil", "isexcluded", agentHome.root.toString()), "[Excluded]")
-    }
-
     /** A folder of the owner's only, mode 0700, as the broker wants its folder. */
     private fun folder(path: Path): Path {
         Files.createDirectory(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
@@ -469,8 +454,8 @@ class ClaudeCodeSeatbeltTest {
 
     /**
      * Claude Code's agent home under [loopHome], set up as the sign in command sets it up, its keychain holding a stand
-     * in login item. Not excluded from Time Machine: `tmutil addexclusion` takes about 11 seconds, and a case of its own
-     * checks the exclusion.
+     * in login item. Not excluded from Time Machine: `tmutil addexclusion` takes about 11 seconds, and
+     * `ClaudeAgentHomeBackupTest` of the runner checks the real exclusion.
      */
     private fun signedIn(loopHome: Path): ClaudeAgentHome {
         val home = ClaudeAgentHome.of(loopHome)
