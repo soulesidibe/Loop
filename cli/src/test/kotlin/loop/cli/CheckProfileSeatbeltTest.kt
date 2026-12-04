@@ -233,9 +233,8 @@ class CheckProfileSeatbeltTest {
                 val replace = sandboxed(profile, "ln -s '$documents' '$pinnedWorkspace'; mkdir '$pinnedWorkspace'", cwd = temp)
                 assertFalse(Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS), "the $name profile replaced the workspace: $replace")
             } finally {
-                if (Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.delete(pinnedWorkspace)
-                }
+                val made = Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS)
+                if (made && !Files.isDirectory(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS)) Files.delete(pinnedWorkspace)
                 if (!Files.exists(pinnedWorkspace, LinkOption.NOFOLLOW_LINKS)) Files.move(away, pinnedWorkspace)
             }
         }
