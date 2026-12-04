@@ -40,6 +40,7 @@ class KeychainCommandTest {
     @Test
     fun `loop keychain init makes the file with the empty password and no lock, then keeps it, touching no other keychain`() {
         onMacOs()
+        val seeded = seedSearchList()
 
         val made = fixture.inProcess("keychain", "init", keychain = keychain())
         security("lock-keychain", file.toString())
@@ -51,9 +52,10 @@ class KeychainCommandTest {
         assertEquals("Loop's keychain file $file exists, it unlocks with the empty password and its lock is off.\n", again.stdout)
         assertEquals("Keychain \"$file\" no-timeout", security("show-keychain-info", file.toString()).trim())
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
-        // No login keychain made or opened in this HOME, and the file is on no search list.
-        assertEquals(listOf(file), keychains.listDirectoryEntries().filter { it.fileName.toString().endsWith("-db") })
-        assertFalse(file.toString() in security("list-keychains", "-d", "user"))
+        // No login keychain made or opened in this HOME, the search list and the default keychain are the seeded ones.
+        assertEquals(setOf(file, seeded), keychains.listDirectoryEntries().filter { it.fileName.toString().endsWith("-db") }.toSet())
+        assertEquals("\"${seeded.toRealPath()}\"", security("list-keychains", "-d", "user").trim())
+        assertEquals("\"${seeded.toRealPath()}\"", security("default-keychain", "-d", "user").trim())
     }
 
     @Test
@@ -147,10 +149,33 @@ class KeychainCommandTest {
     }
 
     @Test
+    fun `the value set reads is learned by the redactor of the command, trimmed, under its keychain reference`() {
+        val scope = RedactorScope(fallbackRedactor(emptyMap()))
+
+        learnKeychainValue(scope, "loop-l207", "  $value \n")
+
+        assertEquals("token [redacted:keychain:loop-l207] end", scope.redactor.redact("token $value end"))
+    }
+
+    @Test
     fun `the paths of a sandbox profile refuse a relative keychain file, before any command runs`() {
         val error = hostPaths(emptyMap(), fixture.homeDir, Path.of("keys/loop.keychain-db")).exceptionOrNull()
 
         assertEquals("LOOP_KEYCHAIN must be an absolute path, got \"keys/loop.keychain-db\"", error?.message)
+    }
+
+    /**
+     * Makes `Library/Preferences` under the fixture's `HOME`, where `security` keeps its search list, and a keychain of
+     * its own that it names as the user list and the default keychain, so a write to either would show. Gives that keychain.
+     */
+    private fun seedSearchList(): Path {
+        Files.createDirectories(fixture.homeDir.resolve("Library/Preferences"))
+        val seeded = Files.createDirectories(keychains).resolve("seeded.keychain-db")
+        security("create-keychain", "-p", "", seeded.toString())
+        security("list-keychains", "-d", "user", "-s", seeded.toString())
+        security("default-keychain", "-d", "user", "-s", seeded.toString())
+        assertEquals("\"${seeded.toRealPath()}\"", security("default-keychain", "-d", "user").trim())
+        return seeded
     }
 
     /** Runs the real `security` with [args] and the fixture's `HOME` only, and gives its output; fails on a non zero exit. */

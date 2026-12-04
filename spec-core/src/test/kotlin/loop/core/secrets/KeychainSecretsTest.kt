@@ -44,6 +44,12 @@ class KeychainSecretsTest {
     /** Loop-207: what the fake's `security -i` got on its standard input. */
     private val stdin: Path by lazy { root.resolve("stdin.log") }
 
+    /** Loop-207: when it exists, the exit code the fake's `security -i` gives, an add that failed. */
+    private val addExit: Path by lazy { root.resolve("add-exit") }
+
+    /** Loop-207: when it exists, what the fake's `dump-keychain` prints. */
+    private val dump: Path by lazy { root.resolve("dump.txt") }
+
     /** The `security` calls that read an item, without the unlock that comes before each. */
     private fun reads(): List<String> = calls.readText().lines().filter { it.startsWith("find-generic-password") }
 
@@ -58,6 +64,7 @@ class KeychainSecretsTest {
             |  [ "${'$'}2" = -p ] && [ -z "${'$'}3" ] && [ ${'$'}# = 4 ] || exit 2
             |  [ -f "$unlockExit" ] || exit 0
             |  code=${'$'}(cat "$unlockExit")
+            |  [ "${'$'}code" = hang ] && sleep 30
             |  case "${'$'}code" in
             |    49) echo "security: SecKeychainUnlock $file: The specified keychain is not a valid keychain file." >&2 ;;
             |    51) echo "security: SecKeychainUnlock $file: The user name or passphrase you entered is not correct." >&2 ;;
@@ -65,7 +72,16 @@ class KeychainSecretsTest {
             |  esac
             |  exit "${'$'}code"
             |fi
-            |[ "${'$'}1" = -i ] && { cat > "$stdin"; exit 0; }
+            |if [ "${'$'}1" = -i ]; then
+            |  cat > "$stdin"
+            |  [ -f "$addExit" ] || exit 0
+            |  echo "security: SecKeychainItemCreateFromContent: something went wrong" >&2
+            |  exit "${'$'}(cat "$addExit")"
+            |fi
+            |if [ "${'$'}1" = dump-keychain ]; then
+            |  [ -f "$dump" ] && cat "$dump"
+            |  exit 0
+            |fi
             |[ "${'$'}1" = delete-generic-password ] && exit 44
             |[ "${'$'}1" = find-generic-password ] && [ "${'$'}2" = -s ] && [ "${'$'}4" = -w ] && [ "${'$'}5" = "$file" ] && [ ${'$'}# = 5 ] || exit 2
             |case "${'$'}3" in
@@ -346,6 +362,27 @@ class KeychainSecretsTest {
     }
 
     @Test
+    fun `an unlock that cannot start or does not answer in time names Loop's keychain file`() {
+        val cannotStart = KeychainSecrets(security = root.resolve("no-such-security"), file = file).read("loop-token").exceptionOrNull()
+        unlockExit.writeText("hang")
+        val hung = keychain(timeoutSeconds = 1).read("loop-token").exceptionOrNull()
+
+        assertTrue(
+            cannotStart?.message.orEmpty().startsWith(
+                "the Keychain item loop-token could not be read, Loop's keychain file $file did not unlock, " +
+                    "${root.resolve("no-such-security")} cannot start: ",
+            ),
+            cannotStart?.message,
+        )
+        assertEquals(
+            "the Keychain item loop-token could not be read, Loop's keychain file $file did not unlock, " +
+                "security did not answer within 1 seconds",
+            hung?.message,
+        )
+        assertEquals(emptyList(), reads())
+    }
+
+    @Test
     fun `a security path that is not absolute is refused naming the service, never looked up on PATH`() {
         val error =
             KeychainSecrets(
@@ -431,22 +468,88 @@ class KeychainSecretsTest {
     }
 
     @Test
-    fun `store hands the value to security -i on its standard input, never in an argument`() {
+    fun `store hands the trimmed value to security -i on its standard input, never in an argument`() {
         val stored = "ghp_l207 \"quoted\" back\\slash"
 
-        keychain().store("loop-new", stored).getOrThrow()
+        keychain().store("loop-new", "  $stored \n").getOrThrow()
 
         val log = calls.readText()
         assertFalse("ghp_l207" in log, log)
         assertEquals(
-            listOf("unlock-keychain -p  $file", "delete-generic-password -s loop-new $file", "-i"),
+            listOf("unlock-keychain -p  $file", "dump-keychain $file", "-i"),
             log.lines().filter { it.isNotBlank() },
         )
         assertEquals(
-            "add-generic-password -a loop -s \"loop-new\" -w \"ghp_l207 \\\"quoted\\\" back\\\\slash\" " +
+            "add-generic-password -a \"loop\" -s \"loop-new\" -w \"ghp_l207 \\\"quoted\\\" back\\\\slash\" " +
                 "-T /usr/bin/security \"$file\"\n",
             stdin.readText(),
         )
+    }
+
+    @Test
+    fun `store adds under an account the service does not use, then deletes the items of every other, the empty and hex ones included`() {
+        dump.writeText(
+            """
+            |keychain: "$file"
+            |class: "genp"
+            |attributes:
+            |    "acct"<blob>="loop"
+            |    "svce"<blob>="loop-new"
+            |keychain: "$file"
+            |class: "genp"
+            |attributes:
+            |    "acct"<blob>="me"
+            |    "svce"<blob>="loop-new"
+            |keychain: "$file"
+            |class: "genp"
+            |attributes:
+            |    "acct"<blob>=<NULL>
+            |    "svce"<blob>="loop-new"
+            |keychain: "$file"
+            |class: "genp"
+            |attributes:
+            |    "acct"<blob>=0xC3A9
+            |    "svce"<blob>="loop-new"
+            |keychain: "$file"
+            |class: "genp"
+            |attributes:
+            |    "acct"<blob>="other"
+            |    "svce"<blob>="loop-newer"
+            |keychain: "$file"
+            |class: "inet"
+            |attributes:
+            |    "acct"<blob>="web"
+            |    "svce"<blob>="loop-new"
+            |
+            """.trimMargin(),
+        )
+
+        keychain().store("loop-new", value).getOrThrow()
+
+        assertEquals(
+            listOf(
+                "unlock-keychain -p  $file",
+                "dump-keychain $file",
+                "-i",
+                "delete-generic-password -a loop -s loop-new $file",
+                "delete-generic-password -a me -s loop-new $file",
+                "delete-generic-password -a  -s loop-new $file",
+                "delete-generic-password -a \u00e9 -s loop-new $file",
+            ),
+            calls.readText().lines().filter { it.isNotBlank() },
+        )
+        assertTrue(stdin.readText().startsWith("add-generic-password -a \"loop-1\" -s \"loop-new\" "), stdin.readText())
+    }
+
+    @Test
+    fun `a failed add keeps the old item, deletes nothing, and says no word of security's stderr`() {
+        addExit.writeText("25")
+        dump.writeText("keychain: \"$file\"\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"me\"\n    \"svce\"<blob>=\"loop-new\"\n")
+
+        val error = keychain().store("loop-new", value).exceptionOrNull()
+
+        assertEquals("security add-generic-password exited with 25, the item loop-new is unchanged", error?.message)
+        assertEquals(listOf("unlock-keychain -p  $file", "dump-keychain $file", "-i"), calls.readText().lines().filter { it.isNotBlank() })
     }
 
     @Test
@@ -467,6 +570,32 @@ class KeychainSecretsTest {
             keychain.store("two words", "ghp_value").exceptionOrNull()?.message,
         )
         assertFalse(calls.exists(), "security ran")
+    }
+
+    @Test
+    fun `store refuses a value that is not ASCII, which security would read back as hex, and runs no security`() {
+        val error = keychain().store("loop-new", "ghp_caf\u00e9_l207").exceptionOrNull()
+
+        assertEquals("the value of loop-new holds a character that is not ASCII, which security reads back as hex", error?.message)
+        assertFalse(calls.exists(), "security ran")
+    }
+
+    @Test
+    fun `store refuses a value over 1024 bytes and a command line over 2048, before any security runs`() {
+        val long = "ghp_" + "a".repeat(1021)
+        val longService = "loop-" + "s".repeat(1100)
+
+        val tooLong = keychain().store("loop-new", long).exceptionOrNull()
+        val tooLongLine = keychain().store(longService, "ghp_" + "a".repeat(1000)).exceptionOrNull()
+
+        assertEquals("the value of loop-new is 1025 bytes, over the limit of 1024", tooLong?.message)
+        assertTrue(
+            tooLongLine?.message.orEmpty().startsWith("the command that stores $longService is ") &&
+                tooLongLine?.message.orEmpty().endsWith(" bytes, over the limit of 2048 that security -i reads safely"),
+            tooLongLine?.message,
+        )
+        assertFalse(calls.exists(), "security ran")
+        assertFalse(stdin.exists())
     }
 
     @Test
