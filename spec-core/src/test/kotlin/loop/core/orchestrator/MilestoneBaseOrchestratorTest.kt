@@ -388,6 +388,11 @@ class MilestoneBaseOrchestratorTest {
         runTest {
             val runner = FakeRunner()
             val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            // The project is a repository with no loop/t-1, as the workspace hooks never made one here.
+            git(project, "init", "-q", "-b", "main")
+            val tip = commit(project, "a.txt", "one\n")
+            remote("release/m5").tip = tip
+            remote("release/m6").tip = tip
             val orchestrator = orchestrator(tracker, runner = runner)
             orchestrator.tick()
             tracker.issues[0] = issue("t-1", "M6")
@@ -734,6 +739,109 @@ class MilestoneBaseOrchestratorTest {
                     .orEmpty()
             assertContains(reason, "release/m5")
             assertContains(reason, "could not reach github.com")
+        }
+
+    /** The project's `loop/t-1` one commit ahead of [from], as an earlier import of a verified commit leaves it. */
+    private fun projectLoopBranch(from: String): String {
+        git(project, "checkout", "-q", "-b", "loop/t-1", from)
+        val tip = commit(project, "work.txt", "earlier work\n")
+        git(project, "checkout", "-q", "main")
+        return tip
+    }
+
+    @Test
+    fun `Loop-221 a clone of a release branch issue starts at the project's loop branch and is worked again, never parked`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val tip = projectLoopBranch(release)
+            val runner = FakeRunner()
+            val orchestrator = orchestrator(FakeTracker(listOf(issue("t-1", "M5"))), runner = runner, clone = true)
+            orchestrator.tick()
+            val first = runner.calls.single().first
+            assertEquals(tip, git(first.workspace, "rev-parse", "HEAD"), "the clone starts at the project's loop/t-1")
+            assertEquals(release, first.baseRef)
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(emptyList(), sink.events.filter { it.kind == "issue_parked" }, "its own branch is not another base")
+            assertEquals(listOf("Work on t-1 from release/m5", "Work on t-1 from release/m5"), runner.calls.map { it.second })
+        }
+
+    @Test
+    fun `Loop-221 an issue with no milestone whose clone starts at the project's loop branch ahead of main runs again, never parked`() =
+        runTest {
+            val (main, _) = releaseProject()
+            projectLoopBranch(main)
+            val runner = FakeRunner()
+            val orchestrator = orchestrator(FakeTracker(listOf(issue("t-1", null))), runner = runner, clone = true)
+            orchestrator.tick()
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(emptyList(), sink.events.filter { it.kind == "issue_parked" }, "no base changed")
+            assertEquals(listOf("Work on t-1 from main", "Work on t-1 from main"), runner.calls.map { it.second })
+        }
+
+    @Test
+    fun `Loop-221 a release issue whose workspace was removed while the project holds its loop branch stays parked after loop resume`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val runner = FakeRunner()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            val orchestrator = orchestrator(tracker, runner = runner, clone = true)
+            orchestrator.tick()
+            // A passed verification imported the release based work into the project's loop/t-1.
+            git(project, "update-ref", "refs/heads/loop/t-1", release)
+            tracker.issues[0] = issue("t-1", null)
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+            assertEquals(1, sink.events.count { it.kind == "issue_parked" })
+            // The remedy of the first park's text, half followed: the workspace is removed, the branch is not.
+            workspace.toFile().deleteRecursively()
+            WorkspaceClones(project, workspaceGit).dropKeep(WorkspaceKey("t-1"))
+            parked.unpark(PROJECT, "id-t-1").getOrThrow()
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(listOf("Work on t-1 from release/m5"), runner.calls.map { it.second }, "the release work was carried to main")
+            val parks = sink.events.filter { it.kind == "issue_parked" }
+            assertEquals(2, parks.size)
+            val error = parks.last().data["error"].orEmpty()
+            assertTrue(error.startsWith("base_changed release/m5 main: "), error)
+            assertContains(
+                error,
+                "remove the workspace and the branch loop/t-1 of the project, or put the milestone back, then loop resume",
+            )
+            assertEquals(emptyList(), remote("main").calls, "main was asked")
+        }
+
+    @Test
+    fun `Loop-221 in hooks mode a release branch issue whose project keeps its loop branch parks once its milestone is removed`() =
+        runTest {
+            val (_, release) = releaseProject()
+            val runner = FakeRunner()
+            val tracker = FakeTracker(listOf(issue("t-1", "M5")))
+            val orchestrator = orchestrator(tracker, runner = runner)
+            orchestrator.tick()
+            // The worktree hooks made loop/t-1 from release/m5; the worktree is gone, the branch is not.
+            git(project, "update-ref", "refs/heads/loop/t-1", release)
+            workspace.toFile().deleteRecursively()
+            tracker.issues[0] = issue("t-1", null)
+
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(listOf("Work on t-1 from release/m5"), runner.calls.map { it.second })
+            val error =
+                sink.events
+                    .single { it.kind == "issue_parked" }
+                    .data["error"]
+                    .orEmpty()
+            assertTrue(error.startsWith("base_changed release/m5 main: "), error)
+            assertContains(error, "loop/t-1")
         }
 
     @Test
