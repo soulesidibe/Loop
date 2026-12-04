@@ -295,7 +295,10 @@ class AcpRunner internal constructor(
                                         drainStoppedUsage(event.text)?.let { reports += it }
                                     }
                                     // m5-22a: what the sandbox denied the process, known once it ended.
-                                    if (event is ProcessEvent.Exited) latest?.let { reports += AgySandbox.denials(event, it.sessionId, it.turnId) }
+                                    val ended = latest
+                                    if (event is ProcessEvent.Exited && ended != null) {
+                                        reports += AgySandbox.denials(event, ended.sessionId, ended.turnId)
+                                    }
                                 }
                             }
                         process.job.cancelAndJoin()
@@ -309,7 +312,9 @@ class AcpRunner internal constructor(
                                         wake = false,
                                         wakeMessages = 0,
                                     )
-                                if (sandbox != null) reports += RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD)
+                                if (sandbox != null) {
+                                    reports += RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD)
+                                }
                             }
                         }
                     }
@@ -637,7 +642,8 @@ class AcpRunner internal constructor(
                         is ProcessEvent.Started -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             if (live === process) live = null
-                            val sandboxFailed = sandbox != null && (SANDBOX_WRAP in event.message || event.message.startsWith(SANDBOX_PROFILE))
+                            val sandboxFailed =
+                                sandbox != null && (SANDBOX_WRAP in event.message || event.message.startsWith(SANDBOX_PROFILE))
                             return fail(null, if (sandboxFailed) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message))
                         }
                         is ProcessEvent.Exited -> {
