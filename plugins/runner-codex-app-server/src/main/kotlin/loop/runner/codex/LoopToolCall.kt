@@ -65,7 +65,20 @@ internal class LoopToolCall(
         val success: Boolean,
         val text: String,
         val sandboxed: SandboxedCommand? = null,
-    )
+    ) {
+        /**
+         * Answers the session with this reply through [send]. When [send] fails (the app server is gone, or the turn
+         * was cancelled), the [sandboxed] command is freed, its denials unread, and the failure thrown again.
+         */
+        suspend fun answerWith(send: suspend (Reply) -> Unit) {
+            try {
+                send(this)
+            } catch (e: Throwable) {
+                sandboxed?.release()
+                throw e
+            }
+        }
+    }
 
     /**
      * Calls [tool] with [arguments] in [workspace], `loop tool mcp` started with exactly [env], wrapped by [wrap] when

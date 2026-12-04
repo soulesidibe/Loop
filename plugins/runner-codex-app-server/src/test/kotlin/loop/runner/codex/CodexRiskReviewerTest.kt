@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -296,7 +297,7 @@ class CodexRiskReviewerTest {
         val wrapped = fake.sandbox.wrapped.single()
         assertEquals(workspace, wrapped.command.cwd)
         val process = fake.processes.single()
-        assertEquals(CodexSandbox(sandbox, host).needs(CodexSandbox.Folder(process.temp)), process.needs, "the reviewer's needs")
+        assertEquals(CodexSandbox(sandbox).needs(CodexSandbox.Folder(process.temp)), process.needs, "the reviewer's needs")
         assertTrue(process.needs.stateFolders.isEmpty(), "no writable folder of the owner's Codex home: ${process.needs}")
         assertTrue(process.temp.resolve("codex/config.toml") in process.needs.config, "${process.needs}")
         assertEquals(
@@ -363,11 +364,52 @@ class CodexRiskReviewerTest {
         val folder = fake.processes.single().temp
         try {
             assertEquals(verdict, review.getOrThrow().text, "the review still answers")
-            assertEquals(listOf("loop: could not delete the codex review folder $folder"), warnings)
+            assertEquals(1, warnings.size, "$warnings")
+            assertTrue(warnings.single().startsWith("loop: could not delete the codex review folder $folder: "), "$warnings")
         } finally {
             folder.toFile().setWritable(true, true)
             folder.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `m5-21 a link the reviewer planted in its folder is deleted, never followed`() {
+        val outside = dir.resolve("outside").createDirectories()
+        outside.resolve("kept.txt").writeText("kept\n")
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                // The reviewer's profile writes its folder: a link to a folder outside it, in a folder and at the top.
+                shell(
+                    "mkdir -p \"${'$'}TMPDIR/../nested\" && ln -s '$outside' \"${'$'}TMPDIR/../nested/link\" && ln -s '$outside' \"${'$'}TMPDIR/../link\"",
+                )
+                notification(agentMessage("msg-1", verdict, "final_answer"))
+                turnCompleted()
+            }
+        val fake = FakeRunnerSandbox(dir.resolve("loop-home"))
+        val warnings = mutableListOf<String>()
+        val host = mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString())
+
+        val review =
+            runBlocking {
+                CodexRiskReviewer(
+                    CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
+                    host,
+                    runnerSandbox = fake,
+                    warn = { warnings += it },
+                ).review(RiskReviewRequest(workspace, "gpt-6.1-sol", "Review this pull request.", 30_000))
+            }
+
+        assertEquals(verdict, review.getOrThrow().text)
+        assertFalse(
+            fake.processes
+                .single()
+                .temp
+                .exists(),
+            "the review folder is gone",
+        )
+        assertEquals("kept\n", outside.resolve("kept.txt").readText(), "the link's target is untouched")
+        assertEquals(emptyList(), warnings)
     }
 
     @Test
