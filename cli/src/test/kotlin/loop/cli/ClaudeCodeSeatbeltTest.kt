@@ -77,7 +77,8 @@ import kotlin.time.Clock
  * agent home, set up before the class takes the log, since its `security` runs read no denial. The test's own `security`
  * runs are sandboxed too, writing only the `HOME` they are given. No case runs the real `tmutil addexclusion`, about 11
  * seconds: the setup and the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner
- * checks the real one. Only the cases that check a denial wait for the stored log.
+ * checks the real one. Only the cases that check a denial wait for the stored log, and a case whose denial is missing
+ * from it runs its denied operation again, at most [DENIAL_TRIES] times in all ([untilDenied]).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Execution(ExecutionMode.CONCURRENT)
@@ -146,7 +147,30 @@ class ClaudeCodeSeatbeltTest {
 
     @Test
     fun `a replayed turn runs in the agent profile, its loop tool mcp call reaches the broker, another socket is an agent denial`() {
-        val root = base.resolve("turn").createDirectories()
+        // The denial is read from the stored log, best effort (m5-38): the turn runs again, in a root and an issue of its
+        // own, only when the agent denial of its connect is missing. Every try checks the rest, its failed connect included.
+        untilDenied(
+            "the agent denial of the turn's connect",
+            { n -> replayTurn(base.resolve("turn-$n").createDirectories(), "t-$n") },
+            { "no agent denial of the connect to ${it.other} in ${it.denials}\n${it.stderr}" },
+        ) { turn ->
+            turn.denials.any {
+                "network-outbound" in it &&
+                    turn.other.toString() in it &&
+                    "\"${SandboxDenied.PROCESS}\":\"${SandboxDenied.AGENT}\"" in it
+            }
+        }
+    }
+
+    /**
+     * One replayed turn of the issue [id] of a project under [root], with the shared agent home: checks that it ran in the
+     * agent profile, that its connect to another socket failed and that its `loop tool mcp` call reached the broker, and
+     * gives the `sandbox_denied` events Loop recorded for it.
+     */
+    private fun replayTurn(
+        root: Path,
+        id: String,
+    ): Turn {
         val fixture = LoopFixture(root, loopHome = sharedLoopHome)
         val tmp = root.resolve("tmp").createDirectories()
         // The broker's folder, made before `loop run` opens its socket there, with a listener of another process beside it.
@@ -159,27 +183,18 @@ class ClaudeCodeSeatbeltTest {
             val transcript = root.resolve("turn.jsonl").also { it.writeText(turnTranscript(other)) }
             val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), transcript, record)
             fixture.workflow.writeText(claudeWorkflow(claude, writable = record))
-            fixture.issue("t-1")
+            fixture.issue(id)
             TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
 
             val result = LoopCommand(host(fixture, tmp)).test(listOf("run", fixture.workflow.toString(), "--once"))
 
             assertEquals(0, result.statusCode, result.output + result.stderr)
-            assertEquals("review", fixture.stateOf("t-1"), result.output + result.stderr)
-            val rows = fixture.query("SELECT kind, data FROM events WHERE issue_id = 'default:t-1' ORDER BY seq")
+            assertEquals("review", fixture.stateOf(id), result.output + result.stderr)
+            val rows = fixture.query("SELECT kind, data FROM events WHERE issue_id = 'default:$id' ORDER BY seq")
             val outputs = rows.filter { it["kind"] == "runner_output" }.joinToString("\n") { it["data"].orEmpty() }
             // The Bash call's connect failed: nc said so and its exit was not 0.
             assertContains(outputs, "nc exit ")
             assertFalse("nc exit 0" in outputs, outputs)
-            val denials = rows.filter { it["kind"] == "sandbox_denied" }.map { it["data"].orEmpty() }
-            assertTrue(
-                denials.any {
-                    "network-outbound" in it &&
-                        other.toString() in it &&
-                        "\"${SandboxDenied.PROCESS}\":\"${SandboxDenied.AGENT}\"" in it
-                },
-                "no agent denial of the connect to $other in $denials\n${result.stderr}",
-            )
             // The MCP server the runner gave the turn is the launcher's `tool mcp`, which ran as the turn's child.
             val mcp = record.resolve("mcp.json").readText()
             assertContains(mcp, "\"mcp\"")
@@ -187,6 +202,8 @@ class ClaudeCodeSeatbeltTest {
             val argv = record.resolve("argv").readLines()
             assertContains(argv, "--strict-mcp-config")
             assertTrue(home.settings.exists())
+            val denials = rows.filter { it["kind"] == "sandbox_denied" }.map { it["data"].orEmpty() }
+            return Turn(other, denials, result.stderr)
         }
     }
 
@@ -217,27 +234,40 @@ class ClaudeCodeSeatbeltTest {
                 sandbox = runnerSandboxFor(workflow, host).getOrThrow(),
                 denials = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) { recorded.add(it) },
             ) ?: fail("no reviewer for $workflow")
-        val attempt = AttemptId("attempt-1")
 
-        val review =
-            runBlocking {
-                reviewer.review(
-                    RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 60_000, issueId = "default:t-1", attemptId = attempt),
-                )
-            }
-
-        assertTrue(review.isSuccess, "$review")
-        assertFalse(written.exists(), "the reviewer wrote $written")
-        val denied = recorded.filter { it.kind == SandboxDenied.name }
-        assertTrue(
-            denied.any {
-                it.data[SandboxDenied.PROCESS] == SandboxDenied.REVIEWER &&
+        // The denial is read from the stored log, best effort (m5-38): the review runs again, as an attempt of its own, only
+        // when the reviewer denial of its write is missing. Every try checks that the review ended and wrote nothing.
+        untilDenied(
+            "the reviewer denial of the write to $written",
+            { n ->
+                val attempt = AttemptId("attempt-$n")
+                val review =
+                    runBlocking {
+                        reviewer.review(
+                            RiskReviewRequest(
+                                workspace,
+                                "claude-sonnet-5-5",
+                                "Review this.",
+                                60_000,
+                                issueId = "default:t-1",
+                                attemptId = attempt,
+                            ),
+                        )
+                    }
+                assertTrue(review.isSuccess, "$review")
+                assertFalse(written.exists(), "the reviewer wrote $written")
+                attempt
+            },
+            { attempt -> "no reviewer denial of the write to $written for $attempt in $recorded" },
+        ) { attempt ->
+            recorded.any {
+                it.kind == SandboxDenied.name &&
+                    it.data[SandboxDenied.PROCESS] == SandboxDenied.REVIEWER &&
                     it.data[SandboxDenied.OPERATION].orEmpty().startsWith("file-write") &&
                     it.data[SandboxDenied.TARGET] == written.toString() &&
                     it.attemptId == attempt
-            },
-            "no reviewer denial of the write to $written in $recorded",
-        )
+            }
+        }
     }
 
     @Test
@@ -273,10 +303,9 @@ class ClaudeCodeSeatbeltTest {
 
         // The denial is read from the stored log, best effort (m5-38): the probe runs again only when it is missing.
         val probe =
-            generateSequence { probe(profile, workspace, env, script) }
-                .take(DENIAL_TRIES)
-                .firstOrNull { probe -> probe.denials.any { it.operation.startsWith("file-read") && it.target == login.toString() } }
-                ?: fail("no read of $login was denied in $DENIAL_TRIES tries")
+            untilDenied("the denial of a read of $login", { probe(profile, workspace, env, script) }, { "$it" }) { probe ->
+                probe.denials.any { it.operation.startsWith("file-read") && it.target == login.toString() }
+            }
         val said = probe.output.lines()
 
         assertTrue(said.any { it.startsWith("cat=") && it != "cat=0" }, "cat read the login keychain: $probe")
@@ -695,6 +724,32 @@ class ClaudeCodeSeatbeltTest {
         return pidFile.readText().trim().toLong()
     }
 
+    /**
+     * The outcome of the first of at most [DENIAL_TRIES] runs of [run], given the try's number from 1, that [denied]
+     * accepts. Denials are read from the stored log, best effort and a lower bound (m5-38): a line can reach the store
+     * late or be dropped under a burst, so a run whose expected denial is missing runs again after [SETTLE_MILLIS], and
+     * only then. A missing denial is never proof of anything: [run] checks on every try that the operation itself
+     * failed, and when no try shows the denial, the case fails with what [describe] says of each try.
+     */
+    private fun <T> untilDenied(
+        what: String,
+        run: (Int) -> T,
+        describe: (T) -> String,
+        denied: (T) -> Boolean,
+    ): T {
+        val missing = mutableListOf<String>()
+        for (n in 1..DENIAL_TRIES) {
+            if (n > 1) {
+                println("$what is missing from the stored log, try $n of $DENIAL_TRIES after ${SETTLE_MILLIS} ms\n  ${missing.last()}")
+                Thread.sleep(SETTLE_MILLIS)
+            }
+            val outcome = run(n)
+            if (denied(outcome)) return outcome
+            missing += "try $n: ${describe(outcome)}"
+        }
+        fail("$what is missing in $DENIAL_TRIES tries\n${missing.joinToString("\n")}")
+    }
+
     /** Every entry of [folder], its own mode included, with its type, mode and content, links never followed. */
     private fun tree(folder: Path): Map<String, String> =
         Files.walk(folder).use { paths ->
@@ -997,6 +1052,13 @@ class ClaudeCodeSeatbeltTest {
         val default: String,
     )
 
+    /** One replayed turn: the socket [other] its connect tried, the `sandbox_denied` events' data and `loop run`'s error. */
+    private data class Turn(
+        val other: Path,
+        val denials: List<String>,
+        val stderr: String,
+    )
+
     private data class Probe(
         val exit: Int,
         val output: String,
@@ -1035,8 +1097,11 @@ class ClaudeCodeSeatbeltTest {
         /** The most a watcher runs, should the test fail to kill it. */
         const val WATCHER_SECONDS = 120
 
-        /** How many times a probe runs when the denial it expects is missing from the stored log (m5-38). */
-        const val DENIAL_TRIES = 2
+        /** The most times a case's denied operation runs while the denial it expects is missing from the stored log (m5-38). */
+        const val DENIAL_TRIES = 3
+
+        /** The pause before a denied operation runs again, so a burst of the loaded log store can settle (as AgentProfileSeatbeltTest). */
+        const val SETTLE_MILLIS = 2_000L
 
         /** The value of every stand in login item, never Claude Code's. */
         val STAND_IN_LOGIN = "stand-in-login-" + UUID.randomUUID()
