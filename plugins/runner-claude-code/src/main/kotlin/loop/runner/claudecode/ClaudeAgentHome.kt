@@ -132,11 +132,11 @@ class ClaudeAgentHome(
      * home and before the sign in.
      */
     fun writeConfig() {
-        listOf(root, configDir, keychains, preferences).forEach(::ownFolder)
+        ownFolders()
         replace(settings, SETTINGS_JSON)
         configDir.resolve(CLAUDE_MD).deleteIfExists()
         EMPTIED.map(configDir::resolve).forEach { folder ->
-            folder.toFile().deleteRecursively()
+            AgentFolders.deleteTree(folder)
             ownFolder(folder)
         }
         resetGlobalConfig()
@@ -147,14 +147,18 @@ class ClaudeAgentHome(
      * `CLAUDE.md`, `agents/`, `skills/`, `commands/` and `plugins/` emptied, what the Bash tool sources (`shell-snapshots/`
      * and `session-env/`) emptied, and `.claude.json` the sign in's ([globalConfig]) with its config keys reset, so the
      * account's metadata is there. The transcripts of `projects/` stay, so a `--resume` finds its session.
+     *
+     * The agent writes the session's folder, so a link may stand in place of any entry: a folder that is a link is
+     * deleted and made again, never followed ([AgentFolders]). Loop-246: call it only on a session folder no running
+     * process can write, one [SessionHolder.claim] gave, since its steps check then act by path.
      */
     fun prepareSession(sessionConfig: Path) {
-        ownFolder(sessionConfig)
+        AgentFolders.own(sessionConfig)
         replace(sessionConfig.resolve(SETTINGS), SETTINGS_JSON)
         sessionConfig.resolve(CLAUDE_MD).deleteIfExists()
         (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach { folder ->
-            folder.toFile().deleteRecursively()
-            ownFolder(folder)
+            AgentFolders.deleteTree(folder)
+            AgentFolders.own(folder)
         }
         replace(sessionConfig.resolve(GLOBAL_CONFIG), withoutConfigKeys(globalConfig).toString())
     }
@@ -185,12 +189,12 @@ class ClaudeAgentHome(
      */
     fun createKeychain(security: SecurityCommand): Result<Unit> =
         runCatching {
-            listOf(root, keychains, preferences).forEach(::ownFolder)
+            ownFolders()
             if (!keychain.exists()) security.require(listOf("create-keychain", "-p", "", keychain.toString()))
             security.require(listOf("list-keychains", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("default-keychain", "-d", "user", "-s", keychain.toString()))
             security.require(listOf("set-keychain-settings", keychain.toString()))
-            Files.setPosixFilePermissions(keychain, PosixFilePermissions.fromString(FILE_MODE))
+            AgentFolders.chmod(keychain, FILE_MODE)
         }
 
     /**
@@ -235,7 +239,18 @@ class ClaudeAgentHome(
             }
         }
 
-    /** A folder of the agent home, made when missing, mode 0700. */
+    /**
+     * The agent home's folders, made when missing, mode 0700. Every agent writes the keychain folder, so it may be a
+     * link to the owner's files: its chmod never follows a link, and a link there fails the step, naming it, for the
+     * owner to look at (Loop-246).
+     */
+    private fun ownFolders() {
+        listOf(root, configDir, preferences).forEach(::ownFolder)
+        keychains.createDirectories()
+        AgentFolders.chmod(keychains, FOLDER_MODE)
+    }
+
+    /** A folder of the agent home that no sandboxed process writes, made when missing, mode 0700. */
     private fun ownFolder(folder: Path) {
         folder.createDirectories()
         Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
