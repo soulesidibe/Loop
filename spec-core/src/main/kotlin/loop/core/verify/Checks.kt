@@ -9,6 +9,8 @@ import loop.core.process.ShellRun
 import loop.core.sandbox.CheckDenials
 import loop.core.sandbox.CheckSandbox
 import loop.core.workflow.CheckConfig
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
@@ -218,9 +220,9 @@ class CoreCheckRunner(
                 runCatching { wrapped.release() }
             }
         } finally {
-            // Never File.deleteRecursively, which follows links: a check that linked a folder of the home from its TMPDIR
-            // would make Loop, outside the sandbox, delete the folder's files.
-            runCatching { temp.deleteRecursively() }
+            // A link the check left is deleted, never followed (Loop-244): a check that linked a folder of the home from
+            // its TMPDIR would otherwise make Loop, outside the sandbox, delete the folder's files.
+            runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
         }
     }
 
