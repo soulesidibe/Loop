@@ -12,6 +12,7 @@ import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.workflow.WorkflowFile
 import loop.runner.acp.GeminiRiskReviewer
+import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
@@ -26,6 +27,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Clock
 
 /**
@@ -234,9 +236,63 @@ class RiskReviewerWarningTest {
         assertIs<GeminiRiskReviewer>(riskReviewerFor(workflow, mapOf("PATH" to "$bin"), emptySet(), sandbox = sandbox))
     }
 
-    /** m5-19 refused a reviewer that could not run in the sandbox; since m5-21 and m5-22a every runtime's can. */
+    /**
+     * The name is m5-19's, which refused a reviewer that could not run in the sandbox. Since m5-21 (Codex) and m5-22a
+     * (Gemini) every runtime's reviewer runs in its read only profile, so neither model is refused: each gets a reviewer
+     * wrapped by the sandbox, with its denials recorded, and no startup warning.
+     */
     @Test
-    fun `m5-19 a reload that names a Codex or Gemini reviewer under a sandbox no longer warns, every reviewer runs in it`() {
+    fun `m5-19 a Codex or Gemini reviewer model under a sandbox is refused at startup, naming the model and the fix`() {
+        val bin = root.resolve("bin")
+        executable(bin.resolve("codex"))
+        executable(bin.resolve("agy"))
+        val host = mapOf("PATH" to "$bin", "HOME" to root.toString())
+        val record = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
+        for (model in listOf("gpt-6.1-sol", "gemini-4-neon-high")) {
+            fixture.writeWorkflow()
+            useCodex(delivery = AUTO_MERGE.replace("claude-sonnet-5-5", model))
+            withSandbox("seatbelt")
+            val workflow = workflow()
+
+            assertTrue(riskReviewerRuns(workflow), model)
+            assertNull(riskReviewerWarning(workflow, host), model)
+            val sandbox = StubRunnerSandbox(root.resolve("loop-home"))
+            assertIs<ReviewerDenials>(riskReviewerFor(workflow, host, emptySet(), sandbox = sandbox, denials = record), model)
+        }
+    }
+
+    /**
+     * The name is m5-19's. A Claude reviewer under a sandbox runs wrapped by it, with its denials recorded; under sandbox
+     * kind none it runs unwrapped; under policy human no reviewer runs.
+     */
+    @Test
+    fun `m5-19 no refusal for a Claude reviewer under a sandbox, for sandbox kind none, or with no reviewer that runs`() {
+        val bin = root.resolve("bin-claude")
+        executable(bin.resolve("claude"))
+        val host = mapOf("PATH" to "$bin")
+        val record = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) {}
+        val sandbox = StubRunnerSandbox(root.resolve("loop-home"))
+        useCodex()
+        withSandbox("seatbelt")
+        assertIs<ReviewerDenials>(riskReviewerFor(workflow(), host, emptySet(), sandbox = sandbox, denials = record), "seatbelt")
+
+        fixture.writeWorkflow()
+        useCodex()
+        withSandbox("none")
+        assertIs<ClaudeCodeRiskReviewer>(riskReviewerFor(workflow(), host, emptySet()), "sandbox kind none")
+
+        fixture.writeWorkflow()
+        useCodex(delivery = PULL_REQUEST.replace("POLICY", "human") + MERGE)
+        withSandbox("seatbelt")
+        assertFalse(riskReviewerRuns(workflow()), "no reviewer runs under policy human")
+    }
+
+    /**
+     * The name is m5-19's, whose reload named a reviewer the sandbox could not run. Since m5-21 and m5-22a every runtime's
+     * reviewer runs in the sandbox, so a reload that names a Codex or Gemini reviewer gives no reviewer warning.
+     */
+    @Test
+    fun `m5-19 a reload that names a Codex reviewer under a sandbox warns that every result waits for loop approve`() {
         useCodex()
         withSandbox("seatbelt")
         val previous = workflow()
