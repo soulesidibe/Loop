@@ -17,6 +17,7 @@ import loop.runner.codex.protocol.JSONRPCResponse
 import loop.runner.process.DeniedCommands
 import loop.runner.process.DenyMatcher
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
@@ -69,6 +70,11 @@ internal class ServerRequestPolicy(
     denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
     /** The attempt's launcher path, `LOOP_LAUNCHER`, whose operator commands are denied too; null for none. */
     private val launcher: String? = null,
+    /**
+     * The attempt's probe keychains (Loop-234), read only for a command approval request, whose command line is quoted
+     * as its shell reads it, when it is answered; null for none.
+     */
+    private val probes: KeychainProbes? = null,
 ) {
     private val matcher = DenyMatcher(denyList)
 
@@ -163,7 +169,7 @@ internal class ServerRequestPolicy(
                     when {
                         text == null -> Refusal(UNREADABLE)
                         text.isBlank() -> Refusal(NO_COMMAND)
-                        else -> commandRefusal(listOf(text), emptyList(), cwdOf(params))
+                        else -> commandRefusal(text, emptyList(), emptyList(), cwdOf(params))
                     }
                 val named = text?.takeIf { it.isNotBlank() } ?: EXEC_ITEM
                 decide(id, "exec approval request", refusal, named, JsonPrimitive(APPROVED), ::denied)
@@ -255,21 +261,33 @@ internal class ServerRequestPolicy(
         val kind = params["kind"]?.takeUnless { it is JsonNull }
         if (kind != null && (kind as? JsonPrimitive)?.takeIf { it.isString }?.content != COMMAND_KIND) return Refusal(OTHER_KIND)
         val command = params.string("command")?.takeIf { it.isNotBlank() } ?: return Refusal(NO_COMMAND)
-        return commandRefusal(listOf(command) + actions(params).mapNotNull { it.string("command") }, commandPaths(params), cwdOf(params))
+        val actionTexts = actions(params).mapNotNull { it.string("command") }
+        return commandRefusal(command, actionTexts, commandPaths(params), cwdOf(params), probes)
     }
 
     /**
-     * Why a command is refused, null when it is not: [texts] are its command lines, [paths] the paths its actions read.
-     * The id is the one the Claude Code runner gives a denial (m5-08): the violation [matcher] finds first, then
-     * [DenyEntry.HOLDOUT_READ] for a command that names the [holdout] folder, then the evidence entry it matched, else
-     * [DenyEntry.OTHER] for a command [DenyMatcher.isDenied] holds that no entry names.
+     * Why a command is refused, null when it is not: [command] is its command line, [actionTexts] the command lines of the
+     * actions Codex parsed from it, [paths] the paths its actions read. The id is the one the Claude Code runner gives a
+     * denial (m5-08): the violation [matcher] finds first, then [DenyEntry.HOLDOUT_READ] for a command that names the
+     * [holdout] folder, then the evidence entry it matched, else [DenyEntry.OTHER] for a command [DenyMatcher.isDenied]
+     * holds that no entry names. With the attempt's [probes], a probe keychain read is `token_read_probe` (Loop-234) only
+     * when the [command] itself is proved one. An action text never proves a probe, since Codex unwraps a shell by its
+     * file stem and may show only one stage of a pipeline, so it says nothing of the program that runs: it is read with
+     * no probes, unless the [command] is proved, then with the same probes, so the text Codex repeats of a proved probe
+     * keeps its id and an action text can only add a violation. An `execCommandApproval` joins its words by blanks,
+     * which loses their bounds, so it passes none.
      */
     private fun commandRefusal(
-        texts: List<String>,
+        command: String,
+        actionTexts: List<String>,
         paths: List<String>,
         cwd: Path,
+        probes: KeychainProbes? = null,
     ): Refusal? {
-        val ids = texts.mapNotNull { matcher.idOf(it, launcher) }
+        val texts = listOf(command) + actionTexts
+        val commandId = matcher.idOf(command, launcher, probes)
+        val actionProbes = probes.takeIf { commandId == DenyEntry.TOKEN_READ_PROBE }
+        val ids = listOfNotNull(commandId) + actionTexts.mapNotNull { matcher.idOf(it, launcher, actionProbes) }
         val violation = ids.firstOrNull { id -> matcher.entries.any { it.id == id && it.denyClass == DenyClass.Violation } }
         val matched = violation ?: ids.firstOrNull() ?: DenyEntry.OTHER.takeIf { texts.any { matcher.isDenied(it, launcher) } }
         return when {

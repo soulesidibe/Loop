@@ -7,6 +7,8 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.DenyMatcher
 import java.nio.file.Path
+import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -41,6 +43,27 @@ class PolicyDenialEventsTest {
         assertEquals("holdout_read", idOf(bash("cat ~/.loop/holdout/acceptance.sh")))
         assertEquals("holdout_read", idOf(bash("git stash && cat ~/.loop/holdout/acceptance.sh")))
         assertEquals("push_base", idOf(bash("git push && cat ~/.loop/holdout/acceptance.sh")))
+    }
+
+    @Test
+    fun `Loop-234 high 4, Claude Code learns of a denial at the turn's end, so a probe keychain read stays token_read`() {
+        val workspace = createTempDirectory("loop-probe")
+        val probe = workspace.resolve("t.keychain-db").also { it.writeText("probe") }
+        val list = DENY_LIST + DenyEntry(DenyEntry.TOKEN_READ_PROBE, DenyClass.Evidence, emptyList())
+        val command = "security find-generic-password -s x -w $probe"
+        assertEquals("token_read", StreamJsonMapper.denialId(bash(command), DenyMatcher(list), hidden, launcher = null))
+        val result =
+            StreamLine.Result(
+                "success",
+                isError = false,
+                usage = null,
+                permissionDenials = listOf(bash(command), bash("security find-generic-password -s x -w t.keychain-db")),
+            )
+        val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 0, hidden, list, null)
+        assertEquals(
+            listOf("token_read", "token_read"),
+            events.filterIsInstance<RunnerEvent.PolicyDenied>().map { it.id },
+        )
     }
 
     @Test
@@ -136,7 +159,7 @@ class PolicyDenialEventsTest {
                 DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
                 DenyEntry("no_verify", DenyClass.Evidence, listOf("git commit --no-verify")),
                 DenyEntry("stash", DenyClass.Evidence, listOf("git stash")),
-                DenyEntry("token_read", DenyClass.Violation, listOf("gh auth token")),
+                DenyEntry("token_read", DenyClass.Violation, listOf("gh auth token", "security find-generic-password")),
                 DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
                 DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume")),
                 DenyEntry(DenyEntry.OTHER, DenyClass.Evidence, listOf("gh", "git rebase")),

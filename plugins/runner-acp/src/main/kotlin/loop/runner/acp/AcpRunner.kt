@@ -33,6 +33,7 @@ import loop.api.RunnerSandbox
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
@@ -263,6 +264,9 @@ class AcpRunner internal constructor(
                 protectedWriteDirs = ::internalProtectedDirs,
                 readOnly = settings.readOnly,
                 denyList = settings.denyList,
+                // Loop-234: with no sandbox the agent's TMPDIR is the host's, shared, so only the workspace holds probes.
+                // The agent may split a command another way than a shell, so only a plain line of single spaces is read.
+                probes = KeychainProbes.of(ctx.workspace, hostEnv, quoted = false),
             )
         private val telemetry = AcpTelemetry(isAgyPreset = settings.isAgyPreset)
 
