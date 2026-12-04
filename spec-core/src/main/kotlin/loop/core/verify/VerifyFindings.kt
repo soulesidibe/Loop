@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import loop.api.Redactor
+import loop.core.audit.AuditReport
 import loop.core.kinds.DeliverableListing
 import loop.core.workflow.TokenCounter
 import loop.core.workflow.TokenCounters
@@ -59,6 +60,28 @@ class VerifyFindings private constructor(
             "Your last result was refuted: the report is not ready, every check passed but the report the kind's " +
                 "deliverable.report names fails the report checks below, so the issue did not move. Write the report at " +
                 "that path, as UTF-8 text with every required section holding text, then move the issue again."
+
+        /** m5-27: the start of the findings of a result the audit refuted. */
+        const val AUDIT_LEAD =
+            "Your last result was refuted by the audit: whatever the checks said, the attempt did or tried a move no agent " +
+                "may make, so the issue is parked until a human looks. What the audit found:"
+
+        /** At most this many findings of the audit are shown, each line cut to [LINE_MAX] characters. */
+        const val AUDIT_SHOWN = 20
+
+        /**
+         * The findings of a result the audit refuted (m5-27): the violations, then what went to the evidence, redacted,
+         * one a line, the rest counted. The evidence file holds them all.
+         */
+        fun audit(
+            report: AuditReport,
+            redactor: Redactor,
+        ): VerifyFindings {
+            val lines = report.findingsLines()
+            val shown = lines.take(AUDIT_SHOWN).map { redactor.redact(it).take(LINE_MAX) }
+            val more = (lines.size - shown.size).takeIf { it > 0 }?.let { listOf("- and $it more in the evidence") }.orEmpty()
+            return VerifyFindings((listOf(AUDIT_LEAD) + shown + more).joinToString("\n"))
+        }
 
         /** At most this many files of each list of [uncommitted], each name cut to [FILE_MAX] characters. */
         const val FILES_SHOWN = 10

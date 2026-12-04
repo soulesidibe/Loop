@@ -66,7 +66,7 @@ public value class HumanEvent(
     public val command: String?
         get() =
             when (this) {
-                Parked -> "loop resume"
+                Parked, AuditViolation -> "loop resume"
                 ApprovalWaiting, DeliveryFailed, ApprovedGreen, ApprovalRequestWaiting -> "loop approve"
                 Question -> "loop answer"
                 else -> null
@@ -108,8 +108,14 @@ public value class HumanEvent(
          */
         public val ApprovalRequestWaiting: HumanEvent = HumanEvent("approval_request_waiting")
 
+        /**
+         * The audit after an attempt found a violation (m5-27), and the issue is parked at once, with no retry: the notice
+         * of that park, in place of [Parked], answered by `loop resume` once a human looked.
+         */
+        public val AuditViolation: HumanEvent = HumanEvent("audit_violation")
+
         /** Every event this Loop knows, in this order. */
         public val KNOWN: List<HumanEvent> =
-            listOf(Parked, ApprovalWaiting, DeliveryFailed, Question, ChangesRequested, ApprovedGreen, ApprovalRequestWaiting)
+            listOf(Parked, ApprovalWaiting, DeliveryFailed, Question, ChangesRequested, ApprovedGreen, ApprovalRequestWaiting, AuditViolation)
     }
 }

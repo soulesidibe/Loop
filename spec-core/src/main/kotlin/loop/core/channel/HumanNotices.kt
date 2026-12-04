@@ -6,6 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import loop.api.HumanChannel
 import loop.api.HumanEvent
 import loop.api.HumanNotice
+import loop.api.ParkReason
 import loop.api.ParkedIssue
 import loop.core.approvals.ApprovalRequest
 import loop.core.events.EventDefinition
@@ -152,12 +153,16 @@ class HumanNotices(
         )
     }
 
-    /** Tells the human that [park] parked its issue, for [reason]. Called once per park, where the park is recorded. */
+    /**
+     * Tells the human that [park] parked its issue, for [reason]. Called once per park, where the park is recorded. A park
+     * on the audit's violation (m5-27) is told as [HumanEvent.AuditViolation], the one notice of that park.
+     */
     suspend fun parked(
         park: ParkedIssue,
         reason: String,
     ) {
-        tell(park.issueId, park.identifier, HumanEvent.Parked, reason, url = null, at = park.parkedAt)
+        val event = if (park.reason == ParkReason.Audit) HumanEvent.AuditViolation else HumanEvent.Parked
+        tell(park.issueId, park.identifier, event, reason, url = null, at = park.parkedAt)
     }
 
     private suspend fun tell(
