@@ -117,6 +117,7 @@ class InternalErrorTest {
                 "comment",
                 "mcp",
                 "install",
+                "claude-code",
             ),
             found.map { it.commandName },
         )
@@ -128,7 +129,7 @@ class InternalErrorTest {
         fun names(command: CoreCliktCommand): Set<String> =
             command.registeredSubcommands().fold(emptySet()) { acc, sub -> acc + sub.commandName + names(sub) }
 
-        assertEquals(names(LoopCommand(host())), SUBCOMMAND_NAMES + TOOL_SUBCOMMANDS)
+        assertEquals(names(LoopCommand(host())), SUBCOMMAND_NAMES + TOOL_SUBCOMMANDS + SIGN_IN_SUBCOMMANDS)
     }
 
     private companion object {

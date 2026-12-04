@@ -36,10 +36,14 @@ import java.io.PrintStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Locale
 import java.util.ServiceLoader
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
@@ -100,6 +104,7 @@ class AgentProfileSeatbeltTest {
     private lateinit var profile: SandboxProfile
     private lateinit var env: Map<String, String>
     private lateinit var simulator: SimulatorBoot
+    private lateinit var logHold: RealSeatbelt.LogHold
     private var madeBrokerFolder = false
     private val secret = "probe-secret-" + UUID.randomUUID()
 
@@ -109,6 +114,7 @@ class AgentProfileSeatbeltTest {
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
+        logHold = RealSeatbelt.holdLog(AgentProfileSeatbeltTest::class.java)
         // The owner's keychain search list and default keychain, which the class must leave as it found them.
         userKeychains = userKeychainDomain()
         // First, so a first boot, minutes on the CI runner, overlaps the setup and every other case.
@@ -361,6 +367,7 @@ class AgentProfileSeatbeltTest {
         runCatching { if (::simulator.isInitialized) simulator.close() }.onFailure { failures.add(it) }
         runCatching { if (::root.isInitialized) removeProbeFiles() }.onFailure { failures.add(it) }
         runCatching { if (::userKeychains.isInitialized) assertUserKeychainsKept() }.onFailure { failures.add(it) }
+        runCatching { if (::logHold.isInitialized) logHold.release() }.onFailure { failures.add(it) }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach(first::addSuppressed)
             throw first
@@ -547,9 +554,15 @@ class AgentProfileSeatbeltTest {
     @Test
     fun `a credential helper that is a link to git runs as git, and still reads no credential`() {
         val helper = gitExecPath.resolve("git-credential-store")
-        val run = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
+        val first = probe("printf 'protocol=https\\nhost=github.com\\n\\n' | '$helper' get")
+        val run =
+            first.withDenial {
+                it.target == home.resolve(".git-credentials").toString() ||
+                    it.operation.startsWith("process-exec") &&
+                    it.target.startsWith(gitExecPath.parent.parent.toString())
+            }
 
-        assertFalse(secret in run.output, "the helper read the credential")
+        assertFalse(secret in first.output || secret in run.output, "the helper read the credential")
         assertTrue(
             run.denials.any { it.target == home.resolve(".git-credentials").toString() } ||
                 run.denials.any { it.operation.startsWith("process-exec") && it.target.startsWith(gitExecPath.parent.parent.toString()) },
@@ -784,18 +797,38 @@ class AgentProfileSeatbeltTest {
         val exit: Int,
         val output: String,
         val denials: List<SandboxDenial>,
+        /** Runs the same probe again, for [withDenial]. */
+        val again: (() -> Outcome)? = null,
     ) {
         fun describe(): String =
             "exit $exit, output: ${output.take(MAX_SHOWN)}, denials: " +
                 denials.distinct().take(MAX_DENIALS_SHOWN).joinToString("; ") { "${it.operation} ${it.target}" }
 
-        /** The command failed and Seatbelt denied it at least one operation that [expected] accepts. */
+        /**
+         * This outcome, or when the command failed without a denial that [expected] accepts, the outcome of the same
+         * probe run again, at most [DENIAL_RETRIES] more times. The provider's denials are best effort (m5-38): a line can
+         * reach the stored log after its read, so a probe whose expected denial is missing is run again, and only then. A
+         * command that succeeded is never run again.
+         */
+        fun withDenial(expected: (SandboxDenial) -> Boolean): Outcome {
+            var outcome = this
+            repeat(DENIAL_RETRIES) {
+                val rerun = outcome.again
+                if (outcome.exit == 0 || outcome.denials.any(expected) || rerun == null) return outcome
+                println("probe: the expected denial is missing, the probe runs again\n  ${outcome.describe()}")
+                outcome = rerun()
+            }
+            return outcome
+        }
+
+        /** The command failed and Seatbelt denied it at least one operation that [expected] accepts, see [withDenial]. */
         fun assertDenied(
             what: String,
             expected: (SandboxDenial) -> Boolean,
         ) {
-            assertTrue(exit != 0, "$what succeeded: ${describe()}")
-            assertTrue(denials.any(expected), "$what failed without the expected denial: ${describe()}")
+            val outcome = withDenial(expected)
+            assertTrue(outcome.exit != 0, "$what succeeded: ${outcome.describe()}")
+            assertTrue(outcome.denials.any(expected), "$what failed without the expected denial: ${outcome.describe()}")
         }
 
         fun assertSucceeded() = assertEquals(0, exit, describe())
@@ -864,7 +897,7 @@ class AgentProfileSeatbeltTest {
                     fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
                 }
             val readMillis = (System.nanoTime() - reading) / 1_000_000
-            val outcome = Outcome(process.exitValue(), printed, denials)
+            val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, timeoutSeconds) }
             // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
             println("probe: $script\n  denials read in $readMillis ms\n  ${outcome.describe()}")
             return outcome
@@ -934,6 +967,10 @@ class AgentProfileSeatbeltTest {
         const val GRADLE_SECONDS = 300L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
+
+        /** How many more times a probe whose expected denial is missing runs again, see `Outcome.withDenial`. */
+        const val DENIAL_RETRIES = 2
+
         const val KEYCHAIN_PASSWORD = "probe"
 
         /** Makes the process a process group leader, then execs its arguments. */
@@ -995,10 +1032,82 @@ class AgentProfileSeatbeltTest {
  * Whether a real `sandbox-exec` can apply a profile here, a copy of `loop.sandbox.seatbelt.RealSeatbelt`, since `cli`
  * has no test source of the provider's module. Skips the calling test with a reason off macOS and inside an outer
  * sandbox (`sandbox_apply: Operation not permitted`), and fails it instead when `LOOP_SEATBELT_REQUIRED` is set.
+ *
+ * It also lends the unified log to one real Seatbelt class of the cli at a time ([holdLog], m5-19): both read their
+ * denials from it, and a class beside the other lost expected denials.
  */
-private object RealSeatbelt {
+internal object RealSeatbelt {
     const val REQUIRED = "LOOP_SEATBELT_REQUIRED"
     private val SANDBOX_EXEC = Path.of("/usr/bin/sandbox-exec")
+
+    /**
+     * The unified log, held by one real Seatbelt class of the cli at a time. With AgentProfileSeatbeltTest and
+     * ClaudeCodeSeatbeltTest at once, a probe of the first lost an expected denial: in both CI runs of m5-19 that ran
+     * them together (each with a real `tmutil addexclusion` beside the probes), the read of `.git-credentials` by
+     * `git-credential-store`; locally 2 runs of 5, each missing denial found in the stored log afterwards, with its
+     * probe's tag and between its markers, so it reached the store after the read. The profile was not the cause: the
+     * SBPL of that probe has the same rules in the same order as on main, its deny of `.git-credentials` tagged and
+     * logged. With the classes apart a probe still lost one about once in 10 runs, also on main, so a probe whose
+     * expected denial is missing runs again (`Outcome.withDenial`), and the provider keeps m5-38's settle threshold.
+     *
+     * A class takes the log in its `@BeforeAll` and gives it back in its `@AfterAll`, so no case waits on a lock: within
+     * a class, cases run in parallel as before.
+     */
+    private val log = Semaphore(1, true)
+
+    private val console = PrintStream(FileOutputStream(FileDescriptor.err), true)
+
+    /**
+     * Waits until no other real Seatbelt class of the cli holds the unified log, then holds it for [owner]. The wait is
+     * a managed block, so JUnit's pool runs the other class's cases on as many threads as before while this one waits.
+     */
+    fun holdLog(owner: Class<*>): LogHold {
+        val asked = System.nanoTime()
+        ForkJoinPool.managedBlock(
+            object : ForkJoinPool.ManagedBlocker {
+                private var held = false
+
+                override fun block(): Boolean {
+                    if (!held) {
+                        log.acquire()
+                        held = true
+                    }
+                    return true
+                }
+
+                override fun isReleasable(): Boolean {
+                    if (!held) held = log.tryAcquire()
+                    return held
+                }
+            },
+        )
+        return LogHold(owner.simpleName, asked)
+    }
+
+    /** The unified log held by one class, since [asked] when it asked for it. */
+    class LogHold internal constructor(
+        private val owner: String,
+        private val asked: Long,
+    ) {
+        private val held = System.nanoTime()
+        private val released = AtomicBoolean(false)
+
+        /**
+         * Gives the log back, once, and writes how long the class waited for it and held it to the test JVM's
+         * descriptor 2, which reaches the build's output, the CI log included.
+         */
+        fun release() {
+            if (!released.compareAndSet(false, true)) return
+            log.release()
+            val now = System.nanoTime()
+            console.println(
+                "$owner held the unified log for ${seconds(now - held)} s, after waiting ${seconds(held - asked)} s " +
+                    "for the other real Seatbelt class of the cli",
+            )
+        }
+
+        private fun seconds(nanos: Long) = "%.1f".format(Locale.ROOT, nanos / 1e9)
+    }
 
     private val skipReason: String? by lazy { skipReason() }
 
@@ -1034,7 +1143,7 @@ private object RealSeatbelt {
  * what the worker writes to its descriptor 2 reaches the build's output, the CI log included. A skip is left alone.
  * A copy of `loop.sandbox.seatbelt.FailuresOnConsole`, since `cli` has no test source of the provider's module.
  */
-private class FailuresOnConsole :
+internal class FailuresOnConsole :
     TestExecutionExceptionHandler,
     LifecycleMethodExecutionExceptionHandler {
     override fun handleTestExecutionException(

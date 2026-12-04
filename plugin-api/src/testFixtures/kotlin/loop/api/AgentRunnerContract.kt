@@ -39,7 +39,9 @@ import kotlin.time.Duration.Companion.seconds
  * [RunnerEvent.TurnFailed] category is null or `runner_unavailable` (bl-39); and that a session's
  * [AgentSession.stop] with a report callback reports only usage absolute for the session and at most
  * one [RunnerEvent.StopGraceExpired], last (bl-152); and that [AgentRunner.resumeSession] returns a session only
- * with continuation, whose turn 1 starts with [RunnerEvent.SessionStarted] and ends with one terminal event (m4-46).
+ * with continuation, whose turn 1 starts with [RunnerEvent.SessionStarted] and ends with one terminal event (m4-46); and
+ * that a runner declaring the `sandbox` capability starts its agent through the sandbox it is given, observed through
+ * the probe, and reports the sandbox's denials (m5-19).
  * A runner that keeps its default, null, passes them.
  */
 public abstract class AgentRunnerContract {
@@ -72,6 +74,15 @@ public abstract class AgentRunnerContract {
      * is the turn result, so every exit already ends in TurnCompleted or TurnFailed.
      */
     protected open fun exitsWithoutResultRunner(): AgentRunner? = null
+
+    /**
+     * m5-19: the succeeding runner of [succeedingRunner], writing the same [report], with every process wrapped by
+     * [sandbox], or null when the runner declares no `sandbox` capability. A runner that declares it must supply one.
+     */
+    protected open fun sandboxedRunner(
+        report: Path,
+        sandbox: RunnerSandbox,
+    ): AgentRunner? = null
 
     /** A runner whose agent asks for input it cannot get unattended, or null when the runtime has no such signal. */
     protected open fun inputRequiredRunner(): AgentRunner? = null
@@ -380,6 +391,33 @@ public abstract class AgentRunnerContract {
     }
 
     @Test
+    public fun `a runner that declares the sandbox capability runs its agent wrapped and reports what the sandbox denied`() {
+        val loopHome = Files.createDirectories(scratch.resolve("loop-home"))
+        val sandbox = FakeRunnerSandbox(loopHome, listOf(SANDBOX_DENIAL))
+        val report = report()
+        val runner = sandboxedRunner(report, sandbox)
+        assumeTrue(succeedingRunner(report()).capabilities.sandbox || runner != null, "the runner declares no sandbox")
+        val sandboxed = assertNotNull(runner, "the runner declares the sandbox capability, so its test supplies sandboxedRunner")
+        assertTrue(sandboxed.capabilities.sandbox, "a runner that runs in a sandbox declares the sandbox capability")
+
+        val events = runAll(sandboxed, env = mapOf(PROBE_ENV to "probe-value"))
+
+        // The probe: the wrapped agent ran in the workspace and saw the context env.
+        assertEquals(listOf(workspace.toRealPath().toString(), "probe-value"), report.readLines())
+        val wrapped = sandbox.sandbox.wrapped
+        assertTrue(wrapped.isNotEmpty(), "the agent process started through the sandbox")
+        wrapped.forEach { assertEquals(workspace.toRealPath(), it.command.cwd.toRealPath(), "the wrapped command runs in the workspace") }
+        assertTrue(sandbox.processes.isNotEmpty(), "the runner asked the host for the agent's profile")
+        val denied = events.filterIsInstance<RunnerEvent.SandboxDenied>()
+        assertTrue(
+            denied.any { it.operation == SANDBOX_DENIAL.operation && it.target == SANDBOX_DENIAL.target },
+            "the sandbox's denial is reported, events: $events",
+        )
+        assertEquals(1, events.count(::isTerminal), "terminal events in $events")
+        assertIs<RunnerEvent.TurnCompleted>(events.last())
+    }
+
+    @Test
     public fun `cancelling the collection kills the agent process and its children`() {
         val pidFile = scratch.resolve("agent.pid").also { pidFiles.add(it) }
         val runner = hangingRunner(pidFile)
@@ -521,6 +559,9 @@ public abstract class AgentRunnerContract {
     public companion object {
         /** The variable the contract puts in the context env for the succeeding agent to report. */
         public const val PROBE_ENV: String = "LOOP_CONTRACT_PROBE"
+
+        /** The denial the fake sandbox of the sandbox case hands back after each process (m5-19). */
+        public val SANDBOX_DENIAL: SandboxDenial = SandboxDenial("network-outbound", "/private/tmp/contract-other.sock")
 
         /** The runtime session id the resume cases pass when the runner's first session reported none. */
         private const val RESUME_ID = "contract-runtime-session"

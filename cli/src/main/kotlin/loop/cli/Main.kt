@@ -35,6 +35,7 @@ class LoopCommand(
             ReplayCommand(host),
             ToolCommand(host),
             InstallCommand(host),
+            SignInCommand(host),
         )
         versionOption(host.loopVersion, help = "Print the version of this build and exit", message = { "loop $it" })
     }
@@ -124,8 +125,9 @@ private fun workflowRedactor(
 /** `loop` followed by the leading subcommand names of [args], for an error that happens before a command is known. */
 internal fun commandPathOf(args: Array<String>): String {
     val first = args.firstOrNull()?.takeIf { it in SUBCOMMAND_NAMES } ?: return "loop"
-    // Only `tool` has subcommands: `loop trace run` is `loop trace`, `loop move` is `loop`.
-    val second = args.getOrNull(1)?.takeIf { first == "tool" && it in TOOL_SUBCOMMANDS }
+    // Only `tool` and `sign-in` have subcommands: `loop trace run` is `loop trace`, `loop move` is `loop`.
+    val second =
+        args.getOrNull(1)?.takeIf { (first == "tool" && it in TOOL_SUBCOMMANDS) || (first == "sign-in" && it in SIGN_IN_SUBCOMMANDS) }
     return listOfNotNull("loop", first, second).joinToString(" ")
 }
 
@@ -148,8 +150,11 @@ internal val SUBCOMMAND_NAMES =
         "replay",
         "tool",
         "install",
+        "sign-in",
     )
 
 internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp")
+
+internal val SIGN_IN_SUBCOMMANDS = setOf("claude-code")
 
 private const val DEFAULT_WORKFLOW = "WORKFLOW.md"

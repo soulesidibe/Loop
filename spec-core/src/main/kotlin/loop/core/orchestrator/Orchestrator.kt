@@ -2273,7 +2273,26 @@ class Orchestrator(
                     log.log(LogLevel.WARN, "session", LogOutcome.FAILED, logContext(), reason = e.describe())
                     record(SessionStopFailed, data = mapOf(SessionStopFailed.REASON to e.describe()))
                 },
+                // m5-19: the denials of a runner process that ended at the stop, recorded like those a turn reports.
+                sandbox = { recordSandbox(it) },
             )
+
+        /** Records a sandbox report of the runner's agent process (m5-18), the target and the reason redacted. */
+        private suspend fun recordSandbox(event: RunnerEvent) {
+            when (event) {
+                is RunnerEvent.SandboxDenied ->
+                    record(
+                        SandboxDenied,
+                        data = SandboxDenied.data(redactor.redact(event.operation), redactor.redact(event.target), SandboxDenied.AGENT),
+                    )
+                is RunnerEvent.SandboxDenialsIncomplete ->
+                    record(
+                        SandboxDenialsIncomplete,
+                        data = SandboxDenialsIncomplete.data(event.dropped, redactor.redact(event.reason), SandboxDenied.AGENT),
+                    )
+                else -> Unit
+            }
+        }
 
         /** The latest model a `context_usage` report of this attempt named, null before any (bl-147). */
         private var reportedModel: String? = null
@@ -4447,18 +4466,9 @@ class Orchestrator(
                 // m5-08: one per denial, with the runner and the deny list id it matched, the command redacted.
                 is RunnerEvent.PolicyDenied ->
                     record(PolicyDenied, data = PolicyDenied.data(workflow.runner.kind, event.id, redactor.redact(event.command)))
-                // m5-18: one per denial the sandbox handed back for the runner's process, the target redacted.
-                is RunnerEvent.SandboxDenied ->
-                    record(
-                        SandboxDenied,
-                        data = SandboxDenied.data(redactor.redact(event.operation), redactor.redact(event.target), SandboxDenied.AGENT),
-                    )
-                // m5-18: the sandbox's denials of the runner's process are not all known, so the audit never reads them as none.
-                is RunnerEvent.SandboxDenialsIncomplete ->
-                    record(
-                        SandboxDenialsIncomplete,
-                        data = SandboxDenialsIncomplete.data(event.dropped, redactor.redact(event.reason), SandboxDenied.AGENT),
-                    )
+                // m5-18: one per denial the sandbox handed back for the runner's process, the target redacted; or the
+                // denials of the process are not all known, so the audit never reads them as none.
+                is RunnerEvent.SandboxDenied, is RunnerEvent.SandboxDenialsIncomplete -> recordSandbox(event)
                 // m4-03: counted at the turn's end, against agent.max_wake_turns instead of agent.max_turns.
                 is RunnerEvent.WakeTurn -> turn.wake = true
                 // m4-04: reported only by a stop, which StopUsage reads.
