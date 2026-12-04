@@ -208,8 +208,9 @@ object Profiles {
 
     /**
      * The profile of a visible check (m5-23, story 153): the agent's writable paths, its workspace (a real `.scratch/` in
-     * it included, never the target of a `.scratch` link), `sandbox.writable`, the check's own temporary folder ([AttemptPaths.temp]) and the user temporary and
-     * cache folders, plus the paths a resource [granted] the check, writable. Nothing of a runner: no state folder, no
+     * it included, never the target of a `.scratch` link), `sandbox.writable`, the check's own temporary folder
+     * ([AttemptPaths.temp]) and the user temporary and cache folders, plus the paths a resource [granted] the check,
+     * writable. Nothing of a runner: no state folder, no
      * login, no agent home, no generated file and no broker socket. The rest is the agent's: `gh` and the git credential
      * helpers denied, `~/Library/Keychains` denied, the login keychain included, the [DENIED_OPERATIONS] refused, Loop's
      * entries in the temporary folders, `LOOP_HOME` and the other workspaces denied, the holdout folder unreadable, the
