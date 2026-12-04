@@ -22,7 +22,7 @@ import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
-import loop.runner.claudecode.AgentHomeSecurity
+import loop.runner.process.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.AfterAll
@@ -396,7 +396,7 @@ class ClaudeCodeSeatbeltTest {
         security(agentHome.root, "lock-keychain", agentHome.keychain.toString())
         val keychainProfile =
             Profiles.agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.keychainNeeds(), loopHome, null, paths(home)).getOrThrow()
-        agentHome.unlock(AgentHomeSecurity(agentHome, mapOf("USER" to user), sandbox, keychainProfile)).getOrThrow()
+        agentHome.unlock(AgentHomeSecurity(agentHome.root, mapOf("USER" to user), sandbox, keychainProfile)).getOrThrow()
         assertEquals(
             STAND_IN_LOGIN,
             security(agentHome.root, "find-generic-password", "-s", agentHome.service, "-w", agentHome.keychain.toString()).trim(),
@@ -423,7 +423,7 @@ class ClaudeCodeSeatbeltTest {
         // The refusal's own security, inside the agent home's profile, its calls recorded.
         val recording = { home: ClaudeAgentHome ->
             val security = AgentHomeSecurity.sandboxed(home, mapOf("USER" to user), runnerSandbox!!)
-            ClaudeAgentHome.SecurityCommand { args ->
+            loop.runner.process.SecurityCommand { args ->
                 calls.add(args)
                 security.run(args)
             }
@@ -476,7 +476,7 @@ class ClaudeCodeSeatbeltTest {
         val linked = claudeCodeLoginRefusal(workflow, linkedSandbox, mapOf("USER" to user), recording)
         // The same lookup through the link, outside any profile, finds the item; inside the agent home's profile it cannot.
         val find = listOf("find-generic-password", "-s", linkedHome.service, linkedHome.keychain.toString())
-        val outside = AgentHomeSecurity(linkedHome, mapOf("USER" to user)).run(find)
+        val outside = AgentHomeSecurity(linkedHome.root, mapOf("USER" to user)).run(find)
         val inside = AgentHomeSecurity.sandboxed(linkedHome, mapOf("USER" to user), linkedSandbox!!).run(find)
 
         assertContains(refusal.orEmpty(), ClaudeAgentHome.SIGN_IN_COMMAND)
