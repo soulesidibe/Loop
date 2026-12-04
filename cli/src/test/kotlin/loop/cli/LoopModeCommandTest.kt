@@ -169,7 +169,7 @@ class LoopModeCommandTest {
     }
 
     @Test
-    fun `an attempt that edits a protected path is refuted by the audit and parked, the path named in the findings (m2-12, m5-27)`() {
+    fun `an attempt that edits a protected path is refuted with the path named in the findings (m2-12)`() {
         fixture.issue("t-1")
         fixture.projectDir
             .resolve("guarded")
