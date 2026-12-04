@@ -4,13 +4,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import loop.api.SandboxNeeds
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.text.Normalizer
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -136,7 +139,7 @@ class ClaudeAgentHome(
         replace(settings, SETTINGS_JSON)
         configDir.resolve(CLAUDE_MD).deleteIfExists()
         EMPTIED.map(configDir::resolve).forEach { folder ->
-            folder.toFile().deleteRecursively()
+            deleteTree(folder)
             ownFolder(folder)
         }
         resetGlobalConfig()
@@ -153,7 +156,7 @@ class ClaudeAgentHome(
         replace(sessionConfig.resolve(SETTINGS), SETTINGS_JSON)
         sessionConfig.resolve(CLAUDE_MD).deleteIfExists()
         (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach { folder ->
-            folder.toFile().deleteRecursively()
+            deleteTree(folder)
             ownFolder(folder)
         }
         replace(sessionConfig.resolve(GLOBAL_CONFIG), withoutConfigKeys(globalConfig).toString())
@@ -234,6 +237,15 @@ class ClaudeAgentHome(
                 else -> throw IllegalStateException("security find-generic-password failed, exit ${result.exitCode}: ${result.firstLine()}")
             }
         }
+
+    /**
+     * Deletes [folder] and what it holds, nothing to do when it is not there. The agent writes it, so it may be a link:
+     * the link itself is deleted, never followed (Loop-244).
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteTree(folder: Path) {
+        if (Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) folder.deleteRecursively()
+    }
 
     /** A folder of the agent home, made when missing, mode 0700. */
     private fun ownFolder(folder: Path) {
