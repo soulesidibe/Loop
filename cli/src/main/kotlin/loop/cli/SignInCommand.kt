@@ -5,11 +5,13 @@ import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.options.default
+import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import loop.api.IncompleteDenialsException
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
@@ -17,6 +19,8 @@ import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.runner.claudecode.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
+import loop.runner.codex.CodexAgentHome
+import loop.runner.codex.CodexSandbox
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -63,24 +67,50 @@ private const val SEATBELT = "seatbelt"
  * What the sign in says of the sandbox's denials [read] of `claude auth login`: a line per denial, then, when the read was
  * incomplete or failed, a line saying so, since the list may then miss some.
  */
-internal fun signInDenialLines(read: Result<List<SandboxDenial>>): List<String> {
+internal fun signInDenialLines(
+    read: Result<List<SandboxDenial>>,
+    prefix: String = CLAUDE_SIGN_IN_PREFIX,
+): List<String> {
     val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
-    return denials.map { "$SIGN_IN_PREFIX: the sandbox denied ${it.operation} on ${it.target}." } +
+    return denials.map { "$prefix: the sandbox denied ${it.operation} on ${it.target}." } +
         listOfNotNull(
             read.exceptionOrNull()?.let {
-                "$SIGN_IN_PREFIX: the sandbox's denials could not all be read, so this list may miss some: ${it.sentence()}."
+                "$prefix: the sandbox's denials could not all be read, so this list may miss some: ${it.sentence()}."
             },
         )
 }
 
-private const val SIGN_IN_PREFIX = "loop sign-in claude-code"
+private const val CLAUDE_SIGN_IN_PREFIX = "loop sign-in claude-code"
+private const val CODEX_SIGN_IN_PREFIX = "loop sign-in codex"
+
+/**
+ * Runs [wrapped] in [cwd] on this terminal and gives its exit code, then [say]s what the sandbox denied it, each line
+ * starting with [prefix]. Frees [wrapped].
+ */
+private fun runOnTerminal(
+    wrapped: SandboxedCommand,
+    cwd: Path,
+    prefix: String,
+    say: (String) -> Unit,
+): Int {
+    try {
+        val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).inheritIO()
+        builder.environment().clear()
+        builder.environment().putAll(wrapped.environment)
+        val code = builder.start().waitFor()
+        signInDenialLines(runCatching { wrapped.denials() }, prefix).forEach(say)
+        return code
+    } finally {
+        wrapped.release()
+    }
+}
 
 /** `loop sign-in <runtime>`: signs a runtime in in its agent home of Loop's (m5-19). */
 class SignInCommand(
     host: Host,
 ) : CliktCommand(name = "sign-in") {
     init {
-        subcommands(SignInClaudeCodeCommand(host))
+        subcommands(SignInClaudeCodeCommand(host), SignInCodexCommand(host))
     }
 
     override fun help(context: Context): String = "Sign a runtime in in its own agent home, for its runs in the sandbox"
@@ -138,10 +168,11 @@ class SignInClaudeCodeCommand(
                     .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
             echo("Signing Claude Code in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
             val code =
-                run(
+                runOnTerminal(
                     sandbox.wrap(SandboxCommand(listOf(claude.toString(), "auth", "login"), home.root, environment(home, temp)), profile),
                     home.root,
-                )
+                    CLAUDE_SIGN_IN_PREFIX,
+                ) { echo(redact(it), err = true) }
             if (code != 0) {
                 echo(redact("loop sign-in claude-code: claude auth login exited with $code."), err = true)
                 throw ProgramResult(code)
@@ -149,23 +180,6 @@ class SignInClaudeCodeCommand(
             echo("Claude Code is signed in in ${home.keychain}.")
         } finally {
             deleteTemp(temp)
-        }
-    }
-
-    /** Runs [wrapped] in [cwd] on this terminal and gives its exit code, then says what the sandbox denied it. */
-    private fun run(
-        wrapped: SandboxedCommand,
-        cwd: Path,
-    ): Int {
-        try {
-            val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).inheritIO()
-            builder.environment().clear()
-            builder.environment().putAll(wrapped.environment)
-            val code = builder.start().waitFor()
-            signInDenialLines(runCatching { wrapped.denials() }).forEach { echo(redact(it), err = true) }
-            return code
-        } finally {
-            wrapped.release()
         }
     }
 
@@ -192,5 +206,125 @@ class SignInClaudeCodeCommand(
         const val DEFAULT_COMMAND = "claude"
         const val TEMP_PREFIX = "claude-sign-in-"
         val BASIC_NAMES = listOf("PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL")
+    }
+}
+
+/**
+ * The command and the profile of Codex's sign in (m5-21): [codex] `login`, with `--device-auth` when [deviceAuth], run by
+ * its real path, so a link on `PATH` never decides what runs, in Codex's agent [home] with the agent home as its
+ * `CODEX_HOME` and [temp] as its `TMPDIR`, the basic names of [hostEnv] beside them. The profile is the agent home's
+ * ([Profiles.agentHome]) with the sign in's needs ([CodexAgentHome.signInNeeds]): never more reach than an agent, the
+ * home folder closed but the agent home and the files of [codex], `lsopen`, `appleevent-send` and `job-creation` refused,
+ * so the owner opens the printed address by hand, and of the agent home only the login, its locks and Codex's temporary
+ * file writable. Throws when the profile cannot be built, or opens more than those because one of them is a link
+ * ([CodexAgentHome.checkProfile]).
+ */
+fun codexSignIn(
+    home: CodexAgentHome,
+    codex: Path,
+    deviceAuth: Boolean,
+    paths: HostPaths,
+    loopHome: Path,
+    temp: Path,
+    hostEnv: Map<String, String>,
+): Pair<SandboxCommand, SandboxProfile> {
+    val real = runCatching { codex.toRealPath() }.getOrDefault(codex)
+    // Codex installed with npm is a script whose package holds the native binary it runs: the package is readable too.
+    val files = listOfNotNull(codex, real, npmPackage(real)).distinct()
+    val profile =
+        Profiles
+            .agentHome(SandboxConfig(SEATBELT, readHome = files), DenyList(), home.signInNeeds(), loopHome, temp, paths)
+            .getOrElse { throw IllegalStateException("cannot build the profile of the sign in: ${it.sentence()}", it) }
+    // The core resolves each state file to its real path: a link an agent put at the login would open its target.
+    home.checkProfile(profile, home.signInNeeds())
+    val env =
+        CODEX_SIGN_IN_NAMES.mapNotNull { name -> hostEnv[name]?.let { name to it } }.toMap() +
+            mapOf(CodexSandbox.CODEX_HOME to home.root.toString(), "TMPDIR" to temp.toString())
+    val argv = listOf(real.toString(), "login") + listOfNotNull(DEVICE_AUTH.takeIf { deviceAuth })
+    return SandboxCommand(argv, home.root, env) to profile
+}
+
+/** The npm package [file] is in, `node_modules/<name>` or `node_modules/@<scope>/<name>`; null when it is in none. */
+private fun npmPackage(file: Path): Path? =
+    generateSequence(file.parent) { it.parent }.firstOrNull { folder ->
+        val parent = folder.parent ?: return@firstOrNull false
+        parent.fileName?.toString() == NODE_MODULES ||
+            (parent.fileName?.toString()?.startsWith("@") == true && parent.parent?.fileName?.toString() == NODE_MODULES)
+    }
+
+private const val NODE_MODULES = "node_modules"
+private const val DEVICE_AUTH = "--device-auth"
+private val CODEX_SIGN_IN_NAMES = listOf("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL")
+
+/**
+ * `loop sign-in codex` (m5-21, the owner's decision of 2026-12-04): makes Codex's agent home under `LOOP_HOME` when
+ * missing, mode 0700, rewrites its `config.toml` first, the login kept in its file, removes the links a process put at
+ * the login or beside it ([CodexAgentHome.removeLinks]), excludes it from Time Machine, then
+ * runs `codex login` there inside the Seatbelt sandbox ([codexSignIn]), never with more reach than an agent. The browser
+ * sign in is the owner's: Codex listens on `localhost:1455` for the browser's answer, which the profile's loopback rule
+ * allows; `--device-auth` signs in with a code instead. Loop reads nothing of the login, and requires it a regular file
+ * after the sign in, never a link. It refuses to run without the
+ * Seatbelt sandbox, off macOS for example, and exits with the code of `codex login`.
+ */
+class SignInCodexCommand(
+    private val host: Host,
+) : GuardedCommand("codex", host) {
+    private val command by option(
+        "--command",
+        help = "The Codex command to sign in with, default codex, looked up on PATH",
+    ).default(CODEX_COMMAND)
+
+    private val deviceAuth by option(
+        DEVICE_AUTH,
+        help = "Sign in with a device code instead of the browser's answer on localhost:1455",
+    ).flag()
+
+    override fun help(context: Context): String = "Sign Codex in in its agent home, a login of its own for its runs in the sandbox"
+
+    override fun body(scope: RedactorScope) {
+        val home = CodexAgentHome.of(host.loopHome)
+        val provider =
+            host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
+                ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
+        val codex =
+            resolveCommand(command, host.rawEnv)?.let { Path.of(it) } ?: fail("cannot find $command, install Codex or pass --command")
+        val paths =
+            hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
+                fail("cannot read the paths of this machine: ${it.sentence()}")
+            }
+        runCatching { home.writeConfig() }.onFailure { fail("cannot write the config of the agent home ${home.root}: ${it.sentence()}") }
+        // A process of an agent or a reviewer can put a link at the login or the files beside it: removed, never followed.
+        runCatching { home.removeLinks() }
+            .onSuccess { removed -> removed.forEach { echo("Removed the link $it in the agent home, which Loop never follows.") } }
+            .onFailure { fail("cannot remove the links of the agent home ${home.root}: ${it.sentence()}") }
+        host.excludeCodexHomeFromBackup(home).onFailure {
+            fail("cannot exclude the agent home ${home.root} from Time Machine: ${it.sentence()}")
+        }
+        val temp = Files.createTempDirectory(paths.userTemp, CODEX_TEMP_PREFIX)
+        try {
+            val (signIn, profile) =
+                runCatching { codexSignIn(home, codex, deviceAuth, paths, host.loopHome, temp, host.rawEnv) }
+                    .getOrElse { fail(it.message.orEmpty()) }
+            echo("Signing Codex in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            val code =
+                runOnTerminal(provider.create().wrap(signIn, profile), home.root, CODEX_SIGN_IN_PREFIX) { echo(redact(it), err = true) }
+            if (code != 0) {
+                echo(redact("$CODEX_SIGN_IN_PREFIX: codex login exited with $code."), err = true)
+                throw ProgramResult(code)
+            }
+            if (!home.hasLoginFile()) fail("codex login ended, but the agent home ${home.root} holds no login file at ${home.login}")
+            echo("Codex is signed in in ${home.login}.")
+        } finally {
+            // Never through a link: the sign in wrote the folder.
+            @OptIn(ExperimentalPathApi::class)
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun fail(message: String): Nothing = throw StartupFailure(message)
+
+    private companion object {
+        const val CODEX_COMMAND = "codex"
+        const val CODEX_TEMP_PREFIX = "codex-sign-in-"
     }
 }
