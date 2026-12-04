@@ -33,7 +33,6 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.DeniedCommands
 import loop.runner.process.GroupSignalResult
-import loop.runner.process.KeychainProbes
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
@@ -41,7 +40,6 @@ import loop.runner.process.ShellGroupSignaller
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
 import java.nio.file.Path
-import java.time.Instant
 import java.util.UUID
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.isDirectory
@@ -327,11 +325,6 @@ class ClaudeCodeRunner internal constructor(
 
         // The ids of the latest turn, which name a usage report read at the stop (bl-132).
         @Volatile private var latest: Ids? = null
-
-        // Loop-234: when the session opened, and the issue's own temporary folder in the sandbox once a process started.
-        private val opened: Instant = Instant.now()
-
-        @Volatile private var agentTemp: Path? = null
 
         override fun runTurn(
             input: String,
@@ -703,7 +696,6 @@ class ClaudeCodeRunner internal constructor(
                         end(listOf(RunnerEvent.TurnFailed(sessionId, turnId, null, "$SANDBOX_FAILED: ${e.message ?: e}")))
                         return null
                     }
-                session?.let { agentTemp = it.temp }
                 session?.let { box?.prepare(it) }?.let { problem ->
                     end(
                         listOf(
@@ -839,8 +831,6 @@ class ClaudeCodeRunner internal constructor(
                                     hidden,
                                     settings.denyList,
                                     ctx.env[ENV_LAUNCHER],
-                                    // Claude Code's Bash keeps the folder of an earlier `cd`, so a relative keychain is no probe.
-                                    KeychainProbes.of(ctx.workspace, hostEnv, listOfNotNull(agentTemp), opened, workingFolder = null),
                                 ),
                             )
                             return false

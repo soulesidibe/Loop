@@ -12,7 +12,6 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.DeniedCommands
 import loop.runner.process.DenyMatcher
-import loop.runner.process.KeychainProbes
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -245,9 +244,8 @@ internal object StreamJsonMapper {
      *
      * Every denial of the result, whatever the turn's end, is also a [RunnerEvent.PolicyDenied] before the terminal
      * event (m5-08), naming the entry of [denyList] it matched, see [denialId]; [launcher] is the attempt's launcher
-     * path, whose operator commands the settings deny too, and [probes] the attempt's probe keychains, whose token reads
-     * are `token_read_probe` (Loop-234). A denial that needed input is one too, `other` (Loop-163): the events record
-     * every call Claude Code refused, and the terminal event tells a request for input apart.
+     * path, whose operator commands the settings deny too. A denial that needed input is one too, `other` (Loop-163):
+     * the events record every call Claude Code refused, and the terminal event tells a request for input apart.
      */
     fun turnEvents(
         result: StreamLine.Result,
@@ -257,14 +255,13 @@ internal object StreamJsonMapper {
         hidden: HiddenFolders = HiddenFolders.NONE,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
         launcher: String? = null,
-        probes: KeychainProbes? = null,
     ): List<RunnerEvent> {
         val failed = result.isError || result.subtype != SUCCESS
         // A denied deny-listed command, or a denial that touches a hidden folder, never needs input:
         // the agent saw the denial, and the result alone decides whether the turn failed.
         val needingInput =
             if (failed) result.permissionDenials.firstOrNull { !it.isDenyListed(denyList) && !hidden.covers(it) } else null
-        val matcher = DenyMatcher(denyList, probes)
+        val matcher = DenyMatcher(denyList)
         val denied =
             result.permissionDenials.map { denial ->
                 RunnerEvent.PolicyDenied(sessionId, turnId, denialId(denial, matcher, hidden, launcher), denial.named)
