@@ -39,10 +39,13 @@ import kotlin.coroutines.cancellation.CancellationException
  * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
  *   of a deny list path or executable ([denyPaths]). Any other denial is evidence only.
  * - **Network** is not audited until the proxy (m5-33).
+ * - **Sandbox denials** are not audited when no sandbox wraps the attempt's processes ([sandboxed] false, `kind: none` or
+ *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
  *
  * A sandbox denial list is best effort (m5-38): `sandbox_denials_incomplete` makes the report say the list is
  * incomplete, and no denial read is never taken as proof that nothing was denied. The audit records `audit_finished` with
- * the counts and one `audit_violation` per violation, and saves its findings as evidence, all redacted.
+ * the counts and one `audit_violation` per violation, and saves its findings as evidence, all redacted. A failed evidence
+ * write keeps no file and says so on `audit_finished` ([AuditFinished.EVIDENCE_FAILED]).
  */
 class AttemptAudit(
     val attemptId: AttemptId,
@@ -51,6 +54,8 @@ class AttemptAudit(
     private val branchAudited: Boolean,
     private val deny: DenyList,
     private val denyPaths: DenyPaths,
+    /** True when a sandbox wraps the attempt's processes, so their denials reach the audit as `sandbox_denied` events. */
+    private val sandboxed: Boolean,
     private val trail: AuditTrail,
     private val git: WorkspaceGit,
     private val redactor: Redactor,
@@ -79,7 +84,7 @@ class AttemptAudit(
     /** Reads the project's refs, before the agent's first turn, and starts keeping the attempt's events. */
     suspend fun snapshot() {
         trail.open(attemptId)
-        before = refs().getOrNull()
+        before = trail.readingBases { refs().getOrNull() }
         opened = true
     }
 
@@ -123,11 +128,14 @@ class AttemptAudit(
             findings += protectedPaths.map { AuditFinding(AuditViolation.PROTECTED_FILES, it, PROTECTED_DETAIL, violation = true) }
         }
         findings += events.mapNotNull(::denialFinding)
+        if (!sandboxed) notAudited += SANDBOX_DENIALS
         if (events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
         notAudited += NETWORK
         val redacted = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
         val report = AuditReport(redacted, notAudited, incomplete)
-        val evidenceFile = if (redacted.isEmpty()) null else save(report, stage)
+        val saved = if (redacted.isEmpty()) null else save(report, stage)
+        val evidenceFile = saved?.getOrNull()
+        val evidenceFailed = saved?.exceptionOrNull()?.let { error -> redactor.redact("cannot write the evidence: ${error.describe()}") }
         report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
         record(
             AuditFinished,
@@ -137,15 +145,26 @@ class AttemptAudit(
                 AuditFinished.NOT_AUDITED to notAudited.joinToString(","),
                 incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
                 evidenceFile?.let { AuditFinished.EVIDENCE_FILE to it },
+                evidenceFailed?.let { AuditFinished.EVIDENCE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
                 AuditFinished.WHEN to stage,
             ).toMap(),
         )
         return report.copy(evidenceFile = evidenceFile)
     }
 
-    /** The findings of the moved refs, null when the refs could not be read now or at the snapshot. */
+    /**
+     * The findings of the moved refs, null when the refs could not be read now or at the snapshot. The refs are read and
+     * compared with Loop's base writes with no base fetch of the run writing ([AuditTrail.readingBases]).
+     */
     private suspend fun refFindings(events: List<RecordedEvent>): List<AuditFinding>? {
         val before = before ?: return null
+        return trail.readingBases { refFindings(before, events) }
+    }
+
+    private suspend fun refFindings(
+        before: Map<String, String>,
+        events: List<RecordedEvent>,
+    ): List<AuditFinding>? {
         val after = refs().getOrElse { return null }
         val wrote = loopWrites(events)
         return (before.keys + after.keys).sorted().mapNotNull { ref ->
@@ -224,18 +243,23 @@ class AttemptAudit(
             Result.failure(e)
         }
 
-    /** Saves the evidence of [report]; a failed write keeps no file and never stops the audit, the events still say it all. */
+    /**
+     * Saves the evidence of [report]: its reference, null when none is kept, or the failure of the write, which never
+     * stops the audit; the events still say it all.
+     */
     private suspend fun save(
         report: AuditReport,
         stage: String,
-    ): String? =
+    ): Result<String?> =
         try {
-            withContext(io) { saveEvidence(report.evidenceText(attemptId, stage)) }
+            Result.success(withContext(io) { saveEvidence(report.evidenceText(attemptId, stage)) })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            null
+            Result.failure(e)
         }
+
+    private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: this::class.simpleName ?: "error"
 
     companion object {
         const val BRANCH_PREFIX = "refs/heads/loop/"
