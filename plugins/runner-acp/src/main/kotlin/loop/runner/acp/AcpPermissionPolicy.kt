@@ -13,6 +13,7 @@ import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
 import loop.runner.process.DenyMatcher
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.ProtectedWorkspaceRoots
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -47,8 +48,10 @@ internal class AcpPermissionPolicy(
     private val protectedWriteDirs: () -> List<HoldoutFolder> = { emptyList() },
     private val readOnly: Boolean = false,
     denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    /** The attempt's probe keychains, whose token reads are `token_read_probe` (Loop-234); null for none. */
+    probes: KeychainProbes? = null,
 ) {
-    private val matcher = DenyMatcher(denyList)
+    private val matcher = DenyMatcher(denyList, probes)
 
     /** The ids of the violation entries of the deny list, which name a refused command first. */
     private val violations: Set<String> = denyList.filter { it.denyClass == DenyClass.Violation }.map { it.id }.toSet()
@@ -159,7 +162,7 @@ internal class AcpPermissionPolicy(
         val reason =
             when {
                 // Either reading may catch what the other misses, as on Codex (Loop-169).
-                commands.any { matcher.idOf(it, launcher) != null || matcher.isDenied(it, launcher) } -> DENIED_COMMAND
+                commands.any { matcher.idOf(it, launcher, cwd) != null || matcher.isDenied(it, launcher) } -> DENIED_COMMAND
                 touchesHoldout -> HOLDOUT
                 commands.any { protectedRoots.names(it, cwd) } || locations.any { protectedRoots.covers(it, cwd) } -> PROTECTED_ROOT
                 internalDirs.any { dir ->
@@ -167,19 +170,20 @@ internal class AcpPermissionPolicy(
                 } -> INTERNAL_LOOP_DIR
                 else -> return null
             }
-        return Refusal(reason, commandId(commands, touchesHoldout))
+        return Refusal(reason, commandId(commands, touchesHoldout, cwd))
     }
 
     /**
-     * The deny list id of refused [commands], as the Claude Code runner names a denial (m5-08): a violation entry one of
-     * them matched ([DenyMatcher.idOf]), else [DenyEntry.HOLDOUT_READ] when they [touchHoldout], else the evidence entry
-     * one matched, else [DenyEntry.OTHER].
+     * The deny list id of refused [commands] run in [cwd], as the Claude Code runner names a denial (m5-08): a violation
+     * entry one of them matched ([DenyMatcher.idOf]), else [DenyEntry.HOLDOUT_READ] when they [touchHoldout], else the
+     * evidence entry one matched, else [DenyEntry.OTHER].
      */
     private fun commandId(
         commands: List<String>,
         touchHoldout: Boolean,
+        cwd: Path,
     ): String {
-        val listed = commands.mapNotNull { matcher.idOf(it, launcher) }
+        val listed = commands.mapNotNull { matcher.idOf(it, launcher, cwd) }
         return listed.firstOrNull { it in violations }
             ?: DenyEntry.HOLDOUT_READ.takeIf { touchHoldout }
             ?: listed.firstOrNull()

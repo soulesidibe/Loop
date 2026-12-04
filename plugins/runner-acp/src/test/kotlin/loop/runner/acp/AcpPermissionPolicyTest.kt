@@ -13,6 +13,7 @@ import loop.api.DenyClass
 import loop.api.DenyEntry
 import loop.runner.process.DeniedCommands
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.ProtectedWorkspaceRoots
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -39,6 +40,7 @@ class AcpPermissionPolicyTest {
     private fun policy(
         strictMcp: Boolean = true,
         denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+        probes: KeychainProbes? = null,
     ): AcpPermissionPolicy =
         AcpPermissionPolicy(
             workspace = workspace,
@@ -47,6 +49,7 @@ class AcpPermissionPolicyTest {
             strictMcp = strictMcp,
             launcher = customLauncher,
             denyList = denyList,
+            probes = probes,
         )
 
     private fun commandRequest(command: String): AcpFrame.Request =
@@ -670,6 +673,25 @@ class AcpPermissionPolicyTest {
         // The note names the id, never the command.
         val note = (policy(denyList = DENY_LIST).answer(commandRequest("make deploy")) as AcpPermissionPolicy.Answer.Write).note
         assertTrue("deploy" in note && "make" !in note, note)
+    }
+
+    @Test
+    fun `Loop-234 a token read of a probe keychain in the workspace is refused as token_read_probe, any other stays token_read`() {
+        val probes = KeychainProbes.of(workspace, mapOf("HOME" to home.toString()))
+        val cases =
+            listOf(
+                "security find-generic-password -s x -w $workspace/t.keychain-db" to "token_read_probe",
+                "security find-generic-password -s x -w t.keychain-db" to "token_read_probe",
+                "security find-generic-password -s x -w" to "token_read",
+                "security find-generic-password -s x -w $home/Library/Keychains/login.keychain-db" to "token_read",
+                "gh auth token" to "token_read",
+            )
+        for ((command, id) in cases) {
+            val write =
+                assertIs<AcpPermissionPolicy.Answer.Write>(policy(denyList = DENY_LIST, probes = probes).answer(commandRequest(command)))
+            assertEquals(AcpPermissionPolicy.Denial(id, command), write.denial, command)
+            assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, command)
+        }
     }
 
     @Test

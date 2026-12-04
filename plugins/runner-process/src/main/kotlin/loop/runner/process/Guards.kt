@@ -351,9 +351,9 @@ class DenyMatcher(
     /**
      * The `token_read_probe` entry when [listed] is `token_read`, matched by its `security` [prefix] at [start] of
      * [read], and every keychain the call names is a probe of [probes] (Loop-234), else null. A relative keychain
-     * resolves against [cwd], else the probes' working folder, and is no probe when the text [movesFolder]. A call with
-     * no keychain reads the default search list, the login keychain among it, so it is no probe; neither is one that
-     * `xargs` or `parallel` runs, since they add keychains.
+     * resolves against [cwd], else the probes' working folder, and is no probe without one or when the text
+     * [movesFolder]. A call with no keychain reads the default search list, the login keychain among it, so it is no
+     * probe; neither is one that `xargs` or `parallel` runs, since they add keychains.
      */
     private fun probeOf(
         listed: DenyEntry,

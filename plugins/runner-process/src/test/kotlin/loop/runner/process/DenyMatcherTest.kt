@@ -1156,5 +1156,12 @@ class DenyMatcherTest {
         assertFalse(probes.covers("${attempt.home}/Library/Keychains/login.keychain-db"))
         assertFalse(probes.covers("${attempt.outside}/t.keychain-db"))
         assertFalse(probes.covers(""))
+        // A runner that cannot know the working folder, Claude Code, gives none: a relative keychain is then no probe.
+        val claude = KeychainProbes.of(attempt.workspace, env, temp = listOf(attempt.temp), since = since, workingFolder = null)
+        assertFalse(claude.covers("t.keychain-db"))
+        assertTrue(claude.covers("${attempt.workspace}/t.keychain-db"))
+        val matcher = DenyMatcher(tokenEntries, claude)
+        probeIds(matcher, DenyEntry.TOKEN_READ, "security find-generic-password -s x -w t.keychain-db")
+        probeIds(matcher, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password -s x -w ${attempt.temp}/t.keychain-db")
     }
 }

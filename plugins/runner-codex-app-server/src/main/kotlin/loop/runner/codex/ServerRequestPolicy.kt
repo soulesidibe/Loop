@@ -17,6 +17,7 @@ import loop.runner.codex.protocol.JSONRPCResponse
 import loop.runner.process.DeniedCommands
 import loop.runner.process.DenyMatcher
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
@@ -69,8 +70,10 @@ internal class ServerRequestPolicy(
     denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
     /** The attempt's launcher path, `LOOP_LAUNCHER`, whose operator commands are denied too; null for none. */
     private val launcher: String? = null,
+    /** The attempt's probe keychains, whose token reads are `token_read_probe` (Loop-234); null for none. */
+    probes: KeychainProbes? = null,
 ) {
-    private val matcher = DenyMatcher(denyList)
+    private val matcher = DenyMatcher(denyList, probes)
 
     /** What the runner does with one request. */
     sealed interface Answer {
@@ -269,7 +272,7 @@ internal class ServerRequestPolicy(
         paths: List<String>,
         cwd: Path,
     ): Refusal? {
-        val ids = texts.mapNotNull { matcher.idOf(it, launcher) }
+        val ids = texts.mapNotNull { matcher.idOf(it, launcher, cwd) }
         val violation = ids.firstOrNull { id -> matcher.entries.any { it.id == id && it.denyClass == DenyClass.Violation } }
         val matched = violation ?: ids.firstOrNull() ?: DenyEntry.OTHER.takeIf { texts.any { matcher.isDenied(it, launcher) } }
         return when {

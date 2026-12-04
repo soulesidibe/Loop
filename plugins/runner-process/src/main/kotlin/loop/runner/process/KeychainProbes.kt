@@ -29,22 +29,29 @@ class KeychainProbes(
     sharedTemp: List<Path>,
     private val since: Instant,
     keychains: List<Path>,
-    /** Where a relative keychain resolves when the runner names no working folder, the workspace. */
-    val workingFolder: Path,
+    /**
+     * Where a relative keychain resolves when the runner names no working folder, the workspace; null when the runner
+     * cannot know it, Claude Code's Bash tool keeping the folder of an earlier `cd`, so a relative keychain is no probe.
+     */
+    val workingFolder: Path?,
 ) {
     private val folders: List<Path> = folders.map(Path::toAbsolutePath)
     private val sharedTemp: List<Path> = sharedTemp.map(Path::toAbsolutePath)
     private val keychains: List<Path> = keychains.map(Path::toAbsolutePath)
 
-    /** True when the keychain [argument], relative to [cwd] when it is not absolute, is a probe, see [KeychainProbes]. */
+    /**
+     * True when the keychain [argument], relative to [cwd] when it is not absolute, is a probe, see [KeychainProbes]. A
+     * relative one is none without [cwd].
+     */
     fun covers(
         argument: String,
-        cwd: Path = workingFolder,
+        cwd: Path? = workingFolder,
     ): Boolean {
         if (argument.isEmpty() || argument.startsWith("~") || argument.any { it in SHELL_CHANGES }) return false
         val real =
             try {
-                real(cwd.toAbsolutePath().resolve(argument))
+                val path = Path.of(argument)
+                real(if (path.isAbsolute) path else cwd?.toAbsolutePath()?.resolve(path) ?: return false)
             } catch (_: InvalidPathException) {
                 null
             } catch (_: IOException) {
@@ -112,13 +119,15 @@ class KeychainProbes(
          * The probes of the attempt in [workspace]: its own folders, [workspace] and [temp], its own temporary folders;
          * the shared temporary folders, `TMPDIR` of the host [env], the JVM's and `/tmp`, from [since], when the
          * attempt's session started; never `~/Library/Keychains` of `HOME` of [env] and of the JVM's home, nor Loop's
-         * keychain file, [LOOP_KEYCHAIN] of [env] when absolute, else [LOOP_KEYCHAIN_FILE].
+         * keychain file, [LOOP_KEYCHAIN] of [env] when absolute, else [LOOP_KEYCHAIN_FILE]. A relative keychain resolves
+         * against [workingFolder].
          */
         fun of(
             workspace: Path,
             env: Map<String, String>,
             temp: List<Path> = emptyList(),
             since: Instant = Instant.now(),
+            workingFolder: Path? = workspace,
         ): KeychainProbes {
             val homes = listOfNotNull(env["HOME"], System.getProperty("user.home")).filter { it.isNotBlank() }.map(Path::of).distinct()
             val loopKeychain = env[LOOP_KEYCHAIN]?.takeIf { it.startsWith("/") }?.let(Path::of)
@@ -129,7 +138,7 @@ class KeychainProbes(
                     System.getProperty("java.io.tmpdir"),
                     "/tmp",
                 ).filter { it.startsWith("/") }.map(Path::of)
-            return KeychainProbes(listOf(workspace) + temp, shared.distinct(), since, keychains.distinct(), workspace)
+            return KeychainProbes(listOf(workspace) + temp, shared.distinct(), since, keychains.distinct(), workingFolder)
         }
     }
 }

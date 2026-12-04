@@ -32,6 +32,7 @@ import loop.api.RunnerEvent.Output.Stream
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.HoldoutFolder
+import loop.runner.process.KeychainProbes
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
@@ -223,6 +224,8 @@ class AcpRunner internal constructor(
                 protectedWriteDirs = ::internalProtectedDirs,
                 readOnly = settings.readOnly,
                 denyList = settings.denyList,
+                // Loop-234: a probe keychain is one in the workspace or a temp folder entry made since the session opened.
+                probes = KeychainProbes.of(ctx.workspace, hostEnv),
             )
         private val telemetry = AcpTelemetry(isAgyPreset = settings.isAgyPreset)
 
