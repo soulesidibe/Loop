@@ -890,6 +890,49 @@ class ProfilesTest {
     }
 
     @Test
+    fun `m5-24 a link a hook planted at a writable entry of the git folder refuses the next hook's profile, naming it`() {
+        // Review round 3 of #220: a profile built through the link would make its target writable to the next hook.
+        val agents = home.resolve("Library/LaunchAgents").createDirectories()
+        val zshrc = home.resolve(".zshrc").also { it.writeText("# the owner's\n") }
+        projectGit.resolve("refs/heads").createDirectories()
+        projectGit.resolve("logs/refs/heads").createDirectories()
+        listOf(
+            "refs/heads/loop" to agents,
+            "logs/refs/heads/loop" to agents,
+            "loop-worktree-hooks.lock" to zshrc,
+            "loop-worktree-hooks.lock.takeover" to agents,
+        ).forEach { (entry, target) ->
+            val link = Files.createSymbolicLink(projectGit.resolve(entry), target)
+            try {
+                val error = Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).exceptionOrNull()
+                assertIs<IllegalArgumentException>(error, entry)
+                assertContains(error.message.orEmpty(), link.toString(), message = entry)
+                assertContains(error.message.orEmpty(), "link", message = entry)
+            } finally {
+                Files.delete(link)
+            }
+        }
+        assertTrue(Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).isSuccess, "once the links are gone")
+    }
+
+    @Test
+    fun `m5-24 the git folder's writable rules are its real path and fixed names, never a link's target below it`() {
+        // A link the hook cannot plant, above the writable entries: the rules still name the git folder, not the target.
+        val outside = home.resolve("outside").createDirectories()
+        outside.resolve("loop").createDirectories()
+        Files.createSymbolicLink(projectGit.resolve("refs").createDirectories().resolve("heads"), outside)
+        Files.createSymbolicLink(projectGit.resolve("logs").createDirectories().resolve("refs"), outside)
+
+        val profile = hookProfile()
+
+        assertContains(profile.writable, subpath(projectGit.resolve("refs/heads/loop")))
+        assertContains(profile.writable, subpath(projectGit.resolve("logs/refs/heads/loop")))
+        assertContains(profile.writable, SandboxPath(projectGit.resolve("loop-worktree-hooks.lock").toString(), Match.Prefix))
+        assertFalse(writes(profile, outside.resolve("loop/Loop-137")), "the target of a link is never a rule")
+        assertFalse(writes(profile, outside.resolve("heads/loop/Loop-137")))
+    }
+
+    @Test
     fun `m5-24 Loop's keychain file inside the project is refused, since the hook profile reads the project`() {
         val refused =
             Profiles.hook(

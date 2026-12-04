@@ -9,14 +9,23 @@ import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.workflow.WorkflowFile
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 
 /**
  * The sandbox of a workflow's workspace hooks (m5-24, story 153): the [sandbox] its `sandbox.kind` selects, and what
  * builds the hook profile of each run ([Profiles.hook]) from the workflow's `sandbox:` block [config], its [deny] list,
  * the [project] (the folder of `WORKFLOW.md`), its [workspaceRoot], [loopHome] and the [host] paths, read once when first
- * needed. Each hook run gets a temporary folder of its own in [tempRoot], a Loop entry (`loop-hook-*`) every other
- * profile denies, given as `TMPDIR`. [ShellHookRunner] wraps only the hooks of [HOOKS] with it.
+ * needed. Each hook run gets a temporary folder of its own ([newTemp]), given as `TMPDIR`, in the host's user temporary
+ * folder ([HostPaths.userTemp], unless a test names another [tempRoot]): a Loop entry (`loop-hook-p<pid>-*`) every other
+ * profile denies, whatever `TMPDIR` Loop itself was given. [ShellHookRunner] wraps only the hooks of [HOOKS] with it.
  */
 class HookSandbox(
     val sandbox: Sandbox,
@@ -26,8 +35,20 @@ class HookSandbox(
     private val workspaceRoot: Path,
     private val loopHome: Path,
     private val host: () -> Result<HostPaths>,
-    val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    private val tempRoot: Path? = null,
 ) {
+    private val swept = AtomicBoolean(false)
+
+    /**
+     * A new temporary folder for one hook run, mode 0700, named for this Loop's process. The first one swept the folders
+     * a Loop that is gone left behind ([sweep]). Throws when the host paths cannot be read or the folder cannot be made.
+     */
+    fun newTemp(): Path {
+        val root = tempRoot ?: host().getOrThrow().userTemp
+        if (swept.compareAndSet(false, true)) sweep(root)
+        return Files.createTempDirectory(root, "$TEMP_PREFIX$PID_MARK${ProcessHandle.current().pid()}-", OWNER_ONLY)
+    }
+
     /** The hook profile of a hook run in [workspace] with the temporary folder [temp], or why it cannot be built. */
     fun profile(
         workspace: Path,
@@ -47,6 +68,66 @@ class HookSandbox(
     companion object {
         /** The prefix of a hook run's temporary folder. */
         const val TEMP_PREFIX = "loop-hook-"
+
+        /** What follows [TEMP_PREFIX] in a temporary folder's name, before the PID of the Loop that made it. */
+        private const val PID_MARK = "p"
+
+        /** What follows [TEMP_PREFIX] in the name of a temporary folder moved out of reach. */
+        private const val GONE_MARK = "gone-"
+
+        private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
+
+        /**
+         * Removes the hook's temporary folder [temp] host side without following a link (Loop-244). A process the hook
+         * left running keeps the hook profile, which may write [temp], so a folder first moves out of its reach
+         * (Loop-246): a rename to a fresh Loop entry beside it, `loop-hook-gone-*`, which no profile excepts, then a delete
+         * that removes a link itself and never what it points to. A link is unlinked. Throws when it cannot.
+         */
+        fun remove(temp: Path) {
+            if (!Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) return
+            if (!Files.isDirectory(temp, LinkOption.NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(temp)
+                return
+            }
+            val gone = temp.resolveSibling("$TEMP_PREFIX$GONE_MARK${UUID.randomUUID()}")
+            Files.move(temp, gone, StandardCopyOption.ATOMIC_MOVE)
+            deleteOutOfReach(gone)
+        }
+
+        @OptIn(ExperimentalPathApi::class)
+        private fun deleteOutOfReach(gone: Path) {
+            if (Files.isDirectory(gone, LinkOption.NOFOLLOW_LINKS)) gone.deleteRecursively() else Files.deleteIfExists(gone)
+        }
+
+        /**
+         * Deletes what hook runs left in [root] after a crash or a failed removal, and returns it: every folder moved out
+         * of reach (`loop-hook-gone-*`), and every temporary folder (`loop-hook-p<pid>-*`) whose Loop, the process of its
+         * PID, is gone, through [remove]. A folder of a Loop still running, another run beside this one included, stays,
+         * and so does an entry of another name. A PID reused by another process only keeps a folder longer. Never throws:
+         * an entry another Loop deletes at the same time, or one that cannot be deleted, is left for a later sweep.
+         */
+        fun sweep(root: Path): List<Path> {
+            val entries =
+                runCatching { Files.newDirectoryStream(root, "$TEMP_PREFIX*").use { it.toList() } }.getOrDefault(emptyList())
+            return entries.filter { entry ->
+                val name = entry.fileName.toString().removePrefix(TEMP_PREFIX)
+                runCatching {
+                    when {
+                        name.startsWith(GONE_MARK) -> deleteOutOfReach(entry)
+                        ownerGone(name) -> remove(entry)
+                        else -> return@runCatching false
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+        }
+
+        /** Whether [name], a temporary folder's name less [TEMP_PREFIX], is `p<pid>-*` with no process of that PID. */
+        private fun ownerGone(name: String): Boolean {
+            if (!name.startsWith(PID_MARK)) return false
+            val pid = name.removePrefix(PID_MARK).substringBefore("-", "").toLongOrNull() ?: return false
+            return ProcessHandle.of(pid).map { !it.isAlive }.orElse(true)
+        }
 
         /**
          * The hooks that run in the hook profile, the four workspace hooks of spec 9.4. The notice hooks,
