@@ -45,6 +45,7 @@ Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below. Amended o
 - The release is the platform independent application distribution: `bin/loop`, `lib/*.jar`, `build-info.properties`, about 41 MB, needing Java 21.
 - The start script prefers `$APP_HOME/runtime/bin/java` when it exists, then `JAVA_HOME`, then `java` on the `PATH`, and exports nothing. The agent inherits Loop's whole environment (`plugins/runner-process/.../HostEnvironment.kt:20-25`), so a `JAVA_HOME` set for Loop would make the user's project build and verify with Loop's JDK. The `runtime/` lookup avoids that, and is where a bundled runtime goes later.
 - Bundling a runtime per platform (jlink) is deferred: four archives of about 90 MB for a gain Homebrew already gives on macOS.
+- **Amended 2026-12-04.** The deferral no longer holds. Homebrew no longer installs on Intel Macs, Java 21 crashes Loop in a terminal (#233), and a user's own `JAVA_HOME` can win over the Java installed for Loop. The release gains one archive per platform with a Java 25 `jlink` runtime in `runtime/` (#237), and a one line installer over them becomes the main install (#238). The tap (bl-161) installs those archives instead of linking `openjdk@21`.
 
 ### Archives
 
@@ -83,6 +84,7 @@ Everything under `.github/`, the build scripts and the tap repository is human l
 - bl-160 (ready-for-human, after bl-159): `release.yml` on pushes to `main`, `build.yml` skipping tags, the tag ruleset letting the release workflow create version tags, then the first release `0.4.0`.
 - bl-161 (ready-for-human, after bl-160): the tap repository, the formula and its self update workflow.
 - bl-162 (ready-for-agent, after bl-161): the README and `docs/self-hosting.md` install paths.
+- Added 2026-12-04: #237 (platform archives with a bundled runtime, after bl-160), #238 (the one line installer, after #237), #239 (`loop doctor`), #240 (`loop token add`), #241 (`loop init`, after #239 and #240). #233 adds a launcher check of the Java version for builds from source.
 
 ## Testing decisions
 
@@ -93,7 +95,7 @@ Everything under `.github/`, the build scripts and the tap repository is human l
 
 ## Out of scope
 
-- Bundled runtimes (jlink) and native images.
+- Native images. Bundled runtimes (jlink) moved into scope on 2026-12-04, see Java.
 - Windows.
 - Homebrew core, other package managers (apt, Nix, SDKMAN).
 - Automatic updates inside Loop, and a changelog file beyond the generated release notes.
