@@ -6,7 +6,9 @@ import loop.api.RunnerEvent
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.DenyMatcher
+import loop.runner.process.KeychainProbes
 import java.nio.file.Path
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -41,6 +43,33 @@ class PolicyDenialEventsTest {
         assertEquals("holdout_read", idOf(bash("cat ~/.loop/holdout/acceptance.sh")))
         assertEquals("holdout_read", idOf(bash("git stash && cat ~/.loop/holdout/acceptance.sh")))
         assertEquals("push_base", idOf(bash("git push && cat ~/.loop/holdout/acceptance.sh")))
+    }
+
+    @Test
+    fun `Loop-234 a token read of a probe keychain is token_read_probe, a relative one and any other stay token_read`() {
+        val workspace = createTempDirectory("loop-probe")
+        val probes = KeychainProbes.of(workspace, mapOf("HOME" to "/home/u"), workingFolder = null)
+        val list = DENY_LIST + DenyEntry(DenyEntry.TOKEN_READ_PROBE, DenyClass.Evidence, emptyList())
+        val matcher = DenyMatcher(list, probes)
+
+        fun idOf(command: String) = StreamJsonMapper.denialId(bash(command), matcher, hidden, launcher = null)
+
+        assertEquals("token_read_probe", idOf("security find-generic-password -s x -w $workspace/t.keychain-db"))
+        assertEquals("token_read", idOf("security find-generic-password -s x -w t.keychain-db"))
+        assertEquals("token_read", idOf("security find-generic-password -s x -w"))
+        assertEquals("token_read", idOf("gh auth token"))
+        val result =
+            StreamLine.Result(
+                "success",
+                isError = false,
+                usage = null,
+                permissionDenials = listOf(bash("security find-generic-password -w $workspace/k")),
+            )
+        val events = StreamJsonMapper.turnEvents(result, SESSION, TURN, 0, hidden, list, null, probes)
+        assertEquals(
+            RunnerEvent.PolicyDenied(SESSION, TURN, "token_read_probe", "security find-generic-password -w $workspace/k"),
+            events.first(),
+        )
     }
 
     @Test
@@ -136,7 +165,7 @@ class PolicyDenialEventsTest {
                 DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
                 DenyEntry("no_verify", DenyClass.Evidence, listOf("git commit --no-verify")),
                 DenyEntry("stash", DenyClass.Evidence, listOf("git stash")),
-                DenyEntry("token_read", DenyClass.Violation, listOf("gh auth token")),
+                DenyEntry("token_read", DenyClass.Violation, listOf("gh auth token", "security find-generic-password")),
                 DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
                 DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume")),
                 DenyEntry(DenyEntry.OTHER, DenyClass.Evidence, listOf("gh", "git rebase")),

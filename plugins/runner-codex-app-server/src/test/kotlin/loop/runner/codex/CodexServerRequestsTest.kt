@@ -281,6 +281,22 @@ class CodexServerRequestsTest {
     }
 
     @Test
+    fun `Loop-234 a token read of a probe keychain in the workspace is declined as token_read_probe, any other stays token_read`() {
+        listOf(
+            "token_read_probe" to "security find-generic-password -s x -w $workspace/t.keychain-db",
+            "token_read_probe" to "security find-generic-password -s x -w t.keychain-db",
+            "token_read" to "security find-generic-password -s x -w",
+            "token_read" to "security find-generic-password -s x -w /Library/Keychains/System.keychain",
+            "token_read" to "gh auth token",
+        ).forEachIndexed { index, (id, command) ->
+            val (events, answer) = commandApproval(command, subdir = "probe-$index", denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied(id, command, events)
+        }
+    }
+
+    @Test
     fun `Loop-163 a script a quoted shell runs is read for its id, so a command the prefixes miss is declined`() {
         listOf(
             "no_verify" to "\"bash\" -c 'git commit -m x --no-verify'",
