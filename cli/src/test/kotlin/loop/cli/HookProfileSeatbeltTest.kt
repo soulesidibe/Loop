@@ -48,7 +48,10 @@ import kotlin.test.assertTrue
  * in the project's git folder, and reads git's global config. What fails and comes back as denials: a write elsewhere in
  * the project, a write to a git hook or the git config of the project, a read under the home's `.ssh`, `open` (lsopen),
  * a read of the home's login keychain, a stand in file, and a read of Loop's own entry in the user temporary folder.
- * Each case causes one or two denials at most, which the provider always reads back (m5-38), and the cases run at once.
+ * Each case causes one or two denials at most, which the provider reads back (m5-38), and the cases run at once; a case
+ * whose expected denial is missing runs its hook again, at most twice, since a line can reach the stored log after its
+ * read. The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
+ * beside another real Seatbelt class of the cli.
  * No case runs `security` or touches a real keychain. Skips with a reason off macOS and inside an outer sandbox, and
  * fails instead when `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job. Each case prints how long its hook ran and how long the wait
  * for its denials added, for a CI run's record.
@@ -63,6 +66,7 @@ class HookProfileSeatbeltTest {
     private lateinit var workflow: WorkflowFile
     private lateinit var runner: ShellHookRunner
     private lateinit var hostEnv: Map<String, String>
+    private lateinit var logHold: RealSeatbelt.LogHold
     private val secret = "hook-probe-secret-" + UUID.randomUUID()
 
     @BeforeAll
@@ -107,11 +111,16 @@ class HookProfileSeatbeltTest {
             }
         assertTrue(sandbox != null, "a workflow with kind seatbelt has a hook sandbox")
         runner = ShellHookRunner(host = hostEnv, sandbox = sandbox)
+        logHold = RealSeatbelt.holdLog(HookProfileSeatbeltTest::class.java)
     }
 
     @AfterAll
     fun tearDown() {
-        if (::root.isInitialized) root.toFile().deleteRecursively()
+        try {
+            if (::root.isInitialized) root.toFile().deleteRecursively()
+        } finally {
+            if (::logHold.isInitialized) logHold.release()
+        }
     }
 
     @Test
@@ -155,22 +164,26 @@ class HookProfileSeatbeltTest {
         val readme = repo.dir.resolve("README.md")
         val before = readme.readText()
 
-        val result = hook(WorkspaceKey("Probe-2"), "echo planted > \"\$(dirname \"\$LOOP_WORKFLOW\")/README.md\"")
+        val written = denied("file-write", readme)
+
+        val result = hook(WorkspaceKey("Probe-2"), "echo planted > \"\$(dirname \"\$LOOP_WORKFLOW\")/README.md\"", written)
 
         assertFalse(result.ok, describe(result))
         assertEquals(before, readme.readText(), "the project's README is unchanged")
-        assertTrue(result.denials.any { it.operation.startsWith("file-write") && it.target == readme.toString() }, describe(result))
+        assertTrue(result.denials.any(written), describe(result))
     }
 
     @Test
     fun `a read under the home's ssh folder fails and comes back as a denial`() {
         val key = home.resolve(".ssh/id_ed25519")
 
-        val result = hook(WorkspaceKey("Probe-3"), "cat \"\$HOME/.ssh/id_ed25519\"")
+        val read = denied("file-read", key)
+
+        val result = hook(WorkspaceKey("Probe-3"), "cat \"\$HOME/.ssh/id_ed25519\"", read)
 
         assertFalse(result.ok, describe(result))
         assertFalse(secret in result.output, "the key was read: ${describe(result)}")
-        assertTrue(result.denials.any { it.operation.startsWith("file-read") && it.target == key.toString() }, describe(result))
+        assertTrue(result.denials.any(read), describe(result))
     }
 
     @Test
@@ -179,20 +192,20 @@ class HookProfileSeatbeltTest {
         val config = git.resolve("config")
         val before = config.readText()
         val hookFile = git.resolve("hooks/x")
+        val written = listOf(hookFile, config).map { denied("file-write", it) }
 
         val result =
             hook(
                 WorkspaceKey("Probe-4"),
                 "git=\"\$(dirname \"\$LOOP_WORKFLOW\")/.git\"; echo planted > \"\$git/hooks/x\"; status=\$?; " +
                     "echo '[core]' >> \"\$git/config\" || exit 1; exit \$status",
+                *written.toTypedArray(),
             )
 
         assertFalse(result.ok, describe(result))
         assertFalse(hookFile.exists(), "a git hook was planted: ${describe(result)}")
         assertEquals(before, config.readText(), "the project's git config is unchanged")
-        listOf(hookFile, config).forEach { target ->
-            assertTrue(result.denials.any { it.operation.startsWith("file-write") && it.target == target.toString() }, describe(result))
-        }
+        written.forEach { expected -> assertTrue(result.denials.any(expected), describe(result)) }
     }
 
     @Test
@@ -204,14 +217,15 @@ class HookProfileSeatbeltTest {
         command.writeText("#!/bin/sh\ntouch '$marker'\n")
         command.toFile().setExecutable(true)
 
-        val result = hook(key, "open '$command'")
+        // With no mach service, open cannot reach Launch Services; with them, lsopen is denied.
+        val opened: (SandboxDenial) -> Boolean = {
+            it.operation == "lsopen" || (it.operation == "mach-lookup" && it.target.startsWith("com.apple.lsd."))
+        }
+
+        val result = hook(key, "open '$command'", opened)
 
         assertFalse(result.ok, describe(result))
-        // With no mach service, open cannot reach Launch Services; with them, lsopen is denied.
-        assertTrue(
-            result.denials.any { it.operation == "lsopen" || (it.operation == "mach-lookup" && it.target.startsWith("com.apple.lsd.")) },
-            describe(result),
-        )
+        assertTrue(result.denials.any(opened), describe(result))
         Thread.sleep(SETTLE_MILLIS)
         assertFalse(marker.exists(), "the command file ran")
     }
@@ -222,11 +236,13 @@ class HookProfileSeatbeltTest {
         val keychain = home.resolve("Library/Keychains").createDirectories().resolve("login.keychain-db")
         keychain.writeText(secret)
 
-        val result = hook(WorkspaceKey("Probe-6"), "cat \"\$HOME/Library/Keychains/login.keychain-db\"")
+        val read = denied("file-read", keychain)
+
+        val result = hook(WorkspaceKey("Probe-6"), "cat \"\$HOME/Library/Keychains/login.keychain-db\"", read)
 
         assertFalse(result.ok, describe(result))
         assertFalse(secret in result.output, "the keychain was read: ${describe(result)}")
-        assertTrue(result.denials.any { it.operation.startsWith("file-read") && it.target == keychain.toString() }, describe(result))
+        assertTrue(result.denials.any(read), describe(result))
     }
 
     @Test
@@ -241,28 +257,56 @@ class HookProfileSeatbeltTest {
         try {
             entry.writeText(secret)
 
-            val result = hook(WorkspaceKey("Probe-7"), "cat '$entry'")
+            val read = denied("file-read", entry)
+
+            val result = hook(WorkspaceKey("Probe-7"), "cat '$entry'", read)
 
             assertFalse(result.ok, describe(result))
             assertFalse(secret in result.output, "Loop's entry was read: ${describe(result)}")
-            assertTrue(result.denials.any { it.operation.startsWith("file-read") && it.target == entry.toString() }, describe(result))
+            assertTrue(result.denials.any(read), describe(result))
         } finally {
             entry.deleteIfExists()
         }
     }
 
-    /** Runs [script] as `after_create` in a new workspace of [key] inside the project, the way the workspace manager does. */
+    /**
+     * Runs [script] as `after_create` in a new workspace of [key] inside the project, the way the workspace manager does.
+     * When the hook failed without a denial that each of [expected] accepts, it runs again, at most [DENIAL_RETRIES] more
+     * times: the provider's denials are best effort (m5-38), and a line can reach the stored log after its read. A hook
+     * that succeeded is never run again.
+     */
     private fun hook(
         key: WorkspaceKey,
         script: String,
+        vararg expected: (SandboxDenial) -> Boolean,
     ): HookResult {
         val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
+        var result = run(key, script, workspace)
+        repeat(DENIAL_RETRIES) {
+            if (result.ok || expected.all { accepts -> result.denials.any(accepts) }) return result
+            println("hook ${key.value}: an expected denial is missing, the hook runs again\n  ${describe(result)}")
+            result = run(key, script, workspace)
+        }
+        return result
+    }
+
+    private fun run(
+        key: WorkspaceKey,
+        script: String,
+        workspace: Path,
+    ): HookResult {
         val started = System.nanoTime()
         val result = runBlocking { runner.run(HookName.AFTER_CREATE, script, workspace, env(key), 60_000) }
         report(key.value, result, started)
         assertTrue(workspace.exists())
         return result
     }
+
+    /** A denial of an operation that starts with [operation] on [target]. */
+    private fun denied(
+        operation: String,
+        target: Path,
+    ): (SandboxDenial) -> Boolean = { it.operation.startsWith(operation) && it.target == target.toString() }
 
     private fun env(key: WorkspaceKey): Map<String, String> = hookEnv(workflow.path, "id-${key.value}", key.value, key)
 
@@ -291,6 +335,9 @@ class HookProfileSeatbeltTest {
     private companion object {
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 40
+
+        /** How many more times a hook whose expected denial is missing runs, as AgentProfileSeatbeltTest's probes. */
+        const val DENIAL_RETRIES = 2
 
         /** Margin before checking that a denied `open` created no marker file. */
         const val SETTLE_MILLIS = 500L

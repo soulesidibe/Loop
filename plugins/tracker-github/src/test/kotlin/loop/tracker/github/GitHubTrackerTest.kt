@@ -136,6 +136,25 @@ class GitHubTrackerTest {
         }
 
     @Test
+    fun `Loop-221 the native milestone title is the issue's milestone, none or a blank title is null, from both reads`() =
+        runTest {
+            simulate(
+                FakeGitHub.issue(1, milestone = "M5"),
+                FakeGitHub.issue(2),
+                FakeGitHub.issue(3, milestone = "  M6 "),
+                FakeGitHub.issue(4, milestone = " "),
+            )
+            val tracker = tracker()
+
+            val listed = tracker.fetchIssuesByStates(listOf("open")).getOrThrow()
+            val byId = tracker.fetchIssuesByIds(listOf("1", "2", "3", "4")).getOrThrow()
+
+            for (issues in listOf(listed, byId)) {
+                assertEquals(listOf("M5", null, "M6", null), issues.map { it.milestone })
+            }
+        }
+
+    @Test
     fun `m4-17 a malformed Area line is ignored with one warning, the issue runs with no area`() =
         runTest {
             simulate(

@@ -92,6 +92,10 @@ class GitHubDelivery(
             Result.failure(DeliveryError.Rejected("Cannot fetch $base: ${e.message ?: e::class.simpleName}", e))
         }
 
+    /** Reads through [GitHubPullRequests.baseExists] (Loop-221). */
+    override suspend fun baseExists(): Result<Boolean> =
+        github("Cannot read whether $base exists on $repository") { pullRequests.baseExists() }
+
     override suspend fun baseTip(): Result<String> = github("Cannot read the tip of $base on $repository") { pullRequests.baseTip() }
 
     /**
