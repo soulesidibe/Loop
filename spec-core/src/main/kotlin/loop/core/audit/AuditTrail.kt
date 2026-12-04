@@ -1,5 +1,8 @@
 package loop.core.audit
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import loop.api.AttemptId
@@ -8,7 +11,6 @@ import loop.api.EventSink
 import loop.api.RecordedEvent
 import loop.core.delivery.MergeCheck
 import loop.core.events.BaseFetched
-import loop.core.events.Delivery
 import loop.core.events.PolicyDenied
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
@@ -18,19 +20,27 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * What the audit reads of a run (m5-27), in memory, fed by every event the run records ([watching]) before the store sees
  * it, so a failed store write hides nothing from the audit. Per attempt [open] since its snapshot, until [forget]: its
- * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `verdict` and `base_fetched` events. Run wide: the
- * commit Loop last wrote at each `refs/loop/base/<base>`, by a fetch of this run.
+ * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `verdict` and `base_fetched` events. Run wide: where
+ * each base fetch of the run wrote `refs/loop/base/<base>` ([baseWrites]).
  *
- * Every base fetch of the run goes through [baseFetch] ([fetching]), which holds one lock over the fetch and sets the
- * commit it wrote before it lets go; an audit reads the project's refs and compares them inside [readingBases], under the
- * same lock. So an audit never reads a ref a fetch of this run is writing, and every base ref it reads is at the commit
- * [lastBaseWrite] gives, or was moved by something else than a fetch of this run. A base ref written by another process
- * on the same repository is not covered (`docs/spec-decisions.md`).
+ * Every base fetch of the run goes through [baseFetch] ([fetching]), which sets the commit it wrote before it counts as
+ * ended. A fetch starts only while no audit is in [readingBases], and [readingBases] waits until no fetch is in flight and
+ * keeps new ones from starting until its read is done. So what an audit reads in [readingBases] is never a ref a fetch of
+ * this run is writing: a base ref there is at a commit [baseWrites] names, or something else than a fetch of this run
+ * moved it. Fetches never wait for each other here. A base ref written by another process on the same repository is not
+ * covered (`docs/spec-decisions.md`).
  */
 class AuditTrail {
     private val attempts = ConcurrentHashMap<AttemptId, MutableList<RecordedEvent>>()
-    private val baseWrites = ConcurrentHashMap<String, String>()
-    private val bases = Mutex()
+
+    /** Held by an audit while it reads the base refs, and by a fetch only to start. */
+    private val reading = Mutex()
+
+    /** The base fetches in flight. */
+    private val inFlight = MutableStateFlow(0)
+
+    /** The writes of the base refs, all under its own lock. */
+    private val writes = BaseWrites()
 
     /** Starts keeping the events of [attemptId]. */
     fun open(attemptId: AttemptId) {
@@ -45,11 +55,6 @@ class AuditTrail {
     /** Reads one recorded [event]. */
     fun saw(event: RecordedEvent) {
         if (event.kind !in KEPT) return
-        if (event.kind == BaseFetched.name) {
-            val base = event.data[Delivery.BASE]
-            val sha = event.data[Delivery.SHA]
-            if (base != null && sha != null) baseWrites[MergeCheck.baseRef(base)] = sha
-        }
         val kept = event.attemptId?.let { attempts[it] } ?: return
         synchronized(kept) { kept += event }
     }
@@ -60,24 +65,43 @@ class AuditTrail {
         return synchronized(kept) { kept.toList() }
     }
 
-    /** The commit Loop last wrote at [ref] in this run, by a base fetch, null when it wrote none. */
-    fun lastBaseWrite(ref: String): String? = baseWrites[ref]
+    /**
+     * The commits the last base fetches of this run wrote at [ref], empty when none wrote it. One commit, unless fetches of
+     * [ref] overlapped: the commit of each, since the one whose write came last cannot be told.
+     */
+    fun baseWrites(ref: String): Set<String> = writes.of(ref)
 
     /**
-     * Runs [fetch], the fetch of [base] that writes `refs/loop/base/<base>`, under the lock of [readingBases], and on
-     * success sets the commit it fetched as Loop's last write of that ref before the lock is let go. A null [base] (no
-     * pull request delivery) still holds the lock and sets nothing.
+     * Runs [fetch], the fetch of [base] that writes `refs/loop/base/<base>`, once no audit is in [readingBases]. On success
+     * the commit it fetched is in [baseWrites] before the fetch counts as ended. A null [base] (no pull request delivery)
+     * writes nothing it could tell.
      */
     suspend fun baseFetch(
         base: String?,
         fetch: suspend () -> Result<String>,
-    ): Result<String> =
-        bases.withLock {
-            fetch().onSuccess { sha -> if (base != null) baseWrites[MergeCheck.baseRef(base)] = sha }
+    ): Result<String> {
+        val ref = base?.let(MergeCheck::baseRef)
+        reading.withLock {
+            inFlight.update { it + 1 }
+            writes.started(ref)
         }
+        try {
+            return fetch().onSuccess { sha -> writes.wrote(ref, sha) }
+        } finally {
+            writes.ended(ref)
+            inFlight.update { it - 1 }
+        }
+    }
 
-    /** Runs [read], an audit's read of the project's refs and their compare with [lastBaseWrite], with no fetch writing. */
-    suspend fun <T> readingBases(read: suspend () -> T): T = bases.withLock { read() }
+    /**
+     * Runs [read], an audit's read of the project's refs and their compare with [baseWrites], once no base fetch is in
+     * flight, and with none starting until it is done.
+     */
+    suspend fun <T> readingBases(read: suspend () -> T): T =
+        reading.withLock {
+            inFlight.first { it == 0 }
+            read()
+        }
 
     /** [executor] whose [DeliveryExecutor.fetchBase] of [base] goes through [baseFetch], every other call as it is. */
     fun fetching(
@@ -96,6 +120,48 @@ class AuditTrail {
                 return sink.record(event)
             }
         }
+
+    /**
+     * Where the base fetches wrote each ref. The fetches of a ref in flight together form a group, whose commits replace
+     * those of the last group once its last fetch ended; a group whose every fetch failed leaves them.
+     */
+    private class BaseWrites {
+        private val last = mutableMapOf<String, Set<String>>()
+        private val fetching = mutableMapOf<String, Int>()
+        private val group = mutableMapOf<String, MutableSet<String>>()
+
+        @Synchronized
+        fun of(ref: String): Set<String> = last[ref].orEmpty()
+
+        @Synchronized
+        fun started(ref: String?) {
+            ref ?: return
+            val running = fetching[ref] ?: 0
+            if (running == 0) group[ref] = mutableSetOf()
+            fetching[ref] = running + 1
+        }
+
+        @Synchronized
+        fun wrote(
+            ref: String?,
+            sha: String,
+        ) {
+            ref ?: return
+            group[ref]?.add(sha.lowercase())
+        }
+
+        @Synchronized
+        fun ended(ref: String?) {
+            ref ?: return
+            val running = (fetching[ref] ?: 1) - 1
+            if (running > 0) {
+                fetching[ref] = running
+                return
+            }
+            fetching.remove(ref)
+            group.remove(ref)?.takeIf { it.isNotEmpty() }?.let { last[ref] = it }
+        }
+    }
 
     private companion object {
         val KEPT = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name, Verdict.name, BaseFetched.name)

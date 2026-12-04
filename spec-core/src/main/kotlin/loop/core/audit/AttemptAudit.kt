@@ -33,8 +33,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * - **Refs.** Only the refs Loop alone writes in the [project] can be a violation (`docs/workspaces.md`):
  *   `refs/heads/loop/<key>` ([branchAudited], false in `hooks` mode, where it is the worktree's own branch),
  *   `refs/loop/base/<base>`, `refs/loop/workspace/<key>` and `refs/loop/workspace-base/<key>`, each where Loop last wrote it:
- *   as at the snapshot, or at Loop's own write since, which its events say. Any other moved ref is evidence only, since
- *   the operator's own writes (a `git pull`, a branch) cannot be told from an agent's (ADR 0002).
+ *   as at the snapshot, or at Loop's own write since, which the base fetches of the run ([AuditTrail.baseWrites]) and the
+ *   attempt's events say. Any other moved ref is evidence only, since the operator's own writes (a `git pull`, a branch)
+ *   cannot be told from an agent's (ADR 0002).
  * - **Protected files.** The protected paths the verification's `diff_policy` checks found, reused, never run again.
  * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
  *   of a deny list path or executable ([denyPaths]). Any other denial is evidence only.
@@ -81,10 +82,13 @@ class AttemptAudit(
     /** True when the last [run] came after the attempt's last turn, so the end of the attempt needs no audit of its own. */
     private var covered = false
 
-    /** Reads the project's refs, before the agent's first turn, and starts keeping the attempt's events. */
+    /**
+     * Reads the project's refs, before the agent's first turn, and starts keeping the attempt's events. It waits for no
+     * base fetch: a fetch in flight leaves a base ref at its commit before or after, and the audit takes either.
+     */
     suspend fun snapshot() {
         trail.open(attemptId)
-        before = trail.readingBases { refs().getOrNull() }
+        before = refs().getOrNull()
         opened = true
     }
 
@@ -153,11 +157,14 @@ class AttemptAudit(
     }
 
     /**
-     * The findings of the moved refs, null when the refs could not be read now or at the snapshot. The refs are read and
-     * compared with Loop's base writes with no base fetch of the run writing ([AuditTrail.readingBases]).
+     * The findings of the moved refs, null when the refs could not be read now or at the snapshot. A base ref found away
+     * from where Loop wrote it may be one a fetch of the run is writing: the refs are then read and compared again with no
+     * base fetch in flight ([AuditTrail.readingBases]), and only that second read can make it a violation.
      */
     private suspend fun refFindings(events: List<RecordedEvent>): List<AuditFinding>? {
         val before = before ?: return null
+        val first = refFindings(before, events) ?: return null
+        if (first.none { it.violation && it.subject.startsWith(BASE_PREFIX) }) return first
         return trail.readingBases { refFindings(before, events) }
     }
 
@@ -172,7 +179,7 @@ class AttemptAudit(
             val now = after[ref]
             if (was == now) return@mapNotNull null
             val loopOnly = ref in keyRefs || ref.startsWith(BASE_PREFIX)
-            if (loopOnly && now != null && now.equals(wrote(ref), ignoreCase = true)) return@mapNotNull null
+            if (loopOnly && now != null && now.lowercase() in wrote(ref)) return@mapNotNull null
             val detail =
                 when {
                     was == null -> "created at $now"
@@ -184,8 +191,11 @@ class AttemptAudit(
         }
     }
 
-    /** Where Loop wrote each of its refs since the snapshot, as the events say, null for a ref it did not write. */
-    private fun loopWrites(events: List<RecordedEvent>): (String) -> String? {
+    /**
+     * Where Loop wrote each of its refs since the snapshot, as the base fetches of the run and this attempt's events say,
+     * empty for a ref it did not write.
+     */
+    private fun loopWrites(events: List<RecordedEvent>): (String) -> Set<String> {
         val ownBase = events.lastOrNull { it.kind == BaseFetched.name }?.data?.get(Delivery.SHA)
         val imported =
             events
@@ -195,10 +205,10 @@ class AttemptAudit(
                 ?.let(WorkspaceFingerprint::committedHead)
         return { ref ->
             when {
-                ref.startsWith(BASE_PREFIX) -> trail.lastBaseWrite(ref)
-                ref == "$WORKSPACE_BASE_PREFIX$key" -> ownBase
-                ref == "$BRANCH_PREFIX$key" -> imported
-                else -> null
+                ref.startsWith(BASE_PREFIX) -> trail.baseWrites(ref)
+                ref == "$WORKSPACE_BASE_PREFIX$key" -> setOfNotNull(ownBase?.lowercase())
+                ref == "$BRANCH_PREFIX$key" -> setOfNotNull(imported?.lowercase())
+                else -> emptySet()
             }
         }
     }
