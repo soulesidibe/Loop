@@ -169,7 +169,7 @@ internal class ServerRequestPolicy(
                     when {
                         text == null -> Refusal(UNREADABLE)
                         text.isBlank() -> Refusal(NO_COMMAND)
-                        else -> commandRefusal(listOf(text), emptyList(), cwdOf(params))
+                        else -> commandRefusal(text, emptyList(), emptyList(), cwdOf(params))
                     }
                 val named = text?.takeIf { it.isNotBlank() } ?: EXEC_ITEM
                 decide(id, "exec approval request", refusal, named, JsonPrimitive(APPROVED), ::denied)
@@ -261,25 +261,29 @@ internal class ServerRequestPolicy(
         val kind = params["kind"]?.takeUnless { it is JsonNull }
         if (kind != null && (kind as? JsonPrimitive)?.takeIf { it.isString }?.content != COMMAND_KIND) return Refusal(OTHER_KIND)
         val command = params.string("command")?.takeIf { it.isNotBlank() } ?: return Refusal(NO_COMMAND)
-        val texts = listOf(command) + actions(params).mapNotNull { it.string("command") }
-        return commandRefusal(texts, commandPaths(params), cwdOf(params), probes)
+        val actionTexts = actions(params).mapNotNull { it.string("command") }
+        return commandRefusal(command, actionTexts, commandPaths(params), cwdOf(params), probes)
     }
 
     /**
-     * Why a command is refused, null when it is not: [texts] are its command lines, [paths] the paths its actions read.
-     * The id is the one the Claude Code runner gives a denial (m5-08): the violation [matcher] finds first, then
-     * [DenyEntry.HOLDOUT_READ] for a command that names the [holdout] folder, then the evidence entry it matched, else
-     * [DenyEntry.OTHER] for a command [DenyMatcher.isDenied] holds that no entry names. With the attempt's [probes], a
-     * probe keychain read of every text is `token_read_probe` (Loop-234); an `execCommandApproval` joins its words by
-     * blanks, which loses their bounds, so it passes none.
+     * Why a command is refused, null when it is not: [command] is its command line, [actionTexts] the command lines of the
+     * actions Codex parsed from it, [paths] the paths its actions read. The id is the one the Claude Code runner gives a
+     * denial (m5-08): the violation [matcher] finds first, then [DenyEntry.HOLDOUT_READ] for a command that names the
+     * [holdout] folder, then the evidence entry it matched, else [DenyEntry.OTHER] for a command [DenyMatcher.isDenied]
+     * holds that no entry names. With the attempt's [probes], a probe keychain read is `token_read_probe` (Loop-234) only
+     * when the [command] itself is proved one: an action text is read with no probes, since Codex unwraps a shell by its
+     * file stem and may show only one stage of a pipeline, so it says nothing of the program that runs. An
+     * `execCommandApproval` joins its words by blanks, which loses their bounds, so it passes none.
      */
     private fun commandRefusal(
-        texts: List<String>,
+        command: String,
+        actionTexts: List<String>,
         paths: List<String>,
         cwd: Path,
         probes: KeychainProbes? = null,
     ): Refusal? {
-        val ids = texts.mapNotNull { matcher.idOf(it, launcher, probes) }
+        val texts = listOf(command) + actionTexts
+        val ids = listOfNotNull(matcher.idOf(command, launcher, probes)) + actionTexts.mapNotNull { matcher.idOf(it, launcher) }
         val violation = ids.firstOrNull { id -> matcher.entries.any { it.id == id && it.denyClass == DenyClass.Violation } }
         val matched = violation ?: ids.firstOrNull() ?: DenyEntry.OTHER.takeIf { texts.any { matcher.isDenied(it, launcher) } }
         return when {
