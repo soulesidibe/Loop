@@ -70,9 +70,10 @@ import kotlin.time.Clock
  * in the agent home, unwritable in both profiles, its state writable; the agent login read through the link and writable
  * only where a token refresh writes; the owner's `~/.codex`, its login and `sessions/` among it, neither readable nor
  * writable; another issue's folder closed; the DNS socket reachable and another socket of the system not; two issues
- * refreshing the login at once keep one valid file; a link an agent put in place of its Codex home refused by Loop; and
- * `loop sign-in codex`. Skips with a reason off macOS and inside an outer sandbox, and fails instead when
- * `LOOP_SEATBELT_REQUIRED` is set.
+ * refreshing the login at once keep one valid file; a link an agent put in place of its Codex home refused by Loop; a
+ * double forked, `setsid` process the agent left behind, alive after the real launcher's `Exited`, moving no folder node
+ * and not the stand in user temporary folder while Loop prepares the next start; and `loop sign-in codex`. Skips with a
+ * reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
  *
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs beside
  * the other real Seatbelt classes of the cli, and its cases run in parallel. No case touches a keychain.
