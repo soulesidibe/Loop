@@ -22,6 +22,8 @@ class Workspaces(
             val realRoot = root.toRealPath()
             val path = realRoot.resolve(key.value).normalize()
             checkInside(realRoot, path, key)
+            // m5-23: a Loop stopped while it held the workspace aside left it under its held name: put back, never remade.
+            WorkspaceHold.recover(path)
             if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
                 checkInside(realRoot, path.toRealPath(), key)
                 // m5-23: a sandboxed agent or check can swap its workspace for a link to another one, never reused.

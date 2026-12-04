@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import loop.core.workspace.LinkedWorkspace
+import loop.core.workspace.WorkspaceHold
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -35,6 +36,13 @@ fun interface Fingerprinter {
      * layout check and the pins of [WorkspaceGit]. Itself by default, for a fingerprinter that runs no git of its own.
      */
     fun withClones(roots: CloneRoots): Fingerprinter = this
+
+    /**
+     * This fingerprinter with its [restore] run on the workspace held aside while [hold] says so (m5-23), the workflow
+     * in effect under a sandbox: see [loop.core.workspace.WorkspaceHold]. Itself by default, for a fingerprinter that
+     * restores nothing.
+     */
+    fun withHold(hold: () -> Boolean): Fingerprinter = this
 
     /**
      * Puts the work tree of [workspace] back to its commit (m2-25): the tracked files a check rewrote, and the untracked
@@ -73,8 +81,11 @@ data class UncommittedFiles(
  */
 open class WorkspaceFingerprinter(
     private val workspaceGit: WorkspaceGit = WorkspaceGit(),
+    private val hold: () -> Boolean = { false },
 ) : Fingerprinter {
-    override fun withClones(roots: CloneRoots): Fingerprinter = WorkspaceFingerprinter(workspaceGit.withClones(roots))
+    override fun withClones(roots: CloneRoots): Fingerprinter = WorkspaceFingerprinter(workspaceGit.withClones(roots), hold)
+
+    override fun withHold(hold: () -> Boolean): Fingerprinter = WorkspaceFingerprinter(workspaceGit, hold)
 
     override fun of(workspace: Path): Result<String> =
         try {
@@ -121,38 +132,46 @@ open class WorkspaceFingerprinter(
      * folders their deletion left empty. A nested repository stays. A failure when it is not the top of a git work
      * tree with a commit, or git fails.
      *
-     * The deletes act by path, after git, unsandboxed (m5-23). Before each one the workspace must still be the folder
-     * the restore began on, by its file key, else the restore fails with nothing more deleted; and a file under a
-     * folder that is a link is skipped, never deleted through it. The sandbox profiles pin the workspace so no process
-     * moves it in the meantime; this is the guard behind that rule.
+     * Git and the deletes act by path, unsandboxed (m5-23). Under a sandbox ([withHold]) the restore runs on the
+     * workspace held aside ([WorkspaceHold]): renamed under a name every profile denies, so a process a check left, one
+     * that escaped its process group, can swap no folder of it for a link while git writes or Loop deletes. A link it
+     * left before the hold is one git replaces with the committed folder, and one the deletes skip, never deleted
+     * through. Under the sandbox kind `none` the restore runs in place, where such a process can write anywhere anyway.
+     * Either way, before each delete the folder must still be the one the restore began on, by its file key, else the
+     * restore fails with nothing more deleted.
      */
     override fun restore(workspace: Path): Result<Unit> =
         try {
             val root = realWorkspace(workspace)
-            val key = fileKey(root)
-            if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
-            if (gitText(root, "rev-parse", "--verify", "-q", "HEAD").first != 0) throw IOException("$root has no commit")
-            gitInto(root, digest(), "restore", "--source=HEAD", "--staged", "--worktree", "--quiet", *PATHS)
-            names(root, "ls-files", "--others", "--exclude-standard", "-z", *PATHS)
-                .filterNot { it.endsWith("/") }
-                .map { root.resolve(it).normalize() }
-                .filter { it.startsWith(root) && it != root }
-                .forEach { file ->
-                    requireSameFolder(root, key)
-                    if (inLink(root, file)) return@forEach
-                    Files.deleteIfExists(file)
-                    var dir = file.parent
-                    while (dir != null && dir != root && dir.startsWith(root) && isEmptyFolder(dir)) {
-                        requireSameFolder(root, key)
-                        Files.delete(dir)
-                        dir = dir.parent
-                    }
-                }
-            requireSameFolder(root, key)
+            if (hold()) WorkspaceHold.hold(root, ::restoreIn) else restoreIn(root)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    /** The restore of [restore] in the folder [root], the workspace's real path or the held one. */
+    private fun restoreIn(root: Path) {
+        val key = fileKey(root)
+        if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
+        if (gitText(root, "rev-parse", "--verify", "-q", "HEAD").first != 0) throw IOException("$root has no commit")
+        gitInto(root, digest(), "restore", "--source=HEAD", "--staged", "--worktree", "--quiet", *PATHS)
+        names(root, "ls-files", "--others", "--exclude-standard", "-z", *PATHS)
+            .filterNot { it.endsWith("/") }
+            .map { root.resolve(it).normalize() }
+            .filter { it.startsWith(root) && it != root }
+            .forEach { file ->
+                requireSameFolder(root, key)
+                if (inLink(root, file)) return@forEach
+                Files.deleteIfExists(file)
+                var dir = file.parent
+                while (dir != null && dir != root && dir.startsWith(root) && isEmptyFolder(dir)) {
+                    requireSameFolder(root, key)
+                    Files.delete(dir)
+                    dir = dir.parent
+                }
+            }
+        requireSameFolder(root, key)
+    }
 
     /** The file key of the folder [root] itself, its device and inode, never through a link. */
     private fun fileKey(root: Path): Any? = Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()

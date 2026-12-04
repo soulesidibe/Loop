@@ -361,7 +361,9 @@ class ProfilesTest {
         val reviewer = reviewer(SandboxNeeds()).getOrThrow()
         val signIn = signIn().getOrThrow()
 
-        for ((name, built) in listOf("agent" to agent, "reviewer" to reviewer, "sign in" to signIn)) {
+        // m5-23: the check and holdout profiles too, so the entry of the default workspace root's parent stays where it is.
+        val profiles = listOf("agent" to agent, "reviewer" to reviewer, "sign in" to signIn, "check" to check(), "holdout" to holdout())
+        for ((name, built) in profiles) {
             listOf(userTemp, userCache).forEach {
                 assertContains(built.readOnly, literal(it), "$name: $it itself is never writable")
                 assertFalse(writable(built, it), "$name writes the node of $it")
