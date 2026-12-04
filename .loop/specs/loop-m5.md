@@ -206,7 +206,7 @@ M5 enforces the permissions in four layers, as PLAN 11.2 says, and adds approval
 ### The guard model, last
 
 - `guard: { model: <name> }`, off by default. Its runtime follows the model name as `risk.reviewer` does (Claude Code, Codex for a Codex model, `agy` for a `gemini-` model, bl-214 and bl-205), read only, in the reviewer profile, outside my checkout.
-- It sees each approval request first and answers `approve` for a request the workflow marks as low risk, `deny`, or `ask_human`; and it reads the audit's gray findings and may raise one to a violation. It can never approve a deny list entry nor turn a violation into a pass. A guard that fails or times out is `ask_human`.
+- It sees each approval request first and answers `approve` for a request the workflow marks as low risk (a `risk: low` flag on the `approvals.commands` or `sandbox.network.ask` entry it matches, decided 2026-12-04), `deny`, or `ask_human`; and it reads the audit's gray findings and may raise one to a violation. It can never approve a deny list entry nor turn a violation into a pass. A guard that fails or times out is `ask_human`.
 - Each decision is a `guard_decided` event with the model and its reason. PLAN 17 lists the guard model in M9; M5 pulls it ahead, and PLAN moves the line to M5 with a "moved to M5 (m4-45)" note on M9, under m4-45 criterion 7.
 
 ### What M5 absorbs
