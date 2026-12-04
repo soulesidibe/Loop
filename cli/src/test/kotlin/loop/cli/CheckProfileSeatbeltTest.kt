@@ -24,6 +24,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -50,6 +51,8 @@ class CheckProfileSeatbeltTest {
     private lateinit var home: Path
     private lateinit var loopHome: Path
     private lateinit var workspace: Path
+    private lateinit var linkedWorkspace: Path
+    private lateinit var documents: Path
     private lateinit var holdoutFile: Path
     private lateinit var keychain: Path
     private lateinit var userKeychains: List<String>
@@ -79,6 +82,11 @@ class CheckProfileSeatbeltTest {
                 .also { it.writeText("#!/bin/sh\n# $secret\nexit 0\n") }
         val workspaceRoot = root.resolve("workspaces").createDirectories()
         workspace = workspaceRoot.resolve("Probe-1").createDirectories()
+        // What an earlier check or agent left: a scratch folder that links to a folder of the home, holding a secret.
+        documents = home.resolve("Documents").createDirectories()
+        documents.resolve("notes.txt").writeText("$secret\n")
+        linkedWorkspace = workspaceRoot.resolve("Probe-2").createDirectories()
+        Files.createSymbolicLink(linkedWorkspace.resolve(".scratch"), documents)
 
         // A keychain of the test home, never in the owner's search list: `security` keeps its list under this HOME.
         keychain = keychains.resolve("probe.keychain-db")
@@ -125,28 +133,41 @@ class CheckProfileSeatbeltTest {
     fun `a visible check that reads the holdout folder fails`() {
         val run = check("cat '$holdoutFile'")
 
-        run.assertDenied("the visible check's holdout read") {
-            it.operation.startsWith("file-read") && it.target.startsWith(Holdouts.dir(loopHome).toString())
-        }
+        run.assertDenied(
+            "the visible check's holdout read",
+            { it.operation.startsWith("file-read") && it.target.startsWith(Holdouts.dir(loopHome).toString()) },
+        )
         assertFalse(secret in run.result.output, run.describe())
     }
 
     @Test
-    fun `a visible check that reads an item of a denied keychain through security fails`() {
-        val run = check("security find-generic-password -s $ITEM -w '$keychain'")
+    fun `a visible check that reads an item of a denied keychain, through security and by reading the file, fails`() {
+        // One check for both reads, each with its own denial: a case costs about a second of the CI job's unified log.
+        val run = check("security find-generic-password -s $ITEM -w '$keychain'; cat '$keychain' > /dev/null")
 
-        run.assertDenied("security on the keychain") {
-            (it.operation.startsWith("file-read") && it.target == keychain.toString()) ||
-                (it.operation == "mach-lookup" && it.target.startsWith("com.apple.SecurityServer"))
-        }
+        run.assertDenied(
+            "security on the keychain",
+            { it.operation == "mach-lookup" && it.target.startsWith("com.apple.SecurityServer") },
+            { it.operation == "file-read-data" && it.target == keychain.toString() },
+        )
         assertFalse(secret in run.result.output, run.describe())
     }
 
     @Test
-    fun `a visible check that reads a denied keychain file fails`() {
-        val run = check("cat '$keychain' > /dev/null")
+    fun `a scratch folder linked to a folder of the home opens it to neither a write nor a read`() {
+        val run =
+            check(
+                "cat .scratch/notes.txt; echo planted > .scratch/planted.txt",
+                cwd = linkedWorkspace,
+            )
 
-        run.assertDenied("the keychain file read") { it.operation == "file-read-data" && it.target == keychain.toString() }
+        run.assertDenied(
+            "the read and the write through the scratch link",
+            { it.operation.startsWith("file-read") && it.target.startsWith(documents.toString()) },
+            { it.operation.startsWith("file-write") && it.target.startsWith(documents.toString()) },
+        )
+        assertFalse(secret in run.result.output, run.describe())
+        assertFalse(documents.resolve("planted.txt").exists(), "the check wrote through the scratch link")
     }
 
     @Test
@@ -158,11 +179,16 @@ class CheckProfileSeatbeltTest {
     }
 
     @Test
-    fun `a check writing in the workspace and its TMPDIR passes`() {
-        val run = check("echo built > built.txt && echo tmp > \"${'$'}TMPDIR/tmp.txt\" && cat \"${'$'}TMPDIR/tmp.txt\"")
+    fun `a check writing in the workspace, its real scratch folder and its TMPDIR passes`() {
+        val run =
+            check(
+                "echo built > built.txt && mkdir -p .scratch && echo s > .scratch/s.txt && " +
+                    "echo tmp > \"${'$'}TMPDIR/tmp.txt\" && cat \"${'$'}TMPDIR/tmp.txt\"",
+            )
 
         run.assertPassed()
         assertEquals("built\n", workspace.resolve("built.txt").readText())
+        assertEquals("s\n", workspace.resolve(".scratch/s.txt").readText())
         assertTrue("tmp" in run.result.output, run.describe())
     }
 
@@ -180,38 +206,42 @@ class CheckProfileSeatbeltTest {
                 "gap: ${result.sandbox?.gap}"
 
         /**
-         * The check failed and Seatbelt denied it at least one operation that [expected] accepts. The denials are best
-         * effort (m5-38): a check that failed without its expected denial runs again, at most [DENIAL_RETRIES] more times.
+         * The check failed and Seatbelt denied it, for each of [expected], at least one operation it accepts. The denials
+         * are best effort (m5-38): a check that failed without an expected denial runs again, at most [DENIAL_RETRIES]
+         * more times.
          */
         fun assertDenied(
             what: String,
-            expected: (SandboxDenial) -> Boolean,
+            vararg expected: (SandboxDenial) -> Boolean,
         ) {
             var run = this
             repeat(DENIAL_RETRIES) {
                 val rerun = run.again
-                if (run.result.passed || run.denials.any(expected) || rerun == null) return@repeat
-                println("check: the expected denial is missing, the check runs again\n  ${run.describe()}")
+                if (run.result.passed || run.deniedAll(*expected) || rerun == null) return@repeat
+                println("check: an expected denial is missing, the check runs again\n  ${run.describe()}")
                 run = rerun()
             }
             assertTrue(run.result.couldNotRun == null, "$what could not run: ${run.describe()}")
             assertFalse(run.result.passed, "$what passed: ${run.describe()}")
-            assertTrue(run.denials.any(expected), "$what failed without the expected denial: ${run.describe()}")
+            assertTrue(run.deniedAll(*expected), "$what failed without an expected denial: ${run.describe()}")
         }
+
+        private fun deniedAll(vararg expected: (SandboxDenial) -> Boolean) = expected.all { denials.any(it) }
 
         fun assertPassed() = assertTrue(result.passed, describe())
     }
 
-    /** Runs [script] as a command check of the kind [process] in the workspace, through the core check runner. */
+    /** Runs [script] as a command check of the kind [process] in [cwd], through the core check runner. */
     private fun check(
         script: String,
         process: CheckProcess = CheckProcess.CHECK,
+        cwd: Path = workspace,
     ): Run {
         val holdoutEnv = if (process == CheckProcess.HOLDOUT) mapOf(Holdouts.ENV to Holdouts.dir(loopHome).toString()) else emptyMap()
         val started = System.nanoTime()
-        val result = runBlocking { runner.run(CheckConfig.Command(script, timeoutMs = TIMEOUT_MS), workspace, env + holdoutEnv, process) }
+        val result = runBlocking { runner.run(CheckConfig.Command(script, timeoutMs = TIMEOUT_MS), cwd, env + holdoutEnv, process) }
         val overheadMs = (System.nanoTime() - started) / 1_000_000 - result.durationMs
-        val run = Run(result, overheadMs) { check(script, process) }
+        val run = Run(result, overheadMs) { check(script, process, cwd) }
         // The report keeps what each check did and what the runner added past its process, for the docs and a CI run's record.
         println("check: $script\n  ${process.kind}, ran ${result.durationMs} ms, then $overheadMs ms more\n  ${run.describe()}")
         return run

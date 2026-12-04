@@ -32,6 +32,7 @@ import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
+import loop.core.workspace.WorkspaceClones
 import loop.runner.claudecode.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodeSettings
@@ -46,7 +47,8 @@ import kotlin.time.Clock
  * The host side of a runner's sandbox (m5-19): every profile is built in the core ([Profiles]) from the workflow's
  * `sandbox:` block [config], its deny list [deny], the attempt's paths and the [host]'s, and the processes are wrapped by
  * [sandbox], the provider's. What an agent needs of `LOOP_HOME` is excepted from its deny: the attempt's tool config
- * snapshot, which `loop tool mcp` reads, and the install of the `loop` launcher ([launcherHome]) when it sits there.
+ * snapshot, which `loop tool mcp` reads, and the install of the `loop` launcher ([launcherHome]) when it sits there. A
+ * workspace reads the objects it borrows only when they are the project's object folder [projectObjects].
  */
 class HostRunnerSandbox(
     override val sandbox: Sandbox,
@@ -56,6 +58,7 @@ class HostRunnerSandbox(
     private val workspaceRoot: Path,
     private val host: HostPaths,
     private val launcherHome: Path? = null,
+    private val projectObjects: Path? = null,
 ) : RunnerSandbox {
     override fun environment(
         ctx: AttemptContext,
@@ -81,7 +84,7 @@ class HostRunnerSandbox(
                     loopHome = loopHome,
                     loopHomeNeeds = needs,
                     brokerSocket = ctx.env[BrokerEnv.SOCKET]?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
-                    sharedObjects = sharedObjects(ctx.workspace),
+                    sharedObjects = CheckSandbox.sharedObjects(ctx.workspace, projectObjects),
                     runnerFiles = process.files,
                 ),
                 host,
@@ -102,7 +105,7 @@ class HostRunnerSandbox(
                     workspaceRoot = workspaceRoot,
                     temp = process.temp,
                     loopHome = loopHome,
-                    sharedObjects = sharedObjects(workspace),
+                    sharedObjects = CheckSandbox.sharedObjects(workspace, projectObjects),
                     runnerFiles = process.files,
                 ),
                 host,
@@ -117,9 +120,6 @@ class HostRunnerSandbox(
 
     private companion object {
         const val TOOL_CONFIG = "LOOP_TOOL_CONFIG"
-
-        /** The object folders a `clone --shared` [workspace] borrows, see [CheckSandbox.sharedObjects]. */
-        fun sharedObjects(workspace: Path): List<Path> = CheckSandbox.sharedObjects(workspace)
     }
 }
 
@@ -179,8 +179,19 @@ fun runnerSandboxFor(
             workspaceRoot = workflow.workspaceRoot,
             host = paths,
             launcherHome = host.launcher().getOrNull()?.let { runCatching { it.toRealPath() }.getOrDefault(it).parent?.parent },
+            projectObjects = projectObjects(workflow, host.rawEnv),
         )
     }
+
+/**
+ * The real path of the object folder of the project of [workflow] in clone mode, the only folder a workspace's alternates
+ * may name for a profile to read it; null in `hooks` mode, where a workspace borrows no objects, or when git cannot name
+ * it, where a clone's git then fails loudly in the sandbox rather than reading more.
+ */
+private fun projectObjects(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): Path? = WorkspaceClones.of(workflow, hostEnv)?.let { runCatching { it.projectObjects() }.getOrNull() }
 
 /**
  * The sandbox of the checks and holdout checks of [workflow] (m5-23): null when it has no `sandbox:` block or its kind is
@@ -197,13 +208,17 @@ fun checkSandboxFor(
         val provider =
             host.sandboxPlugins.getOrThrow().provider(config.kind)
                 ?: throw IllegalStateException("no sandbox plugin serves the sandbox kind ${config.kind}")
+        val paths = hostPaths(host.rawEnv, host.home, host.keychain.file, checkPathEnv(workflow, host.rawEnv)).getOrThrow()
         CheckSandbox(
             sandbox = provider.create(),
             config = config,
             deny = workflow.config.deny,
             loopHome = host.loopHome,
             workspaceRoot = workflow.workspaceRoot,
-            host = hostPaths(host.rawEnv, host.home, host.keychain.file, checkPathEnv(workflow, host.rawEnv)).getOrThrow(),
+            host = paths,
+            // The user temporary folder, where every other profile denies the check's `loop-check-*` folder.
+            tempRoot = paths.userTemp,
+            projectObjects = projectObjects(workflow, host.rawEnv),
         )
     }
 }

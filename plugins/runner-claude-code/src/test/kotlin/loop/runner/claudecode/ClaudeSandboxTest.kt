@@ -207,6 +207,33 @@ class ClaudeSandboxTest {
     }
 
     @Test
+    fun `a link an agent leaves in a folder Loop empties never makes Loop delete the link's target`() {
+        val victim = ownerHome.resolve("Documents/victim").createDirectories()
+        val file = victim.resolve("thesis.txt").also { it.writeText("keep me") }
+        val session = root.resolve("user-temp/loop-claude-issue-1/config")
+        home.configDir.createDirectories()
+        Files.createSymbolicLink(home.configDir.resolve("agents"), victim)
+        val skills = home.configDir.resolve("skills").createDirectories()
+        Files.createSymbolicLink(skills.resolve("l"), victim)
+        session.createDirectories()
+        Files.createSymbolicLink(session.resolve("shell-snapshots"), victim)
+        val sessionEnv = session.resolve("session-env").createDirectories()
+        Files.createSymbolicLink(sessionEnv.resolve("l"), victim)
+
+        home.writeConfig()
+        home.prepareSession(session)
+
+        assertTrue(file.exists(), "Loop deleted the target of a link left in a folder it empties")
+        assertEquals("keep me", file.readText())
+        val emptiedFolders =
+            listOf("agents", "skills").map(home.configDir::resolve) + listOf("shell-snapshots", "session-env").map(session::resolve)
+        for (emptied in emptiedFolders) {
+            assertFalse(Files.isSymbolicLink(emptied), "$emptied is still a link")
+            assertEquals(emptyList(), Files.list(emptied).use { it.toList() }, "$emptied is not empty")
+        }
+    }
+
+    @Test
     fun `auto memory is off in the runner's environment and the reviewer's`() {
         val claude = FakeClaude(root.resolve("claude").createDirectories())
         run(runner(claude, FakeRunnerSandbox(loopHome)))

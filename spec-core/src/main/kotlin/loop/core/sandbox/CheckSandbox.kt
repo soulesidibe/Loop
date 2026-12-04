@@ -20,7 +20,8 @@ import kotlin.time.Duration.Companion.minutes
  * The sandbox of the checks and holdout checks Loop starts itself (m5-23, story 153): every profile is built in the core
  * ([Profiles.check], [Profiles.holdout]) from the workflow's `sandbox:` block [config], its deny list [deny], the check's
  * workspace and the [host]'s paths, and each process is wrapped by [sandbox], the provider's. Each check process gets a
- * temporary folder of its own under [tempRoot], its `TMPDIR`, removed once it ended.
+ * temporary folder of its own under [tempRoot], its `TMPDIR`, removed once it ended. A workspace reads the objects it
+ * borrows from the project only when they are the project's object folder [projectObjects], null outside clone mode.
  */
 class CheckSandbox(
     val sandbox: Sandbox,
@@ -30,6 +31,7 @@ class CheckSandbox(
     private val workspaceRoot: Path,
     private val host: HostPaths,
     private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    private val projectObjects: Path? = null,
 ) {
     /**
      * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp] and the paths a
@@ -47,7 +49,7 @@ class CheckSandbox(
                 workspaceRoot = workspaceRoot,
                 temp = temp,
                 loopHome = loopHome,
-                sharedObjects = sharedObjects(workspace),
+                sharedObjects = sharedObjects(workspace, projectObjects),
             )
         val built =
             when (process) {
@@ -64,7 +66,10 @@ class CheckSandbox(
         temp: Path,
     ): Map<String, String> = Profiles.environment(config, env, workspace, temp)
 
-    /** A new temporary folder for one check process, readable and writable by its owner only. */
+    /**
+     * A new temporary folder for one check process, readable and writable by its owner only, named under Loop's prefix, so
+     * every other profile denies it.
+     */
     fun newTemp(): Path = Files.createTempDirectory(Files.createDirectories(tempRoot), TEMP_PREFIX)
 
     /**
@@ -111,15 +116,23 @@ class CheckSandbox(
         /** The most denials one check process hands back, the shared start's; the rest are counted, not kept. */
         const val MAX_DENIALS: Int = 1000
 
-        /** The name of a check's temporary folder starts with it, never with `loop`, which every profile denies there. */
-        const val TEMP_PREFIX = "check-"
+        /**
+         * The name of a check's temporary folder starts with it, under [Profiles.LOOP_ENTRY_PREFIX]: every profile denies it
+         * but the check's own, which excepts its folder.
+         */
+        const val TEMP_PREFIX = Profiles.LOOP_ENTRY_PREFIX + "-check-"
 
         /**
-         * The object folders a `clone --shared` [workspace] borrows through its `objects/info/alternates`, each made
-         * absolute against the workspace's object folder; none for another workspace. The agent and the reviewer read
-         * them too.
+         * The object folder a `clone --shared` [workspace] borrows through its `objects/info/alternates`: the project's
+         * [projectObjects], when a line, made absolute against the workspace's object folder, has its real path. The agent
+         * and every check can write that file, so any other line is left out, never made readable; none without
+         * [projectObjects] or for another workspace. The agent and the reviewer read it too.
          */
-        fun sharedObjects(workspace: Path): List<Path> {
+        fun sharedObjects(
+            workspace: Path,
+            projectObjects: Path?,
+        ): List<Path> {
+            val project = projectObjects?.let { Profiles.real(it) } ?: return emptyList()
             val objects = workspace.resolve(".git").resolve("objects")
             val alternates = objects.resolve("info").resolve("alternates")
             if (!Files.isRegularFile(alternates)) return emptyList()
@@ -127,8 +140,9 @@ class CheckSandbox(
                 .getOrDefault(emptyList())
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .map { objects.resolve(it).normalize() }
-                .filter { it.isDirectory() }
+                .map { Profiles.real(objects.resolve(it)) }
+                .filter { it == project && it.isDirectory() }
+                .distinct()
         }
     }
 }

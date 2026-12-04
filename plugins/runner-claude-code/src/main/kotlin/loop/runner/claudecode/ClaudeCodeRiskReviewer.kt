@@ -22,7 +22,9 @@ import loop.runner.process.agentEnvironment
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.writeText
 
 /**
@@ -62,6 +64,7 @@ class ClaudeCodeRiskReviewer internal constructor(
         runnerSandbox: RunnerSandbox? = null,
     ) : this(command, hostEnv, allowedEnvNames, holdoutDir, denyList, runnerSandbox?.let { ClaudeSandbox(it, hostEnv) })
 
+    @OptIn(ExperimentalPathApi::class)
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val settingsDir = createTempDirectory(SETTINGS_DIR_PREFIX)
         try {
@@ -115,7 +118,8 @@ class ClaudeCodeRiskReviewer internal constructor(
                 wrapped?.release()
             }
         } finally {
-            settingsDir.toFile().deleteRecursively()
+            // The reviewer writes its session folder in it: never File.deleteRecursively, which follows a link it left.
+            runCatching { settingsDir.deleteRecursively() }
         }
     }
 

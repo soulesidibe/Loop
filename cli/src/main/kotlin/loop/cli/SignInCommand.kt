@@ -19,7 +19,9 @@ import loop.runner.claudecode.AgentHomeSecurity
 import loop.runner.claudecode.ClaudeAgentHome
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 
 /**
  * Makes Claude Code's agent [home] under [loopHome] ready for a sign in (m5-19): its folders mode 0700 and its config
@@ -145,7 +147,7 @@ class SignInClaudeCodeCommand(
             }
             echo("Claude Code is signed in in ${home.keychain}.")
         } finally {
-            temp.toFile().deleteRecursively()
+            removeSignInTemp(temp)
         }
     }
 
@@ -181,4 +183,13 @@ class SignInClaudeCodeCommand(
         const val TEMP_PREFIX = "claude-sign-in-"
         val BASIC_NAMES = listOf("PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL")
     }
+}
+
+/**
+ * Removes the sign in's temporary folder [temp], which `claude auth login` wrote in the sandbox, without following a link
+ * it left there: `File.deleteRecursively` would delete the files of the folder a link names, outside the sandbox.
+ */
+@OptIn(ExperimentalPathApi::class)
+internal fun removeSignInTemp(temp: Path) {
+    runCatching { temp.deleteRecursively() }
 }
