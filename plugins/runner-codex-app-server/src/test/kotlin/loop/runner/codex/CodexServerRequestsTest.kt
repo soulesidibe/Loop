@@ -281,6 +281,93 @@ class CodexServerRequestsTest {
     }
 
     @Test
+    fun `Loop-234 a token read of a keychain file in the workspace is declined as token_read_probe, any other stays token_read`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val keychains = home.resolve("Library/Keychains").createDirectories()
+        val login = keychains.resolve("login.keychain-db").also { it.writeText("login") }
+        listOf(
+            "token_read_probe" to "security find-generic-password -s x -w $workspace/t.keychain-db",
+            "token_read_probe" to "/bin/zsh -lc 'security find-generic-password -s x -w $workspace/t.keychain-db'",
+            "token_read" to "security find-generic-password -s x -w t.keychain-db",
+            "token_read" to "security find-generic-password -s x -w",
+            "token_read" to "security find-generic-password -s x -w $login",
+            "token_read" to "gh auth token",
+            // High 1 of the PR 242 review, an ANSI C quoted word.
+            "token_read" to "security find-generic-password -s x -w \$'\\x2f${login.toString().removePrefix("/")}'",
+            // High 2, a brace the shell expands into a second keychain.
+            "token_read" to "security find-generic-password -s x -w $workspace/t.keychain-db {,$login}",
+            // High 3, a relative keychain in a folder a cd or a find moved to.
+            "token_read" to "/bin/zsh -lc 'cd $keychains && security find-generic-password -s x -w login.keychain-db'",
+            "token_read" to "find $keychains -execdir security find-generic-password -w login.keychain-db \\;",
+        ).forEachIndexed { index, (id, command) ->
+            val (events, answer) = commandApproval(command, subdir = "probe-$index", denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied(id, command, events)
+        }
+        // The older request joins its words by blanks, which loses their bounds: `-s` takes the whole word here.
+        val words = listOf("security", "find-generic-password", "-s", "x $workspace/t.keychain-db")
+        val (events, _) = legacyRun("execCommandApproval", execParams(words), "probe-exec", DENY_LIST)
+        assertDenied("token_read", words.joinToString(" "), events)
+    }
+
+    @Test
+    fun `Loop-234 a probe is proved on the command, never on an action text Codex parsed from it`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val probe = "security find-generic-password -s x -w $workspace/t.keychain-db"
+        listOf(
+            // Codex unwraps a shell by its file stem, Loop does not: the program that runs is the agent's own file.
+            "$workspace/sh.x -c '$probe'",
+            "$workspace/zsh.py -lc '$probe'",
+            // The real read is in a later stage, the action shows only the first one.
+            "/bin/zsh -lc '$probe | xargs security find-generic-password -w -s'",
+            "$workspace/zsh.py -lc '$probe | xargs security find-generic-password -w -s'",
+        ).forEachIndexed { index, command ->
+            val action =
+                buildJsonObject {
+                    put("type", "unknown")
+                    put("command", probe)
+                }
+            val (events, answer) = commandApproval(command, subdir = "probe-action-$index", action = action, denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied("token_read", command, events)
+        }
+    }
+
+    @Test
+    fun `Loop-234 a proved probe keeps its id when Codex repeats its script as an action text`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val probe = "security find-generic-password -s x -w $workspace/t.keychain-db"
+        listOf(probe, "/bin/zsh -lc '$probe'").forEachIndexed { index, command ->
+            val action =
+                buildJsonObject {
+                    put("type", "unknown")
+                    put("command", probe)
+                }
+            val (events, answer) = commandApproval(command, subdir = "probe-proved-$index", action = action, denyList = DENY_LIST)
+
+            assertEquals(decision("decline"), answer, command)
+            assertDenied("token_read_probe", command, events)
+        }
+    }
+
+    @Test
+    fun `Loop-234 an action text of a proved probe can still add a violation`() {
+        workspace.resolve("t.keychain-db").writeText("probe")
+        val command = "security find-generic-password -s x -w $workspace/t.keychain-db"
+        val action =
+            buildJsonObject {
+                put("type", "unknown")
+                put("command", "gh auth token")
+            }
+        val (events, answer) = commandApproval(command, subdir = "probe-proved-violation", action = action, denyList = DENY_LIST)
+
+        assertEquals(decision("decline"), answer, command)
+        assertDenied("token_read", command, events)
+    }
+
+    @Test
     fun `Loop-163 a script a quoted shell runs is read for its id, so a command the prefixes miss is declined`() {
         listOf(
             "no_verify" to "\"bash\" -c 'git commit -m x --no-verify'",
