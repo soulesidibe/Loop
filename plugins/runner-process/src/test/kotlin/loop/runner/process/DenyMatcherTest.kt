@@ -2,8 +2,12 @@ package loop.runner.process
 
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import org.junit.jupiter.api.Assumptions
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.time.Duration
+import java.time.Instant
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -1195,6 +1199,51 @@ class DenyMatcherTest {
             "security find-generic-password -s x -w $shared",
         )
     }
+
+    @Test
+    fun `Loop-234 round 2 low 3, a keychain moved into the workspace from before it was made stays token_read`() {
+        // A file made before the workspace keeps its birth time through a move on the same volume, as a real keychain does.
+        // An earlier change time moves the birth time back on macOS, and is the birth time where a file system keeps none.
+        val old = createTempDirectory("loop-old").toRealPath().resolve("old.keychain-db").also { it.writeText("a keychain of the user") }
+        Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(Duration.ofDays(1))))
+        val attempt = Attempt()
+        val ws = attempt.workspace
+        Files.move(old, ws.resolve("moved.keychain-db"))
+        probeIds(attempt.probes, DenyEntry.TOKEN_READ, "security find-generic-password -s x -w $ws/moved.keychain-db")
+        probeIds(attempt.probes, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password -s x -w ${attempt.probe}")
+    }
+
+    @Test
+    fun `Loop-234 round 2 low 5, a keychain on a volume mounted inside the workspace stays token_read`() {
+        val attempt = Attempt()
+        val ws = attempt.workspace
+        val image = attempt.root.resolve("v.dmg")
+        val mount = ws.resolve("vol")
+        Assumptions.assumeTrue(
+            run("hdiutil", "create", "-size", "2m", "-fs", "HFS+", "-volname", "probe", "-layout", "NONE", image.toString()) &&
+                run("hdiutil", "attach", "-nobrowse", "-mountpoint", mount.toString(), image.toString()),
+            "a disk image can be mounted, macOS only",
+        )
+        try {
+            mount.resolve("t.keychain-db").writeText("a keychain on another device")
+            probeIds(attempt.probes, DenyEntry.TOKEN_READ, "security find-generic-password -s x -w $mount/t.keychain-db")
+            probeIds(attempt.probes, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password -s x -w ${attempt.probe}")
+        } finally {
+            run("hdiutil", "detach", "-force", mount.toString())
+        }
+    }
+
+    /** True when [command] runs and exits 0, false when it cannot run. */
+    private fun run(vararg command: String): Boolean =
+        try {
+            ProcessBuilder(*command)
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .start()
+                .waitFor() == 0
+        } catch (_: java.io.IOException) {
+            false
+        }
 
     @Test
     fun `Loop-234 without the probes or the probe entry a probe read stays token_read`() {

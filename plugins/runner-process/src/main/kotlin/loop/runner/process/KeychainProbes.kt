@@ -5,6 +5,8 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.util.Locale
 
 /**
@@ -28,14 +30,14 @@ class KeychainProbes(
     private val quoted: Boolean = true,
 ) {
     /**
-     * The attempt's folders, its workspace and its own temporary folder, each as given with its real path when the
-     * probes were made, at the session's start, so an agent that later swaps a folder or one above it for a link moves
-     * no probe. A folder missing then is none.
+     * The attempt's folders, its workspace and its own temporary folder, each as given with its real path and its birth
+     * time when the probes were made, at the session's start, so an agent that later swaps a folder or one above it for
+     * a link moves no probe. A folder missing then is none.
      */
-    private val roots: List<Pair<Path, Path>> =
+    private val roots: List<Root> =
         folders.mapNotNull { folder ->
             val given = folder.toAbsolutePath().normalize()
-            realOrNull(given)?.takeIf { Files.isDirectory(it) }?.let { given to it }
+            realOrNull(given)?.takeIf { Files.isDirectory(it) }?.let { real -> bornOrNull(real)?.let { Root(given, real, it) } }
         }
 
     /** The folders and files that hold real keychains, never a probe, each as given and by its real path when it has one. */
@@ -63,8 +65,8 @@ class KeychainProbes(
      * True when the keychain argument [keychain] is a probe: an absolute path in its normal form (no `.`, `..`, `//` or
      * trailing `/`), under one of the attempt's folders, with no link on any part below it, and a regular file there now
      * with a link count of 1, so no hard link to a keychain elsewhere either, on the folder's own device, so not in a
-     * volume mounted inside it. Its real path is never in one of the
-     * [keychains], nor the same file. A path that cannot be read is no probe.
+     * volume mounted inside it, and born no earlier than the folder, so not a keychain moved in, which keeps its birth
+     * time. Its real path is never in one of the [keychains], nor the same file. A path that cannot be read is no probe.
      */
     fun covers(keychain: String): Boolean =
         try {
@@ -79,13 +81,14 @@ class KeychainProbes(
 
     private fun covers(path: Path?): Boolean {
         if (path == null) return false
-        val (root, rest) =
-            roots.firstNotNullOfOrNull { (given, real) ->
-                listOf(given, real).firstOrNull { path.startsWith(it) && path != it }?.let { from ->
+        val (folder, rest) =
+            roots.firstNotNullOfOrNull { folder ->
+                listOf(folder.given, folder.real).firstOrNull { path.startsWith(it) && path != it }?.let { from ->
                     // The folder is still the one the probes were made for.
-                    (real to from.relativize(path)).takeIf { realOrNull(given) == real }
+                    (folder to from.relativize(path)).takeIf { realOrNull(folder.given) == folder.real }
                 }
             } ?: return false
+        val root = folder.real
         var part = root
         for (name in rest) {
             part = part.resolve(name)
@@ -94,6 +97,9 @@ class KeychainProbes(
         if (!Files.isRegularFile(part, LinkOption.NOFOLLOW_LINKS)) return false
         if (Files.getAttribute(part, NLINK, LinkOption.NOFOLLOW_LINKS) != 1) return false
         if (Files.getAttribute(part, DEVICE, LinkOption.NOFOLLOW_LINKS) != Files.getAttribute(root, DEVICE)) return false
+        if (Files.readAttributes(part, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).creationTime() < folder.born) {
+            return false
+        }
         val real = part.toRealPath()
         // A case insensitive volume, macOS's, opens `LOGIN.keychain-db` as `login.keychain-db`.
         val lower = real.toString().lowercase(Locale.ROOT)
@@ -222,6 +228,17 @@ class KeychainProbes(
             return words
         }
 
+        /**
+         * The birth time of [folder], null when it cannot be read. A file system that keeps none gives its last change,
+         * which a file made in it later still follows.
+         */
+        private fun bornOrNull(folder: Path): FileTime? =
+            try {
+                Files.readAttributes(folder, BasicFileAttributes::class.java).creationTime()
+            } catch (_: IOException) {
+                null
+            }
+
         /** The real path of [path], null when it has none, a missing or unreadable one. */
         private fun realOrNull(path: Path): Path? =
             try {
@@ -231,3 +248,10 @@ class KeychainProbes(
             }
     }
 }
+
+/** An attempt's folder as [given], its [real] path and the time it was [born], all read when the probes were made. */
+private class Root(
+    val given: Path,
+    val real: Path,
+    val born: FileTime,
+)
