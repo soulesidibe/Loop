@@ -648,7 +648,9 @@ class ClaudeCodeSeatbeltTest {
         owner: Path,
         agentHome: ClaudeAgentHome,
     ): Long {
-        val pidFile = session.resolve("tmp").createDirectories().resolve("watcher.pid")
+        // A name of this start's own: the claim moves the whole session folder, so the pid file of the watcher the start
+        // before left, which stopped on its denial, is already in `tmp` and must never be read as this watcher's (Loop-253).
+        val pidFile = session.resolve("tmp").createDirectories().resolve("watcher-${UUID.randomUUID()}.pid")
         val script =
             "my (\$root, \$owner, \$pidFile, \$seconds) = @ARGV;\n" +
                 "fork and exit; POSIX::setsid(); fork and exit;\n" +
