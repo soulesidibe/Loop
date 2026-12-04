@@ -22,6 +22,7 @@ import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexSandbox
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
@@ -178,7 +179,7 @@ class SignInClaudeCodeCommand(
             }
             echo("Claude Code is signed in in ${home.keychain}.")
         } finally {
-            temp.toFile().deleteRecursively()
+            deleteTemp(temp)
         }
     }
 
@@ -191,6 +192,15 @@ class SignInClaudeCodeCommand(
             mapOf("TMPDIR" to temp.toString(), "CLAUDE_CODE_TMPDIR" to temp.createDirectories().toString())
 
     private fun fail(message: String): Nothing = throw StartupFailure(message)
+
+    /**
+     * Deletes the sign in's temporary folder [temp] and what it holds. The sign in could write it, so a link in it is
+     * deleted, never followed (Loop-244). A failure is ignored, so it never hides the sign in's result.
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteTemp(temp: Path) {
+        runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
+    }
 
     private companion object {
         const val DEFAULT_COMMAND = "claude"
