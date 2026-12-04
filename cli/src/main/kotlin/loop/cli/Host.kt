@@ -31,13 +31,13 @@ import loop.core.workflow.WorkflowLoader
 import loop.runner.acp.AcpSettings
 import loop.runner.acp.AgyPreflight
 import loop.runner.acp.GeminiRiskReviewer
-import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodePreflight
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.claudecode.ClaudeCodeSettings
 import loop.runner.claudecode.PreflightResult
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
+import loop.runner.process.AgentHome
 import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubDelivery
 import loop.tracker.github.GitHubRulesets
@@ -86,10 +86,10 @@ class Host(
     /** m5-20: the `os.name` of this machine, which tells whether `sandbox.kind: seatbelt` can run; tests fake it. */
     val osName: String = System.getProperty("os.name").orEmpty(),
     /**
-     * m5-19: what excludes Claude Code's agent home from Time Machine for `loop sign-in claude-code`, `tmutil
-     * addexclusion`, which took 11 seconds on an empty folder; tests fake it.
+     * m5-19: what excludes a runtime's agent home from Time Machine for `loop sign-in`, `tmutil addexclusion`, which
+     * took 11 seconds on an empty folder; tests fake it.
      */
-    val excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
+    val excludeFromBackup: (AgentHome) -> Result<Unit> = AgentHome::excludeFromBackup,
     /**
      * m5-22a: the runner plugins this host uses instead of those it finds, null to find them; tests give a provider that
      * declares a capability its runner does not declare yet.
@@ -670,15 +670,23 @@ fun sandboxRefusal(
  */
 fun reviewerSandboxRefusal(workflow: WorkflowFile): String? {
     val sandbox = workflow.config.sandbox?.takeUnless { it.none } ?: return null
+    val model = riskReviewerModel(workflow) ?: return null
+    if (riskReviewerRuntime(workflow) != RiskReviewerRuntime.Codex) return null
+    return "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the ${sandbox.kind} sandbox yet, so it " +
+        "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none"
+}
+
+/**
+ * The model of the merge risk reviewer of [workflow] when the reviewer runs: `policy: auto` with merge and a
+ * `risk.reviewer`. Null when no reviewer runs.
+ */
+fun riskReviewerModel(workflow: WorkflowFile): String? {
     val delivery =
         workflow.config.kinds
             ?.code
             ?.delivery ?: return null
     if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null) return null
-    val model = delivery.risk.reviewer ?: return null
-    if (riskReviewerRuntime(workflow) != RiskReviewerRuntime.Codex) return null
-    return "kinds.code.delivery.risk.reviewer is $model, whose reviewer cannot run in the ${sandbox.kind} sandbox yet, so it " +
-        "would review outside it. Name a Claude or Gemini model there, or set sandbox.kind to none"
+    return delivery.risk.reviewer
 }
 
 /**
@@ -801,7 +809,10 @@ fun geminiReviewerSettings(
     }
 
 /** bl-205: true when the Gemini reviewer's command is `runners.acp.command`, the runner being `acp` with `preset: agy`. */
-private fun geminiReviewerOwnsCommand(workflow: WorkflowFile): Boolean =
+private fun geminiReviewerOwnsCommand(workflow: WorkflowFile): Boolean = runsAgy(workflow)
+
+/** m5-22b: true when the runner of [workflow] runs `agy`, `runner.kind: acp` with `preset: agy`. */
+fun runsAgy(workflow: WorkflowFile): Boolean =
     workflow.runner.kind == AcpSettings.KIND &&
         (workflow.runner.sections[AcpSettings.SECTION] as? Map<*, *>)?.get("preset")?.let { it as? String }?.trim() ==
         AcpSettings.PRESET_AGY

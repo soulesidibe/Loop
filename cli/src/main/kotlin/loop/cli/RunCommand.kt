@@ -281,6 +281,8 @@ class RunCommand(
         reviewerSandboxRefusal(workflow)?.let { fail(it) }
         // m5-19: Claude Code in the sandbox reads its login from its agent keychain only, so it must be signed in there.
         claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
+        // m5-22b: so does agy, as the runner or the Gemini reviewer, from its own agent keychain.
+        agyLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
