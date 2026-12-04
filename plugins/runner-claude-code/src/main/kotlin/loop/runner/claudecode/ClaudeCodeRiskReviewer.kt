@@ -21,8 +21,12 @@ import loop.runner.process.DeniedCommands
 import loop.runner.process.agentEnvironment
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.writeText
 
 /**
@@ -115,7 +119,7 @@ class ClaudeCodeRiskReviewer internal constructor(
                 wrapped?.release()
             }
         } finally {
-            settingsDir.toFile().deleteRecursively()
+            deleteSettings(settingsDir)
         }
     }
 
@@ -182,6 +186,15 @@ class ClaudeCodeRiskReviewer internal constructor(
     private fun stop(process: Process) {
         process.descendants().forEach { it.destroyForcibly() }
         process.destroyForcibly()
+    }
+
+    /**
+     * Deletes the review's settings folder [dir] and what it holds, links deleted and never followed (Loop-244). A
+     * failure is ignored, so it never hides the review's result.
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteSettings(dir: Path) {
+        runCatching { if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursively() }
     }
 
     /** The answer of the JSON line [stdout] holds: its `result`, usage and cost; an error result or no result fails. */
