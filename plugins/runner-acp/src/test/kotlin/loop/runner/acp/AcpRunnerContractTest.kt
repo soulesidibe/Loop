@@ -1,18 +1,105 @@
 package loop.runner.acp
 
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import loop.api.AgentRunner
 import loop.api.AgentRunnerContract
+import loop.api.FakeRunnerSandbox
+import loop.api.FakeSandbox
+import loop.api.RunnerEvent
+import loop.api.RunnerSandbox
+import loop.api.SandboxDenial
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readLines
 import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
-/** Runs the full Loop [AgentRunnerContract] against [AcpRunner] with `preset: agy`. */
+/**
+ * Runs the full Loop [AgentRunnerContract] against [AcpRunner] with `preset: agy`. The runner declares no `sandbox`
+ * capability until m5-22b, so the contract's sandbox case skips; the m5-22a case below observes the sandbox through the
+ * same probe with a fake sandbox.
+ */
 class AcpRunnerContractTest : AgentRunnerContract() {
     private var counter = 0
+
+    @Test
+    fun `m5-22a with a fake seatbelt sandbox the probe runs wrapped, declares its gemini dir, drops --sandbox and reports a denial`() {
+        val denial = SandboxDenial("file-write-create", "/denied/by/the/fake")
+        val fake = FakeRunnerSandbox(Files.createDirectories(scratch.resolve("loop-home")))
+        val seatbelt = FakeSandbox(kind = "seatbelt", denials = listOf(denial))
+        val sandbox =
+            object : RunnerSandbox by fake {
+                override val sandbox = seatbelt
+            }
+        val report = scratch.resolve("sandboxed-report")
+        val runner = sandboxedProbe(report, sandbox)
+
+        val events = runBlocking { runner.run(context(mapOf(PROBE_ENV to "probe-value")), "").toList() }
+
+        assertEquals(listOf(workspace.toRealPath().toString(), "probe-value"), report.readLines())
+        assertFalse(runner.capabilities.sandbox, "the capability stays false until m5-22b")
+        val wrapped = seatbelt.wrapped.single()
+        assertEquals(workspace.toRealPath(), wrapped.command.cwd.toRealPath())
+        assertFalse("--sandbox" in wrapped.command.argv, "agy's own sandbox is dropped under seatbelt: ${wrapped.command.argv}")
+        val geminiDir = wrapped.command.argv[wrapped.command.argv.indexOf("--gemini-dir") + 1]
+        val declared = fake.processes.single()
+        val home = scratch.resolve("home-$counter").toRealPath()
+        assertEquals(home.resolve(geminiDir).toRealPath(), declared.needs.home?.toRealPath())
+        assertEquals(listOf(declared.needs.home), declared.needs.stateFolders)
+        assertEquals(AgySandbox.HOSTS, declared.needs.hosts)
+        assertTrue(
+            declared.temp.fileName
+                .toString()
+                .startsWith(AgySandbox.TEMP_PREFIX),
+            "${declared.temp}",
+        )
+        assertEquals(declared.temp.toString(), wrapped.command.environment["TMPDIR"])
+        assertFalse(declared.temp.exists(), "the temporary folder ${declared.temp} is removed at the stop")
+        val denied = events.filterIsInstance<RunnerEvent.SandboxDenied>()
+        assertTrue(denied.any { it.operation == denial.operation && it.target == denial.target }, "events: $events")
+        assertIs<RunnerEvent.TurnCompleted>(events.last(), "the denial known at the stop comes before the end: $events")
+    }
+
+    @Test
+    fun `m5-22a under another sandbox kind agy keeps its own --sandbox`() {
+        val fake = FakeRunnerSandbox(Files.createDirectories(scratch.resolve("loop-home")))
+        val runner = sandboxedProbe(scratch.resolve("other-report"), fake)
+
+        val events = runBlocking { runner.run(context(), "").toList() }
+
+        assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
+        assertContains(
+            fake.sandbox.wrapped
+                .single()
+                .command.argv,
+            "--sandbox",
+        )
+    }
+
+    /** The probe agent of [succeedingRunner], writing [report], wrapped by [sandbox]. */
+    private fun sandboxedProbe(
+        report: Path,
+        sandbox: RunnerSandbox,
+    ): AcpRunner {
+        val plain = succeedingRunner(report) as AcpRunner
+        val fakeHome = scratch.resolve("home-${++counter}").createDirectories()
+        return AcpRunner(
+            settings = plain.settings,
+            hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to fakeHome.toString()),
+            runnerSandbox = sandbox,
+        )
+    }
 
     override fun succeedingRunner(report: Path): AgentRunner {
         val dir = scratch.resolve("contract-ok-${++counter}").createDirectories()

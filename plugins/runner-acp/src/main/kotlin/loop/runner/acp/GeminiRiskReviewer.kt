@@ -16,6 +16,7 @@ import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
+import loop.api.RunnerSandbox
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -32,11 +33,17 @@ import kotlin.time.Duration.Companion.milliseconds
  * chunk with another `messageId` ends it, and a message with no text is skipped. A turn past [RiskReviewRequest.timeoutMs] is stopped,
  * with its `agy`, and is a [RiskReviewError.Timeout]; a turn that fails, asks for input, cannot start or ends with no
  * agent message, or with no terminal event, is a [RiskReviewError.Crashed].
+ *
+ * Sandbox (m5-22a): given a [RunnerSandbox], `agy` runs wrapped by it in the read only reviewer profile, without its own
+ * `--sandbox` under Seatbelt: no writable path but its temporary folder and the review's own `--gemini-dir`, both gone
+ * with the review. Once it ended, the sandbox's denials are read through the seam, where the host records them as
+ * `sandbox_denied` events of the kind `reviewer`, since a [RiskReviewer] has no event stream.
  */
 class GeminiRiskReviewer(
     private val settings: AcpSettings,
     private val hostEnv: Map<String, String> = System.getenv(),
     private val allowedEnvNames: Set<String> = emptySet(),
+    private val runnerSandbox: RunnerSandbox? = null,
 ) : RiskReviewer {
     override suspend fun review(request: RiskReviewRequest): Result<RiskReview> {
         val reviewSettings =
@@ -47,7 +54,7 @@ class GeminiRiskReviewer(
                 readOnly = true,
                 turnTimeout = request.timeoutMs.coerceIn(1, AcpSettings.MAX_TIMEOUT_MS).milliseconds,
             )
-        val runner = AcpRunner(reviewSettings, hostEnv, allowedEnvNames)
+        val runner = AcpRunner(reviewSettings, hostEnv, allowedEnvNames, runnerSandbox = runnerSandbox)
         val answer = Answer()
         val ended =
             try {
