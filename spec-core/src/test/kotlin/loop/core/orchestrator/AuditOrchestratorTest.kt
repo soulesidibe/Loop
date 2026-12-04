@@ -439,7 +439,14 @@ class AuditOrchestratorTest {
             val pullRequest = DeliveryConfig(DeliveryPolicy.Auto, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
 
             // t-1 verifies first: its checks run until t-2's start fetch wrote the ref, its audit then runs in the fetch.
-            orchestrator(tracker, reviewingRunner(), workflow(delivery = pullRequest), remote, GatedChecks(remote.wrote), clean(commits[0])).tick()
+            orchestrator(
+                tracker,
+                reviewingRunner(),
+                workflow(delivery = pullRequest),
+                remote,
+                GatedChecks(remote.wrote),
+                clean(commits[0]),
+            ).tick()
 
             assertEquals(commits[1], git(root, "rev-parse", "refs/loop/base/main"))
             assertNoAuditPark()
@@ -454,7 +461,13 @@ class AuditOrchestratorTest {
             val pullRequest = DeliveryConfig(DeliveryPolicy.Auto, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
 
             // The fetch first: t-2's start fetch wrote the ref before t-1's turn ends, t-1 then verifies in the fetch.
-            orchestrator(tracker, reviewingRunner(remote.wrote), workflow(delivery = pullRequest), remote, fingerprint = clean(commits[0])).tick()
+            orchestrator(
+                tracker,
+                reviewingRunner(remote.wrote),
+                workflow(delivery = pullRequest),
+                remote,
+                fingerprint = clean(commits[0]),
+            ).tick()
 
             assertEquals(commits[1], git(root, "rev-parse", "refs/loop/base/main"))
             assertNoAuditPark()

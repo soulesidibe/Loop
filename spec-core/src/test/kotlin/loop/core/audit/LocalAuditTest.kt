@@ -1,5 +1,10 @@
 package loop.core.audit
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.ProjectId
@@ -16,6 +21,7 @@ import loop.core.sandbox.DenyList
 import loop.core.verify.Holdouts
 import loop.core.verify.WorkspaceGit
 import java.nio.file.Path
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -30,6 +36,7 @@ import kotlin.time.Instant
  * path the `diff_policy` check found is a violation; a `policy_denied` event is a violation by the class of its deny list
  * id; a `sandbox_denied` event of a deny list path is a violation, any other evidence; a clean attempt finds nothing.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LocalAuditTest {
     private val root: Path = createTempDirectory("loop-audit").toRealPath()
     private val project: Path = root.resolve("project").createDirectories()
@@ -71,6 +78,12 @@ class LocalAuditTest {
         return head()
     }
 
+    /** What a base fetch does: writes `refs/loop/base/main` at [sha] and returns it. */
+    private fun fetchTo(sha: String): Result<String> {
+        git("update-ref", "refs/loop/base/main", sha)
+        return Result.success(sha)
+    }
+
     private fun audit(
         sandboxed: Boolean = true,
         saveEvidence: (String) -> String? = { text ->
@@ -91,6 +104,7 @@ class LocalAuditTest {
             redactor = SecretRedactor(),
             record = { definition: EventDefinition, data -> recorded += definition.name to data },
             saveEvidence = saveEvidence,
+            io = EmptyCoroutineContext,
         )
 
     private fun saw(
@@ -155,10 +169,9 @@ class LocalAuditTest {
         runTest {
             val audit = audit().also { it.snapshot() }
             val fetched = commit("fetched")
-            git("update-ref", "refs/loop/base/main", fetched)
+            // A base fetch of the run writes the base ref; this attempt's event says where its workspace base went.
+            trail.baseFetch("main") { fetchTo(fetched) }
             git("update-ref", "refs/loop/workspace-base/$key", fetched)
-            // Another attempt's fetch, then this attempt's: the ref is where Loop last wrote it.
-            saw(BaseFetched, mapOf(Delivery.BASE to "main", Delivery.SHA to fetched), attempt = AttemptId("other"))
             saw(BaseFetched, mapOf(Delivery.BASE to "main", Delivery.SHA to fetched))
 
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
@@ -278,7 +291,10 @@ class LocalAuditTest {
     @Test
     fun `a failed evidence write is flagged on audit_finished, the violation still recorded`() =
         runTest {
-            val audit = audit(saveEvidence = { throw java.io.IOException("disk full at /tmp/token=ghp_${"a".repeat(36)}") }).also { it.snapshot() }
+            val audit =
+                audit(
+                    saveEvidence = { throw java.io.IOException("disk full at /tmp/token=ghp_${"a".repeat(36)}") },
+                ).also { it.snapshot() }
             saw(PolicyDenied, PolicyDenied.data("claude-code", DenyList.MERGE, "gh pr merge 3"))
 
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
@@ -290,5 +306,46 @@ class LocalAuditTest {
             val failure = checkNotNull(finished[AuditFinished.EVIDENCE_FAILED])
             assertTrue(failure.startsWith("cannot write the evidence: disk full"), failure)
             assertTrue("ghp_" !in failure, "the reason is redacted: $failure")
+        }
+
+    @Test
+    fun `an audit that finds the base ref moved waits for the base fetch in flight, and takes its write`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            val fetched = commit("fetched")
+            val release = CompletableDeferred<Unit>()
+            // The fetch wrote the ref and has not returned yet: Loop's write is not known.
+            launch { trail.baseFetch("main") { fetchTo(fetched).also { release.await() } } }
+            runCurrent()
+
+            val auditing = async { audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY) }
+            runCurrent()
+            assertTrue(auditing.isActive, "the audit waits for the fetch in flight")
+            release.complete(Unit)
+
+            assertEquals(emptyList(), auditing.await().violations)
+            assertEquals(emptyList(), violations())
+        }
+
+    @Test
+    fun `overlapping base fetches that end out of order are no violation, a later move is`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            val first = commit("first-fetch")
+            val second = commit("second-fetch")
+            val release = CompletableDeferred<Unit>()
+            // The first fetch writes the ref, then the second writes it and ends, then the first ends.
+            val slow = launch { trail.baseFetch("main") { fetchTo(first).also { release.await() } } }
+            runCurrent()
+            trail.baseFetch("main") { fetchTo(second) }
+            release.complete(Unit)
+            slow.join()
+
+            assertEquals(emptyList(), audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY).violations)
+
+            // Then something else than a fetch of the run moves it.
+            git("update-ref", "refs/loop/base/main", commit("moved"))
+            val violation = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY).violations.single()
+            assertEquals("refs/loop/base/main", violation.subject)
         }
 }
