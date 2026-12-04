@@ -3244,8 +3244,15 @@ class Orchestrator(
                 return Executed(AttemptOutcome.Failed, reason)
             }
             val start = cloneStart(fetchedBase, configuredBase)
-            // Loop-221: the base Loop last gave the clone, read before prepare writes this attempt's in its place.
+            // Loop-221: the base Loop last gave the clone, checked before prepare, which writes this attempt's in its place,
+            // so a park leaves it and the next attempt parks again.
             val earlierBase = earlierCloneBase(key)
+            if (fetchedBase != null && earlierBase != null && carriesEarlierWork(key)) {
+                cloneOffBase(key, earlierBase, fetchedBase)?.let { stopped ->
+                    recordPhase(AttemptPhase.PreparingWorkspace, mapOf(Phase.WORKSPACE_KEY to key.value))
+                    return stopped
+                }
+            }
             // bl-04: the phase is recorded once the folder exists, before after_create and before_run, as plan 10.1 shows it.
             var phaseRecorded = false
             val workspace =
@@ -3269,9 +3276,6 @@ class Orchestrator(
                 workspaces.clones?.let { clones -> withContext(io) { clones.checkedOutWarning(key) } }?.let { reason ->
                     log.log(LogLevel.WARN, "clone_branch_checked_out", LogOutcome.COMPLETED, logContext(), reason = reason)
                 }
-            }
-            if (!workspace.createdNow && fetchedBase != null && earlierBase != null) {
-                reusedCloneOffBase(key, earlierBase, fetchedBase)?.let { return it }
             }
             this.workspace = workspace
             this.env = hookEnv
@@ -4609,13 +4613,23 @@ class Orchestrator(
         }
 
         /**
-         * Loop-221: a reused clone whose earlier base [earlier], the base Loop last gave it ([earlierCloneBase]), is not
-         * in the fetched base [fetched] was worked from another base, such as a release branch before a restart that
-         * lost the kept base: the attempt parks with `base_changed` naming both, and the agent never works it from the
-         * new base. Its start commit is not compared, since a clone starts at the project's `loop/<key>` when it exists,
-         * which holds the issue's own work. A failed read fails the attempt. Null when the earlier base is in [fetched].
+         * Loop-221: whether the attempt works on what an earlier clone of [key] left: its workspace exists, or the
+         * project holds `loop/<key>`, where a new clone starts. True when either read fails, so the check still runs.
          */
-        private suspend fun reusedCloneOffBase(
+        private suspend fun carriesEarlierWork(key: WorkspaceKey): Boolean =
+            workspaces.locate(key).getOrNull() != null ||
+                projectHoldsBranch(workflow, WorkspaceClones.branch(key)).getOrDefault(true)
+
+        /**
+         * Loop-221: a clone, reused or made again at the project's `loop/<key>`, whose earlier base [earlier], the base
+         * Loop last gave it ([earlierCloneBase]), is not in the fetched base [fetched] was worked from another base, such
+         * as a release branch before a restart that lost the kept base: the attempt parks with `base_changed` naming
+         * both, and the agent never works it from the new base. It runs before the workspace is prepared, so nothing is
+         * written and the next attempt parks again. Its start commit is not compared, since a clone starts at the
+         * project's `loop/<key>` when it exists, which holds the issue's own work. A failed read fails the attempt. Null
+         * when the earlier base is in [fetched].
+         */
+        private suspend fun cloneOffBase(
             key: WorkspaceKey,
             earlier: String,
             fetched: String,
