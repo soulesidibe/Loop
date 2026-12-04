@@ -677,7 +677,7 @@ class ProfilesTest {
     }
 
     @Test
-    fun `a check and a holdout check open the terminal device, which in their session of their own reaches no terminal, and the agent does not`() {
+    fun `a check and a holdout check open the terminal device, which reaches no terminal in their own session, the agent never`() {
         val tty = Path.of("/dev/tty")
 
         assertTrue(writable(check(), tty), "the check opens /dev/tty")

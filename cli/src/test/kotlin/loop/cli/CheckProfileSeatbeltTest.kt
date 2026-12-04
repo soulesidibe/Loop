@@ -104,13 +104,8 @@ class CheckProfileSeatbeltTest {
                 tempRoot = root.resolve("tmp"),
             )
         runner = CoreCheckRunner(sandbox = Result.success(checks))
-        env =
-            hostEnv +
-                mapOf(
-                    "USER" to System.getProperty("user.name"),
-                    "LOGNAME" to System.getProperty("user.name"),
-                    "LANG" to "en_US.UTF-8",
-                )
+        val user = System.getProperty("user.name")
+        env = hostEnv + mapOf("USER" to user, "LOGNAME" to user, "LANG" to "en_US.UTF-8")
     }
 
     @AfterAll
@@ -118,8 +113,7 @@ class CheckProfileSeatbeltTest {
         val failures = mutableListOf<Throwable>()
         if (madeKeychain) runCatching { security("delete-keychain", keychain.toString()) }.onFailure { failures.add(it) }
         runCatching { if (::root.isInitialized) root.toFile().deleteRecursively() }.onFailure { failures.add(it) }
-        runCatching { if (::userKeychains.isInitialized) assertEquals(userKeychains, userKeychainDomain(), "the owner's keychains changed") }
-            .onFailure { failures.add(it) }
+        runCatching { if (::userKeychains.isInitialized) assertUserKeychainsKept() }.onFailure { failures.add(it) }
         runCatching { if (::logHold.isInitialized) logHold.release() }.onFailure { failures.add(it) }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach(first::addSuppressed)
@@ -219,9 +213,12 @@ class CheckProfileSeatbeltTest {
         val overheadMs = (System.nanoTime() - started) / 1_000_000 - result.durationMs
         val run = Run(result, overheadMs) { check(script, process) }
         // The report keeps what each check did and what the runner added past its process, for the docs and a CI run's record.
-        println("check: $script\n  ${process.kind}, ran ${result.durationMs} ms, then ${overheadMs} ms more\n  ${run.describe()}")
+        println("check: $script\n  ${process.kind}, ran ${result.durationMs} ms, then $overheadMs ms more\n  ${run.describe()}")
         return run
     }
+
+    /** Fails when the class changed the owner's keychain search list or default keychain. */
+    private fun assertUserKeychainsKept() = assertEquals(userKeychains, userKeychainDomain(), "the owner's keychains changed")
 
     /** The owner's keychain search list and default keychain, as `security` reports them with the test JVM's `HOME`. */
     private fun userKeychainDomain(): List<String> =

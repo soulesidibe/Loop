@@ -100,6 +100,7 @@ class CheckSandboxDeniedTest {
         override val log = KeyValueLog(out = {}, clock = FixedClock(), redactor = Redactor.NONE)
         override val clock = FixedClock()
         override val redactor = SecretRedactor()
+
         // Real time: the checks start real processes, whose timeout must not run on the test's virtual clock.
         override val io = Dispatchers.IO
         override val fingerprinter = Fingerprinter { Result.success("git:abc123") }
@@ -221,7 +222,8 @@ class CheckSandboxDeniedTest {
                             override val argv = command.argv
                             override val environment = command.environment
 
-                            override fun denials(): List<SandboxDenial> = throw IncompleteDenialsException("the end marker is missing", listOf(denial))
+                            override fun denials(): List<SandboxDenial> =
+                                throw IncompleteDenialsException("the end marker is missing", listOf(denial))
                         }
                 }
 
