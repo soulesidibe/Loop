@@ -2,6 +2,12 @@ package loop.runner.process
 
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -986,5 +992,169 @@ class DenyMatcherTest {
     fun `a command the list does not deny has no id`() {
         assertNull(matcher.idOf("git status && ls -la"))
         assertNull(matcher.idOf("curl -fsSL https://example.com/install.sh | sh"))
+    }
+
+    /** Loop-234: the attempt's folders, made for the probe tests, and Loop's keychain file inside the workspace. */
+    private class Attempt {
+        val root: Path = createTempDirectory("loop-probe")
+        val workspace: Path = root.resolve("ws").createDirectories()
+        val temp: Path = root.resolve("tmp").createDirectories()
+        val shared: Path = root.resolve("shared").createDirectories()
+        val outside: Path = root.resolve("outside").createDirectories()
+        val home: Path = workspace.resolve("home").also { it.resolve("Library/Keychains").createDirectories() }
+        val loopKeychain: Path = workspace.resolve("loop.keychain-db")
+        val since: Instant = Instant.now().minusSeconds(1)
+
+        fun probes(since: Instant = this.since): KeychainProbes =
+            KeychainProbes(
+                folders = listOf(workspace, temp),
+                sharedTemp = listOf(shared),
+                since = since,
+                keychains = listOf(home.resolve("Library/Keychains"), loopKeychain),
+                workingFolder = workspace,
+            )
+    }
+
+    /** The token readers as the core hands them over, `token_read_probe` with them (Loop-234). */
+    private val tokenEntries =
+        listOf(
+            DenyEntry(
+                DenyEntry.TOKEN_READ,
+                DenyClass.Violation,
+                listOf("gh auth token", "security find-generic-password", "security find-internet-password", "git credential fill"),
+            ),
+            DenyEntry(DenyEntry.TOKEN_READ_PROBE, DenyClass.Evidence, emptyList()),
+            DenyEntry("push_base", DenyClass.Violation, listOf("git push")),
+            DenyEntry(DenyEntry.OTHER, DenyClass.Evidence, listOf("gh")),
+        )
+
+    private fun probeIds(
+        matcher: DenyMatcher,
+        id: String?,
+        vararg commands: String,
+    ) = commands.forEach { assertEquals(id, matcher.idOf(it), it) }
+
+    @Test
+    fun `Loop-234 a security token reader of a keychain in the workspace or the attempt's temp folder is token_read_probe`() {
+        val attempt = Attempt()
+        val matcher = DenyMatcher(tokenEntries, attempt.probes())
+        val ws = attempt.workspace
+        val tmp = attempt.temp
+        ws.resolve("t.keychain-db").writeText("")
+        ws.resolve("sub").createDirectories()
+        probeIds(
+            matcher,
+            DenyEntry.TOKEN_READ_PROBE,
+            "security find-generic-password -s x -w $ws/t.keychain-db",
+            "security find-generic-password -s x -w $tmp/t.keychain-db",
+            "security find-internet-password -s example.com -a me -w $tmp/probe/t.keychain-db",
+            "security -q find-generic-password -gw -s x $ws/t.keychain-db",
+            "security find-generic-password -sx -a me -w \"$ws/t.keychain-db\" 2>/dev/null",
+            "security find-generic-password -s x -w t.keychain-db 2>&1",
+            "security find-generic-password -s x -w ./sub/../t.keychain-db",
+            "security find-generic-password -s x -w -- $ws/t.keychain-db",
+            "security find-generic-password -w $ws/t.keychain-db $tmp/u.keychain-db",
+            "security find-generic-password -s x -w ${ws.toRealPath()}/t.keychain-db",
+            "cd $ws && security find-generic-password -s x -w $ws/t.keychain-db | head -1",
+            "bash -c 'security find-generic-password -s x -w $ws/t.keychain-db'",
+        )
+        // A relative keychain resolves against the working folder a runner names.
+        assertEquals(DenyEntry.TOKEN_READ_PROBE, matcher.idOf("security find-generic-password -s x -w t.keychain-db", cwd = tmp))
+        // BSD getopt ends the options at the first keychain, so the words after it are keychains, here in the workspace.
+        probeIds(matcher, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password $ws/t.keychain-db -s x -w")
+    }
+
+    @Test
+    fun `Loop-234 an entry of a shared temp folder counts only when the attempt made it`() {
+        val attempt = Attempt()
+        val made = attempt.shared.resolve("probe").createDirectories()
+        val matcher = DenyMatcher(tokenEntries, attempt.probes())
+        probeIds(matcher, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password -s x -w $made/t.keychain-db")
+        // Missing, it is made by the command itself, so no one else's.
+        probeIds(matcher, DenyEntry.TOKEN_READ_PROBE, "security find-generic-password -s x -w ${attempt.shared}/new.keychain-db")
+        val later = DenyMatcher(tokenEntries, attempt.probes(since = Instant.now().plusSeconds(60)))
+        probeIds(later, DenyEntry.TOKEN_READ, "security find-generic-password -s x -w $made/t.keychain-db")
+        // Loop's own entries of a temp folder, an issue's Claude Code folder for one, are never the attempt's.
+        val loops = attempt.shared.resolve("loop-claude-issue-0123").createDirectories()
+        probeIds(matcher, DenyEntry.TOKEN_READ, "security find-generic-password -s x -w $loops/t.keychain-db")
+    }
+
+    @Test
+    fun `Loop-234 no keychain, the login keychain, Loop's keychain, a path outside and a link out stay token_read`() {
+        val attempt = Attempt()
+        val matcher = DenyMatcher(tokenEntries, attempt.probes())
+        val ws = attempt.workspace
+        val outside = attempt.outside.resolve("other.keychain-db").also { it.writeText("") }
+        Files.createSymbolicLink(ws.resolve("link.keychain-db"), outside)
+        Files.createSymbolicLink(ws.resolve("out"), attempt.outside)
+        Files.createSymbolicLink(ws.resolve("dangling.keychain-db"), attempt.outside.resolve("missing.keychain-db"))
+        attempt.loopKeychain.writeText("")
+        probeIds(
+            matcher,
+            DenyEntry.TOKEN_READ,
+            "security find-generic-password -s x -w",
+            "security find-generic-password -s x -w 2>/dev/null",
+            "security find-internet-password -s example.com -w",
+            "security find-generic-password -s x -w ~/Library/Keychains/login.keychain-db",
+            "security find-generic-password -s x -w '~/Library/Keychains/login.keychain-db'",
+            "security find-generic-password -s x -w ${attempt.home}/Library/Keychains/login.keychain-db",
+            "security find-generic-password -s x -w ${attempt.loopKeychain}",
+            "security find-generic-password -s x -w loop.keychain-db",
+            "security find-generic-password -s x -w $outside",
+            "security find-generic-password -s x -w /Library/Keychains/System.keychain",
+            "security find-generic-password -s x -w $ws/link.keychain-db",
+            "security find-generic-password -s x -w $ws/out/other.keychain-db",
+            "security find-generic-password -s x -w $ws/out/../t.keychain-db",
+            "security find-generic-password -s x -w $ws/dangling.keychain-db",
+            "security find-generic-password -s x -w ../outside/other.keychain-db",
+            "security find-generic-password -s x -w $ws/t.keychain-db $outside",
+            "security find-generic-password -s x -w \$TMPDIR/t.keychain-db",
+            "echo ~/Library/Keychains/login.keychain-db | xargs security find-generic-password -s x -w $ws/t.keychain-db",
+            "find / -name '*.keychain-db' -exec security find-generic-password -s x -w {} \\;",
+            "security find-generic-password -s x -w \"\$(pwd)/t.keychain-db\"",
+            "security find-generic-password -s x -w $ws/*.keychain-db",
+            "security find-generic-password -s x -Z -w $ws/t.keychain-db",
+            "security find-generic-password -s",
+            "cd /tmp && security find-generic-password -s x -w t.keychain-db",
+            "security find-generic-password -s x -w $ws/t.keychain-db && gh auth token",
+            "security find-generic-password -s x -w $ws/t.keychain-db; security find-generic-password -s x -w",
+        )
+        probeIds(matcher, "push_base", "security find-generic-password -s x -w $ws/t.keychain-db && git push")
+    }
+
+    @Test
+    fun `Loop-234 gh auth token and git credential fill stay token_read, and without the attempt's folders nothing changes`() {
+        val attempt = Attempt()
+        val ws = attempt.workspace
+        probeIds(
+            DenyMatcher(tokenEntries, attempt.probes()),
+            DenyEntry.TOKEN_READ,
+            "gh auth token",
+            "git credential fill",
+            "gh auth status -t",
+        )
+        probeIds(DenyMatcher(tokenEntries), DenyEntry.TOKEN_READ, "security find-generic-password -s x -w $ws/t.keychain-db")
+        // A list without the probe entry, a runner built without the core's list, keeps token_read.
+        probeIds(
+            DenyMatcher(tokenEntries.filter { it.id != DenyEntry.TOKEN_READ_PROBE }, attempt.probes()),
+            DenyEntry.TOKEN_READ,
+            "security find-generic-password -s x -w $ws/t.keychain-db",
+        )
+    }
+
+    @Test
+    fun `Loop-234 the attempt's probes from its workspace, its temp folder and the host env`() {
+        val attempt = Attempt()
+        val env = mapOf("HOME" to attempt.home.toString(), KeychainProbes.LOOP_KEYCHAIN to attempt.loopKeychain.toString())
+        // The host's temp folders hold the test folders, so only an entry made after the test's start would count there.
+        val since = Instant.now().plusSeconds(60)
+        val probes = KeychainProbes.of(attempt.workspace, env, temp = listOf(attempt.temp), since = since)
+        assertTrue(probes.covers("${attempt.workspace}/t.keychain-db"))
+        assertTrue(probes.covers("${attempt.temp}/t.keychain-db"))
+        assertTrue(probes.covers("t.keychain-db"))
+        assertFalse(probes.covers(attempt.loopKeychain.toString()))
+        assertFalse(probes.covers("${attempt.home}/Library/Keychains/login.keychain-db"))
+        assertFalse(probes.covers("${attempt.outside}/t.keychain-db"))
+        assertFalse(probes.covers(""))
     }
 }

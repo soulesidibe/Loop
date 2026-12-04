@@ -182,6 +182,8 @@ object DeniedCommands {
  */
 class DenyMatcher(
     val entries: List<DenyEntry>,
+    /** The attempt's probe keychains, which [idOf] records as `token_read_probe` (Loop-234); null for none. */
+    private val probes: KeychainProbes? = null,
 ) {
     /** Every command prefix and executable of [entries], in order, each once. */
     val commands: List<String> = entries.flatMap { it.commands + it.executables }.distinct()
@@ -275,21 +277,31 @@ class DenyMatcher(
      * --show-token` as `gh auth token`. A ref narrowed entry needs an argument that names a branch under one of its
      * refs, `release/1.2`, `HEAD:release/1.2` or `refs/heads/release/1.2`. A git subcommand from a substitution or a
      * variable may be any one word subcommand.
+     *
+     * With the attempt's [probes] (Loop-234), a `security find-generic-password` or `find-internet-password` whose every
+     * keychain argument is a probe keychain is `token_read_probe`, evidence, when the list has that entry, rather than
+     * `token_read`. A relative keychain resolves against [cwd], the folder the command runs in when the runner knows it.
      */
     fun idOf(
         command: String,
         launcher: String? = null,
+        cwd: Path? = null,
     ): String? {
         val launcherPath = launcherPath(launcher)
         var best: Pair<DenyEntry, Rank>? = null
-        for (words in commandsOf(Heredocs.withoutBodies(command), depth = 0)) {
+        val commands = commandsOf(Heredocs.withoutBodies(command), depth = 0)
+        // A relative keychain resolves against the folder a `cd` may have changed, which is not read, so it is no probe.
+        val movesFolder = commands.any { read -> read.words.any { it in FOLDER_CHANGES } }
+        for (read in commands) {
+            val words = read.words
             val suffixes = Suffixes(words)
             for (start in words.indices) {
                 // A word that starts with `-` is an option, never a program (Loop-176), so no option run is read twice.
                 if (words[start].startsWith("-")) continue
                 val forms = equivalents(suffixes, start)
-                for ((entry, prefix) in prefixes) {
-                    if (forms.none { (form, from) -> form.matches(from, prefix, entry.refs, launcherPath) }) continue
+                for ((listed, prefix) in prefixes) {
+                    if (forms.none { (form, from) -> form.matches(from, prefix, listed.refs, launcherPath) }) continue
+                    val entry = probeOf(listed, prefix, read, start, cwd, movesFolder) ?: listed
                     val rank = Rank(entry.denyClass == DenyClass.Violation, prefix.size, entry.refs.isNotEmpty())
                     if (best == null || rank > best.second) best = entry to rank
                 }
@@ -308,8 +320,11 @@ class DenyMatcher(
         text: String,
         depth: Int,
         output: Boolean = false,
-    ): List<List<String>> {
-        if (depth > MAX_DEPTH) return listOf(text.split(DeniedCommands.WORD_BREAKS[1]).filter { it.isNotEmpty() })
+    ): List<Read> {
+        if (depth > MAX_DEPTH) {
+            val words = text.split(DeniedCommands.WORD_BREAKS[1]).filter { it.isNotEmpty() }
+            return listOf(Read(words, BooleanArray(words.size)))
+        }
         val commands = ShellCommands.of(text)
         return commands.flatMapIndexed { index, command ->
             val runner = ScriptRunners.of(command, commands.getOrNull(index + 1)) ?: ScriptRunners.Scripts(0).takeIf { output }
@@ -321,8 +336,83 @@ class DenyMatcher(
                     val quotedScript = run && word.quoted && !runner.file && !ranOutput
                     word.scripts.map { it to ranOutput } + listOfNotNull((word.text to false).takeIf { quotedScript })
                 } + listOfNotNull(runner?.attached?.let { it to false })
-            listOf(command.words.flatMap(::wordsOf)) + scripts.flatMap { (script, ran) -> commandsOf(script, depth + 1, ran) }
+            val words = command.words.flatMap { word -> wordsOf(word).map { it to word.redirect } }
+            listOf(Read(words.map { it.first }, words.map { it.second }.toBooleanArray())) +
+                scripts.flatMap { (script, ran) -> commandsOf(script, depth + 1, ran) }
         }
+    }
+
+    /** One command as [idOf] reads it: its [words], and for each whether it is the target of a redirection. */
+    private class Read(
+        val words: List<String>,
+        val redirects: BooleanArray,
+    )
+
+    /**
+     * The `token_read_probe` entry when [listed] is `token_read`, matched by its `security` [prefix] at [start] of
+     * [read], and every keychain the call names is a probe of [probes] (Loop-234), else null. A relative keychain
+     * resolves against [cwd], else the probes' working folder, and is no probe when the text [movesFolder]. A call with
+     * no keychain reads the default search list, the login keychain among it, so it is no probe; neither is one that
+     * `xargs` or `parallel` runs, since they add keychains.
+     */
+    private fun probeOf(
+        listed: DenyEntry,
+        prefix: List<String>,
+        read: Read,
+        start: Int,
+        cwd: Path?,
+        movesFolder: Boolean,
+    ): DenyEntry? {
+        val probes = probes ?: return null
+        if (listed.id != DenyEntry.TOKEN_READ || prefix.size != 2 || prefix[0] != SECURITY || prefix[1] !in SECURITY_READERS) return null
+        val probe = entries.firstOrNull { it.id == DenyEntry.TOKEN_READ_PROBE } ?: return null
+        val words = read.words
+        if (words.subList(0, start).any { word -> ADDERS.any { DeniedCommands.runs(word, it) } }) return null
+        val sub = words.indexOfSubcommand(prefix[1], start + 1) ?: return null
+        val keychains = keychainsOf(read, sub + 1, prefix[1])?.takeIf { it.isNotEmpty() } ?: return null
+        val folder = cwd ?: probes.workingFolder
+        val all = keychains.all { keychain -> (keychain.startsWith("/") || !movesFolder) && probes.covers(keychain, folder) }
+        return probe.takeIf { all }
+    }
+
+    /**
+     * The keychains a `security` [subcommand] reads, its arguments from [from] in [read] as its `getopt` reads them:
+     * options in clusters, a value attached or the next word, up to `--` or the first word that is no option; every word
+     * after is a keychain, redirections aside. Null when an option is unknown or its value is missing, a call `security`
+     * refuses.
+     */
+    private fun keychainsOf(
+        read: Read,
+        from: Int,
+        subcommand: String,
+    ): List<String>? {
+        val words = read.words
+        val values = if (subcommand == FIND_INTERNET_PASSWORD) INTERNET_VALUES else GENERIC_VALUES
+        val arguments = words.indices.filter { it >= from && !read.redirects[it] }.map { words[it] }
+        var i = 0
+        while (i < arguments.size) {
+            val word = arguments[i]
+            if (word == "--") {
+                i++
+                break
+            }
+            if (word.length < 2 || !word.startsWith("-")) break
+            var k = 1
+            while (k < word.length) {
+                val option = word[k]
+                when (option) {
+                    in values -> {
+                        // The rest of the word is the value, else the next word.
+                        if (k == word.length - 1 && ++i >= arguments.size) return null
+                        break
+                    }
+                    in FLAGS -> k++
+                    else -> return null
+                }
+            }
+            i++
+        }
+        return arguments.drop(i)
     }
 
     /** [word] as the words it is matched as: those around each escaped blank, `git\ push` as `git push`, else itself. */
@@ -540,6 +630,26 @@ class DenyMatcher(
         const val MAX_DEPTH = 8
 
         const val PUSH = "push"
+
+        const val SECURITY = "security"
+
+        const val FIND_INTERNET_PASSWORD = "find-internet-password"
+
+        /** The `security` subcommands of `token_read` that name the keychains they read (Loop-234). */
+        val SECURITY_READERS = setOf("find-generic-password", FIND_INTERNET_PASSWORD)
+
+        /** The options of `find-generic-password` that take a value, and those of `find-internet-password`. */
+        const val GENERIC_VALUES = "acCDGjls"
+        const val INTERNET_VALUES = "acCdDjlpPrst"
+
+        /** The options of both that take none, `-g` and `-w`. */
+        const val FLAGS = "gw"
+
+        /** The words that may change the folder a relative keychain resolves against. */
+        val FOLDER_CHANGES = setOf("cd", "pushd", "popd")
+
+        /** The programs that run a command with more arguments than it is written with. */
+        val ADDERS = listOf("xargs", "parallel")
 
         const val FORCE = "--force"
 
