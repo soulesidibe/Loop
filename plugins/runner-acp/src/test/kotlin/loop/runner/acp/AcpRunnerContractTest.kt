@@ -26,9 +26,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * Runs the full Loop [AgentRunnerContract] against [AcpRunner] with `preset: agy`. The runner declares no `sandbox`
- * capability until m5-22b, so the contract's sandbox case skips; the m5-22a case below observes the sandbox through the
- * same probe with a fake sandbox.
+ * Runs the full Loop [AgentRunnerContract] against [AcpRunner] with `preset: agy`. Since m5-22b the runner declares
+ * the `sandbox` capability, so the contract's sandbox case runs the probe wrapped ([sandboxedRunner]); the cases below
+ * observe what the sandboxed probe declares with a fake Seatbelt sandbox, since m5-22b in its agent home.
  */
 class AcpRunnerContractTest : AgentRunnerContract() {
     private var counter = 0
@@ -48,24 +48,30 @@ class AcpRunnerContractTest : AgentRunnerContract() {
         val events = runBlocking { runner.run(context(mapOf(PROBE_ENV to "probe-value")), "").toList() }
 
         assertEquals(listOf(workspace.toRealPath().toString(), "probe-value"), report.readLines())
-        assertFalse(runner.capabilities.sandbox, "the capability stays false until m5-22b")
+        assertTrue(runner.capabilities.sandbox, "the runner declares the sandbox capability since m5-22b")
         val wrapped = seatbelt.wrapped.single()
         assertEquals(workspace.toRealPath(), wrapped.command.cwd.toRealPath())
         assertFalse("--sandbox" in wrapped.command.argv, "agy's own sandbox is dropped under seatbelt: ${wrapped.command.argv}")
         val geminiDir = wrapped.command.argv[wrapped.command.argv.indexOf("--gemini-dir") + 1]
         val declared = fake.processes.single()
-        val home = scratch.resolve("home-$counter").toRealPath()
-        assertEquals(home.resolve(geminiDir).toRealPath(), declared.needs.home?.toRealPath())
-        assertEquals(listOf(declared.needs.home), declared.needs.stateFolders)
-        assertEquals(AgySandbox.HOSTS, declared.needs.hosts)
-        assertTrue(
-            declared.temp.fileName
-                .toString()
-                .startsWith(AgySandbox.TEMP_PREFIX),
-            "${declared.temp}",
+        val agentHome = AgyAgentHome.of(fake.loopHome)
+        assertEquals(agentHome.root.toString(), wrapped.command.environment["HOME"])
+        assertTrue(geminiDir.startsWith("../"), geminiDir)
+        assertEquals(
+            agentHome.root
+                .resolve(geminiDir)
+                .normalize()
+                .toRealPath(),
+            declared.temp.toRealPath(),
         )
-        assertEquals(declared.temp.toString(), wrapped.command.environment["TMPDIR"])
-        assertFalse(declared.temp.exists(), "the temporary folder ${declared.temp} is removed at the stop")
+        assertEquals(agentHome.needs(), declared.needs)
+        assertEquals(listOf(agentHome.agentKeychain.keychains), declared.needs.stateFolders)
+        assertEquals(AgySandbox.HOSTS, declared.needs.hosts)
+        assertEquals(3, declared.files.size, "the gemini dir's nodes: ${declared.files}")
+        val tmpdir = Path.of(checkNotNull(wrapped.command.environment["TMPDIR"]))
+        assertEquals(declared.temp, tmpdir.parent)
+        assertFalse(tmpdir.exists(), "the temporary folder $tmpdir is removed at the stop")
+        assertTrue(agentHome.defaultGeminiDir.resolve("antigravity-cli/settings.json").exists(), "the agent home's config is written")
         val denied = events.filterIsInstance<RunnerEvent.SandboxDenied>()
         assertTrue(denied.any { it.operation == denial.operation && it.target == denial.target }, "events: $events")
         assertIs<RunnerEvent.TurnCompleted>(events.last(), "the denial known at the stop comes before the end: $events")
@@ -97,9 +103,18 @@ class AcpRunnerContractTest : AgentRunnerContract() {
         return AcpRunner(
             settings = plain.settings,
             hostEnv = mapOf("PATH" to System.getenv("PATH"), "HOME" to fakeHome.toString()),
+            allowedEnvNames = emptySet(),
+            addedEnv = emptyMap(),
+            launchProcess = loop.runner.process.ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
             runnerSandbox = sandbox,
+            unlockAgentHome = { Result.success(Unit) },
         )
     }
+
+    override fun sandboxedRunner(
+        report: Path,
+        sandbox: RunnerSandbox,
+    ): AgentRunner = sandboxedProbe(report, sandbox)
 
     override fun succeedingRunner(report: Path): AgentRunner {
         val dir = scratch.resolve("contract-ok-${++counter}").createDirectories()

@@ -282,6 +282,8 @@ class RunCommand(
         claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m5-21: Codex in the sandbox, runner or reviewer, runs on its agent login, so it must be signed in there.
         codexLoginRefusal(workflow, runnerSandbox)?.let { fail(it) }
+        // m5-22b: agy in the sandbox, runner or Gemini reviewer, reads its login from its own agent keychain, so it must be signed in there.
+        agyLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m5-23: nor does a check, so a sandbox of the checks that cannot be built stops the run here.
         checkSandboxFor(workflow, host)?.onFailure { fail("cannot build the sandbox of the checks: ${it.sentence()}") }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
