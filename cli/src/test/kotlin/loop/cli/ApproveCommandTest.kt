@@ -27,6 +27,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * m2-24, end to end with the command runner: under `delivery: { policy: human }` a verified result posts an
@@ -662,6 +663,38 @@ class ApproveCommandTest {
             )
         assertEquals(2, unknown.exitCode, unknown.toString())
         assertContains(unknown.stderr, "t-2 has no approval request 3f9a1c2e")
+        assertEquals(1, events("approval_request_answered").size)
+    }
+
+    @Test
+    fun `m5-31 loop approve --request after the timeout clears the notice and the status entry, and the request stays denied`() {
+        fixture.issue("t-1")
+        val late = Clock.System.now() - 1.minutes
+        val requested =
+            fixture
+                .approvalRequested("3f9a1c2e", "attempt-1", "t-1", action = "make deploy-staging", kind = "command", deadline = late)
+                .copy(ts = late - 30.minutes)
+        fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), requested)
+        assertContains(fixture.inProcess("status", fixture.workflow.toString()).stdout, "Approval request 3f9a1c2e")
+
+        val approved =
+            fixture.inProcess("approve", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver)
+
+        assertEquals(0, approved.exitCode, approved.toString())
+        assertEquals(
+            "Approval request 3f9a1c2e of t-1 had no answer in 30 minutes, so it was denied and stays denied: no command runs. " +
+                "Its notice and its loop status entry are cleared.",
+            approved.stdout.trim(),
+        )
+        assertEquals(
+            """{"request":"3f9a1c2e","answer":"approved","by":"soule","dismissed":"true"}""",
+            events("approval_request_answered").single()["data"],
+        )
+        assertEquals(emptyList(), events("human_touch"), "a dismissal changes nothing for the issue")
+        assertEquals(emptyList(), events("approved_command_ran"), "nothing runs")
+        assertFalse("Approval request" in fixture.inProcess("status", fixture.workflow.toString()).stdout)
+        val again = fixture.inProcess("approve", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString(), env = approver)
+        assertEquals(4, again.exitCode, again.toString())
         assertEquals(1, events("approval_request_answered").size)
     }
 
