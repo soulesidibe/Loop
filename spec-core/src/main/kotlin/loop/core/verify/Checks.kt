@@ -202,7 +202,7 @@ class CoreCheckRunner(
         try {
             val wrapped: SandboxedCommand =
                 try {
-                    val profile = checks.profile(process, cwd, temp)
+                    val profile = checks.profile(process, cwd, temp, check.resource)
                     checks.sandbox.wrap(SandboxCommand(listOf("sh", "-lc", check.run), cwd, checks.environment(env, cwd, temp)), profile)
                 } catch (e: CancellationException) {
                     throw e

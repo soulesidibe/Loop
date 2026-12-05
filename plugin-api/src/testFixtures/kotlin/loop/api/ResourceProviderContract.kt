@@ -2,6 +2,7 @@ package loop.api
 
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -11,7 +12,8 @@ import kotlin.test.assertTrue
  * read only check and [ResourceProvider.recover]. A provider's test extends this class and supplies providers that
  * share one machine, a fake one for a provider tested against fake `xcrun simctl` or `adb` scripts, so a second
  * provider built by [provider] plays a restart of Loop after a crash. Since bl-208 a prepare runs again for the same
- * attempt leaves nothing behind once released, as Loop calls it again when the outcome of the first was lost.
+ * attempt leaves nothing behind once released, as Loop calls it again when the outcome of the first was lost. Since m5-26
+ * what a check holding the resource needs in its sandbox profile is absolute and asks nothing of the machine.
  */
 public abstract class ResourceProviderContract {
     /** A new provider over the fixture's machine. Each call plays a new process of Loop on the same machine. */
@@ -142,5 +144,16 @@ public abstract class ResourceProviderContract {
         provider().recover(emptyList())
 
         assertFalse(leftBehind(resource()), "recover left something on a resource nobody prepared")
+    }
+
+    @Test
+    public fun `m5-26 what a check holding the resource needs names absolute folders, sockets and services, and prepares nothing`() {
+        val home = Path.of("/Users/contract")
+        val needs = provider().sandboxNeeds(resource(), home, home.resolve("workspaces/contract-1"))
+
+        assertTrue(needs.writable.all { it.isAbsolute }, "a folder the check needs is relative: ${needs.writable}")
+        assertTrue(needs.unixSockets.all { it.isAbsolute }, "a socket the check needs is relative: ${needs.unixSockets}")
+        assertTrue(needs.machServices.none { it.isBlank() }, "a mach service the check needs is blank: ${needs.machServices}")
+        assertFalse(leftBehind(resource()), "asking for the needs of a check prepared the resource")
     }
 }

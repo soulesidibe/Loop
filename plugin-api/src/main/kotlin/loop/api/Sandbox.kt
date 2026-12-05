@@ -144,6 +144,9 @@ public data class SandboxNetwork(
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
  * - [pseudoTerminal] makes `/dev/ptmx` and `/dev/ttys*` writable, for a runner that declares it needs one; the process
  *   starts in a new session with no controlling terminal either way.
+ * - [otherProcesses] lets the process inspect and signal every process outside its sandbox too (m5-26): `xcodebuild
+ *   test` watches the test host a simulator started, and stops it. Only a check that holds a resource whose provider
+ *   asks for it gets it, an iOS simulator, whose checks already run host commands outside the profile (open question 11).
  */
 public data class SandboxProfile(
     public val writable: List<SandboxPath> = emptyList(),
@@ -161,6 +164,7 @@ public data class SandboxProfile(
     public val network: SandboxNetwork = SandboxNetwork.BEFORE_PROXY,
     public val pseudoTerminal: Boolean = false,
     public val pinned: List<SandboxPath> = emptyList(),
+    public val otherProcesses: Boolean = false,
 )
 
 /**
