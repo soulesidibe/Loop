@@ -7,6 +7,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CancellationException
@@ -355,7 +356,11 @@ class NetworkProxyTest {
                 }
             }
         try {
-            eventually { proxy.recordedAll() == false }
+            // The proxy keeps the first four and turns the other eight away. The clock moves only once it answered all
+            // eight: a stranger it takes after the move would close an old one and hold its place, younger than the floor
+            // on a clock that no longer moves (CI of #277, a loaded runner).
+            strangers.drop(4).forEach { assertClosedByProxy(it) }
+            assertEquals(false, proxy.recordedAll(), "strangers were turned away before their head")
             // Review round 3 of #277: a connection waits a second for its head before a newer one may close it.
             now += 1_000_000_000L
             val first = tunnel(proxy, "registry.example.com:443")
@@ -644,6 +649,17 @@ class NetworkProxyTest {
             if (done || System.nanoTime() > end) return value
             Thread.sleep(20)
         }
+    }
+
+    /**
+     * Waits, at most the socket's read timeout, until the proxy closed [socket] before its head: its read ends by a `503`,
+     * an end or a reset (the proxy closed it with the stranger's bytes unread), never by the timeout.
+     */
+    private fun assertClosedByProxy(socket: Socket) {
+        val answer = runCatching { String(socket.getInputStream().readAllBytes()) }
+        val timedOut = answer.exceptionOrNull() is SocketTimeoutException
+        assertTrue(!timedOut, "the proxy still held a connection past the ones it keeps")
+        answer.getOrNull()?.let { assertTrue(it.isEmpty() || it.startsWith("HTTP/1.1 503"), it) }
     }
 
     /** A tunnel to [target] through [proxy], opened and left open with nothing sent through it. */
