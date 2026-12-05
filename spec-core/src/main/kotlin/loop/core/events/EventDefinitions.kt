@@ -116,6 +116,8 @@ object EventDefinitions {
             // m5-30: approvals in the middle of a run.
             ApprovalRequestedMidRun,
             ApprovalRequestAnswered,
+            ApprovedCommandRan,
+            ApprovedCommandRefused,
             // Resources.
             ResourceRequested,
             ResourceQueued,

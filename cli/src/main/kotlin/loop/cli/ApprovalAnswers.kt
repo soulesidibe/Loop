@@ -25,6 +25,9 @@ internal data class RequestAnswerLine(
  * once only one is recorded. The broker of the running `loop run` reads it the next time the agent calls
  * `request_approval` with the same action, so it survives a restart. Exit codes: 0 answered, 2 no such request for that
  * issue, 3 store, 4 answered before.
+ *
+ * Since m5-31 an answer to a request that timed out with no answer is a dismissal, exit 0: it clears the notice and the
+ * `loop status` entry, and the request stays denied, with no host added and no command run, which the line says.
  */
 internal fun answerApprovalRequest(
     project: OpenedProject,
@@ -74,6 +77,16 @@ internal fun answerApprovalRequest(
                     err = true,
                 )
             }
+            is ApprovalAnswerOutcome.Dismissed -> {
+                val request = outcome.request
+                val name = ids.name(request.issueId, request.identifier)
+                RequestAnswerLine(
+                    "Approval request ${request.id} of $name had no answer in ${request.timeoutMinutes} minutes, so it was " +
+                        "denied and stays denied: ${nothingDone(request.kind)} Its notice and its loop status entry are cleared.",
+                    0,
+                    err = false,
+                )
+            }
             is ApprovalAnswerOutcome.Answered -> {
                 val request = outcome.request
                 val name = ids.name(request.issueId, request.identifier)
@@ -95,7 +108,14 @@ internal fun answerApprovalRequest(
 private fun actedOn(kind: ApprovalKind): String =
     when (kind) {
         ApprovalKind.Host -> "When the attempt runs in the sandbox, its network proxy lets it reach the host from now on."
-        ApprovalKind.Command -> "Loop does not run the command yet."
+        ApprovalKind.Command -> "Loop runs the command in the attempt's workspace when the agent asks again."
+    }
+
+/** What a dismissal of a timed out request of [kind] leaves undone (m5-31). */
+private fun nothingDone(kind: ApprovalKind): String =
+    when (kind) {
+        ApprovalKind.Host -> "no host is added."
+        ApprovalKind.Command -> "no command runs."
     }
 
 /**
@@ -125,8 +145,8 @@ internal fun approvalReloadWarnings(
     reloaded: WorkflowConfig,
     denied: DeniedAction,
 ): List<String> {
-    val before = approvalCommandWarnings(previous.approvals.commands, previous.deny.entries, denied).toSet()
-    return approvalCommandWarnings(reloaded.approvals.commands, reloaded.deny.entries, denied).filter { it !in before }
+    val before = approvalCommandWarnings(previous.approvals.runs, previous.deny.entries, denied).toSet()
+    return approvalCommandWarnings(reloaded.approvals.runs, reloaded.deny.entries, denied).filter { it !in before }
 }
 
 /** Who answers: the OS user of [env], or `human` when it names none. */

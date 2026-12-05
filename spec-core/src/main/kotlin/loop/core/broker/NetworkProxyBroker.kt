@@ -93,6 +93,15 @@ class NetworkProxyBroker(
         }
     }
 
+    /** m5-31: the turns' starts and ends are [delegate]'s, which stops the approved commands of an ended turn. */
+    override fun turnStarting(attemptId: AttemptId) {
+        delegate.turnStarting(attemptId)
+    }
+
+    override suspend fun turnEnded(attemptId: AttemptId) {
+        delegate.turnEnded(attemptId)
+    }
+
     /** Where the network proxy of [attemptId] listens, `127.0.0.1:<port>`; null when the attempt has none running. */
     fun address(attemptId: AttemptId): String? = proxies[attemptId]?.proxy?.address
 

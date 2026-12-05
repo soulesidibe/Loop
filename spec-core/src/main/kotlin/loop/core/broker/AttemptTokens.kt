@@ -5,8 +5,10 @@ import loop.api.DenyEntry
 import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.RunId
+import loop.core.approvals.ApprovalsConfig
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.NetworkConfig
+import loop.core.verify.CheckRunner
 import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.HexFormat
@@ -18,9 +20,10 @@ import java.util.concurrent.ConcurrentHashMap
  * requests are queued in, and [definedStates] the states of the issue's own tracker, which a `move` must name. Since
  * m5-16 [resources] are the `resources:` of the workflow the attempt started with, the ones its tool config snapshot
  * lists, which `request_resource` and `release_resource` may name. Since m5-30 [runner] is the attempt's runner kind,
- * [approvalCommands] the `approvals.commands` and [deny] the deny list of that workflow, which `request_approval` reads.
- * Since m5-33 [network] is the `sandbox.network` of that workflow when its processes run in the sandbox, null when they
- * do not: the attempt then gets a network proxy ([NetworkProxyBroker]).
+ * [approvals] the `approvals:` and [deny] the deny list of that workflow, which `request_approval` reads. Since m5-31
+ * [workspace] gives the attempt's workspace once it exists, where an approved command runs, and [checks] the check
+ * runner of the attempt's workflow, which runs it. Since m5-33 [network] is the `sandbox.network` of that workflow when
+ * its processes run in the sandbox, null when they do not: the attempt then gets a network proxy ([NetworkProxyBroker]).
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -32,8 +35,10 @@ data class AttemptGrant(
     val definedStates: List<String>,
     val resources: List<ResourceDeclaration> = emptyList(),
     val runner: String = "",
-    val approvalCommands: List<String> = emptyList(),
+    val approvals: ApprovalsConfig = ApprovalsConfig(),
     val deny: List<DenyEntry> = DenyList.BUILT_IN,
+    val workspace: () -> Path? = { null },
+    val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
 )
 
@@ -46,6 +51,15 @@ interface AttemptBroker {
     fun grant(grant: AttemptGrant): Map<String, String>
 
     fun revoke(attemptId: AttemptId)
+
+    /** m5-31: a turn of the attempt starts, so a command a human approved may start again. */
+    fun turnStarting(attemptId: AttemptId) {}
+
+    /**
+     * m5-31: a turn of the attempt ended. The approved commands it started and still running are stopped, and this
+     * returns once they ended or a bound passed, before Loop applies the turn's requests and verifies.
+     */
+    suspend fun turnEnded(attemptId: AttemptId) {}
 }
 
 /**
@@ -83,12 +97,22 @@ class AttemptTokens(
 /**
  * The broker of `loop run` as the orchestrator sees it: [tokens] reached through the socket at [socket]. A revoke
  * also tells [revoked], the [ToolBroker]'s `forget`, so what the broker kept of the attempt goes with its token (m5-16).
+ * The turns' ends and starts go to [turns], the [ToolBroker] (m5-31).
  */
 class SocketBroker(
     private val socket: Path,
     private val tokens: AttemptTokens,
     private val revoked: (AttemptId) -> Unit = {},
+    private val turns: ToolBroker? = null,
 ) : AttemptBroker {
+    override fun turnStarting(attemptId: AttemptId) {
+        turns?.turnStarting(attemptId)
+    }
+
+    override suspend fun turnEnded(attemptId: AttemptId) {
+        turns?.turnEnded(attemptId)
+    }
+
     override fun grant(grant: AttemptGrant): Map<String, String> =
         mapOf(BrokerEnv.SOCKET to socket.toString(), BrokerEnv.TOKEN to tokens.grant(grant))
 
