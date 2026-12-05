@@ -71,6 +71,17 @@ class WorkspacesTest {
     }
 
     @Test
+    fun `a symlink at the workspace path pointing to another workspace is rejected, never reused (m5-23)`() {
+        val other = workspaces.prepare(WorkspaceKey("m1-01")).getOrThrow().path
+        root.resolve("m1-02").createSymbolicLinkPointingTo(other)
+
+        val error = workspaces.prepare(WorkspaceKey("m1-02")).exceptionOrNull()
+
+        assertIs<WorkspaceError.Io>(error)
+        assertTrue("is a link" in error.message.orEmpty(), error.message)
+    }
+
+    @Test
     fun `a regular file at the workspace path fails`() {
         root.resolve("m1-02").writeText("not a directory")
 
@@ -87,5 +98,20 @@ class WorkspacesTest {
 
         assertTrue(workspace.path.isDirectory())
         assertEquals(nested.resolve("m1-02"), workspace.path)
+    }
+
+    @Test
+    fun `a workspace a stopped Loop left held aside is put back and reused (m5-23)`() {
+        WorkspaceHold
+            .heldPath(root.resolve("m1-02"))
+            .createDirectory()
+            .resolve("notes.txt")
+            .writeText("kept")
+
+        val workspace = workspaces.prepare(WorkspaceKey("m1-02")).getOrThrow()
+
+        assertFalse(workspace.createdNow)
+        assertEquals("kept", workspace.path.resolve("notes.txt").readText())
+        assertFalse(WorkspaceHold.heldPath(workspace.path).isDirectory())
     }
 }

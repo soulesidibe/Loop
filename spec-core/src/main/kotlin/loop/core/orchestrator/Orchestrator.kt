@@ -223,6 +223,7 @@ import loop.core.workspace.HookName
 import loop.core.workspace.HookResult
 import loop.core.workspace.Workspace
 import loop.core.workspace.WorkspaceClones
+import loop.core.workspace.WorkspaceHold
 import loop.core.workspace.WorkspaceKey
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.hookEnv
@@ -486,8 +487,12 @@ class Orchestrator(
     /** The git of the merge check and every other read of a workspace, under [cloneRoots] (bl-253). */
     private val scopedGit: WorkspaceGit = workspaceGit.withClones(cloneRoots)
 
-    /** The fingerprint of a workspace, its git under [cloneRoots] (bl-253). */
-    private val scopedFingerprinter: Fingerprinter = fingerprinter.withClones(cloneRoots)
+    /**
+     * The fingerprint of a workspace, its git under [cloneRoots] (bl-253), its restore on the workspace held aside while
+     * the workflow in effect has a sandbox (m5-23).
+     */
+    private val scopedFingerprinter: Fingerprinter =
+        fingerprinter.withClones(cloneRoots).withHold { WorkspaceHold.appliesTo(effective.config.sandbox) }
 
     /** The HEAD and working tree reads for the progress between rotations (bl-136), bounded and cancellable (bl-149). */
     private val workspaceFacts = WorkspaceFacts(scopedGit)
@@ -2845,7 +2850,7 @@ class Orchestrator(
             val path = workspace?.path ?: return false
             val taken =
                 try {
-                    withContext(io) { ResultFile.take(path) }
+                    withContext(io) { ResultFile.take(path, hold = WorkspaceHold.appliesTo(workflow.config.sandbox)) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2921,7 +2926,7 @@ class Orchestrator(
             if (kinds == null) return null
             val removed =
                 try {
-                    withContext(io) { ResultFile.discard(path) }
+                    withContext(io) { ResultFile.discard(path, hold = WorkspaceHold.appliesTo(workflow.config.sandbox)) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
