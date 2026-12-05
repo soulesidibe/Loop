@@ -92,7 +92,16 @@ class CheckProxyEnvTest {
     @BeforeTest
     fun startProxy() {
         broker.grant(
-            AttemptGrant(ProjectId("p"), RunId("r"), attempt, "default:t-1", "t-1", root.resolve("attempt"), listOf("review"), network = NetworkConfig()),
+            AttemptGrant(
+                ProjectId("p"),
+                RunId("r"),
+                attempt,
+                "default:t-1",
+                "t-1",
+                root.resolve("attempt"),
+                listOf("review"),
+                network = NetworkConfig(),
+            ),
         )
         address = checkNotNull(broker.address(attempt))
     }
@@ -101,7 +110,7 @@ class CheckProxyEnvTest {
     fun stopProxy() = broker.revoke(attempt)
 
     @Test
-    fun `the check environment carries HTTPS_PROXY, HTTP_PROXY and http_proxy of the attempt's proxy, and its profile reaches only loopback`() {
+    fun `the check environment carries HTTPS_PROXY, HTTP_PROXY and http_proxy of the proxy, its profile reaching only loopback`() {
         val env = checkEnv()
 
         listOf("HTTPS_PROXY", "HTTP_PROXY", "http_proxy").forEach { name -> assertEquals("http://$address", env[name], name) }

@@ -325,7 +325,10 @@ class LocalAuditTest {
                 violations(),
             )
             assertEquals(null, finished()[AuditFinished.NOT_AUDITED], "every part audited")
-            assertEquals("the audit found 1 violation and 0 findings for the evidence", AuditFinished.humanSentence(finished(), HumanFacts.NONE))
+            assertEquals(
+                "the audit found 1 violation and 0 findings for the evidence",
+                AuditFinished.humanSentence(finished(), HumanFacts.NONE),
+            )
         }
 
     @Test

@@ -212,7 +212,11 @@ class ApprovalRequests(
         attempt: ApprovalAttempt,
         action: String,
     ): ApprovalReply {
-        val hosts = attempt.network?.ask.orEmpty().joinToString(", ") { it.host.toString() }
+        val hosts =
+            attempt.network
+                ?.ask
+                .orEmpty()
+                .joinToString(", ") { it.host.toString() }
         return failure(
             "not_askable",
             "$action is not a host the workflow lets an agent ask for. The hosts that can be asked for are under " +

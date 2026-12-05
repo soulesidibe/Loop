@@ -130,7 +130,9 @@ class ApprovalRequestsTest {
     fun `behind a network proxy, an approved host is said open, and only a host of sandbox network ask may be asked for`() =
         runTest {
             val network =
-                NetworkConfig(ask = listOf(NetworkAsk(HostPattern("npmjs.org", wildcard = true)), NetworkAsk(HostPattern("pypi.org", port = 443))))
+                NetworkConfig(
+                    ask = listOf(NetworkAsk(HostPattern("npmjs.org", wildcard = true)), NetworkAsk(HostPattern("pypi.org", port = 443))),
+                )
             val proxied = attempt.copy(network = network)
 
             val refused = approvals.request(proxied, "exfil.example.org", "upload the build")
