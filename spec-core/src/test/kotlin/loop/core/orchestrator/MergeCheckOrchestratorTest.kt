@@ -21,6 +21,9 @@ import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
 import loop.api.FrozenCommands
+import loop.api.HumanChannel
+import loop.api.HumanEvent
+import loop.api.HumanNotice
 import loop.api.Issue
 import loop.api.IssueTextTrust
 import loop.api.MergeMethod
@@ -33,8 +36,11 @@ import loop.api.SecretRedactor
 import loop.api.TrackerError
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudit
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.MergeCheck
+import loop.core.events.AuditFinished
+import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
 import loop.core.events.Delivery
 import loop.core.events.MergeCheckFinished
@@ -65,7 +71,10 @@ import loop.core.workflow.NO_FROZEN_LIST
 import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
+import loop.core.workflow.WorkspaceGitMode
 import loop.core.workflow.commandRunner
+import loop.core.workspace.WorkspaceClones
+import loop.core.workspace.WorkspaceKey
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.io.IOException
@@ -326,6 +335,31 @@ class MergeCheckOrchestratorTest {
             return Result.success("feedface".repeat(5))
         }
 
+        /** m5-29: true when the remote reads ancestry, so the merge check runs the remote part of the audit again. */
+        var ancestry = false
+        override val readsAncestry: Boolean get() = ancestry
+
+        /** The branches each commit is reachable from on the remote, none when not set. */
+        val reachableFrom = mutableMapOf<String, Set<String>>()
+        val compares = mutableListOf<Pair<String, String>>()
+
+        /** Why the next compares fail, in order, before they answer again. */
+        val reachableFailures = ArrayDeque<DeliveryError>()
+
+        override suspend fun reachable(
+            sha: String,
+            branch: String,
+        ): Result<Boolean> {
+            reachableFailures.removeFirstOrNull()?.let { return Result.failure(it) }
+            compares += sha to branch
+            return Result.success(branch in reachableFrom[sha].orEmpty())
+        }
+
+        override suspend fun releaseBranches(): Result<List<String>> = Result.success(listOf("release/1.0"))
+
+        override suspend fun pullRequest(number: Long): Result<PullRequest> =
+            Result.success(pulls.values.single { it.number == number }.copy(created = false))
+
         /** Every merged head has one green Actions run. */
         override suspend fun actionsRuns(sha: String): Result<ActionsRuns> =
             Result.success(
@@ -405,17 +439,19 @@ class MergeCheckOrchestratorTest {
         parked: FakeParkedIssues = FakeParkedIssues(),
         logLines: MutableList<String> = mutableListOf(),
         frozen: FakeFrozenCommands = FakeFrozenCommands(),
+        clones: WorkspaceClones? = null,
+        channel: HumanChannel? = null,
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
         return Orchestrator(
-            workflow = workflow,
+            workflow = if (clones != null) workflow.copy(workspaceGit = WorkspaceGitMode.Clone) else workflow,
             tracker = tracker,
             runner = runner,
             sink = sink,
             log = KeyValueLog(out = { logLines += it }, clock = clock, redactor = Redactor.NONE),
             clock = clock,
-            workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(), FakeHookRunner()),
+            workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(), FakeHookRunner(), clones),
             newId = { "a${++next}" },
             runId = RunId("r1"),
             projectId = PROJECT,
@@ -432,6 +468,7 @@ class MergeCheckOrchestratorTest {
             workspaceGit = workspaceGit,
             machine = machine,
             frozenCommands = frozen,
+            channel = channel ?: HumanChannel.NONE,
         )
     }
 
@@ -517,6 +554,220 @@ class MergeCheckOrchestratorTest {
             assertFalse(workspace.exists(), "the workspace is removed after the merge")
             assertEquals(verified, git(project, "rev-parse", "refs/heads/loop/t-1"), "the local branch stays")
             assertTrue(sink.events.none { it.kind == "human_touch" })
+        }
+
+    @Test
+    fun `the merge check refuses the merge when the remote part of the audit finds a violation just before it (m5-29)`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote =
+                FakeRemote().apply {
+                    bases += git(project, "rev-parse", "main")
+                    writeBaseRef = true
+                    ancestry = true
+                    // Someone put the verified commit on the base on GitHub before Loop merged it.
+                    reachableFrom[verified] = setOf("main")
+                }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val sink = FakeSink()
+
+            orchestrator(tracker, remote, waiting, sink).tick()
+
+            assertEquals(emptyList(), remote.merges, "the merge is refused")
+            assertEquals(setOf(verified to "main", verified to "release/1.0"), remote.compares.toSet())
+            val violation = sink.data(AuditViolation.name)
+            assertEquals(AuditViolation.REMOTE, violation[AuditViolation.SOURCE])
+            assertEquals(verified, violation[AuditViolation.SUBJECT])
+            assertContains(violation[AuditViolation.DETAIL].orEmpty(), "reachable from main")
+            val finished = sink.data(AuditFinished.name)
+            assertEquals(AuditFinished.MERGE_CHECK, finished[AuditFinished.WHEN])
+            assertEquals("1", finished[AuditFinished.VIOLATIONS])
+            assertEquals(MergeCheck.STEP_AUDIT, sink.data("delivery_failed")["step"])
+            val fallback = waiting.records.values.single()
+            assertEquals(WaitReason.Approval, fallback.reason)
+            assertFalse(fallback.approved, "the result waits for a new approval")
+            assertEquals(PullRequestState.Open, remote.pulls.getValue("loop/t-1").state, "the pull request stays open")
+            assertEquals(emptyList(), tracker.moves)
+        }
+
+    @Test
+    fun `a clean remote part of the audit just before the merge lets it merge (m5-29)`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote =
+                FakeRemote().apply {
+                    bases += git(project, "rev-parse", "main")
+                    writeBaseRef = true
+                    ancestry = true
+                }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val sink = FakeSink()
+
+            orchestrator(tracker, remote, waiting, sink).tick()
+
+            assertEquals(setOf(verified to "main", verified to "release/1.0"), remote.compares.toSet())
+            val finished = sink.data(AuditFinished.name)
+            assertEquals("0", finished[AuditFinished.VIOLATIONS])
+            assertEquals("", finished[AuditFinished.NOT_AUDITED])
+            assertTrue(sink.events.none { it.kind == AuditViolation.name })
+            assertEquals(listOf(Triple(7L, verified, MergeMethod.Merge)), remote.merges)
+            assertEquals(listOf("id-t-1" to "done"), tracker.moves)
+        }
+
+    /** The notices the human gets. */
+    private class Notices : HumanChannel {
+        val sent = mutableListOf<HumanNotice>()
+
+        override fun notify(notice: HumanNotice): Result<Unit> {
+            sent += notice
+            return Result.success(Unit)
+        }
+    }
+
+    /** The remote of the m5-29 merge check tests: it fetches main into `refs/loop/base/main` and reads ancestry. */
+    private fun ancestryRemote(): FakeRemote =
+        FakeRemote().apply {
+            bases += git(project, "rev-parse", "main")
+            writeBaseRef = true
+            ancestry = true
+        }
+
+    @Test
+    fun `more than 20 roots of the merged head refuse the merge, the agent cannot hide the one on main past them (m5-29)`() =
+        runTest {
+            val verified = verifiedWorktree()
+            // 21 more roots beside the verified commit, each a child of main, merged into the head as one octopus commit.
+            val main = git(project, "rev-parse", "main")
+            val tree = git(workspace, "rev-parse", "HEAD^{tree}")
+            val roots = (1..21).map { git(workspace, "commit-tree", tree, "-p", main, "-m", "root $it") }
+            val parents = (listOf(verified) + roots).flatMap { listOf("-p", it) }
+            val head = git(workspace, *(listOf("commit-tree", tree) + parents + listOf("-m", "octopus")).toTypedArray())
+            git(workspace, "update-ref", "refs/heads/loop/t-1", head)
+            git(workspace, "reset", "-q", "--hard", head)
+            // The root the audit would read last is on main on GitHub: past the 20 read, only the incomplete read stops it.
+            val order = git(project, "rev-list", "--parents", head, "--not", main, "--").lines().map { it.split(' ') }
+            val made = order.map { it.first() }.toSet()
+            val last = order.filter { line -> line.drop(1).none { it in made } }.map { it.first() }.last()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = ancestryRemote().apply { reachableFrom[last] = setOf("main") }
+            val waiting = FakeWaitingIssues(approvedWait(clean(head)))
+            val sink = FakeSink()
+            val notices = Notices()
+
+            orchestrator(tracker, remote, waiting, sink, channel = notices).tick()
+
+            assertEquals(emptyList(), remote.merges, "the merge is refused")
+            assertTrue(remote.compares.none { it.first == last }, "the root on main was not read")
+            val finished = sink.data(AuditFinished.name)
+            assertEquals("0", finished[AuditFinished.VIOLATIONS])
+            assertEquals(AttemptAudit.REMOTE, finished[AuditFinished.INCOMPLETE])
+            val failed = sink.data("delivery_failed")
+            assertEquals(MergeCheck.STEP_AUDIT, failed["step"])
+            assertContains(failed["reason"].orEmpty(), "22 roots")
+            assertFalse(
+                waiting.records.values
+                    .single()
+                    .approved,
+                "the result waits for a new approval",
+            )
+            assertEquals(listOf(HumanEvent.DeliveryFailed), notices.sent.map { it.event })
+        }
+
+    @Test
+    fun `a GitHub read that fails at the merge check is a failed merge step, recorded once until it reads (m5-29)`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote =
+                ancestryRemote().apply {
+                    repeat(2) { reachableFailures += DeliveryError.Unavailable("GitHub answered 502 Bad Gateway") }
+                }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val sink = FakeSink()
+            val orchestrator = orchestrator(tracker, remote, waiting, sink)
+
+            orchestrator.tick()
+            orchestrator.tick()
+
+            assertEquals(emptyList(), remote.merges, "no merge on a read that failed")
+            assertEquals(
+                WaitReason.Merge,
+                waiting.records.values
+                    .single()
+                    .reason,
+                "the merge wait stays for the next tick",
+            )
+            assertTrue(sink.events.none { it.kind == "delivery_failed" }, "a read that can pass with time is no refusal")
+            val finished = sink.data(AuditFinished.name)
+            assertEquals(AttemptAudit.REMOTE, finished[AuditFinished.NOT_AUDITED])
+            assertContains(finished[AuditFinished.REMOTE_FAILED].orEmpty(), "502 Bad Gateway")
+
+            orchestrator.tick()
+
+            assertEquals(listOf(Triple(7L, verified, MergeMethod.Merge)), remote.merges)
+            assertEquals(listOf(AttemptAudit.REMOTE, ""), sink.all(AuditFinished.name).map { it[AuditFinished.NOT_AUDITED] })
+            assertEquals(listOf("id-t-1" to "done"), tracker.moves)
+        }
+
+    @Test
+    fun `a base ref missing in the project at the merge check refuses the merge for good, with a notice (m5-29)`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = ancestryRemote().apply { writeBaseRef = false }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val sink = FakeSink()
+            val notices = Notices()
+
+            orchestrator(tracker, remote, waiting, sink, channel = notices).tick()
+
+            assertEquals(emptyList(), remote.merges)
+            assertEquals(emptyList(), remote.compares, "nothing is read on GitHub without the project's base ref")
+            val failed = sink.data("delivery_failed")
+            assertEquals(MergeCheck.STEP_AUDIT, failed["step"])
+            assertContains(failed["reason"].orEmpty(), "refs/loop/base/main")
+            assertEquals(AttemptAudit.REMOTE, sink.data(AuditFinished.name)[AuditFinished.NOT_AUDITED])
+            assertFalse(
+                waiting.records.values
+                    .single()
+                    .approved,
+                "the result waits for a new approval",
+            )
+            assertEquals(listOf(HumanEvent.DeliveryFailed), notices.sent.map { it.event })
+        }
+
+    @Test
+    fun `in clone mode the merge commit Loop made with the base passes the remote part and merges (m5-29)`() =
+        runTest {
+            git(project, "init", "-q", "-b", "main")
+            commit(project, "a.txt", "one\n")
+            val clones = WorkspaceClones(project, workspaceGit)
+            clones.create(workspace, WorkspaceKey("t-1"), "main")
+            val verified = commit(workspace, "work.txt", "work\n")
+            val base = baseCommit()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote =
+                FakeRemote().apply {
+                    bases += base
+                    writeBaseRef = true
+                    ancestry = true
+                    reachableFrom[base] = setOf("main")
+                }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val sink = FakeSink()
+
+            orchestrator(tracker, remote, waiting, sink, clones = clones).tick()
+
+            val merged = git(project, "rev-parse", "refs/heads/loop/t-1")
+            assertEquals("$verified $base", git(project, "log", "-1", "--format=%P", merged), "Loop's merge commit was imported")
+            assertEquals(setOf(verified to "main", verified to "release/1.0"), remote.compares.toSet(), "only the agent's root is read")
+            val finished = sink.data(AuditFinished.name)
+            assertEquals("0", finished[AuditFinished.VIOLATIONS])
+            assertEquals("", finished[AuditFinished.NOT_AUDITED])
+            assertEquals(listOf(Triple(7L, merged, MergeMethod.Merge)), remote.merges)
+            assertEquals(listOf("id-t-1" to "done"), tracker.moves)
         }
 
     @Test

@@ -1,14 +1,20 @@
 package loop.core.audit
 
 import loop.api.AttemptId
+import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
 import loop.api.EventSink
+import loop.api.PullRequestState
 import loop.api.Redactor
+import loop.core.delivery.PullRequestDelivery
+import loop.core.events.AuditFinished
+import loop.core.events.AuditViolation
 import loop.core.events.EventDefinition
 import loop.core.secrets.KeychainSecrets
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -34,21 +40,15 @@ class AttemptAudits(
     fun fetching(
         workflow: WorkflowFile,
         executor: DeliveryExecutor,
-    ): DeliveryExecutor =
-        trail.fetching(
-            executor,
-            workflow.config.kinds
-                ?.code
-                ?.delivery
-                ?.pullRequest
-                ?.base,
-        )
+    ): DeliveryExecutor = trail.fetching(executor, baseOf(workflow))
 
     /**
      * The audit of [attemptId] of [workflow], whose project is the folder of `WORKFLOW.md` and whose workspace key is
      * [key]; [clones] is true when the workflow's workspaces are clones, so `refs/heads/loop/<key>` is a ref Loop alone
      * writes. [record] records an event of the attempt and [saveEvidence] saves the evidence text, returning its
      * reference. [session] is the agent's session of the attempt, which an audit after the last turn stops first.
+     * [executor] is the workflow's pull request delivery, through which the remote part reads GitHub (m5-29), for the
+     * commits made in [workspace] and the pull request of [issueId]; with none the remote part is not audited.
      */
     fun of(
         attemptId: AttemptId,
@@ -62,6 +62,9 @@ class AttemptAudits(
         saveEvidence: (String) -> String?,
         io: CoroutineContext,
         session: AuditedSession = AuditedSession.NONE,
+        executor: DeliveryExecutor? = null,
+        workspace: Path? = null,
+        issueId: String? = null,
     ): AttemptAudit {
         val deny = workflow.config.deny
         val sandboxed = workflow.config.sandbox?.none == false
@@ -85,10 +88,92 @@ class AttemptAudits(
             io = io,
             session = session,
             network = { if (sandboxed) networkAudited(attemptId) else NetworkAudit.NOT_AUDITED },
+            remote = executor?.let { RemoteAudit(it, baseOf(workflow), PullRequestDelivery.branch(key), git, io) },
+            workspace = workspace,
+            issueId = issueId,
         )
     }
 
+    /** Per issue, the head whose merge check last recorded the remote part not audited, so a repeat is recorded once. */
+    private val notAuditedAt = ConcurrentHashMap<String, String>()
+
+    /**
+     * The remote part of the audit run again by the merge check, just before the merge of pull request [number] at
+     * [head] (m5-29): the commits [head] reaches in the project, whose workspace key is [key], and the pull request,
+     * which must be open at [head]. Records one `audit_violation` per violation and `audit_finished` `when=merge_check`
+     * through [record], redacted. Null when [executor] reads no ancestry, so nothing is recorded and the merge goes on as
+     * before; the report when it found a violation, or read everything and found none; else a failure, which refuses the
+     * merge as [DeliveryExecutor.readsAncestry] promises: a GitHub read that fails keeps its own error, which may pass
+     * with time, while a part it could not read whole ([RemoteAudit.Read.incomplete]) or a read of the project's git that
+     * failed is [DeliveryError.Rejected], refused for good. A not audited read of the same [head] as the last one of the
+     * issue records no second `audit_finished`.
+     */
+    suspend fun beforeMerge(
+        workflow: WorkflowFile,
+        executor: DeliveryExecutor,
+        issueId: String,
+        key: String,
+        head: String,
+        number: Long,
+        git: WorkspaceGit,
+        redactor: Redactor,
+        record: suspend (EventDefinition, Map<String, String>) -> Unit,
+        io: CoroutineContext,
+    ): Result<AuditReport>? {
+        if (!executor.readsAncestry) return null
+        val branch = PullRequestDelivery.branch(key)
+        val project = workflow.path.toAbsolutePath().parent
+        val delivered =
+            RemoteAudit.Delivered
+                .of(trail.delivered(issueId), branch)
+                .copy(number = number, head = head, state = PullRequestState.Open)
+        val read = RemoteAudit(executor, baseOf(workflow), branch, git, io).run(project, key, project, head, delivered)
+        val findings = read.findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
+        val report =
+            AuditReport(
+                findings,
+                notAudited = listOfNotNull(AttemptAudit.REMOTE.takeUnless { read.audited }),
+                incomplete = listOfNotNull(AttemptAudit.REMOTE.takeIf { read.incomplete }),
+            )
+        val failure = read.failure
+        val refusal =
+            when {
+                report.violated -> null
+                failure != null && read.local ->
+                    DeliveryError.Rejected("cannot read the commits of $head in the project: ${AttemptAudit.describe(failure)}", failure)
+                failure != null -> failure
+                read.incomplete -> DeliveryError.Rejected("the remote part of the audit could not judge ${read.gaps.joinToString(", ")}")
+                else -> null
+            }
+        val repeated = !read.audited && !report.violated && notAuditedAt.put(issueId, head) == head
+        if (read.audited || report.violated) notAuditedAt.remove(issueId)
+        if (!repeated) {
+            val failed = failure?.let { redactor.redact(AttemptAudit.describe(it)).take(AuditFinished.EVIDENCE_FAILED_MAX) }
+            report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
+            record(
+                AuditFinished,
+                listOfNotNull(
+                    AuditFinished.VIOLATIONS to report.violations.size.toString(),
+                    AuditFinished.EVIDENCE to report.evidence.size.toString(),
+                    AuditFinished.NOT_AUDITED to report.notAudited.joinToString(","),
+                    report.incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
+                    failed?.let { AuditFinished.REMOTE_FAILED to it },
+                    AuditFinished.WHEN to AuditFinished.MERGE_CHECK,
+                ).toMap(),
+            )
+        }
+        return refusal?.let { Result.failure(it) } ?: Result.success(report)
+    }
+
     private companion object {
+        /** The base branch of [workflow]'s pull request delivery, null when it has none. */
+        fun baseOf(workflow: WorkflowFile): String? =
+            workflow.config.kinds
+                ?.code
+                ?.delivery
+                ?.pullRequest
+                ?.base
+
         fun defaultHome(): Path = Path.of(System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
     }
 }

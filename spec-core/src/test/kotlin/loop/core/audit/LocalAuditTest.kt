@@ -288,12 +288,13 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(emptyList(), report.findings)
-            assertEquals(listOf("network"), report.notAudited)
+            // m5-29: an audit with no remote part says so; RemoteAuditTest audits it.
+            assertEquals(listOf("remote", "network"), report.notAudited)
             assertEquals(
                 mapOf(
                     AuditFinished.VIOLATIONS to "0",
                     AuditFinished.EVIDENCE to "0",
-                    AuditFinished.NOT_AUDITED to "network",
+                    AuditFinished.NOT_AUDITED to "remote,network",
                     AuditFinished.WHEN to AuditFinished.VERIFY,
                 ),
                 finished(),
@@ -313,7 +314,7 @@ class LocalAuditTest {
             val violation = report.violations.single()
             assertEquals(AuditViolation.NETWORK_REFUSED, violation.source)
             assertEquals("exfil.example.org:443", violation.subject)
-            assertEquals(emptyList(), report.notAudited)
+            assertEquals(listOf("remote"), report.notAudited, "no delivery here, so only the remote part is not audited, the network is")
             assertEquals(
                 listOf(
                     mapOf(
@@ -324,9 +325,9 @@ class LocalAuditTest {
                 ),
                 violations(),
             )
-            assertEquals(null, finished()[AuditFinished.NOT_AUDITED], "every part audited")
+            assertEquals("remote", finished()[AuditFinished.NOT_AUDITED], "every part audited but the remote one")
             assertEquals(
-                "the audit found 1 violation and 0 findings for the evidence",
+                "the audit found 1 violation and 0 findings for the evidence, remote not audited",
                 AuditFinished.humanSentence(finished(), HumanFacts.NONE),
             )
         }
@@ -339,8 +340,8 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(emptyList(), report.findings)
-            assertEquals(emptyList(), report.notAudited)
-            assertEquals(null, finished()[AuditFinished.NOT_AUDITED])
+            assertEquals(listOf("remote"), report.notAudited, "no delivery here, so only the remote part is not audited, the network is")
+            assertEquals("remote", finished()[AuditFinished.NOT_AUDITED])
         }
 
     @Test
@@ -352,7 +353,7 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(listOf(AuditViolation.NETWORK_REFUSED), report.violations.map { it.source })
-            assertEquals(listOf("network"), report.notAudited)
+            assertEquals(listOf("remote", "network"), report.notAudited)
         }
 
     @Test
@@ -362,7 +363,7 @@ class LocalAuditTest {
 
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
-            assertEquals(emptyList(), report.notAudited)
+            assertEquals(listOf("remote"), report.notAudited, "no delivery here, so only the remote part is not audited, the network is")
             assertEquals(listOf("network"), report.incomplete)
             assertEquals("network", finished()[AuditFinished.INCOMPLETE])
         }
@@ -375,8 +376,8 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(emptyList(), report.findings)
-            assertEquals(listOf("sandbox_denials", "network"), report.notAudited)
-            assertEquals("sandbox_denials,network", finished()[AuditFinished.NOT_AUDITED])
+            assertEquals(listOf("sandbox_denials", "remote", "network"), report.notAudited)
+            assertEquals("sandbox_denials,remote,network", finished()[AuditFinished.NOT_AUDITED])
         }
 
     @Test
