@@ -81,6 +81,9 @@ class ProfilesTest {
         hostPaths: HostPaths = host,
     ): SandboxProfile = Profiles.agent(config, deny, needs, attempt, hostPaths).getOrThrow()
 
+    /** The folder `sandbox.writable` names, pinned in every profile that writes it (review round 5 of #220). */
+    private val gradle: Path = home.resolve(".gradle")
+
     private fun subpath(path: Path) = SandboxPath(path.toString(), Match.Subpath)
 
     private fun literal(path: Path) = SandboxPath(path.toString(), Match.Literal)
@@ -404,12 +407,15 @@ class ProfilesTest {
     }
 
     /** The agent's, the reviewer's, the check's and the holdout check's profile of [paths], or why each was refused. */
-    private fun fourProfiles(paths: AttemptPaths): Map<String, Result<SandboxProfile>> =
+    private fun fourProfiles(
+        paths: AttemptPaths,
+        config: SandboxConfig = sandbox,
+    ): Map<String, Result<SandboxProfile>> =
         mapOf(
-            "agent" to Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, paths, host),
-            "reviewer" to Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, paths, host),
-            "check" to Profiles.check(sandbox, DenyList(), paths, host),
-            "holdout" to Profiles.holdout(sandbox, DenyList(), paths, host),
+            "agent" to Profiles.agent(config, DenyList(), SandboxNeeds.NONE, paths, host),
+            "reviewer" to Profiles.reviewer(config, DenyList(), SandboxNeeds.NONE, paths, host),
+            "check" to Profiles.check(config, DenyList(), paths, host),
+            "holdout" to Profiles.holdout(config, DenyList(), paths, host),
         )
 
     @Test
@@ -448,7 +454,7 @@ class ProfilesTest {
     @Test
     fun `the workspace itself is pinned in the four profiles, so no process moves it away and leaves a link in its place`() {
         fourProfiles(attempt).forEach { (name, built) ->
-            assertEquals(listOf(literal(workspace)), built.getOrThrow().pinned, "the $name profile")
+            assertEquals(listOf(literal(workspace), literal(gradle)), built.getOrThrow().pinned, "the $name profile")
         }
     }
 
@@ -463,7 +469,7 @@ class ProfilesTest {
             val named = rules.filter { it.path == workspace.toString() || it.path.startsWith("$linkedRoot") }
             assertTrue(named.isNotEmpty(), "the $name profile names its workspace")
             assertTrue(named.all { it.path == workspace.toString() }, "the $name profile names the workspace by another path: $named")
-            assertEquals(listOf(literal(workspace)), profile.pinned, "the $name profile")
+            assertEquals(listOf(literal(workspace), literal(gradle)), profile.pinned, "the $name profile")
         }
     }
 
@@ -800,7 +806,7 @@ class ProfilesTest {
 
     @Test
     fun `m5-24 the hook profile pins its workspace and refuses a workspace that is a link, as m5-23 does for every profile`() {
-        assertEquals(listOf(literal(hookWorkspace)), hookProfile().pinned)
+        assertEquals(listOf(literal(hookWorkspace), literal(gradle)), hookProfile().pinned)
 
         val elsewhere = home.resolve("Documents").createDirectories()
         val link = Files.createSymbolicLink(hookRoot.resolve("Loop-138"), elsewhere)
@@ -1045,6 +1051,108 @@ class ProfilesTest {
     }
 
     @Test
+    fun `m5-24 a folder of sandbox writable, a granted folder or a runner's state folder that is a link refuses every profile`() {
+        // Review round 5 of #220: a hook moved the folder away and left a link to the owner's LaunchAgents folder. A
+        // profile built through it would make the link's target writable to the next process.
+        val agents = home.resolve("Library/LaunchAgents").createDirectories()
+        val link = Files.createSymbolicLink(home.resolve("extra"), agents)
+        val linked = sandbox.copy(writable = listOf(link))
+        val built =
+            mapOf(
+                "agent" to Profiles.agent(linked, DenyList(), SandboxNeeds.NONE, attempt, host),
+                "reviewer" to Profiles.reviewer(linked, DenyList(), SandboxNeeds.NONE, attempt, host),
+                "check" to Profiles.check(linked, DenyList(), attempt, host),
+                "holdout" to Profiles.holdout(linked, DenyList(), attempt, host),
+                "hook" to Profiles.hook(linked, DenyList(), hookAttempt, host, project),
+                "agent of a linked state folder" to
+                    Profiles.agent(sandbox, DenyList(), SandboxNeeds(stateFolders = listOf(link)), attempt, host),
+                "check of a linked granted folder" to
+                    Profiles.check(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(link))),
+            )
+
+        built.forEach { (name, profile) ->
+            val refused = profile.exceptionOrNull()
+            assertIs<IllegalArgumentException>(refused, "the $name profile: $profile")
+            assertContains(refused.message.orEmpty(), "$link is a symbolic link", message = "the $name profile")
+        }
+    }
+
+    @Test
+    fun `m5-24 each folder a profile writes by a rule of its own is pinned by its real path, so no process swaps it for a link`() {
+        gradle.createDirectories()
+        val through = Files.createSymbolicLink(root.resolve("home-link"), home)
+        val config = sandbox.copy(writable = listOf(through.resolve(".gradle")))
+
+        val agent = Profiles.agent(config, DenyList(), SandboxNeeds(stateFolders = listOf(state)), attempt, host).getOrThrow()
+        val hook = Profiles.hook(config, DenyList(), hookAttempt, host, project).getOrThrow()
+
+        assertEquals(listOf(literal(workspace), literal(gradle), literal(state)), agent.pinned)
+        assertEquals(listOf(literal(hookWorkspace), literal(gradle)), hook.pinned)
+        listOf(agent, hook).forEach {
+            assertContains(it.writable, subpath(gradle))
+            assertFalse(it.writable.any { rule -> rule.path.startsWith(through.toString()) }, "a rule names the path through the link")
+        }
+    }
+
+    @Test
+    fun `m5-24 a folder of sandbox writable inside a folder the profile already writes gets no rule of its own`() {
+        // Review round 5 of #220: a process can move such a folder's parent away and leave a link, which the folder's own
+        // rule would follow. It is writable already, through the folder that holds it.
+        val documents = home.resolve("Documents").createDirectories()
+        Files.createSymbolicLink(userTemp.resolve("cache"), documents)
+        val config = sandbox.copy(writable = listOf(userTemp.resolve("cache/x"), gradle, gradle.resolve("caches")))
+        val built =
+            fourProfiles(attempt, config).filterKeys { it != "reviewer" }.mapValues { it.value.getOrThrow() } +
+                ("hook" to hookProfile(config))
+
+        built.forEach { (name, profile) ->
+            assertFalse(writable(profile, documents.resolve("x/evil")), "the $name profile writes through the moved parent")
+            assertFalse(covers(profile.writable + profile.readable + profile.pinned, documents.resolve("x")), "the $name profile")
+            assertFalse(profile.writable.any { it.path == gradle.resolve("caches").toString() }, "the $name profile")
+            assertTrue(writable(profile, gradle.resolve("caches/x")), "the $name profile writes inside sandbox.writable")
+        }
+    }
+
+    @Test
+    fun `m5-24 a runner's state file that is a link opens nothing of its target, its rule names the file's own path`() {
+        val zshrc = home.resolve(".zshrc").also { it.writeText("# the owner's\n") }
+        val file = agentHome.resolve(".claude/.claude.json")
+        file.parent.createDirectories()
+        Files.createSymbolicLink(file, zshrc)
+
+        val profile = Profiles.agentHome(sandbox, DenyList(), signInNeeds, loopHome, signInTemp, host).getOrThrow()
+
+        assertContains(profile.writable, SandboxPath(file.toString(), Match.Prefix))
+        assertFalse(writable(profile, zshrc), "the sign in writes the link's target")
+    }
+
+    @Test
+    fun `m5-24 a hook writes the terminal device as a check does, since it runs in a session of its own with no terminal`() {
+        // Review round 5 of #220: every sandboxed hook's sh opened it, a denial the hook did not cause.
+        assertContains(hookProfile().writable, SandboxPath("/dev/tty", Match.Literal))
+        assertFalse(SandboxPath("/dev/tty", Match.Literal) in profile().writable, "the agent's profile")
+    }
+
+    @Test
+    fun `m5-24 a hook lock holding more entries or deeper folders than Loop's hook scripts make refuses the hook's profile`() {
+        // Review round 5 of #220: the walk before each hook is bounded.
+        val lock = projectGit.resolve("loop-worktree-hooks.lock").createDirectories()
+        repeat(300) { lock.resolve("pid.$it").writeText("") }
+        val many = Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).exceptionOrNull()
+        lock.toFile().deleteRecursively()
+        lock.resolve("a/b/c/d/e/f").createDirectories()
+        val deep = Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).exceptionOrNull()
+        lock.toFile().deleteRecursively()
+        lock.resolve("a").createDirectories().resolve("pid").writeText("42\n")
+
+        assertIs<IllegalArgumentException>(many)
+        assertContains(many.message.orEmpty(), "more than")
+        assertIs<IllegalArgumentException>(deep)
+        assertContains(deep.message.orEmpty(), "deeper than")
+        assertTrue(Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).isSuccess, "a lock as the scripts make it")
+    }
+
+    @Test
     fun `m5-24 Loop's keychain file inside the project is refused, since the hook profile reads the project`() {
         val refused =
             Profiles.hook(
@@ -1195,7 +1303,11 @@ class ProfilesTest {
             written.forEach { assertTrue(writable(profile, it), "the iOS $name writes $it") }
             assertFalse(writable(profile, granted.resolveSibling("Other/x")), "the iOS $name writes another DerivedData folder")
             assertFalse(readable(profile, home.resolve(".ssh/id_ed25519")), "the iOS $name reads a secret")
-            assertEquals(listOf(literal(workspace), literal(granted), literal(swiftpmCache)), profile.pinned, "the pins of the iOS $name")
+            assertEquals(
+                listOf(literal(workspace), literal(gradle), literal(granted), literal(swiftpmCache)),
+                profile.pinned,
+                "the pins of the iOS $name",
+            )
             assertEquals(simulator.unixSockets.map { it.toString() }, profile.unixSockets, "the test runner's socket of the iOS $name")
             assertTrue(profile.pseudoTerminal, "the iOS $name opens a pseudo terminal for xcodebuild test")
             assertTrue(profile.otherProcesses, "the iOS $name watches the test host")
@@ -1207,7 +1319,8 @@ class ProfilesTest {
                 assertFalse(writable(profile, it), "the $name writes $it")
                 assertFalse(readable(profile, it), "the $name reads $it")
             }
-            assertEquals(listOf(literal(workspace)), profile.pinned, "the pins of the $name")
+            val runner = if (name == "agent") listOf(literal(state)) else emptyList()
+            assertEquals(listOf(literal(workspace), literal(gradle)) + runner, profile.pinned, "the pins of the $name")
             assertFalse(profile.unixSockets.any { "testmanagerd" in it }, "the $name reaches the test runner's socket")
             assertFalse(profile.otherProcesses, "the $name watches processes outside its sandbox")
         }
@@ -1243,6 +1356,6 @@ class ProfilesTest {
         assertFalse(writable(profile, documents.resolve("x")), "the check writes through a link")
         assertFalse(readable(profile, documents.resolve("x")), "the check reads through a link")
         assertTrue(writable(profile, granted.resolve("x")), "the check writes its granted folder")
-        assertEquals(listOf(literal(workspace), literal(granted)), profile.pinned)
+        assertEquals(listOf(literal(workspace), literal(gradle), literal(granted)), profile.pinned)
     }
 }
