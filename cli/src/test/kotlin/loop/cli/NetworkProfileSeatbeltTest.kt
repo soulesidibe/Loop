@@ -58,6 +58,7 @@ class NetworkProfileSeatbeltTest {
     private lateinit var workspace: Path
     private lateinit var sandbox: Sandbox
     private lateinit var profile: SandboxProfile
+    private lateinit var closedCheck: SandboxProfile
     private lateinit var env: Map<String, String>
     private lateinit var proxy: NetworkProxy
     private lateinit var logHold: RealSeatbelt.LogHold
@@ -83,6 +84,7 @@ class NetworkProfileSeatbeltTest {
         proxy =
             NetworkProxy(
                 allow = listOf(HostPattern(ALLOWED)),
+                secret = SECRET,
                 record = { _, data -> refused += data[NetworkRefused.HOST].orEmpty() },
                 upstream = Upstream { _, _, _ -> Socket(InetAddress.getLoopbackAddress(), upstreamPort) },
             ).also { it.start() }
@@ -100,8 +102,18 @@ class NetworkProfileSeatbeltTest {
                     host,
                 ).getOrThrow()
         assertEquals(SandboxNetwork.PROXY, profile.network)
+        // A check of a merge check, after the attempt: its proxy stopped, the profile has no way out (review round 1 of #277).
+        closedCheck =
+            Profiles
+                .check(
+                    SandboxConfig(kind = "seatbelt"),
+                    DenyList(),
+                    AttemptPaths(workspace, workspaceRoot, attemptTemp, loopHome, networkProxy = false),
+                    host,
+                ).getOrThrow()
+        assertEquals(SandboxNetwork.CLOSED, closedCheck.network)
         sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }.create()
-        env = hostEnv + ("TMPDIR" to attemptTemp.toString()) + NetworkProxyEnv.of(proxy.address)
+        env = hostEnv + ("TMPDIR" to attemptTemp.toString()) + NetworkProxyEnv.of(proxy.address, SECRET)
     }
 
     @AfterAll
@@ -136,6 +148,25 @@ class NetworkProfileSeatbeltTest {
         assertTrue(other.exit != 0, other.describe())
         assertContains(other.output, "403")
         assertEquals(listOf("$OTHER:80"), refused.toList())
+    }
+
+    @Test
+    fun `a request to the proxy without the attempt's secret is answered 407`() {
+        // Another attempt's process that found the port: the proxy's URL without the secret.
+        val stranger = probe("curl -sS -p --max-time 10 --proxy http://${proxy.address} -o /dev/null -w '%{http_code}' http://$ALLOWED/")
+
+        assertTrue(stranger.exit != 0, stranger.describe())
+        assertContains(stranger.output, "407")
+    }
+
+    @Test
+    fun `a check with no proxy running, a merge check's after the attempt, is denied a direct connection`() {
+        val outcome = probe("curl -sS --noproxy '*' --connect-timeout 5 http://$OFF_LOOPBACK/", closedCheck, env.filterKeys { it !in proxyNames })
+        val outbound = { denial: SandboxDenial -> denial.operation == "network-outbound" && denial.target.endsWith(":80") }
+        val denied = outcome.withDenial(outbound)
+
+        assertTrue(denied.exit != 0, denied.describe())
+        assertTrue(denied.denials.any(outbound), denied.describe())
     }
 
     @Test
@@ -197,9 +228,16 @@ class NetworkProfileSeatbeltTest {
         }
     }
 
-    /** Runs [script] with `/bin/sh` in the workspace, under the agent's profile behind the proxy and with its environment. */
-    private fun probe(script: String): Outcome {
-        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
+    /**
+     * Runs [script] with `/bin/sh` in the workspace, under the agent's profile behind the proxy and with its environment
+     * unless [under] and [with] say otherwise.
+     */
+    private fun probe(
+        script: String,
+        under: SandboxProfile = profile,
+        with: Map<String, String> = env,
+    ): Outcome {
+        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, with), under)
         try {
             val builder =
                 ProcessBuilder(wrapped.argv)
@@ -224,7 +262,7 @@ class NetworkProfileSeatbeltTest {
                 } catch (e: IncompleteDenialsException) {
                     e.denials
                 }
-            val outcome = Outcome(process.exitValue(), printed, denials) { probe(script) }
+            val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, under, with) }
             // The report keeps what each probe did and how long it took, for a CI run's record.
             println("probe: $script\n  ran $ran ms\n  ${outcome.describe()}")
             return outcome
@@ -235,6 +273,8 @@ class NetworkProfileSeatbeltTest {
 
     private companion object {
         const val ALLOWED = "registry.example.com"
+        const val SECRET = "probe-secret"
+        val proxyNames = NetworkProxyEnv.PROXY_NAMES + NetworkProxyEnv.PROXY
         const val OTHER = "exfil.example.org"
         const val OFF_LOOPBACK = "192.0.2.1"
         const val LOOPBACK_BODY = "loopback-server"

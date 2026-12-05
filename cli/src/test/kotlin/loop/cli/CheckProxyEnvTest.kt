@@ -20,6 +20,7 @@ import loop.core.sandbox.CheckSandbox
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.NetworkConfig
+import loop.core.sandbox.NetworkProxyEnv
 import loop.core.sandbox.SandboxConfig
 import loop.core.verify.CheckProcess
 import loop.core.verify.CoreCheckRunner
@@ -88,6 +89,7 @@ class CheckProxyEnvTest {
         }
 
     private lateinit var address: String
+    private lateinit var secret: String
 
     @BeforeTest
     fun startProxy() {
@@ -104,6 +106,7 @@ class CheckProxyEnvTest {
             ),
         )
         address = checkNotNull(broker.address(attempt))
+        secret = checkNotNull(NetworkProxyEnv.secret(checkNotNull(broker.env(attempt))))
     }
 
     @AfterTest
@@ -113,28 +116,31 @@ class CheckProxyEnvTest {
     fun `the check environment carries HTTPS_PROXY, HTTP_PROXY and http_proxy of the proxy, its profile reaching only loopback`() {
         val env = checkEnv()
 
-        listOf("HTTPS_PROXY", "HTTP_PROXY", "http_proxy").forEach { name -> assertEquals("http://$address", env[name], name) }
+        listOf("HTTPS_PROXY", "HTTP_PROXY", "http_proxy").forEach { name ->
+            assertEquals("http://loop:$secret@$address", env[name], name)
+        }
         assertEquals(SandboxNetwork.PROXY, profiles.single().network)
     }
 
     @Test
-    fun `Gradle gets https proxyHost and https proxyPort of the proxy in GRADLE_OPTS`() {
+    fun `Gradle gets https proxyHost and https proxyPort of the proxy in GRADLE_OPTS, with the attempt's secret`() {
         val options = checkEnv()["GRADLE_OPTS"].orEmpty().split(' ')
         val port = address.substringAfterLast(':')
 
         assertTrue("-Dhttps.proxyHost=127.0.0.1" in options, "$options")
         assertTrue("-Dhttps.proxyPort=$port" in options, "$options")
         assertTrue("-Dhttp.proxyHost=127.0.0.1" in options && "-Dhttp.proxyPort=$port" in options, "$options")
+        assertTrue("-Dhttps.proxyUser=loop" in options && "-Dhttps.proxyPassword=$secret" in options, "$options")
     }
 
     @Test
-    fun `Loop adds no JAVA_TOOL_OPTIONS, and a check of an attempt with no proxy gets none of its variables`() {
+    fun `Loop adds no JAVA_TOOL_OPTIONS, and a check of an attempt with no proxy gets none of its variables and only loopback`() {
         assertFalse("JAVA_TOOL_OPTIONS" in checkEnv())
 
         val unproxied = checkEnv(AttemptId("attempt-2"))
         assertNull(unproxied["HTTPS_PROXY"])
         assertFalse(unproxied["GRADLE_OPTS"].orEmpty().contains("proxyHost"), "${unproxied["GRADLE_OPTS"]}")
-        assertEquals(SandboxNetwork.BEFORE_PROXY, profiles.last().network)
+        assertEquals(SandboxNetwork.CLOSED, profiles.last().network, "no proxy running, a merge check's, never open outbound")
     }
 
     /** What a command check of [of] printed with `env`: the environment it ran with. */
@@ -154,7 +160,7 @@ class CheckProxyEnvTest {
                 tempRoot = Files.createDirectories(root.resolve("tmp")),
             )
         val hostEnv = mapOf("HOME" to home.toString(), "PATH" to PATH)
-        val env = checkEnvironment(mapOf("LOOP_ATTEMPT_ID" to of.value), emptySet(), hostEnv, broker::address)
+        val env = checkEnvironment(mapOf("LOOP_ATTEMPT_ID" to of.value), emptySet(), hostEnv, broker::env)
         val result =
             runBlocking {
                 CoreCheckRunner(sandbox = Result.success(checks))
