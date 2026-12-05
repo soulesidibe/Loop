@@ -43,8 +43,9 @@ import kotlin.coroutines.cancellation.CancellationException
  *   other denial is evidence only.
  * - **Network** is audited only when the attempt's network proxy ran for the whole attempt ([network]): it is the
  *   only way out of the agent's and the checks' profiles, so its refusals are every host that was tried off the allow
- *   list. When one of them could not be recorded, the network is incomplete. Like the sandbox's denials, the proxy's record is what Loop saw: without the proxy for the whole attempt the
- *   report says network not audited, never that no call left the allow list.
+ *   list. When one of them could not be recorded, the network is incomplete. Like the sandbox's denials, the proxy's
+ *   record is what Loop saw: without the proxy for the whole attempt the report says network not audited, never that no
+ *   call left the allow list.
  * - **Sandbox denials** are not audited when no sandbox wraps the attempt's processes ([sandboxed] false, `kind: none` or
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
  *

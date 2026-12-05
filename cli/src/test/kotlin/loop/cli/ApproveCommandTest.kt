@@ -637,7 +637,8 @@ class ApproveCommandTest {
 
         assertEquals(0, approved.exitCode, approved.toString())
         assertEquals(
-            "Approved host registry.npmjs.org (ports 443 and 80) for t-1, request 3f9a1c2e. The agent gets the answer the next time it asks. " +
+            "Approved host registry.npmjs.org (ports 443 and 80) for t-1, request 3f9a1c2e. " +
+                "The agent gets the answer the next time it asks. " +
                 "When the attempt runs in the sandbox, its network proxy lets it reach the host from now on.",
             approved.stdout.trim(),
         )

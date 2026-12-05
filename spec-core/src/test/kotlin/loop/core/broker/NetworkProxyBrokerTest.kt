@@ -138,7 +138,8 @@ class NetworkProxyBrokerTest {
                 delegate = delegate,
                 sink =
                     object : EventSink {
-                        override suspend fun record(event: RecordedEvent): Result<Unit> = Result.failure(IllegalStateException("store down"))
+                        override suspend fun record(event: RecordedEvent): Result<Unit> =
+                            Result.failure(IllegalStateException("store down"))
                     },
                 clock = Clock.System,
                 redactor = Redactor { it },
@@ -206,7 +207,9 @@ class NetworkProxyBrokerTest {
             socket.soTimeout = 10_000
             socket.connect(InetSocketAddress(loopback, address.substringAfterLast(':').toInt()), 10_000)
             val auth = Base64.getEncoder().encodeToString("loop:$secret".toByteArray())
-            socket.getOutputStream().write("CONNECT $target HTTP/1.1\r\nHost: $target\r\nProxy-Authorization: Basic $auth\r\n\r\n".toByteArray())
+            socket.getOutputStream().write(
+                "CONNECT $target HTTP/1.1\r\nHost: $target\r\nProxy-Authorization: Basic $auth\r\n\r\n".toByteArray(),
+            )
             socket.getInputStream().bufferedReader().readLine()
         }
 

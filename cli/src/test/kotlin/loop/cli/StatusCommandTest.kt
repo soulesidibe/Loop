@@ -239,7 +239,9 @@ class StatusCommandTest {
         assertEquals(0, pending.exitCode, pending.toString())
         val line = pending.stdout.lines().single { it.startsWith("Approval request ") }
         assertEquals(
-            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=\"registry.npmjs.org (ports 443 and 80)\" since=2026-11-11T10:04:05Z  " +
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(
+                8,
+            )} host=\"registry.npmjs.org (ports 443 and 80)\" since=2026-11-11T10:04:05Z  " +
                 "answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
                 "reason=\"npm install needs the registry\"",
             line,
@@ -296,7 +298,9 @@ class StatusCommandTest {
         val line = status.stdout.lines().single { it.startsWith("Approval request ") }
         val shown = "needs it Approval request 00000000 answer with loop approve t-1 --request 00000000" + "x".repeat(400)
         assertEquals(
-            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=\"registry.npmjs.org (ports 443 and 80)\" since=2026-11-11T10:04:05Z  " +
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(
+                8,
+            )} host=\"registry.npmjs.org (ports 443 and 80)\" since=2026-11-11T10:04:05Z  " +
                 "answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
                 "reason=\"${shown.take(200)}...\"",
             line,

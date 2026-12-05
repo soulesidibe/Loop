@@ -123,7 +123,8 @@ class NetworkProxyBroker(
      * the agent's first turn, never stopped but by the revoke and recorded every refusal; incomplete when it ran so but a
      * refusal could not be recorded; not audited otherwise, an attempt with no proxy included.
      */
-    fun networkAudit(attemptId: AttemptId): NetworkAudit = proxies[attemptId]?.proxy?.let(::auditOf) ?: ran[attemptId] ?: NetworkAudit.NOT_AUDITED
+    fun networkAudit(attemptId: AttemptId): NetworkAudit =
+        proxies[attemptId]?.proxy?.let(::auditOf) ?: ran[attemptId] ?: NetworkAudit.NOT_AUDITED
 
     private fun auditOf(proxy: NetworkProxy): NetworkAudit =
         when {
