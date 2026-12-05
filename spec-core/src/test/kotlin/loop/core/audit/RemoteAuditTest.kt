@@ -297,9 +297,10 @@ class RemoteAuditTest {
     @Test
     fun `a delivery that reads no ancestry leaves the remote part not audited`() =
         runTest {
-            val blind = object : DeliveryExecutor by remote {
-                override val readsAncestry: Boolean = false
-            }
+            val blind =
+                object : DeliveryExecutor by remote {
+                    override val readsAncestry: Boolean = false
+                }
             val audit = audit(blind).also { it.snapshot() }
             commit(workspace, "work")
 
