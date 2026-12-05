@@ -583,12 +583,14 @@ object Profiles {
 
         // Review round 5 of #220: each folder written by a rule of its own is resolved once, here, like the workspace, and
         // every rule of it is built from that value. A process could otherwise move it away, leave a link in its place,
-        // and the next profile would make the link's target writable.
+        // and the next profile would make the link's target writable. The reviewer writes only its temporary folder.
+        val written = listOf(attempt.temp) + if (writes) listOf(workspace, host.userTemp, host.userCache) else emptyList()
         val (ownWritable, ownGranted, ownState) =
             ownFolders(
                 listOf("sandbox.writable" to sandbox.writable, "a resource" to granted, "the runner" to needs.stateFolders),
-                listOf(workspace, attempt.temp, host.userTemp, host.userCache),
+                written,
             ).getOrElse { return Result.failure(it) }
+        val pinned = listOf(workspace) + ownWritable + ownGranted + ownState
 
         val home = host.home
         // The workspace's subpath covers a real `.scratch/` in it. Never a rule of its own: a `.scratch` the agent or a
@@ -651,12 +653,7 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26 and review round 5 of #220: each folder written by a rule of its own is pinned like the workspace,
                 // by the real path its rules name, so no process moves it away and leaves a link for the next profile.
-                pinned =
-                    (
-                        listOf(
-                            workspace,
-                        ) + ownWritable + ownGranted + ownState
-                    ).map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
+                pinned = pinned.map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
             ),
         )
     }
