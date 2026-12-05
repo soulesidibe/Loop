@@ -49,7 +49,7 @@ class DenyCommandTest {
 
         assertEquals(0, denied.exitCode, denied.toString())
         assertEquals(
-            "Denied host registry.npmjs.org for t-1, request 3f9a1c2e. The agent gets the answer the next time it asks.",
+            "Denied host registry.npmjs.org (ports 443 and 80) for t-1, request 3f9a1c2e. The agent gets the answer the next time it asks.",
             denied.stdout.trim(),
         )
         assertEquals(
