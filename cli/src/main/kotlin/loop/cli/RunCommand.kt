@@ -52,6 +52,7 @@ import loop.core.orchestrator.highestRecordedThreshold
 import loop.core.reactions.ReactionMarks
 import loop.core.resources.ResourceGrants
 import loop.core.resources.ResourceLocks
+import loop.core.sandbox.HostPaths
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckRunner
 import loop.core.verify.EvidenceFiles
@@ -61,6 +62,7 @@ import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
+import loop.core.workspace.HookSandbox
 import loop.core.workspace.ShellHookRunner
 import loop.core.workspace.WorkspaceClones
 import loop.core.workspace.WorkspaceManager
@@ -290,12 +292,17 @@ class RunCommand(
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
         riskReviewerWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
+        // m5-24: the host paths of the hook profile, read once, when the first sandboxed hook needs them.
+        val hookHostPaths by lazy { HostPaths.read(host.rawEnv) }
         val workspacesOf = { wf: WorkflowFile ->
             // bl-28: with workspace.git: clone, Loop makes each workspace a clone of the project, its git pinned. bl-253: the
             // git it runs in a workspace passes the layout check and gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE.
             val clones = WorkspaceClones.of(wf, host.rawEnv)
+            // m5-24: with a sandbox, the workspace hooks run in the hook profile; kind: none, or no sandbox block, changes nothing.
+            val hookSandbox =
+                HookSandbox.of(wf, { kind -> host.sandboxPlugins.getOrNull()?.provider(kind) }, host.loopHome) { hookHostPaths }
             // m5-12: hooks keep of the host env only the basic names and hooks.env_allow, less the referenced names.
-            val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv)
+            val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv, sandbox = hookSandbox)
             WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, hookRunner, clones)
         }
         val launcher = host.launcher().getOrElse { fail(it.sentence()) }
