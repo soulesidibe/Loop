@@ -3,6 +3,7 @@ package loop.core.verify
 import loop.api.AttemptId
 import loop.api.ProjectId
 import loop.api.Redactor
+import loop.core.audit.AuditReport
 import loop.core.kinds.DeliverableFile
 import loop.core.orchestrator.attemptsFolder
 import java.nio.ByteBuffer
@@ -89,6 +90,16 @@ fun interface EvidenceWriter {
         text: String,
     ): String? = null
 
+    /**
+     * Writes the [text] of an audit's findings (m5-27), its header and a finding a line, like [write] writes a check run;
+     * keeps nothing unless the writer keeps files. Throws on a failed write.
+     */
+    fun writeAudit(
+        projectId: ProjectId,
+        attemptId: AttemptId,
+        text: String,
+    ): String? = null
+
     companion object {
         /** Keeps nothing, for orchestrator tests that do not look at evidence. */
         val NONE: EvidenceWriter = EvidenceWriter { _, _, _ -> null }
@@ -160,6 +171,13 @@ class EvidenceFiles(
             INFIX,
             SUFFIX,
         )
+
+    /** m5-27: the findings of an audit, numbered with the check runs of the attempt, as [AuditReport.evidenceText] wrote them. */
+    override fun writeAudit(
+        projectId: ProjectId,
+        attemptId: AttemptId,
+        text: String,
+    ): String = save(projectId, attemptId, text, INFIX, SUFFIX)
 
     /**
      * The submitted result (m2-15) beside the evidence, `<attempt_id>.result-<n>.json`, numbered on its own

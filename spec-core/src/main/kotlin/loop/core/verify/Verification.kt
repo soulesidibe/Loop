@@ -8,6 +8,8 @@ import loop.api.HumanTouch
 import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.WaitReason
+import loop.core.audit.AttemptAudit
+import loop.core.audit.AuditReport
 import loop.core.delivery.AttachDelivery
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.DeliveryFacts
@@ -18,6 +20,7 @@ import loop.core.events.AcceptanceCommands
 import loop.core.events.AcceptanceCommandsChanged
 import loop.core.events.AcceptanceCommandsEmpty
 import loop.core.events.ApprovalRequested
+import loop.core.events.AuditFinished
 import loop.core.events.BaseFetched
 import loop.core.events.CheckEvent
 import loop.core.events.CheckFinished
@@ -104,6 +107,11 @@ class Verification(
      * refuses the commands when there is none (m5-00).
      */
     val freezes: Boolean = false,
+    /**
+     * The local audit of the attempt (m5-27), run as the last phase of [verify], after the holdouts; null outside an
+     * attempt (a restored wait, the merge check, a replay), which runs none.
+     */
+    val audit: AttemptAudit? = null,
     /** The run this verification records in and the steps that stay with the orchestrator (m4-54). */
     private val host: VerificationHost,
 ) {
@@ -265,6 +273,10 @@ class Verification(
     var findings: VerifyFindings? = null
         private set
 
+    /** What the audit of the last [verify] found (m5-27), null when none ran. */
+    var auditReport: AuditReport? = null
+        private set
+
     /** Why [verify] ended `unverified`, null otherwise (m2-08). */
     var unverified: String? = null
         private set
@@ -300,7 +312,10 @@ class Verification(
      * holds uncommitted changes or untracked files is `refuted` even when every check passed, its findings naming
      * those files as they were when the fingerprint was taken, and the verdict says how many (m2-25). When it
      * delivers a pull request and the work tree was clean before the checks, it is restored to its commit after
-     * them, so a file a check rewrote or created never refutes a later verification (m2-25).
+     * them, so a file a check rewrote or created never refutes a later verification (m2-25). Last, the [audit] runs
+     * (m5-27): a violation makes the verdict `refuted` with the reason `audit` whatever the checks said, its findings
+     * the agent's. Before a verdict other than `refuted`, which ends the agent's turns, the audit stops the agent's
+     * session, so the sandbox denials its process reports at its stop are audited before anything is delivered.
      */
     suspend fun verify(): Boolean {
         prepare()
@@ -335,6 +350,9 @@ class Verification(
         verifiedFingerprint = fingerprint
         passed.clear()
         val pinned = pinnedBase()
+        // m5-27: what the visible diff_policy checks found protected, which the audit reads instead of running them again.
+        val protectedPaths = mutableListOf<String>()
+        var diffPolicyRan = false
         val all = checks.map { it to false } + hidden.map { it to true }
         for ((index, entry) in all.withIndex()) {
             val (listedCheck, holdout) = entry
@@ -356,6 +374,12 @@ class Verification(
                 outcome.evidence?.let { references += it }
             }
             val result = outcome.result
+            if (!holdout) {
+                result.protectedPaths?.let {
+                    protectedPaths += it
+                    diffPolicyRan = true
+                }
+            }
             if (result.passed) {
                 val label = redactor.redact(check.script)
                 passed +=
@@ -421,6 +445,16 @@ class Verification(
             verdict = UNVERIFIED
             unverified = redactor.redact(deliverable.reason).take(REASON_MAX)
         }
+        // m5-27: the audit, after the holdouts, refutes the attempt on a violation whatever the checks said. A verdict
+        // other than refuted ends the agent's turns, so the audit first stops the session whose stop reports denials.
+        val audited = audit?.run(protectedPaths.takeIf { diffPolicyRan }, AuditFinished.VERIFY, turnsEnded = verdict != REFUTED)
+        auditReport = audited
+        val auditRefutes = audited?.violated == true
+        if (audited != null && auditRefutes) {
+            verdict = REFUTED
+            unverified = null
+            findings = VerifyFindings.audit(audited, redactor)
+        }
         val listedFiles = (deliverable as? DeliverableListing.Listed)?.files
         deliverableFiles = listedFiles
         val deliverableEvidence = listedFiles?.let { saveDeliverable(DeliverableEvidence(fingerprint, it)) }
@@ -434,7 +468,7 @@ class Verification(
                 Verdict.FINGERPRINT to fingerprint,
                 Verdict.CHECKS to ran.toString(),
                 Verdict.EVIDENCE to references.joinToString(",").ifEmpty { null },
-                Verdict.REASON to unverified,
+                Verdict.REASON to (unverified ?: AttemptAudit.REASON.takeIf { auditRefutes }),
                 Verdict.JUDGMENT_CALLS to judgmentCalls.size.takeIf { it > 0 }?.toString(),
                 Verdict.UNCOMMITTED to uncommitted?.let { (it.changed.size + it.untracked.size).toString() },
                 Verdict.DELIVERABLE to listedFiles?.size?.toString(),

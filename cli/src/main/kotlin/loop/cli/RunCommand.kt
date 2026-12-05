@@ -25,6 +25,7 @@ import loop.api.SecretRedactor
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.DeniedAction
+import loop.core.audit.AttemptAudits
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
@@ -459,10 +460,13 @@ class RunCommand(
         val denyMatch = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) }
         val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.commands, workflow.config.deny.entries, denyMatch)
         approvalWarnings.forEach { warn(redactor.redact(it)) }
+        // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
+        val audits = AttemptAudits(home = host.home, keychainFile = host.keychain.file)
+        val brokerSink = audits.watching(sink)
         val approvals =
             ApprovalRequests(
                 history = { project -> store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
-                sink = sink,
+                sink = brokerSink,
                 clock = clock,
                 denied = denyMatch,
                 notify = { request -> noticesOf.get()?.approvalRequested(request) },
@@ -470,7 +474,7 @@ class RunCommand(
                 notices = approvalNotices,
             )
         val toolBroker =
-            ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources, approvals = approvals)
+            ToolBroker({ token -> tokens.of(token) }, brokerSink, redactor, clock, resources = brokerResources, approvals = approvals)
         val brokerSocket =
             BrokerSocket
                 .open(brokerBase(host.rawEnv), toolBroker::answer) { reason ->
@@ -586,6 +590,7 @@ class RunCommand(
                     // m4-25: and each provider gives back what an attempt prepared before its locks go.
                     resourceGrants = resourceGrants,
                     broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget),
+                    audits = audits,
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                     channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },

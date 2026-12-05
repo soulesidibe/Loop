@@ -35,6 +35,9 @@ object EventDefinitions {
             SandboxDenied,
             // m5-18: the sandbox's denials of a process are not all known.
             SandboxDenialsIncomplete,
+            // m5-27: the audit after an attempt, and each violation it found.
+            AuditFinished,
+            AuditViolation,
             // Spend.
             Usage,
             TokenCapReached,
