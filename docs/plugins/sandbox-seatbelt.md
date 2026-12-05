@@ -13,7 +13,7 @@ Written 2026-12-03 in issue m5-38. Terms follow [`CONTEXT.md`](../../CONTEXT.md)
 
 ## Configuration
 
-`sandbox.kind: seatbelt` in `WORKFLOW.md` selects it; the other keys of the `sandbox:` block (`writable`, `read_only`, `read_home`, `deny_read`) feed the profile the core builds, not the provider. No runner runs inside it before its own slice (m5-19, m5-21, m5-22), and Loop's own workflow names it from m5-25.
+`sandbox.kind: seatbelt` in `WORKFLOW.md` selects it; the other keys of the `sandbox:` block (`writable`, `read_only`, `read_home`, `deny_read`) feed the profile the core builds, not the provider. Each folder of `writable` is pinned in every profile, as the workspace is: no sandboxed process deletes, renames or makes its own entry. A profile is refused while one of them is a symbolic link, so name its real path. One inside a folder the profile already writes, the workspace or the user temporary folder for example, gets no rule of its own. No runner runs inside it before its own slice (m5-19, m5-21, m5-22), and Loop's own workflow names it from m5-25.
 
 It needs macOS, `/usr/bin/sandbox-exec` and `/usr/bin/log`. Without `sandbox-exec` every wrap fails, and the start fails naming `seatbelt`.
 

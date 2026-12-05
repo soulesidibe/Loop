@@ -406,7 +406,11 @@ class KeychainSecretsTest {
             }
 
         reader.start()
-        Thread.sleep(500)
+        // The interrupt must reach the read, not the unlock before it: the first run of a new script can take a few
+        // hundred milliseconds on macOS, so a fixed sleep could interrupt the unlock. Wait until the read has started.
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while ((!calls.exists() || reads().isEmpty()) && System.nanoTime() < deadline) Thread.sleep(20)
+        Thread.sleep(100)
         reader.interrupt()
         reader.join(10_000)
 
