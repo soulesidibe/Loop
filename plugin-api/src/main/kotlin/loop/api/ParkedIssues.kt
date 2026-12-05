@@ -87,5 +87,12 @@ public value class ParkReason(
          * or remapped (Loop-221). Loop changes nothing on the provider: a human retargets or closes the pull request.
          */
         public val BaseChanged: ParkReason = ParkReason("base_changed")
+
+        /**
+         * The audit after the attempt found a violation (m5-27): the agent did or tried a move no agent may make, such as
+         * a deny list command, a read of a deny list path or a write of a ref Loop alone writes. Parked at once, with no
+         * retry, so a human looks first. It is not a failure.
+         */
+        public val Audit: ParkReason = ParkReason("audit")
     }
 }
