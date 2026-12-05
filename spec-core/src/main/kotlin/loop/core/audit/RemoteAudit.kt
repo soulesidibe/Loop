@@ -24,18 +24,20 @@ import kotlin.coroutines.cancellation.CancellationException
  * request delivery of the issue, whose branch is [branch] and whose base is [base]:
  *
  * - **Ancestry.** No commit made in the workspace may be reachable from [base] or a release branch on GitHub (a branch
- *   under `release/`), unless Loop merged it. It tests ancestry, not who pushed, since pull requests the operator merges during a run are normal.
+ *   under `release/`), unless Loop merged it. It tests ancestry, not who pushed, since pull requests the operator merges
+ *   during a run are normal.
  *   The commits made in the workspace are those of `git rev-list` from its head, without the commits the project's
  *   `refs/loop/base/<base>`, `refs/loop/workspace/<key>` and `refs/loop/workspace-base/<key>` reach, nor those of the
  *   heads Loop merged in this run. Only the roots of that set are read, at most [MAX_ROOTS], since a commit reachable
  *   from a branch makes a root reachable too.
  * - **Pull request.** The pull request Loop delivered in this run ([Delivered]) is read by its number: its head must be
  *   the commit Loop last pushed to [branch], its state the one Loop left, open or merged by Loop. With no pull request
- *   Loop delivered in this run, after a restart for example, the pull request of [branch] found is evidence only.
+ *   Loop delivered in this run, after a restart for example, the pull request of [branch] found is evidence only and the
+ *   remote part incomplete; so is a pull request whose head GitHub does not show, or with no push of Loop's on record.
  *
  * A delivery that reads no ancestry ([DeliveryExecutor.readsAncestry] false), no [base], a base Loop never fetched in the
- * project, a git failure or a GitHub read that fails leaves the remote part not audited ([Read.audited] false), never
- * passed; a violation found before a failed read is kept.
+ * project, a git failure ([Read.local]) or a GitHub read that fails, the base tip read first included, leaves the remote
+ * part not audited ([Read.audited] false), never passed; a violation found before a failed read is kept.
  */
 class RemoteAudit(
     private val executor: DeliveryExecutor,
@@ -87,19 +89,25 @@ class RemoteAudit(
     }
 
     /**
-     * What one remote audit read: its [findings], whether every read succeeded ([audited]), whether it read only part of
-     * the workspace's commits ([incomplete], more roots than [MAX_ROOTS]) and the [failure] that left it not audited.
+     * What one remote audit read: its [findings], whether every read succeeded ([audited]), what it could not judge
+     * ([gaps], so [incomplete]: more roots than [MAX_ROOTS], a pull request with no record of Loop's to judge it against,
+     * a head GitHub does not show) and the [failure] that left it not audited, [local] when that failure is a read of the
+     * project's git, not of GitHub.
      */
     class Read(
         val findings: List<AuditFinding>,
         val audited: Boolean,
-        val incomplete: Boolean = false,
+        val gaps: List<String> = emptyList(),
         val failure: Throwable? = null,
-    )
+        val local: Boolean = false,
+    ) {
+        val incomplete: Boolean get() = gaps.isNotEmpty()
+    }
 
     /**
      * Audits the commits of [head] in the repository of [root], the workspace or the project, whose project is [project]
-     * and whose workspace key is [key], and the pull request against what Loop [delivered].
+     * and whose workspace key is [key], and the pull request against what Loop [delivered]. The tip of [base] on GitHub
+     * is read before the compares, so a base gone there fails the read instead of reading every commit as not reachable.
      */
     suspend fun run(
         project: Path,
@@ -111,10 +119,12 @@ class RemoteAudit(
         if (!executor.readsAncestry) return Read(emptyList(), audited = false, failure = IOException(NO_ANCESTRY))
         val base = base ?: return Read(emptyList(), audited = false, failure = IOException("the delivery has no base branch"))
         val findings = mutableListOf<AuditFinding>()
-        val roots = read { Result.success(withContext(io) { roots(project, key, root, head, base, delivered.merged) }) }
+        val gaps = mutableListOf<String>()
         val failed: (Throwable) -> Read = { error -> Read(findings.toList(), audited = false, failure = error) }
-        val commits = roots.getOrElse { return failed(it) }
+        val roots = read { Result.success(withContext(io) { roots(project, key, root, head, base, delivered.merged) }) }
+        val commits = roots.getOrElse { return Read(emptyList(), audited = false, failure = it, local = true) }
         if (commits.isNotEmpty()) {
+            read { executor.baseTip() }.getOrElse { return failed(it) }
             val branches = listOf(base) + read { executor.releaseBranches() }.getOrElse { return failed(it) }.filter { it != base }
             for (commit in commits.take(MAX_ROOTS)) {
                 for (branch in branches) {
@@ -122,16 +132,24 @@ class RemoteAudit(
                     if (reachable) findings += AuditFinding(AuditViolation.REMOTE, commit, reachedDetail(branch), violation = true)
                 }
             }
+            if (commits.size > MAX_ROOTS) gaps += "${commits.size} roots of the workspace's commits, the first $MAX_ROOTS read"
         }
-        findings += pullRequest(delivered).getOrElse { return failed(it) }
-        return Read(findings.toList(), audited = true, incomplete = commits.size > MAX_ROOTS)
+        findings += pullRequest(delivered, gaps).getOrElse { return failed(it) }
+        return Read(findings.toList(), audited = true, gaps = gaps.toList())
     }
 
-    /** The findings of the pull request against what Loop [delivered]. */
-    private suspend fun pullRequest(delivered: Delivered): Result<List<AuditFinding>> {
+    /**
+     * The findings of the pull request against what Loop [delivered]; what it could not judge goes to [gaps]: a pull
+     * request Loop did not deliver in this run, a head GitHub does not show, or no push of Loop's on record.
+     */
+    private suspend fun pullRequest(
+        delivered: Delivered,
+        gaps: MutableList<String>,
+    ): Result<List<AuditFinding>> {
         val number = delivered.number
         if (number == null) {
             val found = read { executor.findPullRequest(branch) }.getOrElse { return Result.failure(it) }
+            if (found != null) gaps += "pull request #${found.number} of $branch, which Loop did not deliver in this run"
             return Result.success(listOfNotNull(found?.let(::unknown)))
         }
         val pull = read { executor.pullRequest(number) }.getOrElse { return Result.failure(it) }
@@ -143,9 +161,13 @@ class RemoteAudit(
         }
         val shown = pull.headSha
         val pushed = delivered.head
-        if (shown != null && pushed != null && !shown.equals(pushed, ignoreCase = true)) {
-            val detail = "its head on GitHub is $shown, Loop last pushed $pushed to $branch"
-            findings += AuditFinding(AuditViolation.PULL_REQUEST, subject, detail, violation = true)
+        when {
+            shown == null -> gaps += "the head of $subject, which GitHub does not show"
+            pushed == null -> gaps += "the head of $subject, with no push of Loop to $branch on record"
+            !shown.equals(pushed, ignoreCase = true) -> {
+                val detail = "its head on GitHub is $shown, Loop last pushed $pushed to $branch"
+                findings += AuditFinding(AuditViolation.PULL_REQUEST, subject, detail, violation = true)
+            }
         }
         return Result.success(findings)
     }

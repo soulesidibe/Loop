@@ -4167,7 +4167,8 @@ class Orchestrator(
                 saveEvidence = { text -> evidence.writeAudit(projectId, attemptId, text) },
                 io = io,
                 session = auditedSession,
-                executor = executorFor(workflow),
+                // m5-29: only a kind that delivers a pull request has its base fetched and a branch of its own on GitHub.
+                executor = executorFor(workflow).takeIf { issueBase != null },
                 workspace = path,
                 issueId = issue.id,
             )

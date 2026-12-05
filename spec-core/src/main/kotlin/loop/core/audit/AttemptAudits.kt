@@ -1,6 +1,7 @@
 package loop.core.audit
 
 import loop.api.AttemptId
+import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
 import loop.api.EventSink
 import loop.api.PullRequestState
@@ -13,6 +14,7 @@ import loop.core.secrets.KeychainSecrets
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -88,12 +90,19 @@ class AttemptAudits(
         )
     }
 
+    /** Per issue, the head whose merge check last recorded the remote part not audited, so a repeat is recorded once. */
+    private val notAuditedAt = ConcurrentHashMap<String, String>()
+
     /**
      * The remote part of the audit run again by the merge check, just before the merge of pull request [number] at
      * [head] (m5-29): the commits [head] reaches in the project, whose workspace key is [key], and the pull request,
      * which must be open at [head]. Records one `audit_violation` per violation and `audit_finished` `when=merge_check`
      * through [record], redacted. Null when [executor] reads no ancestry, so nothing is recorded and the merge goes on as
-     * before; a failure when a read failed, after `audit_finished` says `not_audited=remote`; else its report.
+     * before; the report when it found a violation, or read everything and found none; else a failure, which refuses the
+     * merge as [DeliveryExecutor.readsAncestry] promises: a GitHub read that fails keeps its own error, which may pass
+     * with time, while a part it could not read whole ([RemoteAudit.Read.incomplete]) or a read of the project's git that
+     * failed is [DeliveryError.Rejected], refused for good. A not audited read of the same [head] as the last one of the
+     * issue records no second `audit_finished`.
      */
     suspend fun beforeMerge(
         workflow: WorkflowFile,
@@ -122,19 +131,34 @@ class AttemptAudits(
                 notAudited = listOfNotNull(AttemptAudit.REMOTE.takeUnless { read.audited }),
                 incomplete = listOfNotNull(AttemptAudit.REMOTE.takeIf { read.incomplete }),
             )
-        report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
-        record(
-            AuditFinished,
-            listOfNotNull(
-                AuditFinished.VIOLATIONS to report.violations.size.toString(),
-                AuditFinished.EVIDENCE to report.evidence.size.toString(),
-                AuditFinished.NOT_AUDITED to report.notAudited.joinToString(","),
-                report.incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
-                AuditFinished.WHEN to AuditFinished.MERGE_CHECK,
-            ).toMap(),
-        )
         val failure = read.failure
-        return if (report.violated || failure == null) Result.success(report) else Result.failure(failure)
+        val refusal =
+            when {
+                report.violated -> null
+                failure != null && read.local ->
+                    DeliveryError.Rejected("cannot read the commits of $head in the project: ${AttemptAudit.describe(failure)}", failure)
+                failure != null -> failure
+                read.incomplete -> DeliveryError.Rejected("the remote part of the audit could not judge ${read.gaps.joinToString(", ")}")
+                else -> null
+            }
+        val repeated = !read.audited && !report.violated && notAuditedAt.put(issueId, head) == head
+        if (read.audited || report.violated) notAuditedAt.remove(issueId)
+        if (!repeated) {
+            val failed = failure?.let { redactor.redact(AttemptAudit.describe(it)).take(AuditFinished.EVIDENCE_FAILED_MAX) }
+            report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
+            record(
+                AuditFinished,
+                listOfNotNull(
+                    AuditFinished.VIOLATIONS to report.violations.size.toString(),
+                    AuditFinished.EVIDENCE to report.evidence.size.toString(),
+                    AuditFinished.NOT_AUDITED to report.notAudited.joinToString(","),
+                    report.incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
+                    failed?.let { AuditFinished.REMOTE_FAILED to it },
+                    AuditFinished.WHEN to AuditFinished.MERGE_CHECK,
+                ).toMap(),
+            )
+        }
+        return refusal?.let { Result.failure(it) } ?: Result.success(report)
     }
 
     private companion object {
