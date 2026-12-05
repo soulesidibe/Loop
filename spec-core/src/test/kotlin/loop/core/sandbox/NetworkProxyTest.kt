@@ -9,8 +9,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.Base64
 import java.util.Collections
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -568,7 +568,10 @@ class NetworkProxyTest {
         val pool = Executors.newFixedThreadPool(4)
         try {
             val started = System.nanoTime()
-            val answers = List(4) { pool.submit<String> { tunnel(proxy, "hung.example.org:443") } }.map { it.get(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS) }
+            val answers =
+                List(4) {
+                    pool.submit<String> { tunnel(proxy, "hung.example.org:443") }
+                }.map { it.get(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS) }
             val waited = (System.nanoTime() - started) / 1_000_000
 
             answers.forEach { assertTrue(it.startsWith("HTTP/1.1 503") && "Retry-After: 1" in it, it) }

@@ -978,7 +978,9 @@ class ProfilesTest {
 
         val named = Profiles.environment(sandbox, mapOf("GRADLE_DAEMON_BIND_ADDRESS" to "127.0.0.1"), workspace, attemptTemp)
         assertEquals("127.0.0.1", named["GRADLE_DAEMON_BIND_ADDRESS"])
-        assertFalse("GRADLE_DAEMON_BIND_ADDRESS" in Profiles.environment(SandboxConfig(SandboxConfig.NONE), emptyMap(), workspace, attemptTemp))
+        assertFalse(
+            "GRADLE_DAEMON_BIND_ADDRESS" in Profiles.environment(SandboxConfig(SandboxConfig.NONE), emptyMap(), workspace, attemptTemp),
+        )
     }
 
     @Test
