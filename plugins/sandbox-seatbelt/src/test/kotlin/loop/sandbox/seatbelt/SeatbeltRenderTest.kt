@@ -103,6 +103,27 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `an unwritable path is denied every write after the exceptions and opens no read (Loop-252)`() {
+        val lines =
+            render(
+                SandboxProfile(
+                    writable = listOf(SandboxPath("/T/session")),
+                    closed = listOf(SandboxPath("/Users/me")),
+                    denied = listOf(SandboxPath("/T/loop")),
+                    exceptions = listOf(SandboxPath("/T/session")),
+                    unwritable = listOf(SandboxPath("/T/session/config/rules"), SandboxPath("/Users/me/Documents")),
+                ),
+            )
+
+        val reopened = lines.indexOfRule("(allow file-write* (require-all (require-any (subpath \"/T/session\")) (require-any (subpath \"/T/session\"))))")
+        val unwritable =
+            lines.indexOfRule("(deny file-write* (subpath \"/T/session/config/rules\") (subpath \"/Users/me/Documents\") $with)")
+        assertTrue(reopened < unwritable, "an unwritable path must win over an exception")
+        assertTrue(lines.drop(unwritable + 1).none { it.startsWith("(allow file-write") }, "no write rule after it reopens one")
+        assertTrue(lines.filter { it.startsWith("(allow file-read") }.none { "Documents" in it || "rules" in it }, "it opens no read")
+    }
+
+    @Test
     fun `a pinned workspace is neither deleted, renamed nor made again, after every rule that allows a write (m5-23)`() {
         val lines =
             render(
