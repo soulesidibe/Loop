@@ -10,6 +10,7 @@ import loop.api.SandboxPath.Match
 import loop.api.SandboxProfile
 import loop.core.workflow.WorkflowError
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
@@ -226,7 +227,7 @@ class ProfilesTest {
             "reviewer" to reviewer(needs),
         )) {
             val message = assertNotNull(built.exceptionOrNull(), "the $name profile is built through a linked keychain folder").message
-            assertContains(assertNotNull(message), "$keychains is a symbolic link", message = "the $name refusal names the link")
+            assertContains(assertNotNull(message), "the symbolic link $keychains", message = "the $name refusal names the link")
         }
         Files.delete(keychains)
         keychains.createDirectories()
@@ -1150,8 +1151,122 @@ class ProfilesTest {
         built.forEach { (name, profile) ->
             val refused = profile.exceptionOrNull()
             assertIs<IllegalArgumentException>(refused, "the $name profile: $profile")
-            assertContains(refused.message.orEmpty(), "$link is a symbolic link", message = "the $name profile")
+            assertContains(refused.message.orEmpty(), "the symbolic link $link", message = "the $name profile")
         }
+    }
+
+    /** Every profile built from [config], the check's with [granted] as a resource's folders, or why each was refused. */
+    private fun fiveProfiles(
+        config: SandboxConfig,
+        granted: List<Path> = emptyList(),
+    ): Map<String, Result<SandboxProfile>> =
+        mapOf(
+            "agent" to Profiles.agent(config, DenyList(), SandboxNeeds.NONE, attempt, host),
+            "reviewer" to Profiles.reviewer(config, DenyList(), SandboxNeeds.NONE, attempt, host),
+            "check" to Profiles.check(config, DenyList(), attempt, host, ResourceSandboxNeeds(writable = granted)),
+            "holdout" to Profiles.holdout(config, DenyList(), attempt, host),
+            "hook" to Profiles.hook(config, DenyList(), hookAttempt, host, project),
+        )
+
+    private fun assertRefused(
+        built: Map<String, Result<SandboxProfile>>,
+        link: Path,
+    ) = built.forEach { (name, profile) ->
+        val refused = profile.exceptionOrNull()
+        assertIs<IllegalArgumentException>(refused, "the $name profile: $profile")
+        assertContains(refused.message.orEmpty(), "the symbolic link $link", message = "the $name profile")
+    }
+
+    @Test
+    fun `m5-24 a folder of sandbox writable reached through a link that leads into a folder some process writes refuses every profile`() {
+        // Review round 6 of #220: writable [<R>/oplink/LaunchAgents], <R>/oplink a link to a folder inside one a process
+        // writes. That process moves the folder away and leaves a link to the owner's Library, and a profile built
+        // through both links makes the owner's LaunchAgents writable. Refused, naming the link, before any process runs.
+        val opdir = gradle.resolve("opdir/LaunchAgents").createDirectories().parent
+        val link = Files.createSymbolicLink(root.resolve("oplink"), opdir)
+        val config = sandbox.copy(writable = listOf(gradle, link.resolve("LaunchAgents")))
+
+        assertRefused(fiveProfiles(config), link)
+
+        // Into the workspace, a folder the reviewer does not write but the agent does.
+        val inWorkspace = Files.createSymbolicLink(root.resolve("wslink"), workspace.resolve("dir").createDirectories())
+        assertRefused(fiveProfiles(sandbox.copy(writable = listOf(inWorkspace.resolve("x")))), inWorkspace)
+    }
+
+    @Test
+    fun `m5-24 a folder of sandbox writable under a link that sits in a folder some process writes refuses every profile`() {
+        // Review round 6 of #220: the shape after the swap, a link a process left inside a folder it writes. The reviewer
+        // writes neither, and still refuses: it would read the owner's folder through the link.
+        val library = home.resolve("Library/LaunchAgents").createDirectories().parent
+        gradle.createDirectories()
+        val inGradle = Files.createSymbolicLink(gradle.resolve("opdir"), library)
+        assertRefused(fiveProfiles(sandbox.copy(writable = listOf(gradle, inGradle.resolve("LaunchAgents")))), inGradle)
+        // A granted folder by a path inside a written folder gets no rule (m5-26); by a link outside, it is refused.
+        val outside = Files.createSymbolicLink(root.resolve("oplink"), inGradle)
+        assertRefused(
+            mapOf("check" to fiveProfiles(sandbox, granted = listOf(outside.resolve("LaunchAgents"))).getValue("check")),
+            inGradle,
+        )
+
+        val inTemp = Files.createSymbolicLink(userTemp.resolve("cache"), library)
+        assertRefused(fiveProfiles(sandbox.copy(writable = listOf(inTemp.resolve("LaunchAgents")))), inTemp)
+
+        val inWorkspace = Files.createSymbolicLink(workspace.resolve("lib"), library)
+        assertRefused(fiveProfiles(sandbox.copy(writable = listOf(inWorkspace.resolve("LaunchAgents")))), inWorkspace)
+    }
+
+    @Test
+    fun `m5-24 on a case blind volume a folder written in another case is the same folder, and a link under it refuses every profile`() {
+        // Review round 6 of #220: writable [<R>/Outer2, <R>/outer2/mid/LaunchAgents], mid swapped for a link.
+        val outer = root.resolve("outer2/mid").createDirectories().parent
+        if (!Files.exists(root.resolve("OUTER2"))) return
+        val library = home.resolve("Library/LaunchAgents").createDirectories().parent
+        Files.delete(outer.resolve("mid"))
+        val mid = Files.createSymbolicLink(outer.resolve("mid"), library)
+        val config = sandbox.copy(writable = listOf(root.resolve("Outer2"), mid.resolve("LaunchAgents")))
+
+        assertRefused(fiveProfiles(config), mid)
+    }
+
+    @Test
+    fun `m5-24 a folder of sandbox writable reached through a link no process can change keeps its rule, by its real path`() {
+        // The system's links, /tmp and /var, are of this kind.
+        val real = root.resolve("plain/extra").createDirectories()
+        val through = Files.createSymbolicLink(root.resolve("plain-link"), real.parent)
+        val config = sandbox.copy(writable = listOf(through.resolve("extra")))
+
+        fiveProfiles(config).filterKeys { it != "reviewer" }.forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            assertContains(profile.writable, subpath(real), "the $name profile")
+            assertContains(profile.pinned, literal(real), "the $name profile")
+        }
+    }
+
+    @Test
+    fun `m5-24 a missing folder of sandbox writable is made by Loop, owner only, before a process that writes it starts`() {
+        // Review round 6 of #220: the pin keeps the process from making it, so Loop makes it, never through a link.
+        val missing = home.resolve("cache/a/b")
+        val config = sandbox.copy(writable = listOf(missing))
+
+        Profiles.reviewer(config, DenyList(), SandboxNeeds.NONE, attempt, host).getOrThrow()
+        assertFalse(Files.exists(home.resolve("cache")), "the reviewer, which does not write it, made it")
+
+        for ((name, built) in fiveProfiles(config).filterKeys { it != "reviewer" }) {
+            val profile = built.getOrThrow()
+            assertTrue(Files.isDirectory(missing, LinkOption.NOFOLLOW_LINKS), "the $name profile")
+            assertContains(profile.pinned, literal(missing), "the $name profile")
+            listOf(home.resolve("cache"), home.resolve("cache/a"), missing).forEach {
+                assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(it)), "$it, the $name profile")
+            }
+        }
+
+        val granted = home.resolve("Library/Developer/Missing/Loop-131")
+        Profiles.check(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(granted))).getOrThrow()
+        assertTrue(Files.isDirectory(granted, LinkOption.NOFOLLOW_LINKS), "the check made its granted folder")
+
+        val dangling = Files.createSymbolicLink(home.resolve("dangling"), home.resolve("nowhere"))
+        assertRefused(fiveProfiles(sandbox.copy(writable = listOf(dangling))).filterKeys { it != "reviewer" }, dangling)
+        assertFalse(Files.exists(home.resolve("nowhere")), "Loop made a folder through a link")
     }
 
     @Test
@@ -1176,7 +1291,6 @@ class ProfilesTest {
         // Review round 5 of #220: a process can move such a folder's parent away and leave a link, which the folder's own
         // rule would follow. It is writable already, through the folder that holds it.
         val documents = home.resolve("Documents").createDirectories()
-        Files.createSymbolicLink(userTemp.resolve("cache"), documents)
         val config = sandbox.copy(writable = listOf(userTemp.resolve("cache/x"), gradle, gradle.resolve("caches")))
         val built =
             fourProfiles(attempt, config).filterKeys { it != "reviewer" }.mapValues { it.value.getOrThrow() } +
