@@ -111,6 +111,13 @@ shutdown)
     fi
     set_state "$udid" "Shutdown"
     ;;
+getenv)
+    # Only the test runner's socket, which launchd_sim of a booted simulator makes under a random folder.
+    udid="$(resolve "$1")"
+    [ "$(state_of "$udid")" = "Booted" ] || { echo "Unable to getenv: device is not booted" >&2; exit 149; }
+    [ "${2:-}" = "TESTMANAGERD_SIM_SOCK" ] || { echo "Unable to getenv: ${2:-} is not set" >&2; exit 2; }
+    echo "/private/var/tmp/com.apple.launchd.$udid/com.apple.testmanagerd.unix-domain.socket"
+    ;;
 delete)
     udid="$(resolve "$1")"
     if [ "$(state_of "$udid")" != "Shutdown" ]; then
