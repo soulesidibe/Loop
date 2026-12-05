@@ -46,10 +46,13 @@ data class ShellResult(
  * [drainTimeout] after the stop (plan R6). With `keepAll`, the whole output is kept as well, for a
  * check's evidence (m2-05). With `onStopped`, a cancel of the caller hands the run so far, its tail
  * included, once the group is stopped and the tail drained, before the cancel is thrown on (bl-04).
+ * Without [login], the script runs with `sh -c`, which reads no login profile (m5-24: a hook in the hook profile, which
+ * denies `~/.profile`).
  */
 class ShellRun(
     private val grace: Duration = 2.seconds,
     private val drainTimeout: Duration = 500.milliseconds,
+    private val login: Boolean = true,
     private val start: (List<String>, Path, Map<String, String>) -> SessionProcess = SessionProcess::start,
 ) {
     suspend fun run(
@@ -65,7 +68,7 @@ class ShellRun(
             try {
                 // A quick blocking call on the caller's dispatcher: nothing suspends between the start
                 // and the try below, so a cancel is seen inside it and the finally stops the group.
-                start(listOf("sh", "-lc", script), cwd, env)
+                start(listOf("sh", if (login) "-lc" else "-c", script), cwd, env)
             } catch (e: IOException) {
                 val error = e.message ?: "unknown error"
                 return ShellResult(null, false, started.elapsedNow().inWholeMilliseconds, "", startError = error)
