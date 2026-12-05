@@ -81,7 +81,7 @@ internal fun answerApprovalRequest(
                 val line =
                     if (approved) {
                         "Approved $what for $name, request ${request.id}. The agent gets the answer the next time it asks. " +
-                            notActedOn(request.kind)
+                            actedOn(request.kind)
                     } else {
                         "Denied $what for $name, request ${request.id}. The agent gets the answer the next time it asks."
                     }
@@ -91,10 +91,10 @@ internal fun answerApprovalRequest(
     }
 }
 
-/** What Loop does with an approval in this version, the same as the agent is told. */
-private fun notActedOn(kind: ApprovalKind): String =
+/** What Loop does with an approval in this version, as the agent is told it. */
+private fun actedOn(kind: ApprovalKind): String =
     when (kind) {
-        ApprovalKind.Host -> "Loop does not open the host to the attempt yet."
+        ApprovalKind.Host -> "When the attempt runs in the sandbox, its network proxy lets it reach the host from now on."
         ApprovalKind.Command -> "Loop does not run the command yet."
     }
 

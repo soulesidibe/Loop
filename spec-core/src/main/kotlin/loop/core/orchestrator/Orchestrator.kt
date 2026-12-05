@@ -2486,6 +2486,8 @@ class Orchestrator(
                         runner = workflow.runner.kind,
                         approvalCommands = workflow.config.approvals.commands,
                         deny = workflow.config.deny.entries,
+                        // m5-33: an attempt in the sandbox gets a network proxy, its allow list sandbox.network's.
+                        network = workflow.config.sandbox?.takeUnless { it.none }?.network,
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.

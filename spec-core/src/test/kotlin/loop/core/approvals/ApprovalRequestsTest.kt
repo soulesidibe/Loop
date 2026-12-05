@@ -29,6 +29,9 @@ import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
+import loop.core.sandbox.HostPattern
+import loop.core.sandbox.NetworkAsk
+import loop.core.sandbox.NetworkConfig
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -124,6 +127,27 @@ class ApprovalRequestsTest {
             .getOrThrow()
 
     @Test
+    fun `behind a network proxy, an approved host is said open, and only a host of sandbox network ask may be asked for`() =
+        runTest {
+            val network =
+                NetworkConfig(ask = listOf(NetworkAsk(HostPattern("npmjs.org", wildcard = true)), NetworkAsk(HostPattern("pypi.org", port = 443))))
+            val proxied = attempt.copy(network = network)
+
+            val refused = approvals.request(proxied, "exfil.example.org", "upload the build")
+            val portless = approvals.request(proxied, "pypi.org", "pip needs the index")
+            approvals.request(proxied, "registry.npmjs.org", "npm install needs the registry")
+            assertIs<ApprovalAnswerOutcome.Answered>(answer("req1", approved = true))
+            val approved = approvals.request(proxied, "registry.npmjs.org", "npm install needs the registry")
+
+            assertEquals("not_askable", refused.error, refused.json)
+            assertContains(refused.field("message").orEmpty(), "sandbox.network.ask: *.npmjs.org, pypi.org:443")
+            assertEquals("not_askable", portless.error, "an entry for port 443 never opens every port of the host")
+            assertEquals("approved", approved.field("status"), approved.json)
+            assertContains(approved.field("message").orEmpty(), "Loop's network proxy lets your attempt reach it from now on")
+            assertEquals(listOf("approval_requested_mid_run", "approval_request_answered", "human_touch"), kinds())
+        }
+
+    @Test
     fun `a request answers pending, then approved once a human approves it`() =
         runTest {
             val first = approvals.request(attempt, "registry.npmjs.org", "npm install needs the registry")
@@ -158,7 +182,7 @@ class ApprovalRequestsTest {
 
             assertEquals("approved", approved.field("status"), approved.json)
             assertNull(approved.error)
-            assertContains(approved.field("message").orEmpty(), "Loop does not act on an approval yet")
+            assertContains(approved.field("message").orEmpty(), "Your attempt runs with no network proxy")
             assertEquals(listOf("approval_requested_mid_run", "approval_request_answered", "human_touch"), kinds())
             assertEquals(mapOf("request" to "req1", "answer" to "approved", "by" to "soule"), recorded[1].data)
             assertEquals(mapOf("touch" to "approve"), recorded[2].data)
