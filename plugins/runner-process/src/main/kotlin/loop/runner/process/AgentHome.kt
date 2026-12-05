@@ -83,9 +83,9 @@ interface AgentHome {
 
     /**
      * Throws when a folder of the agent home that [needs] makes writable, the keychain folder among them, is a link, not
-     * a folder or not where its name says ([AgentKeychain.checkFolder]). Run after each profile built from [needs]: the
-     * core names such a folder by the agent home's real path and its name as written and makes its node unreplaceable,
-     * so the check holds for the rest of the start.
+     * a folder or not where its name says ([AgentKeychain.checkFolder]). Run before and after each profile built from
+     * [needs], as Loop-252 does: the core names such a folder by the real path of the folder that holds it and its own name and pins its
+     * node, so no process swaps it after the check, and the check holds for the rest of the start.
      */
     fun checkStateFolders(needs: SandboxNeeds) =
         needs.stateFolders.filter { it != root && it.startsWith(root) }.forEach { AgentKeychain.checkFolder(it, root) }
@@ -148,9 +148,9 @@ class AgentKeychain(
 
     /**
      * Throws when the keychain folder is a link, not a folder, or anywhere but in the agent home's real path under its
-     * name as written. Run after each profile that writes it is built: the profile names the folder by the agent home's
-     * real path and the name as written, never the folder's real path, and every such profile makes its node
-     * unreplaceable, so a check after the build holds for the rest of the start (m5-22b, the review of PR #250).
+     * name as written. Run before and after each profile that writes it is built: the profile names the folder by its
+     * folder's real path and its own name, never the folder's real path, and every such profile pins its node (Loop-252),
+     * so a check after the build holds for the rest of the start (m5-22b, the review of PR #250).
      */
     fun checkKeychains() = checkFolder(keychains, root)
 
@@ -340,7 +340,8 @@ class AgentHomeSecurity(
          * The `security` of [home] that unlocks its keychain and looks its login item up, wrapped by the sandbox of
          * [runnerSandbox] inside the agent home's profile ([AgentHome.keychainNeeds]): an agent can write the keychain
          * folder, so `security` must never read that file with more reach than an agent. Throws when the profile cannot
-         * be built, or when the keychain folder is not the agent home's own after the build ([AgentHome.checkStateFolders]).
+         * be built, or when the keychain folder is not the agent home's own before or after the build
+         * ([AgentHome.checkStateFolders]).
          */
         fun sandboxed(
             home: AgentHome,
@@ -348,6 +349,7 @@ class AgentHomeSecurity(
             runnerSandbox: RunnerSandbox,
         ): AgentHomeSecurity {
             val needs = home.keychainNeeds()
+            home.checkStateFolders(needs)
             val profile = runnerSandbox.agentHome(needs).also { home.checkStateFolders(needs) }
             return AgentHomeSecurity(home.root, hostEnv, runnerSandbox.sandbox, profile)
         }

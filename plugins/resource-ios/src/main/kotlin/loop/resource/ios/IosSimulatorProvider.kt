@@ -5,6 +5,9 @@ import loop.api.ResourceDeclaration
 import loop.api.ResourceException
 import loop.api.ResourceHolder
 import loop.api.ResourceProvider
+import loop.api.ResourceSandboxNeeds
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -23,6 +26,10 @@ import kotlin.time.TimeSource
  * ever shuts down or deletes a simulator of that shape whose process is this one or no longer [alive]: so a Loop run
  * on another Loop home of the machine, such as the one of a test, never removes the simulator of a live run, and a
  * simulator a person named never matches. [recover] also keeps those whose resource a live `ios-simulator` holder has.
+ *
+ * A check holding a simulator gets what [sandboxNeeds] declares in its sandbox profile (m5-26): the CoreSimulator and
+ * Xcode services, SwiftPM's cache, the entry's DerivedData folder, and what `xcodebuild test` needs of the booted
+ * simulator, its test runner's socket, a pseudo terminal and the test host. The simulator itself runs outside the profile.
  */
 public class IosSimulatorProvider internal constructor(
     private val xcrun: Xcrun,
@@ -34,6 +41,9 @@ public class IosSimulatorProvider internal constructor(
     public constructor() : this(Xcrun(System.getenv()))
 
     override val kinds: Set<String> = setOf(KIND)
+
+    /** The test runner's socket of each simulator this process prepared, by resource id, until it is released. */
+    private val testSockets = ConcurrentHashMap<String, Path>()
 
     override fun prepare(
         resource: ResourceDeclaration,
@@ -65,10 +75,30 @@ public class IosSimulatorProvider internal constructor(
                 ?: throw ResourceException("xcrun simctl printed no UDID for the simulator $name of ${resource.id}")
         xcrun.run(listOf("simctl", "boot", udid), left())
         xcrun.run(listOf("simctl", "bootstatus", udid, "-b"), left())
+        testSockets.remove(resource.id)
+        testSocket(udid, left())?.let { testSockets[resource.id] = it }
         return mapOf(UDID to udid)
     }
 
+    /**
+     * The Unix socket `xcodebuild test` connects to on the booted simulator [udid], which launchd_sim makes at boot
+     * under a folder of a random name, read from its environment. Null when `simctl` cannot tell: the simulator still
+     * serves builds, installs and launches, and a test run is denied the socket, a denial its check reports.
+     */
+    private fun testSocket(
+        udid: String,
+        timeout: Duration,
+    ): Path? =
+        runCatching { xcrun.run(listOf("simctl", "getenv", udid, TEST_SOCKET_VARIABLE), timeout) }
+            .getOrNull()
+            ?.lines()
+            ?.lastOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.let { runCatching { Path.of(it) }.getOrNull() }
+            ?.takeIf { it.isAbsolute }
+
     override fun release(resource: ResourceDeclaration) {
+        testSockets.remove(resource.id)
         ofResource(xcrun.devices(commandTimeout), resource).forEach(::remove)
     }
 
@@ -84,6 +114,28 @@ public class IosSimulatorProvider internal constructor(
                 else -> emptyList()
             }
     }
+
+    /**
+     * What a check holding [resource] needs in its profile (m5-26), with no `xcrun` call: the [CHECK_MACH_SERVICES],
+     * SwiftPM's cache in the owner's [home], `~/Library/Caches/org.swift.swiftpm`, which no flag of `xcodebuild` moves,
+     * and the folder of `provider.derived_data_path` when the entry names one, a path relative to the check's
+     * [workspace], `~/` or absolute, for `-derivedDataPath`. For `xcodebuild test`, the test runner's socket of the
+     * simulator this process prepared for [resource], read in [prepare], a pseudo terminal, and the processes outside
+     * the profile, since it watches and stops the test host launchd_sim starts. Throws [ResourceException] for a path
+     * it cannot use.
+     */
+    override fun sandboxNeeds(
+        resource: ResourceDeclaration,
+        home: Path,
+        workspace: Path,
+    ): ResourceSandboxNeeds =
+        ResourceSandboxNeeds(
+            machServices = CHECK_MACH_SERVICES,
+            writable = listOfNotNull(home.resolve(SWIFTPM_CACHE), SimulatorSettings.derivedDataPath(resource, home, workspace)),
+            unixSockets = listOfNotNull(testSockets[resource.id]),
+            pseudoTerminal = true,
+            otherProcesses = true,
+        )
 
     /** Removes what a crashed run left, and nothing on a host with no `xcrun`, where no simulator can be. */
     override fun recover(liveHolders: List<ResourceHolder>) {
@@ -127,6 +179,57 @@ public class IosSimulatorProvider internal constructor(
 
         /** The timeout of each `xcrun` call outside the create or clone, the boot and the wait. */
         public val COMMAND_TIMEOUT: Duration = 60.seconds
+
+        /**
+         * The mach services a check holding a simulator looks up (m5-26): the 34 `xcodebuild`, SwiftPM and `simctl`
+         * looked up in the m5-05 spike (finding 5), then the Intel name of the spike's `SimLaunchHost-arm64`. The two
+         * `com.apple.dt.instruments` services are needed by `xcodebuild test`. `CoreSimulatorService` lets the check's
+         * commands run any host command through `simctl spawn`, outside the profile (open question 11).
+         */
+        public val CHECK_MACH_SERVICES: List<String> =
+            listOf(
+                "com.apple.CoreDevice.CoreDeviceService",
+                "com.apple.CoreServices.coreservicesd",
+                "com.apple.CoreSimulator.CoreSimulatorService",
+                "com.apple.CoreSimulator.SimLaunchHost-arm64",
+                "com.apple.CoreSimulator.simdiskimaged",
+                "com.apple.DiskArbitration.diskarbitrationd",
+                "com.apple.FSEvents",
+                "com.apple.PowerManagement.control",
+                "com.apple.SecurityServer",
+                "com.apple.SystemConfiguration.configd",
+                "com.apple.analyticsd",
+                "com.apple.backupd.sandbox.xpc",
+                "com.apple.cfprefsd.agent",
+                "com.apple.cfprefsd.daemon",
+                "com.apple.coreservices.quarantine-resolver",
+                "com.apple.diagnosticd",
+                "com.apple.distributed_notifications@Uv3",
+                "com.apple.dt.instruments.dtarbiter.xpc",
+                "com.apple.dt.instruments.dtsecurity.xpc",
+                "com.apple.logd.events",
+                "com.apple.logd",
+                "com.apple.lsd.mapdb",
+                "com.apple.metadata.mds",
+                "com.apple.mobileassetd.v2",
+                "com.apple.security.syspolicy.exec",
+                "com.apple.security.syspolicy",
+                "com.apple.securityd.xpc",
+                "com.apple.system.notification_center",
+                "com.apple.system.opendirectoryd.libinfo",
+                "com.apple.system.opendirectoryd.membership",
+                "com.apple.tccd.system",
+                "com.apple.testmanagerd.control",
+                "com.apple.trustd.agent",
+                "com.apple.windowserver.active",
+                "com.apple.CoreSimulator.SimLaunchHost-x86_64",
+            )
+
+        /** The variable of a booted simulator's environment that names its test runner's socket. */
+        public const val TEST_SOCKET_VARIABLE: String = "TESTMANAGERD_SIM_SOCK"
+
+        /** SwiftPM's cache under the owner's home, which `xcodebuild` writes its manifest cache to whatever its flags. */
+        public const val SWIFTPM_CACHE: String = "Library/Caches/org.swift.swiftpm"
 
         private val NAME = Regex(Regex.escape(PREFIX) + "(.+)-([0-9]+)@([A-Za-z0-9._-]+)")
 

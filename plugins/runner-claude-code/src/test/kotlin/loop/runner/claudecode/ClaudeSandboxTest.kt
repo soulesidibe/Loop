@@ -92,10 +92,10 @@ class ClaudeSandboxTest {
         assertEquals(home.needs(process.temp.resolve("config")), process.needs)
         assertEquals(
             listOf("settings.json"),
-            process.files.map {
+            process.files.filterNot { it.startsWith(process.temp) }.map {
                 it.fileName.toString()
             },
-            "the generated settings, no MCP config without the launcher",
+            "the generated settings, no MCP config without the launcher, beside the session's folders (Loop-252)",
         )
         val env =
             claude.record
@@ -298,6 +298,120 @@ class ClaudeSandboxTest {
         assertEquals(RunnerEvent.TurnFailed.Category.RunnerUnavailable, failed.category)
         assertTrue(ClaudeSandbox.SIGN_IN_COMMAND in failed.reason, failed.reason)
         assertTrue(sandbox.sandbox.wrapped.isEmpty(), "nothing started")
+    }
+
+    @Test
+    fun `Loop-252 the session's root, config and tmp are files of the process, a literal rule each, the root the claim's real path`() {
+        val tempRoot = root.resolve("user-temp").createDirectories()
+        val claude = FakeClaude(root.resolve("claude").createDirectories())
+        val sandbox = FakeRunnerSandbox(loopHome)
+
+        run(runner(claude, sandbox, tempRoot = tempRoot))
+
+        val process = sandbox.processes.single()
+        val session = process.temp
+        assertEquals(session.toRealPath(), session, "the root is its real path")
+        assertTrue(session.startsWith(tempRoot.toRealPath()))
+        assertEquals(
+            listOf("settings.json", session.toString(), session.resolve("config").toString(), session.resolve("tmp").toString()),
+            process.files.map { if (it.startsWith(session)) it.toString() else it.fileName.toString() },
+        )
+    }
+
+    @Test
+    fun `Loop-252 a profile built while a session folder or the keychain folder became a link is refused`() {
+        val fake = FakeRunnerSandbox(loopHome)
+        val ownerFolder = ownerHome.resolve("Documents").createDirectories()
+        var swap: (RunnerProcessView) -> Unit = {}
+        val swapping =
+            object : RunnerSandbox by fake {
+                override fun agent(
+                    ctx: AttemptContext,
+                    process: loop.api.RunnerProcess,
+                ): SandboxProfile = fake.agent(ctx, process).also { swap(RunnerProcessView(process.temp)) }
+
+                override fun reviewer(
+                    workspace: Path,
+                    process: loop.api.RunnerProcess,
+                ): SandboxProfile = fake.reviewer(workspace, process).also { swap(RunnerProcessView(process.temp)) }
+            }
+        val box = ClaudeSandbox(swapping, host, { Result.success(Unit) }, root.resolve("user-temp").createDirectories())
+
+        fun linked(path: Path) {
+            Files.move(path, path.resolveSibling("${path.fileName}.away"))
+            Files.createSymbolicLink(path, ownerFolder)
+        }
+        val swaps =
+            mapOf<String, (RunnerProcessView) -> Unit>(
+                "config" to { linked(it.root.resolve("config")) },
+                "tmp" to { linked(it.root.resolve("tmp")) },
+                "keychain folder" to { linked(home.keychains) },
+            )
+        for ((name, change) in swaps) {
+            for (reviewer in listOf(false, true)) {
+                val session =
+                    if (reviewer) {
+                        box.reviewSession(
+                            root.resolve("review-$name").createDirectories(),
+                        )
+                    } else {
+                        box.issueSession(context())
+                    }
+                assertEquals(null, box.prepare(session))
+                swap = change
+                val refused =
+                    runCatching {
+                        if (reviewer) {
+                            box.reviewer(
+                                workspace,
+                                session,
+                                emptyList(),
+                            )
+                        } else {
+                            box.agent(context(), session, emptyList())
+                        }
+                    }
+                swap = {}
+                assertTrue(refused.isFailure, "a $name swapped during the build of the ${if (reviewer) "reviewer" else "agent"} profile")
+                if (Files.isSymbolicLink(home.keychains)) {
+                    Files.delete(home.keychains)
+                    Files.move(home.keychains.resolveSibling("Keychains.away"), home.keychains)
+                }
+            }
+        }
+    }
+
+    /** The folder of the process whose profile is being built. */
+    private class RunnerProcessView(
+        val root: Path,
+    )
+
+    @Test
+    fun `Loop-252 the holder of an issue whose workspace is gone is swept at the first start, the others kept`() {
+        val tempRoot = root.resolve("user-temp").createDirectories()
+        val gone = root.resolve("workspaces/t-gone").createDirectories()
+        val kept = root.resolve("workspaces/t-kept").createDirectories()
+        val first = ClaudeSandbox(FakeRunnerSandbox(loopHome), host, { Result.success(Unit) }, tempRoot)
+        val goneHolder = first.issueSession(context("t-gone").copy(workspace = gone)).root.parent
+        val keptHolder = first.issueSession(context("t-kept").copy(workspace = kept)).root.parent
+        val unrecorded = tempRoot.resolve("loop-claude-issue-0000000000000000").createDirectories()
+        val victim = ownerHome.resolve("Projects").createDirectories().also { it.resolve("keep.txt").writeText("mine") }
+        Files.createSymbolicLink(goneHolder.resolve("planted"), victim)
+        Files.delete(gone)
+
+        // A later Loop: its first start sweeps.
+        ClaudeSandbox(
+            FakeRunnerSandbox(loopHome),
+            host,
+            { Result.success(Unit) },
+            tempRoot,
+        ).issueSession(context("t-kept").copy(workspace = kept))
+
+        assertFalse(Files.exists(goneHolder, java.nio.file.LinkOption.NOFOLLOW_LINKS), "the holder of a closed issue is swept")
+        assertTrue(keptHolder.exists(), "the holder of an open issue stays")
+        assertTrue(unrecorded.exists(), "a holder with no record stays")
+        assertEquals("mine", victim.resolve("keep.txt").readText(), "a link in a swept holder is never followed")
+        assertEquals(emptyList(), Files.list(tempRoot).use { it.toList() }.filter { it.fileName.toString().startsWith("loop-gone-") })
     }
 
     @Test

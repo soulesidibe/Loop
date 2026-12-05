@@ -16,12 +16,14 @@ import loop.api.SandboxProfile
  *    and writable again when also writable.
  * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
  * 5. `/dev/ptmx` and `/dev/ttys*` writable for a profile that needs a pseudo terminal.
- * 6. The [SandboxProfile.readOnly] paths unwritable, then the [SandboxProfile.secrets] unreadable and unwritable,
+ * 6. The [SandboxProfile.readOnly] and [SandboxProfile.unwritable] paths unwritable (only the read only ones are
+ *    readable again in step 2), then the [SandboxProfile.secrets] unreadable and unwritable,
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
  *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place.
  * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
  *    the same sandbox, and the information of every process outside the same sandbox: `lsof` lists no listener of the
  *    machine and no process reads another's arguments or environment, another attempt's broker token for example (#202).
+ *    A profile with [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
  * 8. The network: outbound open before the proxy (m5-33), loopback allowed, and of the Unix sockets only the listed ones.
  *
  * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
@@ -79,7 +81,7 @@ internal object SeatbeltRender {
         allow("file-read-metadata", profile.metadata.joinToString(" ") { "(literal ${string(it)})" })
         if (profile.pseudoTerminal) allow("file-write*", PTY)
 
-        deny("file-write*", filters(profile.readOnly))
+        deny("file-write*", filters(profile.readOnly + profile.unwritable))
         deny("file-read* file-write*", filters(profile.secrets))
         deny("file-write-unlink file-write-create", filters(profile.pinned))
 
@@ -91,6 +93,10 @@ internal object SeatbeltRender {
         rules += "(allow signal (target same-sandbox))"
         rules += "(deny process-info* $with)"
         rules += "(allow process-info* (target same-sandbox))"
+        if (profile.otherProcesses) {
+            rules += "(allow signal (target others))"
+            rules += "(allow process-info*)"
+        }
 
         rules += "(allow network-outbound (remote ip))"
         if (profile.network.loopback) {

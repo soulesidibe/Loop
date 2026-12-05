@@ -139,8 +139,8 @@ internal class AgySandbox(
      * writable, and its gemini dir as its own folder, writable and an exception to the deny on `LOOP_HOME`, so the `agy/`
      * root and the folders of the other attempts stay denied. The gemini dir's folders Loop writes in
      * ([AgyIsolationDir.nodes]) are read only by their literal path, so the process cannot rename them or put a link in
-     * their place. The agent home's keychain folder is named by the home's real path and its name as written, its node
-     * unreplaceable in every profile, and checked after the build ([loop.runner.process.AgentHome.checkStateFolders]).
+     * their place. The agent home's keychain folder is named by the real path of the folder that holds it and its own name, its node pinned in
+     * every profile (Loop-252), and checked before and after the build ([loop.runner.process.AgentHome.checkStateFolders]).
      */
     fun launch(
         ctx: AttemptContext,
@@ -153,6 +153,7 @@ internal class AgySandbox(
             } else {
                 RunnerProcess(process.temp, SandboxNeeds.NONE)
             }
+        if (geminiDir != null) agentHome.checkStateFolders(declared.needs)
         val profile = if (reviewer) runnerSandbox.reviewer(ctx.workspace, declared) else runnerSandbox.agent(ctx, declared)
         if (geminiDir != null) agentHome.checkStateFolders(declared.needs)
         return SandboxLaunch(runnerSandbox.sandbox, profile)
