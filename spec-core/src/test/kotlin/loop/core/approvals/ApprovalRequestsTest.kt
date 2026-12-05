@@ -29,6 +29,9 @@ import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
+import loop.core.verify.CheckResult
+import loop.core.verify.CheckRunner
+import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -38,6 +41,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlin.time.TimeSource
@@ -59,9 +63,14 @@ class ApprovalRequestsTest {
             }
         }
 
+    /** When the first request is asked; m5-31's tests move [now] on from it. */
+    private val asked = Instant.parse("2026-12-02T10:00:00Z")
+
+    @Volatile private var now: Instant = asked
+
     private val clock =
         object : Clock {
-            override fun now(): Instant = Instant.parse("2026-12-02T10:00:00Z")
+            override fun now(): Instant = now
         }
 
     private val noticed = mutableListOf<ApprovalRequest>()
@@ -104,7 +113,7 @@ class ApprovalRequestsTest {
             identifier = "t-1",
             attemptId = AttemptId("attempt-1"),
             runner = "claude-code",
-            commands = listOf("make deploy-staging"),
+            commands = listOf(ApprovalCommand("make deploy-staging")),
             deny = listOf(DenyEntry("push_base", DenyClass.Violation, listOf("git push"))),
         )
 
@@ -143,6 +152,7 @@ class ApprovalRequestsTest {
                     "action_kind" to "host",
                     "action" to "registry.npmjs.org",
                     "reason" to "npm install needs the registry",
+                    "deadline" to "2026-12-02T10:30:00Z",
                 ),
                 requested.data,
             )
@@ -457,7 +467,7 @@ class ApprovalRequestsTest {
     @Test
     fun `a command is matched exactly as written, blanks inside quotes included`() =
         runTest {
-            val quoted = attempt.copy(commands = listOf("""echo "two  blanks""""))
+            val quoted = attempt.copy(commands = listOf(ApprovalCommand("""echo "two  blanks"""")))
 
             assertEquals("not_askable", approvals.request(quoted, """echo "two blanks"""", "needed").error)
             val asked = approvals.request(quoted, """  echo "two  blanks"  """, "needed")
@@ -582,5 +592,176 @@ class ApprovalRequestsTest {
             assertFalse("recorded" in denied.field("message").orEmpty(), denied.json)
             assertEquals(emptyList(), kinds())
             assertEquals(emptyList(), noticed)
+        }
+
+    /** A second instance on the same store, as `loop run` after a restart, whose ids never meet the first's. */
+    private fun restarted(runs: ApprovedRuns? = null) =
+        ApprovalRequests(
+            history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+            sink = sink,
+            clock = clock,
+            denied = prefixes,
+            newId = { "new${++ids}" },
+            runs = runs,
+        )
+
+    @Test
+    fun `m5-31 an answer before the timeout wins, even when the agent polls after it`() =
+        runTest {
+            approvals.request(attempt, "registry.npmjs.org", "needed")
+            now = asked + 29.minutes
+
+            assertIs<ApprovalAnswerOutcome.Answered>(answer("req1", approved = true))
+            now = asked + 45.minutes
+            val polled = approvals.request(attempt, "registry.npmjs.org", "needed")
+
+            assertEquals("approved", polled.field("status"), polled.json)
+            assertNull(polled.field("timed_out"), polled.json)
+            assertEquals(listOf("approval_requested_mid_run", "approval_request_answered", "human_touch"), kinds())
+        }
+
+    @Test
+    fun `m5-31 a request with no answer is denied at 30 minutes, the agent is told and the request stays listed`() =
+        runTest {
+            approvals.request(attempt, "registry.npmjs.org", "needed")
+            now = asked + 30.minutes - 1.seconds
+            assertEquals("pending", approvals.request(attempt, "registry.npmjs.org", "needed").field("status"))
+
+            now = asked + 30.minutes
+            val denied = approvals.request(attempt, "registry.npmjs.org", "needed")
+
+            assertEquals("denied", denied.field("status"), denied.json)
+            assertNull(denied.error, "a timeout is an answer, not a tool error")
+            assertEquals("true", denied.field("timed_out"))
+            assertEquals("req1", denied.field("request"))
+            val message = denied.field("message").orEmpty()
+            assertTrue(message.startsWith("denied: no answer in 30 minutes."), message)
+            assertContains(message, "go on without it, or end with needs_info")
+            assertEquals(listOf("approval_requested_mid_run"), kinds(), "a timeout records nothing")
+            assertEquals(1, noticed.size, "the human is not told again")
+            val listed = ApprovalLog.pending(recorded).single()
+            assertEquals("req1", listed.id, "the request stays listed until an operator answers it")
+            assertTrue(listed.timedOut(now))
+        }
+
+    @Test
+    fun `m5-31 a restart in between keeps the deadline the store recorded`() =
+        runTest {
+            approvals.request(attempt, "registry.npmjs.org", "needed")
+            assertEquals("2026-12-02T10:30:00Z", recorded.single().data["deadline"])
+            now = asked + 10.minutes
+
+            // A restart, after a reload that raised the timeout: the request keeps the deadline it was asked with.
+            val after = restarted()
+            val longer = attempt.copy(timeout = 60.minutes)
+            val pending = after.request(longer, "registry.npmjs.org", "needed")
+            assertEquals("pending", pending.field("status"), pending.json)
+            assertEquals("req1", pending.field("request"), "the restarted Loop polls the same request")
+
+            now = asked + 30.minutes
+            val denied = after.request(longer, "registry.npmjs.org", "needed")
+
+            assertEquals("denied", denied.field("status"), denied.json)
+            assertTrue(denied.field("message").orEmpty().startsWith("denied: no answer in 30 minutes."), denied.json)
+            assertEquals(listOf("approval_requested_mid_run"), kinds())
+        }
+
+    @Test
+    fun `m5-31 approvals timeout_minutes changes the timeout`() =
+        runTest {
+            val five = attempt.copy(timeout = ApprovalsConfig(timeoutMinutes = 5).timeout)
+            approvals.request(five, "registry.npmjs.org", "needed")
+            assertEquals("2026-12-02T10:05:00Z", recorded.single().data["deadline"])
+
+            now = asked + 5.minutes - 1.seconds
+            assertEquals("pending", approvals.request(five, "registry.npmjs.org", "needed").field("status"))
+            now = asked + 5.minutes
+            val denied = approvals.request(five, "registry.npmjs.org", "needed")
+
+            assertEquals("denied", denied.field("status"), denied.json)
+            assertTrue(denied.field("message").orEmpty().startsWith("denied: no answer in 5 minutes."), denied.json)
+        }
+
+    @Test
+    fun `m5-31 an answer after the timeout only dismisses the request, which stays denied and runs nothing`() =
+        runTest {
+            val checks = CopyOnWriteArrayList<String>()
+            val runner = CheckRunner { check, _, _ -> CheckResult(0, false, 1).also { checks += check.label } }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
+            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { runner })
+            running.request(mine, "make deploy-staging", "needed")
+            now = asked + 31.minutes
+
+            val outcome = answer("new1", approved = true)
+
+            assertIs<ApprovalAnswerOutcome.Dismissed>(outcome)
+            assertEquals(listOf("approval_requested_mid_run", "approval_request_answered"), kinds(), "no human touch")
+            assertEquals(
+                mapOf("request" to "new1", "answer" to "approved", "by" to "soule", "dismissed" to "true"),
+                recorded.last().data,
+            )
+            assertTrue(ApprovalLog.pending(recorded).isEmpty(), "the listing and the notice are cleared")
+            val polled = running.request(mine, "make deploy-staging", "needed")
+            assertEquals("denied", polled.field("status"), polled.json)
+            assertEquals("true", polled.field("timed_out"))
+            assertIs<ApprovalAnswerOutcome.AlreadyAnswered>(answer("new1", approved = false), "a dismissal is said once")
+            assertEquals(emptyList(), checks, "a dismissed request runs no command")
+            scope.cancel()
+        }
+
+    @Test
+    fun `m5-31 an approved command runs once, told it runs, then its output, and its end is recorded`() =
+        runTest {
+            val release = CompletableDeferred<Unit>()
+            val checks = CopyOnWriteArrayList<Pair<String, Path>>()
+            val runner =
+                CheckRunner { check, cwd, _ ->
+                    checks += check.label to cwd
+                    release.await()
+                    CheckResult(0, timedOut = false, durationMs = 12, output = "deployed to staging\n")
+                }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
+            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { runner })
+            running.request(mine, "make deploy-staging", "needed")
+            answer("new1", approved = true)
+
+            val first = running.request(mine, "make deploy-staging", "needed")
+            assertEquals("approved", first.field("status"), first.json)
+            assertEquals("running", first.field("run"), first.json)
+            assertContains(first.field("message").orEmpty(), "call request_approval again later")
+            release.complete(Unit)
+            withContext(Dispatchers.Default) {
+                withTimeout(10.seconds) { while (recorded.none { it.kind == "approved_command_ran" }) delay(10) }
+            }
+
+            val second = running.request(mine, "make deploy-staging", "needed")
+            assertEquals("approved", second.field("status"), second.json)
+            assertEquals("finished", second.field("run"))
+            assertEquals("0", second.field("exit_code"))
+            assertEquals("false", second.field("timed_out"))
+            assertEquals("deployed to staging\n", second.field("output"))
+            assertEquals("finished", running.request(mine, "make deploy-staging", "needed").field("run"))
+            assertEquals(listOf("make deploy-staging" to Path.of("/workspace")), checks.toList(), "it ran once, in the workspace")
+            val ran = recorded.single { it.kind == "approved_command_ran" }
+            assertEquals(AttemptId("attempt-1"), ran.attemptId)
+            assertEquals(
+                mapOf(
+                    "request" to "new1",
+                    "command" to "make deploy-staging",
+                    "exit_code" to "0",
+                    "timed_out" to "false",
+                    "duration_ms" to "12",
+                ),
+                ran.data,
+            )
+
+            // After a restart the output is gone, and the command is not run again.
+            val later = restarted(ApprovedRuns(ApprovedCommand(), scope)).request(mine, "make deploy-staging", "needed")
+            assertEquals("finished", later.field("run"), later.json)
+            assertContains(later.field("message").orEmpty(), "Loop ran it already")
+            assertEquals(1, checks.size)
+            scope.cancel()
         }
 }

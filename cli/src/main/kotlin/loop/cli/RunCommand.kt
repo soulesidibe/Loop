@@ -24,6 +24,8 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.ApprovedCommand
+import loop.core.approvals.ApprovedRuns
 import loop.core.approvals.DeniedAction
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
@@ -454,8 +456,11 @@ class RunCommand(
         // answer past the client's timeout; the scope ends with the run.
         val noticesOf = AtomicReference<Orchestrator?>()
         val approvalNotices = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // m5-31: an approved command runs here, host side, through its attempt's check runner, in a scope that ends with
+        // the run; the broker stops the runs of an attempt when its token is revoked.
+        val approvedCommands = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val denyMatch = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) }
-        val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.commands, workflow.config.deny.entries, denyMatch)
+        val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.runs, workflow.config.deny.entries, denyMatch)
         approvalWarnings.forEach { warn(redactor.redact(it)) }
         val approvals =
             ApprovalRequests(
@@ -466,6 +471,7 @@ class RunCommand(
                 notify = { request -> noticesOf.get()?.approvalRequested(request) },
                 warn = { warning -> log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, context, reason = warning) },
                 notices = approvalNotices,
+                runs = ApprovedRuns(ApprovedCommand(), approvedCommands),
             )
         val toolBroker =
             ToolBroker({ token -> tokens.of(token) }, sink, redactor, clock, resources = brokerResources, approvals = approvals)
@@ -689,6 +695,7 @@ class RunCommand(
         } finally {
             brokerSocket.close()
             approvalNotices.cancel()
+            approvedCommands.cancel()
         }
     }
 

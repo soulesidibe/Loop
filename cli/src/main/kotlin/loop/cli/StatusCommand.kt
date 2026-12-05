@@ -100,7 +100,7 @@ class StatusCommand(
                         store
                             .eventsOfKinds(projectId, ApprovalLog.KINDS)
                             .getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
-                    approvals = approvalLines(ApprovalLog.pending(requests.map { it.event }), project.ids)
+                    approvals = approvalLines(ApprovalLog.pending(requests.map { it.event }), project.ids, Clock.System.now())
                     val events = store.eventsOfKinds(projectId, SNAPSHOT_KINDS)
                     val parked = store.list(projectId)
                     val waiting = Waits(store, projectId).read()
@@ -277,25 +277,35 @@ class StatusCommand(
      * reason, is shown as one printable line ([PrintableText]), whatever the store holds, so it cannot forge a line or
      * rewrite what the human approves. Since Loop-179 the reason comes last, after the commands, cut to [REASON_SHOWN]
      * characters: a reason that wraps onto the next rows of the terminal comes after the real commands and is short.
+     * Since m5-31 a request whose deadline passed by [now] with no answer stays listed, `denied` with no answer in its
+     * minutes, until an operator answers it late, which only clears the line.
      */
     private fun approvalLines(
         pending: List<ApprovalRequest>,
         ids: IssueIdDisplay,
+        now: Instant,
     ): List<String> =
         pending.map { request ->
             val issue = ids.name(request.issueId, request.identifier)
+            val timedOut = request.timedOut(now)
             val details =
                 details(
                     "issue" to issue,
                     "attempt" to id(request.attemptId.value),
                     request.kind.wire to PrintableText.oneLine(request.action),
                     "since" to seconds(request.at),
+                    "denied" to if (timedOut) seconds(request.deadline) else null,
                 )
             val why = PrintableText.oneLine(request.reason)
             val cut = PrintableText.cut(why, REASON_SHOWN)
             val reason = details("reason" to if (cut.length < why.length) cut.trimEnd() + "..." else why)
-            "Approval request ${request.id}  $details  answer with loop approve $issue --request ${request.id} " +
-                "or loop deny $issue --request ${request.id}  $reason"
+            val commands = "loop approve $issue --request ${request.id} or loop deny $issue --request ${request.id}"
+            if (timedOut) {
+                "Approval request ${request.id}  $details  no answer in ${request.timeoutMinutes} minutes, so it stays " +
+                    "denied; clear it with $commands  $reason"
+            } else {
+                "Approval request ${request.id}  $details  answer with $commands  $reason"
+            }
         }
 
     /**
