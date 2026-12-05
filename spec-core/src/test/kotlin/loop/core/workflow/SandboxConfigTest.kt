@@ -124,9 +124,11 @@ class SandboxConfigTest {
     fun `a malformed sandbox network fails with invalid_config naming the key`() {
         listOf(
             "sandbox:\n  kind: seatbelt\n  network: [a.example.com]" to "sandbox.network must be a map",
-            "sandbox:\n  kind: seatbelt\n  network:\n    deny: [a.example.com]" to "sandbox.network.deny is not a key of sandbox.network",
+            "sandbox:\n  kind: seatbelt\n  network:\n    deny: [a.example.com]" to
+                "sandbox.network.deny is not a key of sandbox.network",
             "sandbox:\n  kind: seatbelt\n  network:\n    allow: a.example.com" to "sandbox.network.allow must be a list of hosts",
-            "sandbox:\n  kind: seatbelt\n  network:\n    allow: [localhost]" to "sandbox.network.allow holds localhost, which is not a host",
+            "sandbox:\n  kind: seatbelt\n  network:\n    allow: [localhost]" to
+                "sandbox.network.allow holds localhost, which is not a host",
             "sandbox:\n  kind: seatbelt\n  network:\n    allow: [\"*\"]" to "sandbox.network.allow holds *, which is not a host",
             "sandbox:\n  kind: seatbelt\n  network:\n    ask:\n      - name: a.example.com" to "sandbox.network.ask.name is not a key",
             "sandbox:\n  kind: seatbelt\n  network:\n    ask:\n      - {}" to "sandbox.network.ask entry needs a host",

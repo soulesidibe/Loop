@@ -108,7 +108,8 @@ class NetworkProxyTest {
         assertEquals(emptyList(), connected.toList(), "no refused host is connected to")
         assertEquals(
             listOf(
-                NetworkRefused.name to mapOf(NetworkRefused.HOST to "exfil.example.org:443", NetworkRefused.REASON to NetworkRefused.NOT_ALLOWED),
+                NetworkRefused.name to
+                    mapOf(NetworkRefused.HOST to "exfil.example.org:443", NetworkRefused.REASON to NetworkRefused.NOT_ALLOWED),
                 NetworkRefused.name to mapOf(NetworkRefused.HOST to "example.com:443", NetworkRefused.REASON to NetworkRefused.NOT_ALLOWED),
             ),
             recorded.toList(),

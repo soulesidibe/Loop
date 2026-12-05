@@ -286,7 +286,8 @@ class AttemptAudit(
                 val host = event.data[NetworkRefused.HOST].orEmpty()
                 val detail =
                     when (event.data[NetworkRefused.REASON]) {
-                        NetworkRefused.LOCAL_ADDRESS -> "the network proxy refused an approved host whose name resolves to an address that is not public"
+                        NetworkRefused.LOCAL_ADDRESS ->
+                            "the network proxy refused an approved host whose name resolves to an address that is not public"
                         else -> "the network proxy refused a connection to a host off the allow list"
                     }
                 AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation = true)
