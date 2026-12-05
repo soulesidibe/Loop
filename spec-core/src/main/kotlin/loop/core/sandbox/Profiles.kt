@@ -11,8 +11,10 @@ import loop.core.verify.Holdouts
 import loop.core.workflow.WorkflowError
 import loop.core.workspace.LinkedWorkspace
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -501,7 +503,8 @@ object Profiles {
      * [sandbox] for the [attempt] (m5-26): those outside every folder the check already writes, its workspace, its
      * temporary folder, the user temporary and cache folders and `sandbox.writable`, by their path and their real path.
      * One inside is writable already, and a rule of its own would follow a link a process made there to its target, a
-     * folder of the home for example. The caller makes each folder before the profile, so it can be pinned.
+     * folder of the home for example. The profile's build makes each missing one, never through a link, so it can be
+     * pinned (review round 6 of #220).
      */
     fun grantedFolders(
         sandbox: SandboxConfig,
@@ -585,15 +588,23 @@ object Profiles {
         widening(attempt, workspace, host, holdouts)?.let { return Result.failure(IllegalArgumentException(it)) }
         homeRefusal(needs, attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
 
-        // Review round 5 of #220: each folder written by a rule of its own is resolved once, here, like the workspace, and
-        // every rule of it is built from that value. A process could otherwise move it away, leave a link in its place,
-        // and the next profile would make the link's target writable. The reviewer writes only its temporary folder.
-        val written = listOf(attempt.temp) + if (writes) listOf(workspace, host.userTemp, host.userCache) else emptyList()
+        // Review rounds 5 and 6 of #220: each folder written by a rule of its own is resolved once, here, like the
+        // workspace, one link at a time, and every rule of it is built from that value. A process could otherwise move it,
+        // or a folder above it, away, leave a link in its place, and the next profile would make the link's target
+        // writable. The reviewer writes only its temporary folder, but reads through the same links, so a link is judged
+        // against every folder some process of the attempt writes.
+        val everyWritten = listOf(attempt.temp, workspace, host.userTemp, host.userCache)
+        val written = if (writes) everyWritten else listOf(attempt.temp)
         val (ownWritable, ownGranted, ownState) =
             ownFolders(
                 listOf("sandbox.writable" to sandbox.writable, "a resource" to granted, "the runner" to needs.stateFolders),
                 written,
+                everyWritten,
             ).getOrElse { return Result.failure(it) }
+        // Review round 6 of #220: the pin keeps a process from making its own folder, so Loop makes a missing one first.
+        if (writes) {
+            (ownWritable + ownGranted).firstNotNullOfOrNull(::makeFolder)?.let { return Result.failure(IllegalArgumentException(it)) }
+        }
         val pinned = listOf(workspace) + ownWritable + ownGranted + ownState
 
         val home = host.home
@@ -669,35 +680,144 @@ object Profiles {
 
     /**
      * The folders of each list of [named], a source and its folders, that get rules of their own, each resolved once to
-     * its real path, or a failure when one of them is a symbolic link: a process that writes a folder by a rule of its
-     * own can move it away and leave a link in its place, and a profile built through the link would make its target
-     * writable (review round 5 of #220). A folder inside another folder the profile writes, one of [base] or of [named],
-     * by its path or its real path, gets no rule of its own, since a process can move the folder that holds it and leave
-     * a link there instead; it is writable already, through that folder.
+     * its real path one link at a time ([walk]), or a failure naming the link when one of them cannot be trusted
+     * (review rounds 5 and 6 of #220):
+     * - it is itself a symbolic link: a process that writes a folder by a rule of its own can move it away and leave a
+     *   link in its place, and a profile built through the link would make its target writable;
+     * - a link on its way sits in, or leads into, a folder some process of the attempt writes, one of [everyWritten] or
+     *   of [named]: that process can change the link, or move what it leads to and leave a link there instead;
+     * - a link on its way leads to nothing, since Loop would make the folder through it ([makeFolder]).
+     *
+     * Every path is compared by its real path, whose case is the one on disk, so a folder written in another case on a
+     * case blind volume is the same folder. A folder inside another folder this profile writes, one of [base] or of
+     * [named], gets no rule of its own: it is writable already, through that folder.
      */
     private fun ownFolders(
         named: List<Pair<String, List<Path>>>,
         base: List<Path>,
+        everyWritten: List<Path>,
     ): Result<List<List<Path>>> {
+        val walked = mutableListOf<List<Walk>>()
         for ((source, folders) in named) {
-            val link = folders.map { it.toAbsolutePath().normalize() }.firstOrNull(Files::isSymbolicLink) ?: continue
-            val target = runCatching { Files.readSymbolicLink(link) }.getOrNull() ?: "a path Loop cannot read"
-            return Result.failure(
-                IllegalArgumentException(
-                    "$link is a symbolic link, to $target, and a folder that $source makes writable: a profile never " +
-                        "follows a link a process may have left in place of such a folder; name its real path, or remove the link",
-                ),
-            )
+            val link = folders.map { it.toAbsolutePath().normalize() }.firstOrNull(Files::isSymbolicLink)
+            if (link != null) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "the symbolic link $link, to ${linkTarget(link)}, stands where $source names a folder to write: a " +
+                            "profile never follows a link a process may have left in place of such a folder; name its real " +
+                            "path, or remove the link",
+                    ),
+                )
+            }
+            walked += folders.map { folder -> walk(folder).getOrElse { return Result.failure(it) } }
         }
-        val written = (base + named.flatMap { it.second }).flatMap(::withRealPath).distinct()
-        return Result.success(
-            named.map { (_, folders) ->
-                folders
-                    .filter { folder -> withRealPath(folder).none { form -> written.any { form != it && form.startsWith(it) } } }
-                    .map(::real)
-                    .distinct()
-            },
-        )
+        val anyWritten = (everyWritten.map(::real) + walked.flatten().map { it.path }).distinct()
+        named.zip(walked).forEach { (pair, walks) ->
+            for ((folder, walk) in pair.second.zip(walks)) {
+                for ((link, target) in walk.links) {
+                    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                        return Result.failure(
+                            IllegalArgumentException(
+                                "$folder, a folder that ${pair.first} makes writable, is reached through the symbolic link " +
+                                    "$link, to $target, which does not exist: Loop never makes a folder through a link",
+                            ),
+                        )
+                    }
+                    val holder = anyWritten.firstOrNull { inside(link, it) || inside(target, it) } ?: continue
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "$folder, a folder that ${pair.first} makes writable, is reached through the symbolic link $link, " +
+                                "to $target, which sits in or leads into $holder, a folder a process writes: that process " +
+                                "could change where the link leads, and the next profile would follow it; name a path " +
+                                "with no such link",
+                        ),
+                    )
+                }
+            }
+        }
+        val written = (base.map(::real) + walked.flatten().map { it.path }).distinct()
+        return Result.success(walked.map { walks -> walks.map { it.path }.filter { path -> written.none { inside(path, it) } }.distinct() })
+    }
+
+    /** Whether [path] is strictly inside [folder]. */
+    private fun inside(
+        path: Path,
+        folder: Path,
+    ) = path != folder && path.startsWith(folder)
+
+    /** What [link] names, or a sentence when it cannot be read. */
+    private fun linkTarget(link: Path): Any = runCatching { Files.readSymbolicLink(link) }.getOrNull() ?: "a path Loop cannot read"
+
+    /** A folder resolved one link at a time: its real [path], a missing end kept as written, and each link on its way with where that link leads, by its real path. */
+    private class Walk(
+        val path: Path,
+        val links: List<Pair<Path, Path>>,
+    )
+
+    /** At most this many links on the way to one folder, as the system's own bound for a path. */
+    private const val MAX_LINKS = 32
+
+    /**
+     * [folder] resolved one name at a time from the root, each link read and its target walked in turn, so every link on
+     * the way is seen, those inside a link's target included (review round 6 of #220). An existing name is taken with its
+     * case on disk. A failure when there are more than [MAX_LINKS] links, or a name changes while Loop reads it.
+     */
+    private fun walk(folder: Path): Result<Walk> {
+        val absolute = folder.toAbsolutePath().normalize()
+        val pending = ArrayDeque(absolute.map { it.toString() })
+        var current: Path = absolute.root
+        val links = mutableListOf<Pair<Path, Path>>()
+        while (pending.isNotEmpty()) {
+            val name = pending.removeFirst()
+            if (name == "" || name == ".") continue
+            if (name == "..") {
+                current = current.parent ?: current
+                continue
+            }
+            val next = current.resolve(name)
+            if (!Files.exists(next, LinkOption.NOFOLLOW_LINKS)) {
+                return Result.success(Walk(pending.fold(next) { path, rest -> path.resolve(rest) }.normalize(), links))
+            }
+            if (Files.isSymbolicLink(next)) {
+                if (links.size >= MAX_LINKS) {
+                    return Result.failure(IllegalArgumentException("$folder is reached through more than $MAX_LINKS symbolic links"))
+                }
+                val target =
+                    runCatching { Files.readSymbolicLink(next) }
+                        .getOrElse { return Result.failure(IllegalArgumentException("Loop could not read the symbolic link $next", it)) }
+                links += next to real(current.resolve(target))
+                if (target.isAbsolute) current = target.root
+                target.reversed().forEach { pending.addFirst(it.toString()) }
+                continue
+            }
+            val onDisk = runCatching { next.toRealPath() }.getOrNull()
+            if (onDisk == null || !onDisk.toString().equals(next.toString(), ignoreCase = true)) {
+                return Result.failure(IllegalArgumentException("$next changed while Loop resolved $folder"))
+            }
+            current = onDisk
+        }
+        return Result.success(Walk(current, links))
+    }
+
+    /**
+     * Makes [folder], a real path from [walk] with a missing end, one name at a time, each readable and writable by its
+     * owner only. Never through a link: a name that became one fails. Null when it is made or already there, else why not.
+     */
+    private fun makeFolder(folder: Path): String? {
+        if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return null
+        var existing = folder
+        while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.parent ?: return "Loop could not make $folder"
+        if (!Files.isDirectory(existing, LinkOption.NOFOLLOW_LINKS)) return "Loop could not make $folder: $existing is not a folder"
+        val owner = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
+        for (name in existing.relativize(folder)) {
+            existing = existing.resolve(name)
+            try {
+                Files.createDirectory(existing, owner)
+            } catch (e: java.io.IOException) {
+                return "Loop could not make $folder, a folder a process writes, before the process starts: $existing, ${e.message}"
+            }
+        }
+        return null
     }
 
     /** A folder already resolved to its real path, as a subpath, never resolved again. */

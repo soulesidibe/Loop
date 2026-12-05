@@ -508,6 +508,78 @@ class HookProfileSeatbeltTest {
         assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged")
     }
 
+    @Test
+    fun `a link above a folder of sandbox writable that a hook can change refuses the hook, and its target stays unwritten`() {
+        // Review round 6 of #220: writable [<R>/oplink/LaunchAgents], <R>/oplink a link to <R>/T/opdir, T writable. A hook
+        // moved opdir away and left a link to the owner's Library, and the next profile made its LaunchAgents writable.
+        val above = TestRepo(home.resolve("PROJECTS/above"), home).init()
+        val r = home.resolve("above").createDirectories()
+        val t = r.resolve("T").createDirectories()
+        val opdir = t.resolve("opdir/LaunchAgents").createDirectories().parent
+        val oplink = Files.createSymbolicLink(r.resolve("oplink"), opdir)
+        val library = home.resolve("Library-above").createDirectories()
+        val agents = library.resolve("LaunchAgents").createDirectories()
+        val key = WorkspaceKey("Probe-14")
+        val plant = "echo evil > '$opdir/LaunchAgents/evil.plist'"
+
+        // The shape of the review: the link leads into T, which a hook writes, so no hook starts.
+        val reviewed = SandboxConfig(kind = "seatbelt", writable = listOf(t, oplink.resolve("LaunchAgents")))
+        val refused = hookIn(above, reviewed, key, HookName.AFTER_CREATE, "echo evil > '$oplink/LaunchAgents/evil.plist'")
+        // Inside T, opdir/LaunchAgents gets no rule of its own. A hook swaps opdir for a link, and the next hook is refused.
+        val nested = SandboxConfig(kind = "seatbelt", writable = listOf(t, opdir.resolve("LaunchAgents")))
+        val swapped = hookIn(above, nested, key, HookName.AFTER_CREATE, "mv '$opdir' '$t/opdir-moved' && ln -s '$library' '$opdir'")
+        val next = hookIn(above, nested, key, HookName.BEFORE_RUN, plant)
+
+        assertEquals(null, refused.exitCode, "the hook started: ${describe(refused)}")
+        assertTrue("the symbolic link $oplink" in refused.output, describe(refused))
+        assertTrue(swapped.ok && Files.isSymbolicLink(opdir), "a hook swaps a folder inside one it writes: ${describe(swapped)}")
+        assertEquals(null, next.exitCode, "the next hook started: ${describe(next)}")
+        assertTrue("the symbolic link $opdir" in next.output, describe(next))
+        assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged")
+    }
+
+    @Test
+    fun `on a case blind volume a link under a folder of sandbox writable named in another case refuses the next hook`() {
+        // Review round 6 of #220: writable [<R>/Outer2, <R>/outer2/mid/LaunchAgents], mid swapped for a link.
+        val above = TestRepo(home.resolve("PROJECTS/case"), home).init()
+        val r = home.resolve("case").createDirectories()
+        val mid = r.resolve("outer2/mid/LaunchAgents").createDirectories().parent
+        if (!Files.exists(r.resolve("OUTER2"))) {
+            println("skipped: ${r.resolve("OUTER2")} is not ${r.resolve("outer2")}, the volume tells case apart")
+            return
+        }
+        val library = home.resolve("Library-case").createDirectories()
+        val agents = library.resolve("LaunchAgents").createDirectories()
+        val key = WorkspaceKey("Probe-15")
+        val config = SandboxConfig(kind = "seatbelt", writable = listOf(r.resolve("Outer2"), mid.resolve("LaunchAgents")))
+
+        val swapped = hookIn(above, config, key, HookName.AFTER_CREATE, "mv '$mid' '$mid-moved' && ln -s '$library' '$mid'")
+        val next = hookIn(above, config, key, HookName.BEFORE_RUN, "echo evil > '$mid/LaunchAgents/evil.plist'")
+
+        assertTrue(swapped.ok && Files.isSymbolicLink(mid), "a hook swaps a folder inside one it writes: ${describe(swapped)}")
+        assertEquals(null, next.exitCode, "the next hook started: ${describe(next)}")
+        assertTrue("the symbolic link $mid" in next.output, describe(next))
+        assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged")
+    }
+
+    /** Runs [script] as the hook [name] of the workflow of [repo] under [sandbox], in the workspace of [key]. */
+    private fun hookIn(
+        repo: TestRepo,
+        sandbox: SandboxConfig,
+        key: WorkspaceKey,
+        name: HookName,
+        script: String,
+    ): HookResult {
+        val workflow = workflowOf(repo, sandbox)
+        val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
+        val started = System.nanoTime()
+        return runBlocking {
+            runnerOf(
+                workflow,
+            ).run(name, script, workspace, hookEnv(workflow.path, "id-${key.value}", key.value, key), 60_000)
+        }.also { report("${key.value} $name", it, started) }
+    }
+
     /**
      * Runs [script] as `after_create` in a new workspace of [key] inside the project, the way the workspace manager does.
      * When the hook failed without a denial that each of [expected] accepts, it runs again, at most [DENIAL_RETRIES] more
