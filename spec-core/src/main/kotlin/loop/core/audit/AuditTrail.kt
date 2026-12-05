@@ -12,6 +12,7 @@ import loop.api.RecordedEvent
 import loop.core.delivery.MergeCheck
 import loop.core.events.BaseFetched
 import loop.core.events.BranchPushed
+import loop.core.events.NetworkRefused
 import loop.core.events.PolicyDenied
 import loop.core.events.PullRequestMerged
 import loop.core.events.PullRequestOpened
@@ -209,7 +210,15 @@ class AuditTrail {
     }
 
     private companion object {
-        val KEPT = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name, Verdict.name, BaseFetched.name)
+        val KEPT =
+            setOf(
+                PolicyDenied.name,
+                SandboxDenied.name,
+                SandboxDenialsIncomplete.name,
+                NetworkRefused.name,
+                Verdict.name,
+                BaseFetched.name,
+            )
         val DELIVERIES = setOf(BranchPushed.name, PullRequestOpened.name, PullRequestUpdated.name, PullRequestMerged.name)
     }
 }

@@ -400,7 +400,11 @@ class CodexSandbox(
                 "com.apple.SystemConfiguration.configd",
             )
 
-        /** The DNS resolver's socket, through which Codex resolves its model API's name; denied, no turn reaches the API. */
+        /**
+         * The DNS resolver's socket, through which Codex resolves its model API's name outside a proxy: the sign in of its
+         * agent home and the merge risk reviewer. A profile that reaches only loopback leaves it out (m5-33, review round 1
+         * of #277): the proxy resolves the names, and a lookup of a name made of data would carry it out past the proxy.
+         */
         val UNIX_SOCKETS: List<String> = listOf("/private/var/run/mDNSResponder")
 
         /**

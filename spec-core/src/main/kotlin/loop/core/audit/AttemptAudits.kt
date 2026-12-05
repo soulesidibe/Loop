@@ -21,12 +21,18 @@ import kotlin.coroutines.CoroutineContext
  * The audits of a run (m5-27): one [AttemptAudit] per attempt ([of]), all reading the run's events through one
  * [AuditTrail]. Every sink the run records into goes through [watching], the orchestrator's and the tool broker's, so a
  * `policy_denied` event reaches the audit whoever records it. [home] and [keychainFile] are the host's, whose secret
- * paths are deny list paths; the defaults read the process env, as the cli does.
+ * paths are deny list paths; the defaults read the process env, as the cli does. [networkAudited] tells what the audit
+ * can say of the network of an attempt (m5-33, [loop.core.broker.NetworkProxyBroker.networkAudit]). [reviewedOpen] is
+ * true for a workspace key once a merge risk reviewer ran there in this run with open outbound, for its model API,
+ * outside any proxy (review round 2 of #277): the network of that workspace is then incomplete, at the merge check and
+ * in the audits of its later attempts ([networkOf]).
  */
 class AttemptAudits(
     private val home: Path = defaultHome(),
     private val keychainFile: Path = KeychainSecrets.fileOf(System.getenv()),
     private val trail: AuditTrail = AuditTrail(),
+    private val networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
+    private val reviewedOpen: (key: String) -> Boolean = { false },
 ) {
     /** [sink] with every event read by the audits first. */
     fun watching(sink: EventSink): EventSink = trail.watching(sink)
@@ -65,6 +71,7 @@ class AttemptAudits(
         issueId: String? = null,
     ): AttemptAudit {
         val deny = workflow.config.deny
+        val sandboxed = workflow.config.sandbox?.none == false
         val denyRead =
             workflow.config.sandbox
                 ?.denyRead
@@ -76,7 +83,7 @@ class AttemptAudits(
             branchAudited = clones,
             deny = deny,
             denyPaths = DenyPaths.of(loopHome, home, keychainFile, deny, denyRead),
-            sandboxed = workflow.config.sandbox?.none == false,
+            sandboxed = sandboxed,
             trail = trail,
             git = git,
             redactor = redactor,
@@ -84,6 +91,7 @@ class AttemptAudits(
             saveEvidence = saveEvidence,
             io = io,
             session = session,
+            network = { if (sandboxed) networkOf(networkAudited(attemptId), reviewedOpen(key)) else NetworkAudit.NOT_AUDITED },
             remote = executor?.let { RemoteAudit(it, baseOf(workflow), PullRequestDelivery.branch(key), git, io) },
             workspace = workspace,
             issueId = issueId,
@@ -102,7 +110,8 @@ class AttemptAudits(
      * merge as [DeliveryExecutor.readsAncestry] promises: a GitHub read that fails keeps its own error, which may pass
      * with time, while a part it could not read whole ([RemoteAudit.Read.incomplete]) or a read of the project's git that
      * failed is [DeliveryError.Rejected], refused for good. A not audited read of the same [head] as the last one of the
-     * issue records no second `audit_finished`.
+     * issue records no second `audit_finished`. Once a merge risk reviewer ran in the workspace of [key] with open outbound
+     * ([reviewedOpen]), the report says the network incomplete, which never refuses the merge by itself.
      */
     suspend fun beforeMerge(
         workflow: WorkflowFile,
@@ -129,7 +138,8 @@ class AttemptAudits(
             AuditReport(
                 findings,
                 notAudited = listOfNotNull(AttemptAudit.REMOTE.takeUnless { read.audited }),
-                incomplete = listOfNotNull(AttemptAudit.REMOTE.takeIf { read.incomplete }),
+                incomplete =
+                    listOfNotNull(AttemptAudit.REMOTE.takeIf { read.incomplete }, AttemptAudit.NETWORK.takeIf { reviewedOpen(key) }),
             )
         val failure = read.failure
         val refusal =
@@ -161,15 +171,24 @@ class AttemptAudits(
         return refusal?.let { Result.failure(it) } ?: Result.success(report)
     }
 
-    private companion object {
+    companion object {
+        /**
+         * What the audit says of a network the proxy left as [proxy]: incomplete rather than audited once a merge risk
+         * reviewer ran in the workspace with open outbound ([reviewedOpen]), which the proxy never saw.
+         */
+        internal fun networkOf(
+            proxy: NetworkAudit,
+            reviewedOpen: Boolean,
+        ): NetworkAudit = if (proxy == NetworkAudit.AUDITED && reviewedOpen) NetworkAudit.INCOMPLETE else proxy
+
         /** The base branch of [workflow]'s pull request delivery, null when it has none. */
-        fun baseOf(workflow: WorkflowFile): String? =
+        private fun baseOf(workflow: WorkflowFile): String? =
             workflow.config.kinds
                 ?.code
                 ?.delivery
                 ?.pullRequest
                 ?.base
 
-        fun defaultHome(): Path = Path.of(System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
+        private fun defaultHome(): Path = Path.of(System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
     }
 }

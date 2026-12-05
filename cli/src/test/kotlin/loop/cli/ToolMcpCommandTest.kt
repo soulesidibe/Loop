@@ -268,7 +268,7 @@ class ToolMcpCommandTest {
 
         assertFalse(approved.isError(), "$approved")
         assertEquals("approved", approved.field("status"), approved.text())
-        assertContains(approved.field("message").orEmpty(), "Loop does not act on an approval yet")
+        assertContains(approved.field("message").orEmpty(), "Your attempt runs with no network proxy")
 
         val (refused, _) = submit(env, """{"action":"git push origin HEAD:main","reason":"ship it"}""", "request_approval")
         assertTrue(refused.isError(), "$refused")

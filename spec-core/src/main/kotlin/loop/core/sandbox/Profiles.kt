@@ -118,7 +118,9 @@ data class HostPaths(
  * settings file the runner generated for it ([settingsFile], Claude Code's `--settings`), the broker's socket
  * ([brokerSocket]) and the objects a `clone --shared` workspace borrows from the project ([sharedObjects]). The other
  * files the runner generated for the process ([runnerFiles], Claude Code's `--mcp-config`, m5-19) are readable and never
- * writable, like the settings file.
+ * writable, like the settings file. [networkProxy] is true when the attempt's network proxy runs (m5-33): the profile
+ * then reaches only the loopback interface, where the proxy listens. False, the agent's, a check's and a hook's profile
+ * reach only the loopback interface all the same, with no proxy there to go out through (review round 1 of #277).
  */
 data class AttemptPaths(
     val workspace: Path,
@@ -131,6 +133,7 @@ data class AttemptPaths(
     val brokerSocket: Path? = null,
     val sharedObjects: List<Path> = emptyList(),
     val runnerFiles: List<Path> = emptyList(),
+    val networkProxy: Boolean = false,
 )
 
 /**
@@ -191,6 +194,8 @@ object Profiles {
     private const val GRADLE_OPTS = "GRADLE_OPTS"
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
+    private const val GRADLE_BIND_ADDRESS = "GRADLE_DAEMON_BIND_ADDRESS"
+    private const val IPV6_LOOPBACK = "::1"
     private const val DOT_GIT = ".git"
     private const val GITDIR = "gitdir:"
     private const val COMMONDIR = "commondir"
@@ -385,7 +390,14 @@ object Profiles {
         attempt: AttemptPaths,
         host: HostPaths,
     ): Result<SandboxProfile> =
-        build(Process.REVIEWER, sandbox, deny, needs, attempt.copy(brokerSocket = null, loopHomeNeeds = emptyList()), host)
+        build(
+            Process.REVIEWER,
+            sandbox,
+            deny,
+            needs,
+            attempt.copy(brokerSocket = null, loopHomeNeeds = emptyList(), networkProxy = false),
+            host,
+        )
 
     /**
      * The profile of a process Loop starts in a runner's agent home outside any attempt (m5-19): the setup of its
@@ -457,6 +469,7 @@ object Profiles {
                 deniedExecutables = deniedExecutables(deny, host),
                 deniedOperations = DENIED_OPERATIONS,
                 machServices = needs.machServices,
+                // Outside any attempt, so no network proxy: the owner's sign in reaches the runtime's login hosts.
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-21: the system sockets the runtime declares, the DNS resolver's for Codex's sign in; never a broker.
@@ -558,6 +571,9 @@ object Profiles {
      * it, and only a holdout check reads the holdout folder.
      */
     private enum class Process { AGENT, REVIEWER, CHECK, HOLDOUT }
+
+    /** The file name of the system DNS resolver's socket, `/private/var/run/mDNSResponder`, which Codex declares (m5-21). */
+    private const val DNS_SOCKET = "mDNSResponder"
 
     private fun build(
         process: Process,
@@ -663,8 +679,21 @@ object Profiles {
                 withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
                 (if (holdout) emptyList() else listOf(subpath(attempt.holdouts))) +
                 denyReadPaths.map(::resolved)
+        // m5-33 and review round 1 of #277: a process of an attempt reaches only loopback, behind the attempt's network
+        // proxy or, with none running, with no way out at all; never open. Only the merge risk reviewer, outside the
+        // attempt, keeps open outbound for its model API.
+        val network =
+            when {
+                attempt.networkProxy -> SandboxNetwork.PROXY
+                process == Process.REVIEWER -> SandboxNetwork.BEFORE_PROXY
+                else -> SandboxNetwork.CLOSED
+            }
         // m5-21: the broker's socket, the only one of Loop's, then the system's sockets the runtime declares (Codex's DNS).
-        val sockets = (listOfNotNull(attempt.brokerSocket) + needs.unixSockets).map { real(it).toString() }.distinct()
+        // Only to loopback, the DNS resolver's socket is left out: the proxy resolves the names, and a lookup of a name made
+        // of data would carry it out past the proxy.
+        val declared =
+            needs.unixSockets.filterNot { network.outbound == SandboxNetwork.Outbound.Loopback && it.fileName?.toString() == DNS_SOCKET }
+        val sockets = (listOfNotNull(attempt.brokerSocket) + declared).map { real(it).toString() }.distinct()
         val allowed = writable + readable + readOnly + exceptions
         return Result.success(
             SandboxProfile(
@@ -681,7 +710,7 @@ object Profiles {
                 deniedOperations = DENIED_OPERATIONS,
                 machServices = needs.machServices,
                 unixSockets = sockets,
-                network = SandboxNetwork.BEFORE_PROXY,
+                network = network,
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26, review round 5 of #220 and Loop-252: the workspace and each folder written by a rule of its own, a
                 // sandbox.writable or granted folder and the runner's state folders, are pinned by the real path their rules
@@ -990,9 +1019,17 @@ object Profiles {
     /**
      * The environment of a process under [sandbox], from the [env] it would get: `TMPDIR` the attempt's temporary folder
      * [temp], Loop's own Gradle daemon registry under the [workspace]'s `.scratch/` added at the end of `GRADLE_OPTS`, so
-     * it wins over one the workflow sets while the rest of its options stay, quoted when its path needs it, and clang's module cache under the same
-     * folder unless the workflow names one. Unchanged without a sandbox or under `kind: none`. The agent's environment
-     * gets it in the first runner slice in the sandbox (m5-19), every check's in m5-23.
+     * it wins over one the workflow sets while the rest of its options stay, quoted when its path needs it, and clang's
+     * module cache under the same folder unless the workflow names one, and `GRADLE_DAEMON_BIND_ADDRESS` the IPv6
+     * loopback address `::1` unless the workflow names one (review round 4 of #277): Gradle's daemon and workers listen
+     * there and its client connects there. Its default, `127.0.0.1` on the JVM's dual stack socket, is the IPv4 mapped
+     * `::ffff:127.0.0.1`, which Seatbelt's `localhost`, the loopback rule of a profile, does not match on every macOS: an
+     * offline Gradle build under the loopback only rule failed on the macOS 26 CI runner and passed on macOS 27. When [env]
+     * names the attempt's network proxy ([NetworkProxyEnv.PROXY], m5-33), Gradle's proxy system properties
+     * ([NetworkProxyEnv.gradleOptions]) go into
+     * `GRADLE_OPTS` before the registry: the JVM reads no proxy variable, and Loop never sets `JAVA_TOOL_OPTIONS`.
+     * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
+     * sandbox (m5-19), every check's in m5-23.
      */
     fun environment(
         sandbox: SandboxConfig?,
@@ -1002,10 +1039,12 @@ object Profiles {
     ): Map<String, String> {
         if (sandbox == null || sandbox.none) return env
         val scratch = workspace.resolve(SCRATCH)
-        val registry = gradleOption("-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}")
-        val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $registry" } ?: registry
+        val proxy = NetworkProxyEnv.port(env)?.let { NetworkProxyEnv.gradleOptions(it, NetworkProxyEnv.secret(env)) }.orEmpty()
+        val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
+        val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
         return env + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
-            (CLANG_MODULE_CACHE to (env[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString()))
+            (CLANG_MODULE_CACHE to (env[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
+            (GRADLE_BIND_ADDRESS to (env[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK))
     }
 
     /**

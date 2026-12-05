@@ -115,13 +115,30 @@ public data class SandboxNetwork(
 
     /** Where outbound connections may go. */
     public enum class Outbound {
-        /** Anywhere, until the proxy of m5-33. */
+        /** Anywhere: a process outside any attempt, the sign in of a runner's agent home or a merge risk reviewer. */
         Open,
+
+        /**
+         * Only to the loopback interface (m5-33): every other outbound connection is denied. Behind the attempt's
+         * network proxy, which listens there and allows the hosts of its allow list only, the proxy is the one way out;
+         * with no proxy running, a check of a merge check or a hook after the attempt for example, there is none.
+         * Needs [loopback], or nothing reaches the proxy.
+         */
+        Loopback,
     }
 
     public companion object {
-        /** The rule before the proxy (m5-33): outbound open, loopback allowed, not audited. */
+        /** The rule of a process outside any attempt: outbound open, loopback allowed, not audited. */
         public val BEFORE_PROXY: SandboxNetwork = SandboxNetwork(Outbound.Open, loopback = true)
+
+        /** The rule of a process behind the attempt's network proxy (m5-33): outbound only to loopback, audited. */
+        public val PROXY: SandboxNetwork = SandboxNetwork(Outbound.Loopback, loopback = true)
+
+        /**
+         * The rule of a process of an attempt in the sandbox with no network proxy running (review round 1 of #277): the
+         * same as [PROXY], outbound only to loopback, so no process of an attempt ever gets open outbound.
+         */
+        public val CLOSED: SandboxNetwork = PROXY
     }
 }
 
@@ -183,8 +200,9 @@ public data class SandboxProfile(
  * and rename it. Its [config], what the runtime loads as config, instructions or code, is never writable, whatever
  * else allows it, since the home is shared by every attempt and the reviewer.
  *
- * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, for the
- * proxy's allow list (m5-33). Until the proxy lands, outbound connections stay open and no profile reads them.
+ * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, which the
+ * attempt's network proxy allows for the runner's processes (m5-33). Each is a host name, or `*.` and a name for every
+ * name under it.
  *
  * The [unixSockets] are the system's sockets the runtime connects to, beside the attempt's broker socket, which stays the
  * only socket of Loop's a profile reaches (m5-21): Codex resolves its model API's name through the DNS resolver's socket
