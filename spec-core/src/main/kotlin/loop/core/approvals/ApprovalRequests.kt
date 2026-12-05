@@ -364,7 +364,11 @@ class ApprovalRequests(
             )
         }
         if (!run.isCompleted) {
-            val timeout = attempt.commands.firstOrNull { it.run == request.action }?.timeoutMs?.milliseconds
+            val timeout =
+                attempt.commands
+                    .firstOrNull { it.run == request.action }
+                    ?.timeoutMs
+                    ?.milliseconds
             val stop = timeout?.let { ", and stops it after $it" }.orEmpty()
             return ApprovalReply(
                 json(

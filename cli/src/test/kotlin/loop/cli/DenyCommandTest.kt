@@ -187,8 +187,12 @@ class DenyCommandTest {
     fun `loop run warns on a reload about a listed command the reload puts on the deny list, once`() {
         val push = DenyEntry("push_base", DenyClass.Violation, listOf("git push"))
         val denied = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action) }
-        val started = WorkflowConfig(approvals = ApprovalsConfig(listOf(ApprovalCommand("make deploy-staging"))), deny = DenyList(listOf(push)))
-        val listed = started.copy(approvals = ApprovalsConfig(listOf(ApprovalCommand("make deploy-staging"), ApprovalCommand("git push origin main"))))
+        val started =
+            WorkflowConfig(approvals = ApprovalsConfig(listOf(ApprovalCommand("make deploy-staging"))), deny = DenyList(listOf(push)))
+        val listed =
+            started.copy(
+                approvals = ApprovalsConfig(listOf(ApprovalCommand("make deploy-staging"), ApprovalCommand("git push origin main"))),
+            )
         val publish = DenyEntry("publish", DenyClass.Violation, listOf("make deploy-staging"))
 
         assertEquals(

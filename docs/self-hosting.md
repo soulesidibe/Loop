@@ -17,6 +17,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Sleep while work runs](#sleep-while-work-runs)
    - [Network loss](#network-loss)
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
+   - [Approvals in the middle of a run](#approvals-in-the-middle-of-a-run)
    - [Loop mode on Loop's own backlog](#loop-mode-on-loops-own-backlog)
    - [Release branches](#release-branches)
 5. [GitHub playground](#github-playground)
@@ -188,6 +189,25 @@ Notes:
 - `agent.env` replaces a `GRADLE_OPTS` the host may set. Put JVM settings for the daemon in `gradle.properties` (`org.gradle.jvmargs`) instead.
 - To see an Attempt's daemons, run `./gradlew --status` in its workspace with the same `GRADLE_OPTS`. Without it, `--status` lists the shared pool.
 - `--no-daemon` in the prompt was not chosen: it relies on the agent remembering it and costs a cold JVM on every build.
+
+### Approvals in the middle of a run
+
+Since m5-30 an agent can ask you, with `request_approval`, for a network host or for a command your `WORKFLOW.md` lists under `approvals.commands`. You get a notice through the channel and `hooks.on_human_needed`, and `loop status` lists the request with its id. Answer with `loop approve <identifier> --request <id>` or `loop deny <identifier> --request <id> [reason]` from your own shell; both refuse to run inside an attempt.
+
+Since m5-31 a request waits at most `approvals.timeout_minutes`, 30 by default, measured on Loop's clock from the request and kept across a restart of `loop run`. With no answer by then it is denied: the agent is told `denied: no answer in 30 minutes` and goes on without it or ends with `needs_info`. The request stays in `loop status`, marked `no answer in 30 minutes, so it stays denied`, until you answer it. A late `loop approve` or `loop deny --request <id>` only clears that entry and its notice: the request stays denied, no host is added, no command runs, and the command says so. There is no other way to clear it.
+
+An approved command is run by Loop, never by the agent's own process, since a Seatbelt profile cannot widen a running process. Loop runs it once, in the attempt's workspace, through the attempt's check runner (in the check profile under `sandbox: kind: seatbelt`, unsandboxed under `kind: none`), stops it at its timeout and returns its output to the agent on its next call. List each command as a map with `run`, and an optional `timeout_ms`, 600000 (10 minutes) by default. A plain string is shorthand for `{ run: <string> }`:
+
+```yaml
+approvals:
+  timeout_minutes: 30
+  commands:
+    - run: make deploy-staging
+      timeout_ms: 300000
+    - make smoke-test
+```
+
+The agent must ask for a command exactly as written there. A listed command that is also on the deny list is warned about at startup, since asking for it is refused at once. Loop's own `WORKFLOW.md` lists no command yet. Details in [the 30 minute timeout and the approved command](spec-decisions.md#the-30-minute-timeout-and-the-approved-command-extension-m5-31).
 
 ### Agent commands and the full build
 
