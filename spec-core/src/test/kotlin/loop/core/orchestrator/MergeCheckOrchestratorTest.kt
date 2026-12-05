@@ -37,6 +37,7 @@ import loop.api.TrackerError
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.audit.AttemptAudit
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.MergeCheck
 import loop.core.events.AuditFinished
@@ -441,6 +442,7 @@ class MergeCheckOrchestratorTest {
         frozen: FakeFrozenCommands = FakeFrozenCommands(),
         clones: WorkspaceClones? = null,
         channel: HumanChannel? = null,
+        audits: AttemptAudits = AttemptAudits(),
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -469,6 +471,7 @@ class MergeCheckOrchestratorTest {
             machine = machine,
             frozenCommands = frozen,
             channel = channel ?: HumanChannel.NONE,
+            audits = audits,
         )
     }
 
@@ -614,6 +617,30 @@ class MergeCheckOrchestratorTest {
             assertTrue(sink.events.none { it.kind == AuditViolation.name })
             assertEquals(listOf(Triple(7L, verified, MergeMethod.Merge)), remote.merges)
             assertEquals(listOf("id-t-1" to "done"), tracker.moves)
+        }
+
+    @Test
+    fun `a merge risk reviewer that ran with open outbound in the workspace makes the network incomplete at the merge check`() =
+        runTest {
+            // Review round 2 of #277: the reviewer reaches its model API with open outbound, outside the attempt's proxy.
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val sink = FakeSink()
+            val asked = mutableListOf<String>()
+            val audits =
+                AttemptAudits(reviewedOpen = { key ->
+                    asked += key
+                    true
+                })
+
+            orchestrator(tracker, ancestryRemote(), waiting, sink, audits = audits).tick()
+
+            val finished = sink.data(AuditFinished.name)
+            assertEquals("0", finished[AuditFinished.VIOLATIONS])
+            assertEquals(AttemptAudit.NETWORK, finished[AuditFinished.INCOMPLETE])
+            assertEquals(listOf("t-1"), asked.distinct())
+            assertEquals(listOf("id-t-1" to "done"), tracker.moves, "an incomplete network part never refuses the merge")
         }
 
     /** The notices the human gets. */
