@@ -289,7 +289,9 @@ class BrokerSocket private constructor(
     /**
      * Writes [line] to [channel] within the write timeout, shuts its output down, then reads and drops what the client
      * still sends, at most [MAX_REQUEST_BYTES] within the drain timeout, so the close that follows never resets a
-     * connection whose reply the client has not read yet. [draining] is called once the reply is written.
+     * connection whose reply the client has not read yet. [draining] is called once the reply is written, before the
+     * output is shut down: a client that calls again as soon as it reads the end of its reply finds the room already
+     * made (Loop-271).
      */
     private suspend fun reply(
         channel: SocketChannel,
@@ -297,8 +299,8 @@ class BrokerSocket private constructor(
         draining: () -> Unit = {},
     ) {
         withTimeoutOrNull(options.writeTimeout) { runInterruptible { write(channel, line) } } ?: return
-        channel.shutdownOutput()
         draining()
+        channel.shutdownOutput()
         withTimeoutOrNull(options.drainTimeout) { runInterruptible { drain(channel) } }
     }
 
