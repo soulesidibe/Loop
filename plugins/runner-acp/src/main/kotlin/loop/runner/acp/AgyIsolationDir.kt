@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import loop.runner.process.SafeTree
 import java.io.IOException
 import java.io.UncheckedIOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -14,7 +15,6 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.time.Instant
-import java.util.Comparator
 import java.util.UUID
 
 /**
@@ -50,8 +50,19 @@ internal class AgyIsolationDir private constructor(
         val workspace: Path,
     )
 
-    /** Recursively removes [path]. Tolerates concurrent removal (`NoSuchFileException`). Safe to call twice. */
-    fun delete(): String? = deleteTree(path, "could not remove isolated agy directory $path")
+    /**
+     * The folders of this folder Loop writes in, its root, `antigravity-cli/` and `config/` (m5-22b): the agent's and the
+     * reviewer's profiles make each read only by its literal path ([loop.api.RunnerProcess.files]), so a process the
+     * agent left running can write in them but never rename, remove or replace them with a link, and Loop's writes there
+     * ([SafeTree.writeAtomically]) never land elsewhere.
+     */
+    val nodes: List<Path> get() = listOf(path, path.resolve(SETTINGS_SUBDIR), path.resolve(CONFIG_SUBDIR))
+
+    /**
+     * Removes [path], first moved in one rename into its root, which no agent can write, then deleted there without
+     * following a link ([SafeTree.remove]). Tolerates concurrent removal. Safe to call twice.
+     */
+    fun delete(): String? = removeTree(path, "could not remove isolated agy directory $path")
 
     /** Records that the live session of [owner] in this folder is [runtimeSessionId], the id a `session/load` takes. */
     fun recordSession(
@@ -92,10 +103,9 @@ internal class AgyIsolationDir private constructor(
                 ?: checkMcpConfig()
         if (refusal != null) return refusal
         return try {
-            val settings = path.resolve(SETTINGS_SUBDIR).resolve(SETTINGS_FILE)
-            Files.createDirectories(settings.parent)
-            Files.deleteIfExists(settings)
-            Files.writeString(settings, SETTINGS_JSON, Charsets.UTF_8)
+            val settings = path.resolve(SETTINGS_SUBDIR)
+            if (!Files.exists(settings, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(settings)
+            SafeTree.writeAtomically(settings, SETTINGS_FILE, SETTINGS_JSON)
             null
         } catch (e: IOException) {
             "the strict settings cannot be written to the isolated agy folder $path: ${e.message}"
@@ -122,7 +132,9 @@ internal class AgyIsolationDir private constructor(
             }
         for (entry in entries.sortedBy { it.fileName.toString() }) {
             val name = entry.fileName.toString()
-            val isDirectory = allowed[name] ?: return unexpected("$prefix$name")
+            val isDirectory =
+                allowed[name] ?: (if (prefix.isEmpty() && name.startsWith(PROCESS_TEMP_PREFIX)) true else null)
+                    ?: return unexpected("$prefix$name")
             val expected =
                 if (isDirectory) {
                     Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)
@@ -196,6 +208,12 @@ internal class AgyIsolationDir private constructor(
         /** The root folder under `LOOP_HOME`, beside `attempts/`. */
         const val LOOP_HOME_ROOT_NAME: String = "agy"
         private const val STAGING_PREFIX = ".tmp-"
+
+        /**
+         * The prefix of a process's temporary folder in the folder's root under a sandbox ([AgySandbox.process]),
+         * removed when its process ends; `agy` never loads anything from it.
+         */
+        const val PROCESS_TEMP_PREFIX = ".loop-tmp-"
         private const val STAGING_GRACE_SECONDS = 60L
         private const val MAX_CREATE_ATTEMPTS = 3
         private const val PID_FILE_NAME = ".loop-pid"
@@ -290,10 +308,14 @@ internal class AgyIsolationDir private constructor(
                 for (child in children) {
                     if (!Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) continue
                     val name = child.fileName?.toString().orEmpty()
+                    if (name.startsWith(SafeTree.QUARANTINE_PREFIX)) {
+                        SafeTree.deleteTree(child, "could not remove the agy directory $child moved aside")?.let { errors += it }
+                        continue
+                    }
                     if (name.startsWith(STAGING_PREFIX)) {
                         val mtime = runCatching { Files.getLastModifiedTime(child).toInstant() }.getOrNull()
                         if (mtime == null || mtime.isAfter(now.minusSeconds(stagingGraceSeconds))) continue
-                        deleteTree(child, "could not remove stale agy staging directory $child")?.let { errors += it }
+                        removeTree(child, "could not remove stale agy staging directory $child")?.let { errors += it }
                         continue
                     }
                     val pid = readPid(child)
@@ -304,7 +326,7 @@ internal class AgyIsolationDir private constructor(
                                 runCatching { !Files.exists(Path.of(record.workspace)) }.getOrDefault(false)
                         if (!workspaceGone) continue
                     }
-                    deleteTree(child, "could not remove stale agy directory $child")?.let { errors += it }
+                    removeTree(child, "could not remove stale agy directory $child")?.let { errors += it }
                 }
             }
             return errors
@@ -321,12 +343,13 @@ internal class AgyIsolationDir private constructor(
             issueId: String,
             runtimeSessionId: String,
             ownerPid: Long = ProcessHandle.current().pid(),
+            agentHome: Path? = null,
         ): AgyIsolationDir? {
             val resolvedHome = canonicalizeBase(homeDir)
             for (root in roots(homeDir, loopHome)) {
                 val children = listChildren(root, mutableListOf()) ?: continue
                 for (child in children) {
-                    if (child.fileName.toString().startsWith(STAGING_PREFIX)) continue
+                    if (child.fileName.toString().startsWith(".")) continue
                     if (!Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) continue
                     val record = readRecord(child) ?: continue
                     if (record.state != STATE_KEPT || record.runtimeSessionId != runtimeSessionId) continue
@@ -338,7 +361,7 @@ internal class AgyIsolationDir private constructor(
                             writeRecord(child, record.copy(state = STATE_LIVE))
                         }
                     if (claimed.isFailure) return null
-                    return AgyIsolationDir(child, relativeTo(resolvedHome, child))
+                    return AgyIsolationDir(child, relativeTo(agentHome?.let(::canonicalizeBase) ?: resolvedHome, child))
                 }
             }
             return null
@@ -361,11 +384,11 @@ internal class AgyIsolationDir private constructor(
             for (root in roots(homeDir, loopHome)) {
                 val children = listChildren(root, errors) ?: continue
                 for (child in children) {
-                    if (child.fileName.toString().startsWith(STAGING_PREFIX)) continue
+                    if (child.fileName.toString().startsWith(".")) continue
                     if (except != null && child == except) continue
                     val record = readRecord(child) ?: continue
                     if (record.state != STATE_KEPT || record.projectId != projectId || record.issueId != issueId) continue
-                    deleteTree(child, "could not remove superseded agy directory $child")?.let { errors += it }
+                    removeTree(child, "could not remove superseded agy directory $child")?.let { errors += it }
                 }
             }
             return errors
@@ -373,7 +396,9 @@ internal class AgyIsolationDir private constructor(
 
         /**
          * Creates an isolated directory under [homeDir] (under [loopHome] when inside [homeDir]) and writes
-         * `antigravity-cli/settings.json` and `.loop-pid` with [ownerPid].
+         * `antigravity-cli/settings.json`, an empty `config/` and `.loop-pid` with [ownerPid]. Under a sandbox `agy` runs
+         * with its [agentHome] as `HOME` (m5-22b): the folder is made in the same root, outside the agent home, and named
+         * relative to the agent home, `../agy/<attempt>-<id>`, which `agy` accepts.
          */
         fun create(
             homeDir: Path,
@@ -386,12 +411,13 @@ internal class AgyIsolationDir private constructor(
                     .replace("-", "")
                     .take(8),
             ownerPid: Long = ProcessHandle.current().pid(),
+            agentHome: Path? = null,
         ): AgyIsolationDir {
             val resolvedHome = canonicalizeBase(homeDir)
             val parent = creationRoot(resolvedHome, loopHome)
             val targetDir = parent.resolve("${safeSegment(attemptId)}-$uniqueId")
-            val relativePath = relativeTo(resolvedHome, targetDir)
-            require(relativePath.isNotEmpty() && !relativePath.startsWith("..")) {
+            val relativePath = relativeTo(agentHome?.let(::canonicalizeBase) ?: resolvedHome, targetDir)
+            require(relativePath.isNotEmpty() && (agentHome != null || !relativePath.startsWith(".."))) {
                 "isolated agy directory must be relative under HOME: $relativePath"
             }
 
@@ -403,6 +429,7 @@ internal class AgyIsolationDir private constructor(
                     val settingsPath = stagingDir.resolve(SETTINGS_SUBDIR).resolve(SETTINGS_FILE)
                     Files.createDirectories(settingsPath.parent)
                     Files.writeString(settingsPath, SETTINGS_JSON, Charsets.UTF_8)
+                    Files.createDirectories(stagingDir.resolve(CONFIG_SUBDIR))
                     Files.writeString(stagingDir.resolve(PID_FILE_NAME), ownerPid.toString(), Charsets.UTF_8)
                     try {
                         Files.move(stagingDir, targetDir, StandardCopyOption.ATOMIC_MOVE)
@@ -464,19 +491,13 @@ internal class AgyIsolationDir private constructor(
 
         private fun readPid(dir: Path): Long? =
             runCatching {
-                val pidFile = dir.resolve(PID_FILE_NAME)
-                if (Files.isRegularFile(pidFile, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.readString(pidFile, Charsets.UTF_8).trim().toLongOrNull()
-                } else {
-                    null
-                }
+                SafeTree.read(dir.resolve(PID_FILE_NAME))?.trim()?.toLongOrNull()
             }.getOrNull()
 
         private fun readRecord(dir: Path): Record? =
             runCatching {
-                val file = dir.resolve(RECORD_FILE_NAME)
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null
-                AcpFraming.json.decodeFromString(Record.serializer(), Files.readString(file, Charsets.UTF_8))
+                val text = SafeTree.read(dir.resolve(RECORD_FILE_NAME)) ?: return null
+                AcpFraming.json.decodeFromString(Record.serializer(), text)
             }.getOrNull()
 
         /** Writes [record] beside a temporary file and moves it over [RECORD_FILE_NAME], so a reader never sees half of it. */
@@ -485,25 +506,15 @@ internal class AgyIsolationDir private constructor(
             record: Record,
         ) = writeAtomically(dir, RECORD_FILE_NAME, AcpFraming.json.encodeToString(Record.serializer(), record))
 
-        /** Writes [text] to a temporary file in [dir] and moves it over [name] in one step, replacing any file there. */
+        /**
+         * Writes [text] to [name] in [dir], a folder of [nodes] the agent cannot replace, through a new file beside it and
+         * one rename, so a reader never sees half of it and a link planted at [name] is replaced, never written through.
+         */
         private fun writeAtomically(
             dir: Path,
             name: String,
             text: String,
-        ) {
-            val file = dir.resolve(name)
-            val temp = dir.resolve("$name.${UUID.randomUUID().toString().take(8)}")
-            try {
-                Files.writeString(temp, text, Charsets.UTF_8)
-                try {
-                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                } catch (ignored: AtomicMoveNotSupportedException) {
-                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
-                }
-            } finally {
-                Files.deleteIfExists(temp)
-            }
-        }
+        ) = SafeTree.writeAtomically(dir, name, text)
 
         private fun unexpected(what: String): String = "the isolated agy folder holds $what, which Loop did not expect"
 
@@ -519,39 +530,20 @@ internal class AgyIsolationDir private constructor(
             stagingDir: Path,
             primary: Throwable,
         ) {
-            try {
-                if (Files.exists(stagingDir)) {
-                    Files.walk(stagingDir).use { stream ->
-                        stream.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
-                    }
-                }
-            } catch (ignored: NoSuchFileException) {
-                // Already removed.
-            } catch (e: UncheckedIOException) {
-                if (e.cause !is NoSuchFileException) primary.addSuppressed(e)
-            } catch (t: Throwable) {
-                primary.addSuppressed(t)
+            SafeTree.deleteTree(stagingDir, "could not remove the staging directory $stagingDir")?.let {
+                primary.addSuppressed(IOException(it))
             }
         }
 
-        private fun deleteTree(
+        /**
+         * Removes [dir], a folder of a root an agent may have written, first moved in one rename into that root, which
+         * no agent can write, then deleted there without following a link (m5-22b, [SafeTree.remove]): a process the agent
+         * left running can no longer swap a folder of it for a link between Loop's check and its next step.
+         */
+        private fun removeTree(
             dir: Path,
             prefix: String,
-        ): String? =
-            try {
-                if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.walk(dir).use { stream ->
-                        stream.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
-                    }
-                }
-                null
-            } catch (ignored: NoSuchFileException) {
-                null
-            } catch (e: IOException) {
-                "$prefix: ${e.message}"
-            } catch (e: UncheckedIOException) {
-                if (e.cause is NoSuchFileException) null else "$prefix: ${e.cause?.message ?: e.message}"
-            }
+        ): String? = SafeTree.remove(dir, dir.toAbsolutePath().parent, prefix)
 
         private fun safeSegment(raw: String): String =
             raw

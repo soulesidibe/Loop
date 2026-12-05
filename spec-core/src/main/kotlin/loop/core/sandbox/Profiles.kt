@@ -179,9 +179,9 @@ object Profiles {
 
     private const val DEVICE_FDS = "/dev/fd"
 
-    /** The secret folders and files of the home folder, unreadable whatever allows them. */
-    private val SECRET_FOLDERS = listOf(".ssh", ".config/gh", ".aws")
-    private val SECRET_FILES = listOf(".git-credentials", ".config/git/credentials", ".netrc", ".docker/config.json")
+    /** The secret folders and files of the home folder, unreadable whatever allows them; the audit reads them too (m5-27). */
+    internal val SECRET_FOLDERS = listOf(".ssh", ".config/gh", ".aws")
+    internal val SECRET_FILES = listOf(".git-credentials", ".config/git/credentials", ".netrc", ".docker/config.json")
 
     private const val KEYCHAINS = "Library/Keychains"
     private const val GIT_CREDENTIAL = "git-credential-"
