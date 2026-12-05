@@ -2,6 +2,7 @@ package loop.core.broker
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -14,6 +15,7 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.core.approvals.ApprovalAttempt
 import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.RunStop
 import loop.core.events.BrokerCall
 import loop.core.events.EventDefinition
 import loop.core.events.FollowupRequested
@@ -82,7 +84,27 @@ class ToolBroker(
      * Drops what the broker kept of [attemptId], once its token is revoked. Its writes are closed first, and this
      * returns once the ones in flight are done (Loop-160), so a later request queues nothing.
      */
-    fun forget(attemptId: AttemptId) = ledgers.forget(attemptId)
+    fun forget(attemptId: AttemptId) {
+        // m5-31: the approved commands of the attempt still running are stopped first and waited for, within a bound,
+        // while its gate still takes the record of their end. The revoke runs on Loop's io, so this blocks no loop.
+        approvals?.let { requests -> runBlocking { requests.stopRuns(attemptId, RunStop.AttemptEnded) } }
+        ledgers.forget(attemptId)
+        approvals?.forget(attemptId)
+    }
+
+    /**
+     * The turn of [attemptId] ended (m5-31): its approved commands still running are stopped and waited for, within a
+     * bound, and none starts until [turnStarting], so none writes in the workspace while Loop applies the turn's
+     * requests or verifies.
+     */
+    suspend fun turnEnded(attemptId: AttemptId) {
+        approvals?.stopRuns(attemptId, RunStop.TurnEnded)
+    }
+
+    /** A turn of [attemptId] starts (m5-31): its approved commands may start again. */
+    fun turnStarting(attemptId: AttemptId) {
+        approvals?.resumeRuns(attemptId)
+    }
 
     /** Answers one protocol [line], always with one reply line. */
     suspend fun answer(line: String): String {
@@ -433,8 +455,11 @@ class ToolBroker(
                 identifier = grant.issueIdentifier,
                 attemptId = grant.attemptId,
                 runner = grant.runner,
-                commands = grant.approvalCommands,
+                commands = grant.approvals.commands,
                 deny = grant.deny,
+                timeout = grant.approvals.timeout,
+                workspace = grant.workspace(),
+                checks = grant.checks,
                 network = grant.network,
             )
         val answer =

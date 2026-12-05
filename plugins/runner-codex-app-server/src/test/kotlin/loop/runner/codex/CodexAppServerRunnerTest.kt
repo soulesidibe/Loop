@@ -564,10 +564,14 @@ class CodexAppServerRunnerTest {
 
     @Test
     fun `contract before a handshake, SessionStarted first, ids on every event, one TurnFailed last and nothing undeclared`() {
+        val first = accountUpdated()
+        val second = ServerNotification.AccountUpdated(params = AccountUpdatedNotification(authMode = AuthMode.APIKEY))
         val server =
             FakeAppServer.write(dir) {
-                notification(accountUpdated())
+                notification(first)
                 stderr("codex: shutting down")
+                notification(second)
+                stderr("codex: bye")
                 exit(3)
             }
 
@@ -582,9 +586,18 @@ class CodexAppServerRunnerTest {
         assertEquals("port_exit: exit code 3, before the initialize response", failed.reason)
         assertNull(failed.category)
         assertTrue(events.none { it is RunnerEvent.Usage || it is RunnerEvent.UsageEstimate || it is RunnerEvent.ContextUsage }, "$events")
-        // The output read before the end is all there, in order, between the start and the terminal event.
-        val output = events.filterIsInstance<RunnerEvent.Output>()
-        assertEquals(listOf(Stream.Stdout, Stream.Stderr), output.map { it.stream })
+        // Loop-274: the output read before the end is all there, each stream in its own order, between the start and the
+        // terminal event. The launcher reads stdout and stderr from two pipes in two readers, so no order holds across
+        // the streams, and none is asserted.
+        val output = events.withIndex().filter { it.value is RunnerEvent.Output }
+        assertTrue(output.all { it.index in 1 until events.lastIndex }, "$events")
+        val lines = output.map { it.value as RunnerEvent.Output }
+        assertEquals(
+            listOf(first, second).map { CodexJson.format.encodeToString(ServerNotification.serializer(), it) },
+            lines.filter { it.stream == Stream.Stdout }.map { it.line },
+            "$events",
+        )
+        assertEquals(listOf("codex: shutting down", "codex: bye"), lines.filter { it.stream == Stream.Stderr }.map { it.line }, "$events")
     }
 
     @Test
