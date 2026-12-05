@@ -6,6 +6,7 @@ import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
+import loop.core.sandbox.HostPattern
 import kotlin.time.Instant
 
 /** What a mid run approval request asks for (m5-30): a network host, or a command of `approvals.commands`. */
@@ -47,6 +48,18 @@ data class ApprovalRequest(
     val answer: ApprovalAnswer? = null,
 ) {
     val pending: Boolean get() = answer == null
+
+    /**
+     * The [action] as a human reads it: a host asked with no port says the ports it covers, 443 and 80 (review round 1 of
+     * #277), so whoever approves it knows what opens.
+     */
+    val shownAction: String
+        get() =
+            if (kind == ApprovalKind.Host && HostPattern.normalize(action)?.second == null) {
+                "$action (ports ${HostPattern.DEFAULT_PORTS.joinToString(" and ")})"
+            } else {
+                action
+            }
 }
 
 /**

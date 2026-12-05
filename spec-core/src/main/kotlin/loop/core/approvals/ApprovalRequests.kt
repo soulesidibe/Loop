@@ -196,7 +196,8 @@ class ApprovalRequests(
 
     /**
      * Whether the attempt may ask for [host], as [ApprovalHosts] recorded it: always without a proxy or with an empty
-     * `sandbox.network.ask`; else when an entry covers it, a host asked without its port by an entry for every port.
+     * `sandbox.network.ask`; else when an entry covers it, a host asked without its port at both 443 and 80, the ports
+     * it then covers.
      */
     private fun listed(
         attempt: ApprovalAttempt,
@@ -205,7 +206,7 @@ class ApprovalRequests(
         val network = attempt.network ?: return true
         val (name, port) = HostPattern.normalize(host) ?: return false
         if (port != null) return network.askable(name, port)
-        return network.ask.isEmpty() || network.ask.any { it.host.port == null && it.host.matches(name, ANY_PORT) }
+        return HostPattern.DEFAULT_PORTS.all { network.askable(name, it) }
     }
 
     private fun unlisted(
@@ -312,7 +313,7 @@ class ApprovalRequests(
         request: ApprovalRequest,
         proxied: Boolean,
     ): ApprovalReply {
-        val what = "${request.kind.wire} ${request.action}"
+        val what = "${request.kind.wire} ${request.shownAction}"
         val answer = request.answer
         // The agent is told a human answered, never who: the operator's user name is not the agent's to know.
         val (status, message) =
@@ -423,9 +424,6 @@ class ApprovalRequests(
 
         /** The longest action, like the command of a `policy_denied`. */
         const val ACTION_MAX = PolicyDenied.COMMAND_MAX
-
-        /** A port for a host pattern with none: it covers every port, so any one is checked. */
-        private const val ANY_PORT = 0
 
         /** The longest reason kept. */
         const val REASON_MAX = 2000

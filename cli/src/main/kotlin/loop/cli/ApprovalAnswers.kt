@@ -77,7 +77,7 @@ internal fun answerApprovalRequest(
             is ApprovalAnswerOutcome.Answered -> {
                 val request = outcome.request
                 val name = ids.name(request.issueId, request.identifier)
-                val what = "${request.kind.wire} ${request.action}"
+                val what = "${request.kind.wire} ${request.shownAction}"
                 val line =
                     if (approved) {
                         "Approved $what for $name, request ${request.id}. The agent gets the answer the next time it asks. " +

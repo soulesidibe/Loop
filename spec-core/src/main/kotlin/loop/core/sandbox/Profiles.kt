@@ -119,7 +119,8 @@ data class HostPaths(
  * ([brokerSocket]) and the objects a `clone --shared` workspace borrows from the project ([sharedObjects]). The other
  * files the runner generated for the process ([runnerFiles], Claude Code's `--mcp-config`, m5-19) are readable and never
  * writable, like the settings file. [networkProxy] is true when the attempt's network proxy runs (m5-33): the profile
- * then reaches only the loopback interface, where the proxy listens.
+ * then reaches only the loopback interface, where the proxy listens. False, the agent's, a check's and a hook's profile
+ * reach only the loopback interface all the same, with no proxy there to go out through (review round 1 of #277).
  */
 data class AttemptPaths(
     val workspace: Path,
@@ -569,6 +570,9 @@ object Profiles {
      */
     private enum class Process { AGENT, REVIEWER, CHECK, HOLDOUT }
 
+    /** The file name of the system DNS resolver's socket, `/private/var/run/mDNSResponder`, which Codex declares (m5-21). */
+    private const val DNS_SOCKET = "mDNSResponder"
+
     private fun build(
         process: Process,
         sandbox: SandboxConfig,
@@ -673,8 +677,21 @@ object Profiles {
                 withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
                 (if (holdout) emptyList() else listOf(subpath(attempt.holdouts))) +
                 denyReadPaths.map(::resolved)
+        // m5-33 and review round 1 of #277: a process of an attempt reaches only loopback, behind the attempt's network
+        // proxy or, with none running, with no way out at all; never open. Only the merge risk reviewer, outside the
+        // attempt, keeps open outbound for its model API.
+        val network =
+            when {
+                attempt.networkProxy -> SandboxNetwork.PROXY
+                process == Process.REVIEWER -> SandboxNetwork.BEFORE_PROXY
+                else -> SandboxNetwork.CLOSED
+            }
         // m5-21: the broker's socket, the only one of Loop's, then the system's sockets the runtime declares (Codex's DNS).
-        val sockets = (listOfNotNull(attempt.brokerSocket) + needs.unixSockets).map { real(it).toString() }.distinct()
+        // Only to loopback, the DNS resolver's socket is left out: the proxy resolves the names, and a lookup of a name made
+        // of data would carry it out past the proxy.
+        val declared =
+            needs.unixSockets.filterNot { network.outbound == SandboxNetwork.Outbound.Loopback && it.fileName?.toString() == DNS_SOCKET }
+        val sockets = (listOfNotNull(attempt.brokerSocket) + declared).map { real(it).toString() }.distinct()
         val allowed = writable + readable + readOnly + exceptions
         return Result.success(
             SandboxProfile(
@@ -691,8 +708,7 @@ object Profiles {
                 deniedOperations = DENIED_OPERATIONS,
                 machServices = needs.machServices,
                 unixSockets = sockets,
-                // m5-33: behind the attempt's network proxy, only loopback, where it listens; the proxy keeps its allow list.
-                network = if (attempt.networkProxy) SandboxNetwork.PROXY else SandboxNetwork.BEFORE_PROXY,
+                network = network,
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26, review round 5 of #220 and Loop-252: the workspace and each folder written by a rule of its own, a
                 // sandbox.writable or granted folder and the runner's state folders, are pinned by the real path their rules
@@ -1016,7 +1032,7 @@ object Profiles {
     ): Map<String, String> {
         if (sandbox == null || sandbox.none) return env
         val scratch = workspace.resolve(SCRATCH)
-        val proxy = NetworkProxyEnv.port(env)?.let(NetworkProxyEnv::gradleOptions).orEmpty()
+        val proxy = NetworkProxyEnv.port(env)?.let { NetworkProxyEnv.gradleOptions(it, NetworkProxyEnv.secret(env)) }.orEmpty()
         val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
         val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
         return env + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +

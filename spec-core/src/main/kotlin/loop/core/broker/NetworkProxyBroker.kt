@@ -7,20 +7,25 @@ import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.core.approvals.ApprovalKind
 import loop.core.approvals.ApprovalLog
+import loop.core.audit.NetworkAudit
 import loop.core.events.EventDefinition
 import loop.core.sandbox.HostPattern
 import loop.core.sandbox.NetworkConfig
 import loop.core.sandbox.NetworkProxy
 import loop.core.sandbox.NetworkProxyEnv
+import loop.core.sandbox.ProxyLimits
 import loop.core.sandbox.Upstream
+import java.security.SecureRandom
+import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
 
 /**
  * The broker of `loop run` with the network proxy of each attempt (m5-33, story 156). A grant whose attempt runs in the
- * sandbox ([AttemptGrant.network] not null) starts the attempt's own [NetworkProxy] before the agent's first turn, and
- * adds its address to the env [delegate] gives ([NetworkProxyEnv.of]); the revoke stops it. Without a sandbox no proxy
- * starts: nothing would make the processes use it.
+ * sandbox ([AttemptGrant.network] not null) starts the attempt's own [NetworkProxy] before the agent's first turn, with
+ * a new secret, and adds its URL to the env [delegate] gives ([NetworkProxyEnv.of]); the revoke stops it. Without a
+ * sandbox no proxy starts: nothing would make the processes use it. Every proxy of the broker shares the run's
+ * connection slots ([ProxyLimits]).
  *
  * Every refusal of the proxy is a `network_refused` event of the attempt, through [sink], its host redacted by
  * [redactor]. A host off the allow list passes once a human approved a `request_approval` of the attempt for it ([history],
@@ -37,11 +42,19 @@ class NetworkProxyBroker(
     /** Told what went wrong in a proxy, as one sentence without its final period. */
     private val warn: (String) -> Unit = {},
     private val upstream: Upstream = Upstream.direct(),
+    private val limits: ProxyLimits = ProxyLimits(),
+    private val newSecret: () -> String = ::secret,
 ) : AttemptBroker {
-    private val proxies = ConcurrentHashMap<AttemptId, NetworkProxy>()
+    private val proxies = ConcurrentHashMap<AttemptId, Running>()
 
-    /** Whether the proxy of each attempt whose proxy stopped ran from its grant to its revoke ([NetworkProxy.ranThroughout]). */
-    private val ran = ConcurrentHashMap<AttemptId, Boolean>()
+    /** What the audit can say of the network of each attempt whose proxy stopped ([networkAudit]). */
+    private val ran = ConcurrentHashMap<AttemptId, NetworkAudit>()
+
+    /** A proxy of an attempt and the secret its processes give it. */
+    private class Running(
+        val proxy: NetworkProxy,
+        val secret: String,
+    )
 
     override fun grant(grant: AttemptGrant): Map<String, String> {
         val env = delegate.grant(grant)
@@ -49,14 +62,17 @@ class NetworkProxyBroker(
         stop(grant.attemptId)
         ran.remove(grant.attemptId)
         val network = grant.network ?: return env
+        val secret = newSecret()
         val proxy =
             NetworkProxy(
                 allow = network.allow,
+                secret = secret,
                 record = { definition, data -> record(grant, definition, data) },
                 approved = { host, port -> approved(grant, network, host, port) },
                 upstream = upstream,
                 redact = redactor::redact,
                 warn = { warn("${grant.issueIdentifier}: $it") },
+                limits = limits,
             )
         try {
             proxy.start()
@@ -65,8 +81,8 @@ class NetworkProxyBroker(
             runCatching { delegate.revoke(grant.attemptId) }
             throw IllegalStateException("cannot start the network proxy of the attempt: ${e.message ?: e}", e)
         }
-        proxies[grant.attemptId] = proxy
-        return env + NetworkProxyEnv.of(proxy.address)
+        proxies[grant.attemptId] = Running(proxy, secret)
+        return env + NetworkProxyEnv.of(proxy.address, secret)
     }
 
     override fun revoke(attemptId: AttemptId) {
@@ -78,7 +94,13 @@ class NetworkProxyBroker(
     }
 
     /** Where the network proxy of [attemptId] listens, `127.0.0.1:<port>`; null when the attempt has none running. */
-    fun address(attemptId: AttemptId): String? = proxies[attemptId]?.address
+    fun address(attemptId: AttemptId): String? = proxies[attemptId]?.proxy?.address
+
+    /**
+     * The env that sends a process of [attemptId] through its running network proxy ([NetworkProxyEnv.of]), a check's;
+     * null when the attempt has none running, whose processes then reach only loopback.
+     */
+    fun env(attemptId: AttemptId): Map<String, String>? = proxies[attemptId]?.let { NetworkProxyEnv.of(it.proxy.address, it.secret) }
 
     /**
      * Adds [hosts], what a runner's process declares ([loop.api.SandboxNeeds.hosts]), to the allow list of the proxy of
@@ -88,7 +110,7 @@ class NetworkProxyBroker(
         attemptId: AttemptId,
         hosts: List<String>,
     ) {
-        val proxy = proxies[attemptId] ?: return
+        val proxy = proxies[attemptId]?.proxy ?: return
         val patterns =
             hosts.mapNotNull { host ->
                 HostPattern.parse(host).also { if (it == null) warn("a runner declares $host, which is not a host the proxy can allow") }
@@ -97,15 +119,23 @@ class NetworkProxyBroker(
     }
 
     /**
-     * Whether the network of [attemptId] is audited (m5-27): its proxy started at the grant, before the agent's first
-     * turn, and never stopped but by the revoke. False for an attempt with no proxy.
+     * What the audit (m5-27) can say of the network of [attemptId]: audited when its proxy started at the grant, before
+     * the agent's first turn, never stopped but by the revoke and recorded every refusal; incomplete when it ran so but a
+     * refusal could not be recorded; not audited otherwise, an attempt with no proxy included.
      */
-    fun networkAudited(attemptId: AttemptId): Boolean = proxies[attemptId]?.ranThroughout() ?: ran[attemptId] ?: false
+    fun networkAudit(attemptId: AttemptId): NetworkAudit = proxies[attemptId]?.proxy?.let(::auditOf) ?: ran[attemptId] ?: NetworkAudit.NOT_AUDITED
+
+    private fun auditOf(proxy: NetworkProxy): NetworkAudit =
+        when {
+            !proxy.ranThroughout() -> NetworkAudit.NOT_AUDITED
+            !proxy.recordedAll() -> NetworkAudit.INCOMPLETE
+            else -> NetworkAudit.AUDITED
+        }
 
     private fun stop(attemptId: AttemptId) {
-        proxies.remove(attemptId)?.let { proxy ->
-            ran[attemptId] = proxy.ranThroughout()
-            proxy.close()
+        proxies.remove(attemptId)?.let { running ->
+            ran[attemptId] = auditOf(running.proxy)
+            running.proxy.close()
         }
     }
 
@@ -144,3 +174,8 @@ class NetworkProxyBroker(
         }
     }
 }
+
+/** A new secret of a proxy: 32 random bytes in hex, as a broker token. */
+private fun secret(): String = HexFormat.of().formatHex(ByteArray(SECRET_BYTES).also(SecureRandom()::nextBytes))
+
+private const val SECRET_BYTES = 32

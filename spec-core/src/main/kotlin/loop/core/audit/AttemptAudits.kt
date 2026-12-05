@@ -15,14 +15,14 @@ import kotlin.coroutines.CoroutineContext
  * The audits of a run (m5-27): one [AttemptAudit] per attempt ([of]), all reading the run's events through one
  * [AuditTrail]. Every sink the run records into goes through [watching], the orchestrator's and the tool broker's, so a
  * `policy_denied` event reaches the audit whoever records it. [home] and [keychainFile] are the host's, whose secret
- * paths are deny list paths; the defaults read the process env, as the cli does. [networkAudited] tells whether the
- * network proxy of an attempt ran for the whole attempt (m5-33, [loop.core.broker.NetworkProxyBroker.networkAudited]).
+ * paths are deny list paths; the defaults read the process env, as the cli does. [networkAudited] tells what the audit
+ * can say of the network of an attempt (m5-33, [loop.core.broker.NetworkProxyBroker.networkAudit]).
  */
 class AttemptAudits(
     private val home: Path = defaultHome(),
     private val keychainFile: Path = KeychainSecrets.fileOf(System.getenv()),
     private val trail: AuditTrail = AuditTrail(),
-    private val networkAudited: (AttemptId) -> Boolean = { false },
+    private val networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
 ) {
     /** [sink] with every event read by the audits first. */
     fun watching(sink: EventSink): EventSink = trail.watching(sink)
@@ -84,7 +84,7 @@ class AttemptAudits(
             saveEvidence = saveEvidence,
             io = io,
             session = session,
-            network = { sandboxed && networkAudited(attemptId) },
+            network = { if (sandboxed) networkAudited(attemptId) else NetworkAudit.NOT_AUDITED },
         )
     }
 

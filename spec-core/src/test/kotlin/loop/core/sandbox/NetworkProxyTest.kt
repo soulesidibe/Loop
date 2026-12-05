@@ -7,7 +7,9 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -39,7 +41,8 @@ class NetworkProxyTest {
                 thread(isDaemon = true) {
                     socket.use {
                         val head = readHead(it.getInputStream())
-                        val body = "hello from upstream, asked ${head.lineSequence().first()}"
+                        val host = head.lineSequence().firstOrNull { line -> line.startsWith("Host:", ignoreCase = true) }
+                        val body = "hello from upstream, asked ${head.lineSequence().first()}, $host"
                         it.getOutputStream().write(
                             "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(),
                         )
@@ -61,13 +64,20 @@ class NetworkProxyTest {
         allow: List<String> = emptyList(),
         approved: suspend (String, Int) -> Boolean = { _, _ -> false },
         connect: Upstream = fake,
+        limits: ProxyLimits = ProxyLimits(),
+        record: suspend (EventDefinition, Map<String, String>) -> Unit = { definition, data -> recorded += definition.name to data },
+        spawn: (Runnable) -> Unit = { Thread.ofVirtual().start(it) },
+        patterns: List<HostPattern> = allow.map { HostPattern.parse(it) ?: error("not a host pattern: $it") },
     ): NetworkProxy =
         NetworkProxy(
-            allow = allow.map { HostPattern.parse(it) ?: error("not a host pattern: $it") },
-            record = { definition: EventDefinition, data: Map<String, String> -> recorded += definition.name to data },
+            allow = patterns,
+            secret = SECRET,
+            record = record,
             approved = approved,
             upstream = connect,
             nanoTime = { now },
+            limits = limits,
+            spawn = spawn,
         ).also {
             proxies += it
             it.start()
@@ -180,6 +190,177 @@ class NetworkProxyTest {
         assertFailsWith<LocalAddressException> { Upstream.direct { listOf(loopback) }.connect("rebind.example.com", 443, true) }
     }
 
+    @Test
+    fun `a request without the attempt's secret, or with another, is answered 407 and records nothing`() {
+        val proxy = proxy(allow = listOf("registry.example.com"))
+
+        val none = tunnel(proxy, "registry.example.com:443", secret = null)
+        val wrong = tunnel(proxy, "registry.example.com:443", secret = "another-attempts")
+        val refused = tunnel(proxy, "exfil.example.org:443", secret = null)
+        val plainNone = plain(proxy, "http://registry.example.com/", secret = null)
+
+        listOf(none, wrong, refused, plainNone).forEach { answer ->
+            assertTrue(answer.startsWith("HTTP/1.1 407"), answer)
+            assertTrue("Proxy-Authenticate: Basic realm=\"Loop\"" in answer, answer)
+        }
+        assertEquals(emptyList(), connected.toList(), "nothing went out")
+        assertEquals(emptyList(), recorded.toList(), "a request of another attempt is never recorded on this one")
+        assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"), "with the secret it passes")
+    }
+
+    @Test
+    fun `a host of the allow list whose name resolves to a private or loopback address is refused, unless its entry says local`() {
+        val resolvesLocal = Upstream.direct { listOf(loopback) }
+        val public = proxy(allow = listOf("repo.example.com"), connect = resolvesLocal)
+        val port = upstream.localPort
+        val local = proxy(patterns = listOf(HostPattern("repo.example.com", port = port, local = true)), connect = resolvesLocal)
+
+        val refused = tunnel(public, "repo.example.com:443")
+        val passed = tunnel(local, "repo.example.com:$port")
+
+        assertTrue(refused.startsWith("HTTP/1.1 403"), refused)
+        assertTrue(passed.startsWith("HTTP/1.1 200"), passed)
+        assertEquals(
+            listOf(mapOf(NetworkRefused.HOST to "repo.example.com:443", NetworkRefused.REASON to NetworkRefused.LOCAL_ADDRESS)),
+            recorded.map { it.second },
+        )
+    }
+
+    @Test
+    fun `a host written with no port covers ports 443 and 80 only`() {
+        val proxy = proxy(allow = listOf("registry.example.com"))
+
+        assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"))
+        assertTrue(plain(proxy, "http://registry.example.com/").startsWith("HTTP/1.1 200"))
+        val other = tunnel(proxy, "registry.example.com:8443")
+
+        assertTrue(other.startsWith("HTTP/1.1 403"), other)
+        assertEquals(listOf("registry.example.com:8443"), recorded.map { it.second[NetworkRefused.HOST] })
+    }
+
+    @Test
+    fun `a plain http request goes out with its target as the Host header, never the one the client wrote`() {
+        val proxy = proxy(allow = listOf("repo.example.com"))
+
+        val answer = plain(proxy, "http://repo.example.com/a.pom", host = "fronted.example.org")
+        val ported = plain(proxy(allow = listOf("repo.example.com:8080")), "http://repo.example.com:8080/a.pom", host = "x.example.org")
+
+        assertTrue("Host: repo.example.com" in answer && "fronted" !in answer, answer)
+        assertTrue("Host: repo.example.com:8080" in ported && "x.example.org" !in ported, ported)
+    }
+
+    @Test
+    fun `connections past the proxy's cap or the run's shared cap are answered 503, and a slot frees when one ends`() {
+        val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(connections = 2, slots = ConnectionSlots(10)))
+        val shared = ConnectionSlots(3)
+        val a = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(slots = shared))
+        val b = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(slots = shared))
+
+        val held = List(2) { openTunnel(proxy, "registry.example.com:443") }
+        val past = tunnel(proxy, "registry.example.com:443")
+        held.first().close()
+        val freed = eventually { tunnel(proxy, "registry.example.com:443") }
+        val heldShared = List(2) { openTunnel(a, "registry.example.com:443") } + openTunnel(b, "registry.example.com:443")
+        val pastShared = tunnel(b, "registry.example.com:443")
+
+        assertTrue(past.startsWith("HTTP/1.1 503"), past)
+        assertTrue(freed.startsWith("HTTP/1.1 200"), freed)
+        assertTrue(pastShared.startsWith("HTTP/1.1 503"), pastShared)
+        (held + heldShared).forEach { it.close() }
+        assertEquals(emptyList(), recorded.toList(), "a busy proxy records no refusal")
+    }
+
+    @Test
+    fun `a tunnel idle past the idle timeout is closed`() {
+        val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(idleTimeoutMs = 200))
+
+        openTunnel(proxy, "registry.example.com:443").use { socket ->
+            val started = System.nanoTime()
+            val read = socket.getInputStream().read()
+            val waited = (System.nanoTime() - started) / 1_000_000
+
+            assertEquals(-1, read, "the tunnel was closed")
+            assertTrue(waited < TIMEOUT_MS, "closed after $waited ms")
+        }
+    }
+
+    @Test
+    fun `the approvals are read at most a few times a second per attempt, whatever the hosts, and the hosts asked stay bounded`() {
+        val lookups = AtomicInteger()
+        val proxy =
+            proxy(
+                approved = { _, _ ->
+                    lookups.incrementAndGet()
+                    false
+                },
+                limits = ProxyLimits(lookupsPerSecond = 3, asked = 8),
+            )
+
+        repeat(10) { tunnel(proxy, "rotate$it.example.org:443") }
+        val first = lookups.get()
+        now += 1_000_000_000L
+        repeat(20) { tunnel(proxy, "again$it.example.org:443") }
+
+        assertEquals(3, first, "the lookups of one second")
+        assertEquals(6, lookups.get(), "three more in the next second")
+        assertTrue(proxy.askedCount() <= 8, "asked holds ${proxy.askedCount()}")
+    }
+
+    @Test
+    fun `a refusal whose record failed is not kept, so it is recorded on the next try, and the record is incomplete`() {
+        var fail = true
+        val proxy =
+            proxy(record = { definition, data ->
+                if (fail) error("the store is down")
+                recorded += definition.name to data
+            })
+
+        tunnel(proxy, "exfil.example.org:443")
+        assertTrue(proxy.ranThroughout())
+        assertEquals(false, proxy.recordedAll())
+        fail = false
+        tunnel(proxy, "exfil.example.org:443")
+
+        assertEquals(listOf("exfil.example.org:443"), recorded.map { it.second[NetworkRefused.HOST] })
+        assertEquals(false, proxy.recordedAll(), "a failed record stays told")
+    }
+
+    @Test
+    fun `a connection the accept loop cannot hand to a thread marks the proxy broken and stops it`() {
+        val proxy = proxy(allow = listOf("registry.example.com"), spawn = { throw OutOfMemoryError("no thread") })
+
+        val answer = runCatching { tunnel(proxy, "registry.example.com:443") }.getOrDefault("")
+
+        assertTrue(!answer.startsWith("HTTP/1.1 200"), answer)
+        assertTrue(eventually { !proxy.ranThroughout() }, "the proxy still says it ran throughout")
+    }
+
+    /** [block] until it gives a value that is not false and holds no `503`, or its last value after two seconds. */
+    private fun <T> eventually(block: () -> T): T {
+        val end = System.nanoTime() + 2_000_000_000L
+        while (true) {
+            val value = block()
+            val done = value != false && !(value is String && value.startsWith("HTTP/1.1 503"))
+            if (done || System.nanoTime() > end) return value
+            Thread.sleep(20)
+        }
+    }
+
+    /** A tunnel to [target] through [proxy], opened and left open with nothing sent through it. */
+    private fun openTunnel(
+        proxy: NetworkProxy,
+        target: String,
+    ): Socket {
+        val socket = Socket()
+        socket.soTimeout = TIMEOUT_MS
+        socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+        socket.getOutputStream().write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n${auth(SECRET)}\r\n".toByteArray())
+        socket.getOutputStream().flush()
+        val head = readHead(socket.getInputStream())
+        assertTrue(head.startsWith("HTTP/1.1 200"), head)
+        return socket
+    }
+
     /**
      * Asks [proxy] for a tunnel to [target], then sends a request through it: the proxy's answer, followed by the
      * upstream's when the tunnel opened.
@@ -187,15 +368,17 @@ class NetworkProxyTest {
     private fun tunnel(
         proxy: NetworkProxy,
         target: String,
+        secret: String? = SECRET,
     ): String =
         Socket().use { socket ->
             socket.soTimeout = TIMEOUT_MS
             socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
             val out = socket.getOutputStream()
-            out.write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray())
+            out.write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n${auth(secret)}\r\n".toByteArray())
             out.flush()
             val head = readHead(socket.getInputStream())
-            if (!head.startsWith("HTTP/1.1 200")) return head + String(socket.getInputStream().readAllBytes())
+            // A proxy that answers before it read the request, a busy one, may reset the connection after its answer.
+            if (!head.startsWith("HTTP/1.1 200")) return head + runCatching { String(socket.getInputStream().readAllBytes()) }.getOrDefault("")
             out.write("GET / HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray())
             out.flush()
             head + String(socket.getInputStream().readAllBytes())
@@ -205,18 +388,28 @@ class NetworkProxyTest {
     private fun plain(
         proxy: NetworkProxy,
         url: String,
+        secret: String? = SECRET,
+        host: String = url.removePrefix("http://").substringBefore('/'),
     ): String =
         Socket().use { socket ->
             socket.soTimeout = TIMEOUT_MS
             socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
-            val host = url.removePrefix("http://").substringBefore('/')
-            socket.getOutputStream().write("GET $url HTTP/1.1\r\nHost: $host\r\nProxy-Connection: keep-alive\r\n\r\n".toByteArray())
+            socket.getOutputStream().write(
+                "GET $url HTTP/1.1\r\nHost: $host\r\nProxy-Connection: keep-alive\r\n${auth(secret)}\r\n".toByteArray(),
+            )
             socket.getOutputStream().flush()
             String(socket.getInputStream().readAllBytes())
         }
 
     private companion object {
         const val TIMEOUT_MS = 10_000
+
+        /** The secret of every proxy of the tests. */
+        const val SECRET = "0123456789abcdef"
+
+        /** The `Proxy-Authorization` line of [secret], with its line end; nothing for none. */
+        fun auth(secret: String?): String =
+            secret?.let { "Proxy-Authorization: Basic ${Base64.getEncoder().encodeToString("loop:$it".toByteArray())}\r\n" }.orEmpty()
 
         /** The head of an HTTP message, up to and including its empty line. */
         fun readHead(input: InputStream): String {

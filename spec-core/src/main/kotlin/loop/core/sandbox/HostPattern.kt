@@ -4,19 +4,22 @@ package loop.core.sandbox
  * A host of the network allow list (m5-33): a DNS name of two labels or more whose last label starts with a letter, an
  * IPv4 address in four decimal parts or an IPv6 address in brackets, lower case, with an optional port. A name may start
  * with `*.`, a [wildcard] that covers every name under it, never the name itself: `*.gradle.org` covers
- * `plugins.gradle.org`, not `gradle.org`. Without a [port] it covers every port of the host.
+ * `plugins.gradle.org`, not `gradle.org`. Without a [port] it covers the ports of HTTPS and HTTP, 443 and 80, and no
+ * other (review round 1 of #277). The proxy connects a host only to a public address, unless its pattern is [local]
+ * (`local: true` in `sandbox.network.allow`), for a registry of the owner's own network.
  */
 data class HostPattern(
     val host: String,
     val wildcard: Boolean = false,
     val port: Int? = null,
+    val local: Boolean = false,
 ) {
     /** Whether a connection to [host] at [port], the host as [normalize] gives it, is one this pattern covers. */
     fun matches(
         host: String,
         port: Int,
     ): Boolean {
-        if (this.port != null && this.port != port) return false
+        if (port != (this.port ?: port.takeIf { it in DEFAULT_PORTS })) return false
         return if (wildcard) host.endsWith(".${this.host}") else host == this.host
     }
 
@@ -24,6 +27,9 @@ data class HostPattern(
     override fun toString(): String = (if (wildcard) "*." else "") + host + (port?.let { ":$it" } ?: "")
 
     companion object {
+        /** The ports a pattern written with no port covers: HTTPS's and HTTP's. */
+        val DEFAULT_PORTS: Set<Int> = setOf(443, 80)
+
         private const val MAX_PORT = 65535
         private const val MAX_NAME = 253
         private const val WILDCARD = "*."

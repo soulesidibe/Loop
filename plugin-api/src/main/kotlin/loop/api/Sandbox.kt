@@ -115,23 +115,30 @@ public data class SandboxNetwork(
 
     /** Where outbound connections may go. */
     public enum class Outbound {
-        /** Anywhere: a process with no network proxy, outside an attempt for example. */
+        /** Anywhere: a process outside any attempt, the sign in of a runner's agent home or a merge risk reviewer. */
         Open,
 
         /**
-         * Only to the loopback interface, where the attempt's network proxy listens (m5-33): every other outbound
-         * connection is denied, so the proxy, which allows the hosts of its allow list only, is the one way out.
+         * Only to the loopback interface (m5-33): every other outbound connection is denied. Behind the attempt's
+         * network proxy, which listens there and allows the hosts of its allow list only, the proxy is the one way out;
+         * with no proxy running, a check of a merge check or a hook after the attempt for example, there is none.
          * Needs [loopback], or nothing reaches the proxy.
          */
-        Proxy,
+        Loopback,
     }
 
     public companion object {
-        /** The rule of a process with no network proxy: outbound open, loopback allowed, not audited. */
+        /** The rule of a process outside any attempt: outbound open, loopback allowed, not audited. */
         public val BEFORE_PROXY: SandboxNetwork = SandboxNetwork(Outbound.Open, loopback = true)
 
         /** The rule of a process behind the attempt's network proxy (m5-33): outbound only to loopback, audited. */
-        public val PROXY: SandboxNetwork = SandboxNetwork(Outbound.Proxy, loopback = true)
+        public val PROXY: SandboxNetwork = SandboxNetwork(Outbound.Loopback, loopback = true)
+
+        /**
+         * The rule of a process of an attempt in the sandbox with no network proxy running (review round 1 of #277): the
+         * same as [PROXY], outbound only to loopback, so no process of an attempt ever gets open outbound.
+         */
+        public val CLOSED: SandboxNetwork = PROXY
     }
 }
 

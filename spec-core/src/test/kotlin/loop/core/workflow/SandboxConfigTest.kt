@@ -100,7 +100,12 @@ class SandboxConfigTest {
                 |sandbox:
                 |  kind: seatbelt
                 |  network:
-                |    allow: [repo.maven.apache.org, "*.gradle.org", "registry.npmjs.org:443"]
+                |    allow:
+                |      - repo.maven.apache.org
+                |      - "*.gradle.org"
+                |      - "registry.npmjs.org:443"
+                |      - host: nexus.corp.example
+                |        local: true
                 |    ask:
                 |      - host: "*.githubusercontent.com"
                 |      - pypi.org
@@ -113,6 +118,7 @@ class SandboxConfigTest {
                 HostPattern("repo.maven.apache.org"),
                 HostPattern("gradle.org", wildcard = true),
                 HostPattern("registry.npmjs.org", port = 443),
+                HostPattern("nexus.corp.example", local = true),
             ),
             network?.allow,
         )
@@ -132,6 +138,9 @@ class SandboxConfigTest {
             "sandbox:\n  kind: seatbelt\n  network:\n    allow: [\"*\"]" to "sandbox.network.allow holds *, which is not a host",
             "sandbox:\n  kind: seatbelt\n  network:\n    ask:\n      - name: a.example.com" to "sandbox.network.ask.name is not a key",
             "sandbox:\n  kind: seatbelt\n  network:\n    ask:\n      - {}" to "sandbox.network.ask entry needs a host",
+            "sandbox:\n  kind: seatbelt\n  network:\n    allow:\n      - host: a.example.com\n        local: yes please" to
+                "sandbox.network.allow.local must be true or false",
+            "sandbox:\n  kind: seatbelt\n  network:\n    allow:\n      - port: 443" to "sandbox.network.allow.port is not a key",
         ).forEach { (extra, message) ->
             val result = preflight(extra)
             assertIs<PreflightResult.Failed>(result, extra)
