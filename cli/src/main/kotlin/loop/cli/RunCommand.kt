@@ -25,6 +25,7 @@ import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.audit.NetworkAudit
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.DeniedAction
@@ -432,7 +433,7 @@ class RunCommand(
                     )
                 }
                 withCheckResource(resourceGrants, check, env, waiting) { resourceEnv ->
-                    val checkEnv = checkEnvironment(env + resourceEnv, allowed, host.rawEnv) { networkProxies.get()?.address(it) }
+                    val checkEnv = checkEnvironment(env + resourceEnv, allowed, host.rawEnv) { networkProxies.get()?.env(it) }
                     runner.run(check, cwd, checkEnv, process)
                 }
             }
@@ -480,7 +481,7 @@ class RunCommand(
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
         val audits =
             AttemptAudits(home = host.home, keychainFile = host.keychain.file) { attempt ->
-                networkProxies.get()?.networkAudited(attempt) == true
+                networkProxies.get()?.networkAudit(attempt) ?: NetworkAudit.NOT_AUDITED
             }
         val brokerSink = audits.watching(sink)
         val approvalHistory: suspend (ProjectId) -> Result<List<RecordedEvent>> = { project ->

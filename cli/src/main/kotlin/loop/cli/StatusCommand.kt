@@ -288,7 +288,7 @@ class StatusCommand(
                 details(
                     "issue" to issue,
                     "attempt" to id(request.attemptId.value),
-                    request.kind.wire to PrintableText.oneLine(request.action),
+                    request.kind.wire to PrintableText.oneLine(request.shownAction),
                     "since" to seconds(request.at),
                 )
             val why = PrintableText.oneLine(request.reason)

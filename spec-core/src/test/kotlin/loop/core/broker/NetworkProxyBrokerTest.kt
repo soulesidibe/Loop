@@ -6,6 +6,7 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
+import loop.core.audit.NetworkAudit
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.NetworkRefused
@@ -18,6 +19,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Path
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -74,6 +76,7 @@ class NetworkProxyBrokerTest {
             redactor = Redactor { it },
             history = { Result.success(history.toList()) },
             upstream = Upstream { _, _, _ -> Socket(loopback, upstream.localPort) },
+            newSecret = { SECRET },
         )
 
     @AfterTest
@@ -88,11 +91,12 @@ class NetworkProxyBrokerTest {
     @Test
     fun `an attempt in the sandbox gets its own proxy in its env, refusals are its events, and the audit hears it ran throughout`() {
         val env = broker.grant(grant(NetworkConfig(allow = listOf(HostPattern("repo.example.com")))))
-        val address = env.getValue(NetworkProxyEnv.PROXY)
+        val address = checkNotNull(broker.address(attempt))
 
         assertEquals("t", env[BrokerEnv.TOKEN])
-        assertEquals("http://$address", env["HTTPS_PROXY"])
-        assertEquals(address, broker.address(attempt))
+        assertEquals("http://loop:$SECRET@$address", env["HTTPS_PROXY"])
+        assertEquals("http://loop:$SECRET@$address", env[NetworkProxyEnv.PROXY])
+        assertEquals(env - BrokerEnv.TOKEN, broker.env(attempt), "a check of the attempt gets the same proxy env")
         assertTrue(connect(address, "repo.example.com:443").startsWith("HTTP/1.1 200"))
         assertTrue(connect(address, "api.example.com:443").startsWith("HTTP/1.1 403"))
         broker.allowHosts(attempt, listOf("api.example.com"))
@@ -106,13 +110,15 @@ class NetworkProxyBrokerTest {
         assertEquals("t-1", refusal.issueIdentifier)
         assertEquals("api.example.com:443", refusal.data[NetworkRefused.HOST])
         assertNull(broker.address(attempt))
-        assertTrue(broker.networkAudited(attempt), "the proxy ran from the grant to the revoke")
+        assertNull(broker.env(attempt), "a check after the revoke gets no proxy")
+        assertEquals(NetworkAudit.AUDITED, broker.networkAudit(attempt), "the proxy ran from the grant to the revoke")
         assertEquals(listOf(attempt), revoked)
     }
 
     @Test
     fun `a host a human approved for the attempt opens, and an attempt outside the sandbox gets no proxy`() {
-        val address = broker.grant(grant(NetworkConfig())).getValue(NetworkProxyEnv.PROXY)
+        broker.grant(grant(NetworkConfig()))
+        val address = checkNotNull(broker.address(attempt))
         approval("registry.npmjs.org", attempt)
         approval("other.example.com", AttemptId("attempt-2"))
 
@@ -122,7 +128,38 @@ class NetworkProxyBrokerTest {
         broker.revoke(attempt)
         val env = broker.grant(grant(network = null))
         assertFalse(NetworkProxyEnv.PROXY in env)
-        assertFalse(broker.networkAudited(attempt))
+        assertEquals(NetworkAudit.NOT_AUDITED, broker.networkAudit(attempt))
+    }
+
+    @Test
+    fun `each attempt's proxy has a secret of its own, and a refusal the sink could not keep makes the network incomplete`() {
+        val failing =
+            NetworkProxyBroker(
+                delegate = delegate,
+                sink =
+                    object : EventSink {
+                        override suspend fun record(event: RecordedEvent): Result<Unit> = Result.failure(IllegalStateException("store down"))
+                    },
+                clock = Clock.System,
+                redactor = Redactor { it },
+                history = { Result.success(emptyList()) },
+            )
+        val other = AttemptId("attempt-2")
+        try {
+            val one = failing.grant(grant(NetworkConfig()))
+            val two = failing.grant(grant(NetworkConfig()).copy(attemptId = other))
+            val secret = checkNotNull(NetworkProxyEnv.secret(one))
+
+            assertTrue(secret.length >= 32, secret)
+            assertTrue(secret != NetworkProxyEnv.secret(two), "two attempts share a secret")
+            assertTrue(connect(checkNotNull(failing.address(attempt)), "exfil.example.org:443", secret).startsWith("HTTP/1.1 403"))
+            assertEquals(NetworkAudit.INCOMPLETE, failing.networkAudit(attempt))
+            failing.revoke(attempt)
+            assertEquals(NetworkAudit.INCOMPLETE, failing.networkAudit(attempt), "still incomplete once stopped")
+        } finally {
+            failing.revoke(attempt)
+            failing.revoke(other)
+        }
     }
 
     private fun approval(
@@ -163,11 +200,17 @@ class NetworkProxyBrokerTest {
     private fun connect(
         address: String,
         target: String,
+        secret: String = SECRET,
     ): String =
         Socket().use { socket ->
             socket.soTimeout = 10_000
             socket.connect(InetSocketAddress(loopback, address.substringAfterLast(':').toInt()), 10_000)
-            socket.getOutputStream().write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray())
+            val auth = Base64.getEncoder().encodeToString("loop:$secret".toByteArray())
+            socket.getOutputStream().write("CONNECT $target HTTP/1.1\r\nHost: $target\r\nProxy-Authorization: Basic $auth\r\n\r\n".toByteArray())
             socket.getInputStream().bufferedReader().readLine()
         }
+
+    private companion object {
+        const val SECRET = "secret-of-the-test"
+    }
 }

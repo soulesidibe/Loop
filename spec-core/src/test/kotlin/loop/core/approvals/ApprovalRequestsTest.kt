@@ -284,7 +284,7 @@ class ApprovalRequestsTest {
             val denied = approvals.request(attempt, "b.example.com", "needed").field("message").orEmpty()
 
             assertContains(approved, "A human approved host a.example.com")
-            assertContains(denied, "A human denied host b.example.com, request req2: not today")
+            assertContains(denied, "A human denied host b.example.com (ports 443 and 80), request req2: not today")
             assertFalse("soule" in approved || "soule" in denied, "$approved $denied")
         }
 

@@ -118,9 +118,10 @@ data class SandboxConfig(
  * example. [ask] lists the hosts an agent may ask a human to open with `request_approval`; when it holds any, a request
  * for another host is refused, and with none any public host may be asked for. A host of [allow] needs no request.
  *
- * Each host is a [HostPattern]: a name, `*.` and a name for every name under it, or an IP address, with an optional port.
- * An [ask] entry is a map with a `host` ([NetworkAsk]), so later keys can join it (m5-36's `risk`); a plain string is
- * taken as the host alone.
+ * Each host is a [HostPattern]: a name, `*.` and a name for every name under it, or an IP address, with an optional port;
+ * with none it covers 443 and 80. An [ask] entry is a map with a `host` ([NetworkAsk]), so later keys can join it
+ * (m5-36's `risk`); a plain string is taken as the host alone. An [allow] entry is a host, or a map with a `host` and
+ * `local: true` for a host of the owner's own network: the proxy connects every other host only to a public address.
  */
 data class NetworkConfig(
     val allow: List<HostPattern> = emptyList(),
@@ -136,6 +137,7 @@ data class NetworkConfig(
         private const val ALLOW = "allow"
         private const val ASK = "ask"
         private const val HOST = "host"
+        private const val LOCAL = "local"
         private val KEYS = listOf(ALLOW, ASK)
 
         /**
@@ -175,7 +177,27 @@ data class NetworkConfig(
                             "or an IP address, each with an optional port",
                     )
             }
-            val allow = list(ALLOW).map { host(ALLOW, it) }
+            val allow =
+                list(ALLOW).map { item ->
+                    when (item) {
+                        is Map<*, *> -> {
+                            val entry = item.entries.associate { (name, value) -> name.toString() to value }
+                            entry.keys.firstOrNull { it != HOST && it != LOCAL }?.let { unknown ->
+                                throw WorkflowError.InvalidConfig("$key.$ALLOW.$unknown is not a key of an entry, it takes $HOST and $LOCAL")
+                            }
+                            val local =
+                                when (val value = entry[LOCAL]?.toString()?.trim()?.lowercase()) {
+                                    null -> false
+                                    "true" -> true
+                                    "false" -> false
+                                    else -> throw WorkflowError.InvalidConfig("$key.$ALLOW.$LOCAL must be true or false, got \"$value\"")
+                                }
+                            val host = host(ALLOW, entry[HOST] ?: throw WorkflowError.InvalidConfig("$key.$ALLOW entry needs a $HOST"))
+                            host.copy(local = local)
+                        }
+                        else -> host(ALLOW, item)
+                    }
+                }
             val ask =
                 list(ASK).map { item ->
                     when (item) {

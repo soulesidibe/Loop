@@ -161,6 +161,7 @@ import loop.core.reactions.Reactions
 import loop.core.reactions.SendBackOutcome
 import loop.core.resources.ResourceGrants
 import loop.core.resources.ResourceLocks
+import loop.core.sandbox.NetworkProxyEnv
 import loop.core.template.Template
 import loop.core.template.TemplateEngine
 import loop.core.trackers.AreaLock
@@ -2503,8 +2504,18 @@ class Orchestrator(
             }
         }
 
-        /** The attempt's token under its env name, for the redactor, null without a broker. */
-        private fun brokerToken(): Map<String, String>? = brokerEnv[BrokerEnv.TOKEN]?.let { mapOf(BrokerEnv.TOKEN to it) }
+        /**
+         * The attempt's token under its env name, for the redactor, null without a broker. m5-33: with the secret of the
+         * attempt's network proxy, under its label, so no record shows the proxy's URL whole.
+         */
+        private fun brokerToken(): Map<String, String>? {
+            val secrets =
+                listOfNotNull(
+                    brokerEnv[BrokerEnv.TOKEN]?.let { BrokerEnv.TOKEN to it },
+                    NetworkProxyEnv.secret(brokerEnv)?.let { NetworkProxyEnv.SECRET_LABEL to it },
+                ).toMap()
+            return secrets.takeIf { it.isNotEmpty() }
+        }
 
         /** True once [revokeBroker] ran, so the close path and the end revoke once. */
         private var brokerRevoked = false
