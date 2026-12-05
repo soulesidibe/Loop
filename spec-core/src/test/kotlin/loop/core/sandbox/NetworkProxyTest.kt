@@ -9,6 +9,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -145,6 +148,65 @@ class NetworkProxyTest {
         assertTrue(again.startsWith("HTTP/1.1 200"), again)
         assertEquals(listOf("registry.npmjs.org:443", "registry.npmjs.org:443"), connected.toList())
         assertEquals(listOf(NetworkRefused.name), recorded.map { it.first })
+    }
+
+    @Test
+    fun `parallel first requests to an approved host wait for the one read in flight, all pass and nothing is recorded`() {
+        // Review round 3 of #277: a request that came while the read of its host was under way was refused and recorded.
+        val reads = AtomicInteger()
+        val proxy =
+            proxy(approved = { _, _ ->
+                reads.incrementAndGet()
+                Thread.sleep(200)
+                true
+            })
+
+        val answers = parallel(8) { tunnel(proxy, "approved.example.org:443") }
+
+        answers.forEach { assertTrue(it.startsWith("HTTP/1.1 200"), it) }
+        assertEquals(1, reads.get(), "one read for the host")
+        assertEquals(emptyList(), recorded.toList())
+        assertEquals(true, proxy.recordedAll())
+    }
+
+    @Test
+    fun `parallel first requests to a host not approved share the read that said no, recorded once`() {
+        val reads = AtomicInteger()
+        val proxy =
+            proxy(approved = { _, _ ->
+                reads.incrementAndGet()
+                Thread.sleep(200)
+                false
+            })
+
+        val answers = parallel(8) { tunnel(proxy, "exfil.example.org:443") }
+
+        answers.forEach { assertTrue(it.startsWith("HTTP/1.1 403"), it) }
+        assertEquals(1, reads.get(), "one read for the host")
+        assertEquals(listOf("exfil.example.org:443"), recorded.map { it.second[NetworkRefused.HOST] })
+    }
+
+    @Test
+    fun `the time a read said no is taken when it ended, so an approval during a slow read is seen a second later`() {
+        val approvals = Collections.synchronizedSet(mutableSetOf<String>())
+        val proxy =
+            proxy(approved = { host, _ ->
+                val yes = host in approvals
+                // The read is slow: the clock moves past a second while it runs.
+                now += 1_500_000_000L
+                yes
+            })
+
+        val before = tunnel(proxy, "registry.npmjs.org:443")
+        approvals += "registry.npmjs.org"
+        now += 500_000_000L
+        val soon = tunnel(proxy, "registry.npmjs.org:443")
+        now += 500_000_000L
+        val after = tunnel(proxy, "registry.npmjs.org:443")
+
+        assertTrue(before.startsWith("HTTP/1.1 403"), before)
+        assertTrue(soon.startsWith("HTTP/1.1 403"), "the no is less than a second old: $soon")
+        assertTrue(after.startsWith("HTTP/1.1 200"), after)
     }
 
     @Test
@@ -292,15 +354,51 @@ class NetworkProxyTest {
                 }
             }
         try {
+            eventually { proxy.recordedAll() == false }
+            // Review round 3 of #277: a connection waits a second for its head before a newer one may close it.
+            now += 1_000_000_000L
             val first = tunnel(proxy, "registry.example.com:443")
             val second = tunnel(proxy, "registry.example.com:443")
 
             assertTrue(first.startsWith("HTTP/1.1 200") && "hello from upstream" in first, first)
             assertTrue(second.startsWith("HTTP/1.1 200") && "hello from upstream" in second, second)
             assertEquals(-1, strangers.first().getInputStream().read(), "the oldest stranger was closed for the newer ones")
-            assertEquals(true, proxy.recordedAll(), "no request of the attempt was turned away")
+            // A connection closed before its head may have been the attempt's own: the record has a gap.
+            assertEquals(false, proxy.recordedAll(), "connections were closed before their head")
             assertEquals(emptyList(), recorded.toList(), "a stranger records nothing")
         } finally {
+            strangers.forEach { runCatching { it.close() } }
+        }
+    }
+
+    @Test
+    fun `a flood of new connections never closes one that waits less than a second for its head`() {
+        // Review round 3 of #277: a client that waited a little before its head was closed by a flood of strangers.
+        val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(unauthenticated = 4))
+        val client = Socket()
+        client.soTimeout = TIMEOUT_MS
+        client.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+        val strangers =
+            List(12) {
+                Socket().apply {
+                    soTimeout = TIMEOUT_MS
+                    connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+                }
+            }
+        try {
+            val turnedAway = strangers.takeLast(4).map { runCatching { String(it.getInputStream().readAllBytes()) }.getOrDefault("") }
+            client.getOutputStream().write(
+                "CONNECT registry.example.com:443 HTTP/1.1\r\nHost: registry.example.com:443\r\n${auth(SECRET)}\r\n".toByteArray(),
+            )
+            client.getOutputStream().flush()
+            val head = readHead(client.getInputStream())
+
+            assertTrue(head.startsWith("HTTP/1.1 200"), head)
+            turnedAway.forEach { assertTrue(it.isEmpty() || it.startsWith("HTTP/1.1 503"), it) }
+            assertEquals(false, proxy.recordedAll(), "connections were turned away before their head")
+            assertEquals(emptyList(), recorded.toList())
+        } finally {
+            client.close()
             strangers.forEach { runCatching { it.close() } }
         }
     }
@@ -409,6 +507,8 @@ class NetworkProxyTest {
         assertTrue(failed.startsWith("HTTP/1.1 503"), failed)
         assertTrue(passed.startsWith("HTTP/1.1 200"), passed)
         assertEquals(emptyList(), recorded.toList())
+        // Review round 3 of #277: the proxy could not judge a request of its attempt, a gap in the record.
+        assertEquals(false, proxy.recordedAll(), "a failed read stays told")
     }
 
     @Test
@@ -438,6 +538,28 @@ class NetworkProxyTest {
 
         assertTrue(!answer.startsWith("HTTP/1.1 200"), answer)
         assertTrue(eventually { !proxy.ranThroughout() }, "the proxy still says it ran throughout")
+    }
+
+    /** Runs [block] on [count] threads at once, its answers in order. */
+    private fun <T> parallel(
+        count: Int,
+        block: () -> T,
+    ): List<T> {
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(count)
+        try {
+            val futures =
+                List(count) {
+                    pool.submit<T> {
+                        start.await()
+                        block()
+                    }
+                }
+            start.countDown()
+            return futures.map { it.get(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     /** [block] until it gives a value that is not false and holds no `503`, or its last value after two seconds. */

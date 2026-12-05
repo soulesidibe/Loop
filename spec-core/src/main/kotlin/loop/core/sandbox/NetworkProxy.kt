@@ -16,6 +16,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Semaphore
@@ -101,14 +102,16 @@ class ConnectionSlots(
  * descriptors, threads or store reads, nor keep an attempt's own client out:
  *
  * - A connection whose request head is not read yet holds no slot. At most [unauthenticated] such connections wait per
- *   proxy, and a new one past them closes the oldest, so strangers that trickle a head never keep the attempt's client,
- *   which sends its head at once, out. Each head must arrive whole within [headTimeoutMs] from the connection, however it
- *   trickles, or the connection is closed.
+ *   proxy. A new one past them closes the oldest when that one waited [headGraceMs] or more, so strangers that trickle a
+ *   head never keep the attempt's client, which sends its head at once, out; else the new one is answered `503` and
+ *   closed (review round 3 of #277), so a flood of strangers never closes a client that waits a little before its head.
+ *   Either way the record has a gap, since Loop cannot tell whose connection it closed. Each head must arrive whole within
+ *   [headTimeoutMs] from the connection, however it trickles, or the connection is closed.
  * - Only a request with the attempt's secret takes a slot: at most [connections] of them open at once, each taking a
  *   slot of the run's [slots] too, a request past either answered `503`.
  * - A tunnel or a plain request is closed once nothing passed either way for [idleTimeoutMs].
  * - The approvals are read at most [lookupsPerSecond] times a second, whatever the hosts, and at most [asked] hosts are
- *   kept with the time of their last read.
+ *   kept, those with a read under way and those a read said no to, with the time it ended.
  */
 data class ProxyLimits(
     val connections: Int = 128,
@@ -117,7 +120,8 @@ data class ProxyLimits(
     val idleTimeoutMs: Int = 10 * 60 * 1000,
     val lookupsPerSecond: Int = 5,
     val asked: Int = 256,
-    val unauthenticated: Int = 16,
+    val unauthenticated: Int = 64,
+    val headGraceMs: Int = 1_000,
 )
 
 /**
@@ -137,15 +141,18 @@ data class ProxyLimits(
  * from another attempt's process that found the port on the shared loopback interface.
  *
  * A host passes when a pattern of [allow] covers it, `sandbox.network.allow` and the runner's hosts ([allowHosts]), or
- * when [approved] says a human approved it for the attempt (`request_approval`, m5-30): read at most once a second per
- * host and port and [ProxyLimits.lookupsPerSecond] times a second in all, and kept for the rest of the attempt once
- * true, so an approval opens the host at once. A request the lookup limit kept from a read, or whose read failed, is
- * answered `503` with `Retry-After: 1` and recorded nowhere (review round 2 of #277): only a read that said no refuses. A host is connected only to a public address ([Upstream]), unless the
- * pattern that allows it says local ([HostPattern.local]). Any other host is answered `403` and recorded as a
+ * when [approved] says a human approved it for the attempt (`request_approval`, m5-30): read once at a time per host
+ * and port, the requests that come while it runs waiting for its answer (review round 3 of #277), read again no sooner
+ * than a second after a read that said no ended, at most [ProxyLimits.lookupsPerSecond] times a second in all, and kept
+ * for the rest of the attempt once true, so an approval opens the host at once. A request the lookup limit kept from a
+ * read, or whose read failed, is answered `503` with `Retry-After: 1` and recorded nowhere (review round 2 of #277): only
+ * a read that said no refuses. A host is connected only to a public address ([Upstream]), unless the pattern that allows
+ * it says local ([HostPattern.local]). Any other host is answered `403` and recorded as a
  * `network_refused` event through [record], its host redacted by [redact], once per host, port and reason, at most
  * [MAX_RECORDED] of them: the audit reads the first as a violation, and a loop of retries records nothing more. A record
  * that fails is not kept, so the next try records it again, and the proxy no longer says it recorded every refusal
- * ([recordedAll]), nor once it turned a request of its attempt away for lack of a slot. A request in any other form is
+ * ([recordedAll]), nor once it turned a request of its attempt away for lack of a slot, closed a connection before its
+ * head for lack of room, or could not read the approvals. A request in any other form is
  * answered `400`, and a host that cannot be reached `502`, neither recorded. The [limits] bound what the proxy holds.
  *
  * Each connection runs on a thread [spawn] starts, a virtual one; [close] stops the proxy and every connection it holds.
@@ -169,8 +176,14 @@ class NetworkProxy(
     /** The hosts and ports a human approved, as asked, connected to a public address only. */
     private val opened: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** When [approved] was last asked about each host and port, in nanoseconds, at most [ProxyLimits.asked] of them. */
-    private val asked = ConcurrentHashMap<String, Long>()
+    /**
+     * When the last read of [approved] that said no ended, in nanoseconds, per host and port, guarded by [lookupLock]:
+     * with [reading], at most [ProxyLimits.asked] of them.
+     */
+    private val asked = HashMap<String, Long>()
+
+    /** The read of [approved] under way per host and port, its answer null when it failed, guarded by [lookupLock]. */
+    private val reading = HashMap<String, CompletableFuture<Boolean?>>()
 
     /** The start of the second of lookups under way, in nanoseconds, and how many it made, guarded by [lookupLock]. */
     private var lookupWindow = Long.MIN_VALUE
@@ -181,8 +194,8 @@ class NetworkProxy(
     private val refusals: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val connections: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
 
-    /** The connections whose request head is not read yet, oldest first, guarded by itself. */
-    private val unread = LinkedHashSet<Socket>()
+    /** The connections whose request head is not read yet, oldest first, with when each came, guarded by itself. */
+    private val unread = LinkedHashMap<Socket, Long>()
     private val clients = AtomicInteger()
     private val server = ServerSocket()
 
@@ -203,6 +216,12 @@ class NetworkProxy(
 
     @Volatile
     private var turnedAway = false
+
+    @Volatile
+    private var crowded = false
+
+    @Volatile
+    private var lookupFailed = false
 
     /** The port the proxy listens on, on 127.0.0.1, once [start]ed. */
     val port: Int get() = server.localPort
@@ -233,13 +252,14 @@ class NetworkProxy(
     fun ranThroughout(): Boolean = started && !broken
 
     /**
-     * False once a refusal could not be recorded, or a request of the attempt was turned away for lack of a slot (review
-     * round 2 of #277): the audit's record of the network is then incomplete.
+     * False once a refusal could not be recorded, a request of the attempt was turned away for lack of a slot (review
+     * round 2 of #277), a connection was closed before its head for lack of room, or the approvals could not be read
+     * (review round 3): the audit's record of the network is then incomplete.
      */
-    fun recordedAll(): Boolean = !recordFailed && !turnedAway
+    fun recordedAll(): Boolean = !recordFailed && !turnedAway && !crowded && !lookupFailed
 
-    /** How many hosts the proxy keeps with the time of their last lookup, at most [ProxyLimits.asked]. */
-    internal fun askedCount(): Int = asked.size
+    /** How many hosts the proxy keeps for its lookups, at most [ProxyLimits.asked]. */
+    internal fun askedCount(): Int = synchronized(lookupLock) { asked.size + reading.size }
 
     override fun close() {
         runCatching { server.close() }
@@ -273,16 +293,35 @@ class NetworkProxy(
 
     /**
      * Hands [socket] to a thread of its own, which reads its head holding no slot. Past [ProxyLimits.unauthenticated]
-     * connections with no head read yet, the oldest is closed (review round 2 of #277).
+     * connections with no head read yet, the oldest is closed when it waited [ProxyLimits.headGraceMs] or more (review
+     * round 2 of #277), else [socket] is answered `503` and closed (review round 3).
      */
     private fun take(socket: Socket) {
+        val now = nanoTime()
+        val grace = limits.headGraceMs * NANOS_PER_MS
+        var admitted = true
         val oldest =
             synchronized(unread) {
-                val oldest = if (unread.size >= limits.unauthenticated) unread.first().also { unread.remove(it) } else null
-                unread += socket
+                val oldest =
+                    if (unread.size < limits.unauthenticated) {
+                        null
+                    } else {
+                        val (first, since) = unread.entries.first()
+                        first.takeIf { now - since >= grace }
+                    }
+                when {
+                    oldest != null -> unread.remove(oldest)
+                    unread.size >= limits.unauthenticated -> admitted = false
+                }
+                if (admitted) unread[socket] = now
                 oldest
             }
+        if (oldest != null || !admitted) crowd()
         oldest?.let { runCatching { it.close() } }
+        if (!admitted) {
+            socket.use { answer(it, UNAVAILABLE, "Loop's network proxy holds as many connections as it may; try again shortly.", RETRY) }
+            return
+        }
         connections += socket
         try {
             spawn {
@@ -328,6 +367,17 @@ class NetworkProxy(
             }
         } catch (e: IOException) {
             // The client or the host went away, or its head missed the deadline: nothing to answer.
+        }
+    }
+
+    /**
+     * Marks the record incomplete once a connection was closed before its head for lack of room (review round 3 of #277):
+     * it may have been one of the attempt's, which then lost a call the proxy never judged.
+     */
+    private fun crowd() {
+        if (!crowded) {
+            crowded = true
+            warn("the network proxy closed a connection before its request head, with as many waiting for theirs as it keeps")
         }
     }
 
@@ -492,58 +542,98 @@ class NetworkProxy(
         if (listed.isNotEmpty()) return Admission.Pass(publicOnly = listed.none { it.local })
         val key = "$host:$port"
         if (key in opened) return Admission.Pass(publicOnly = true)
-        when (lookUp(key)) {
-            Lookup.RECENT -> return Admission.Refused
-            Lookup.LIMITED -> return Admission.Later
-            Lookup.NOW -> Unit
-        }
-        val yes =
-            try {
-                runBlocking { approved(host, port) }
-            } catch (e: CancellationException) {
-                forget(key)
-                throw e
-            } catch (e: Exception) {
-                // Review round 2 of #277: a failed read is no answer, the client is told to try again.
-                forget(key)
-                warn("the network proxy could not read the approvals of $key: ${e.message ?: e}")
-                return Admission.Later
+        val answer =
+            when (val lookup = lookUp(key)) {
+                Lookup.Opened -> true
+                Lookup.Recent -> false
+                Lookup.Limited -> return Admission.Later
+                // Review round 3 of #277: a request that comes while its host is read waits for that read's answer.
+                is Lookup.Wait -> lookup.answer.join()
+                is Lookup.Read -> read(host, port, key, lookup.answer)
             }
-        if (!yes) return Admission.Refused
-        opened += key
-        return Admission.Pass(publicOnly = true)
+        return when (answer) {
+            true -> Admission.Pass(publicOnly = true)
+            false -> Admission.Refused
+            null -> Admission.Later
+        }
     }
 
-    /** What [lookUp] allows: a read [NOW], none since one said no less than a second ago ([RECENT]), or none yet ([LIMITED]). */
-    private enum class Lookup { NOW, RECENT, LIMITED }
+    /**
+     * Reads [approved] for [host] at [port], then hands its answer to the requests waiting on [answer]: true opens the
+     * host, false is kept with the time the read ended, and a read that fails gives null, a gap in the record (review
+     * round 3 of #277), and is answered `503` to try again.
+     */
+    private fun read(
+        host: String,
+        port: Int,
+        key: String,
+        answer: CompletableFuture<Boolean?>,
+    ): Boolean? {
+        var yes: Boolean? = null
+        try {
+            yes = runBlocking { approved(host, port) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lookupFailed = true
+            warn("the network proxy could not read the approvals of $key: ${e.message ?: e}")
+        } finally {
+            if (yes == true) opened += key
+            synchronized(lookupLock) {
+                if (yes == false) asked[key] = nanoTime()
+                reading.remove(key)
+            }
+            answer.complete(yes)
+        }
+        return yes
+    }
 
     /**
-     * Whether the approvals may be read for [key] now: at most once a second per host and port, at most
-     * [ProxyLimits.lookupsPerSecond] times a second in all, and with no more than [ProxyLimits.asked] hosts kept.
+     * What [lookUp] allows: the host is [Opened] already, a [Read] of the approvals now, whose answer the caller gives,
+     * a [Wait] for the read under way, none since a read said no less than a second ago ([Recent]), or none yet
+     * ([Limited]).
+     */
+    private sealed interface Lookup {
+        data object Opened : Lookup
+
+        data object Recent : Lookup
+
+        data object Limited : Lookup
+
+        class Read(
+            val answer: CompletableFuture<Boolean?>,
+        ) : Lookup
+
+        class Wait(
+            val answer: CompletableFuture<Boolean?>,
+        ) : Lookup
+    }
+
+    /**
+     * Whether the approvals may be read for [key] now: once at a time per host and port, no sooner than a second after a
+     * read that said no ended, at most [ProxyLimits.lookupsPerSecond] times a second in all, and with no more than
+     * [ProxyLimits.asked] hosts kept.
      */
     private fun lookUp(key: String): Lookup {
         val now = nanoTime()
         synchronized(lookupLock) {
+            if (key in opened) return Lookup.Opened
+            reading[key]?.let { return Lookup.Wait(it) }
             val last = asked[key]
-            if (last != null && now - last < APPROVAL_LOOKUP_NANOS) return Lookup.RECENT
-            if (asked.size >= limits.asked) {
+            if (last != null && now - last < APPROVAL_LOOKUP_NANOS) return Lookup.Recent
+            if (asked.size + reading.size >= limits.asked) {
                 asked.entries.removeIf { now - it.value >= APPROVAL_LOOKUP_NANOS }
-                if (asked.size >= limits.asked) return Lookup.LIMITED
+                if (asked.size + reading.size >= limits.asked) return Lookup.Limited
             }
             if (lookupWindow == Long.MIN_VALUE || now - lookupWindow >= APPROVAL_LOOKUP_NANOS) {
                 lookupWindow = now
                 lookupCount = 0
             }
-            if (lookupCount >= limits.lookupsPerSecond) return Lookup.LIMITED
+            if (lookupCount >= limits.lookupsPerSecond) return Lookup.Limited
             lookupCount++
-            asked[key] = now
-            return Lookup.NOW
+            asked.remove(key)
+            return Lookup.Read(CompletableFuture<Boolean?>().also { reading[key] = it })
         }
-    }
-
-    /** Forgets the lookup of [key], one that gave no answer. */
-    private fun forget(key: String) {
-        synchronized(lookupLock) { asked.remove(key) }
     }
 
     /** Records the refusal of [target] for [reason], once, then answers `403`. */
