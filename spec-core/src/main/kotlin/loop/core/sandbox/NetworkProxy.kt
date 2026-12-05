@@ -97,11 +97,18 @@ class ConnectionSlots(
 }
 
 /**
- * The limits of one network proxy (review round 1 of #277), so a process of the attempt cannot use up Loop's file
- * descriptors, threads or store reads: at most [connections] client connections open at once, each taking a slot of the
- * run's [slots] too, a connection past either answered `503`; a request head read within [headTimeoutMs]; a tunnel or a
- * plain request closed once nothing passed either way for [idleTimeoutMs]; the approvals read at most
- * [lookupsPerSecond] times a second, whatever the hosts; and at most [asked] hosts kept with the time of their last read.
+ * The limits of one network proxy (review rounds 1 and 2 of #277), so no process of the machine can use up Loop's file
+ * descriptors, threads or store reads, nor keep an attempt's own client out:
+ *
+ * - A connection whose request head is not read yet holds no slot. At most [unauthenticated] such connections wait per
+ *   proxy, and a new one past them closes the oldest, so strangers that trickle a head never keep the attempt's client,
+ *   which sends its head at once, out. Each head must arrive whole within [headTimeoutMs] from the connection, however it
+ *   trickles, or the connection is closed.
+ * - Only a request with the attempt's secret takes a slot: at most [connections] of them open at once, each taking a
+ *   slot of the run's [slots] too, a request past either answered `503`.
+ * - A tunnel or a plain request is closed once nothing passed either way for [idleTimeoutMs].
+ * - The approvals are read at most [lookupsPerSecond] times a second, whatever the hosts, and at most [asked] hosts are
+ *   kept with the time of their last read.
  */
 data class ProxyLimits(
     val connections: Int = 128,
@@ -110,6 +117,7 @@ data class ProxyLimits(
     val idleTimeoutMs: Int = 10 * 60 * 1000,
     val lookupsPerSecond: Int = 5,
     val asked: Int = 256,
+    val unauthenticated: Int = 16,
 )
 
 /**
@@ -131,13 +139,14 @@ data class ProxyLimits(
  * A host passes when a pattern of [allow] covers it, `sandbox.network.allow` and the runner's hosts ([allowHosts]), or
  * when [approved] says a human approved it for the attempt (`request_approval`, m5-30): read at most once a second per
  * host and port and [ProxyLimits.lookupsPerSecond] times a second in all, and kept for the rest of the attempt once
- * true, so an approval opens the host at once. A host is connected only to a public address ([Upstream]), unless the
+ * true, so an approval opens the host at once. A request the lookup limit kept from a read, or whose read failed, is
+ * answered `503` with `Retry-After: 1` and recorded nowhere (review round 2 of #277): only a read that said no refuses. A host is connected only to a public address ([Upstream]), unless the
  * pattern that allows it says local ([HostPattern.local]). Any other host is answered `403` and recorded as a
  * `network_refused` event through [record], its host redacted by [redact], once per host, port and reason, at most
  * [MAX_RECORDED] of them: the audit reads the first as a violation, and a loop of retries records nothing more. A record
  * that fails is not kept, so the next try records it again, and the proxy no longer says it recorded every refusal
- * ([recordedAll]). A request in any other form is answered `400`, and a host that cannot be reached `502`, neither
- * recorded. The [limits] bound what the proxy holds.
+ * ([recordedAll]), nor once it turned a request of its attempt away for lack of a slot. A request in any other form is
+ * answered `400`, and a host that cannot be reached `502`, neither recorded. The [limits] bound what the proxy holds.
  *
  * Each connection runs on a thread [spawn] starts, a virtual one; [close] stops the proxy and every connection it holds.
  */
@@ -171,6 +180,9 @@ class NetworkProxy(
     /** The host, port and reason of each refusal recorded. */
     private val refusals: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val connections: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+
+    /** The connections whose request head is not read yet, oldest first, guarded by itself. */
+    private val unread = LinkedHashSet<Socket>()
     private val clients = AtomicInteger()
     private val server = ServerSocket()
 
@@ -188,6 +200,9 @@ class NetworkProxy(
 
     @Volatile
     private var strangerTold = false
+
+    @Volatile
+    private var turnedAway = false
 
     /** The port the proxy listens on, on 127.0.0.1, once [start]ed. */
     val port: Int get() = server.localPort
@@ -217,8 +232,11 @@ class NetworkProxy(
      */
     fun ranThroughout(): Boolean = started && !broken
 
-    /** False once a refusal could not be recorded: the audit's record of the network is then incomplete. */
-    fun recordedAll(): Boolean = !recordFailed
+    /**
+     * False once a refusal could not be recorded, or a request of the attempt was turned away for lack of a slot (review
+     * round 2 of #277): the audit's record of the network is then incomplete.
+     */
+    fun recordedAll(): Boolean = !recordFailed && !turnedAway
 
     /** How many hosts the proxy keeps with the time of their last lookup, at most [ProxyLimits.asked]. */
     internal fun askedCount(): Int = asked.size
@@ -253,73 +271,116 @@ class NetworkProxy(
         }
     }
 
-    /** Hands [socket] to a thread of its own, or answers `503` when the proxy or the run holds as many as it may. */
+    /**
+     * Hands [socket] to a thread of its own, which reads its head holding no slot. Past [ProxyLimits.unauthenticated]
+     * connections with no head read yet, the oldest is closed (review round 2 of #277).
+     */
     private fun take(socket: Socket) {
-        if (!limits.slots.take()) return busy(socket)
-        if (clients.incrementAndGet() > limits.connections) {
-            clients.decrementAndGet()
-            limits.slots.give()
-            return busy(socket)
-        }
+        val oldest =
+            synchronized(unread) {
+                val oldest = if (unread.size >= limits.unauthenticated) unread.first().also { unread.remove(it) } else null
+                unread += socket
+                oldest
+            }
+        oldest?.let { runCatching { it.close() } }
         connections += socket
         try {
             spawn {
                 try {
                     serve(socket)
                 } finally {
+                    read(socket)
                     connections -= socket
-                    clients.decrementAndGet()
-                    limits.slots.give()
                 }
             }
         } catch (e: Throwable) {
+            read(socket)
             connections -= socket
-            clients.decrementAndGet()
-            limits.slots.give()
             runCatching { socket.close() }
             throw e
         }
     }
 
-    /**
-     * Answers `503` on the accept thread, never blocking on the client: what of its request already arrived is skipped
-     * first, so the close is less likely to reset the connection before the client reads the answer.
-     */
-    private fun busy(socket: Socket) {
-        socket.use {
-            runCatching { it.getInputStream().let { input -> input.skipNBytes(minOf(input.available(), HEAD_MAX).toLong()) } }
-            answer(it, UNAVAILABLE, "Loop's network proxy holds as many connections as it may; try again shortly.")
-            runCatching { it.shutdownOutput() }
-        }
+    /** [socket] no longer waits for its head. */
+    private fun read(socket: Socket) {
+        synchronized(unread) { unread.remove(socket) }
     }
 
     private fun serve(client: Socket) {
         try {
             client.use {
-                client.soTimeout = limits.headTimeoutMs
                 val input = BufferedInputStream(client.getInputStream())
-                val head = readHead(input) ?: return answer(client, BAD_REQUEST, "the request head is incomplete or too long")
+                val head =
+                    try {
+                        readHead(client, input, System.nanoTime() + limits.headTimeoutMs * NANOS_PER_MS)
+                    } finally {
+                        read(client)
+                    } ?: return answer(client, BAD_REQUEST, "the request head is incomplete or too long")
                 val request = ProxyRequest.parse(head) ?: return answer(client, BAD_REQUEST, UNSUPPORTED)
                 if (!authorized(request)) return stranger(client)
-                val target = "${request.host}:${request.port}"
-                val publicOnly = admit(request.host, request.port) ?: return refuse(client, target, NetworkRefused.NOT_ALLOWED)
-                val remote =
-                    try {
-                        upstream.connect(request.host, request.port, publicOnly)
-                    } catch (e: LocalAddressException) {
-                        return refuse(client, target, NetworkRefused.LOCAL_ADDRESS)
-                    } catch (e: IOException) {
-                        return answer(client, BAD_GATEWAY, "cannot connect to $target: ${e.message ?: e::class.simpleName}")
-                    }
-                connections += remote
+                if (!takeSlot()) return busy(client)
                 try {
-                    remote.use { pass(client, input, it, request) }
+                    forward(client, input, request)
                 } finally {
-                    connections -= remote
+                    clients.decrementAndGet()
+                    limits.slots.give()
                 }
             }
         } catch (e: IOException) {
-            // The client or the host went away: nothing to answer.
+            // The client or the host went away, or its head missed the deadline: nothing to answer.
+        }
+    }
+
+    /** Takes a slot of the proxy and one of the run for a request of the attempt, false when either holds as many as it may. */
+    private fun takeSlot(): Boolean {
+        if (!limits.slots.take()) return false
+        if (clients.incrementAndGet() > limits.connections) {
+            clients.decrementAndGet()
+            limits.slots.give()
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Answers `503` to a request of the attempt that found no slot, and marks the record incomplete (review round 2 of
+     * #277): the attempt may have lost a call the proxy never judged.
+     */
+    private fun busy(client: Socket) {
+        if (!turnedAway) {
+            turnedAway = true
+            warn("the network proxy turned a request of its attempt away, with every connection slot taken")
+        }
+        answer(client, UNAVAILABLE, "Loop's network proxy holds as many connections as it may; try again shortly.", RETRY)
+    }
+
+    /** Admits [request] and passes it on to its host, or refuses it. */
+    private fun forward(
+        client: Socket,
+        input: InputStream,
+        request: ProxyRequest,
+    ) {
+        val target = "${request.host}:${request.port}"
+        val publicOnly =
+            when (val admission = admit(request.host, request.port)) {
+                Admission.Refused -> return refuse(client, target, NetworkRefused.NOT_ALLOWED)
+                Admission.Later ->
+                    return answer(client, UNAVAILABLE, "Loop's network proxy cannot read the approvals of $target now; try again.", RETRY)
+                is Admission.Pass -> admission.publicOnly
+            }
+        val remote =
+            try {
+                upstream.connect(request.host, request.port, publicOnly)
+            } catch (e: LocalAddressException) {
+                return refuse(client, target, NetworkRefused.LOCAL_ADDRESS)
+            } catch (e: IOException) {
+                return answer(client, BAD_GATEWAY, "cannot connect to $target: ${e.message ?: e::class.simpleName}")
+            }
+        connections += remote
+        try {
+            remote.use { pass(client, input, it, request) }
+        } finally {
+            connections -= remote
         }
     }
 
@@ -411,55 +472,78 @@ class NetworkProxy(
         }
     }
 
-    /**
-     * Whether a connection to [host] at [port] may go out: null when it may not, else whether only a public address of
-     * it may be connected to.
-     */
+    /** Whether a connection may go out ([Pass], whether only a public address may be connected to), not ([Refused]), or not yet ([Later]). */
+    private sealed interface Admission {
+        data class Pass(
+            val publicOnly: Boolean,
+        ) : Admission
+
+        data object Refused : Admission
+
+        data object Later : Admission
+    }
+
+    /** Whether a connection to [host] at [port] may go out. */
     private fun admit(
         host: String,
         port: Int,
-    ): Boolean? {
+    ): Admission {
         val listed = allowed.filter { it.matches(host, port) }
-        if (listed.isNotEmpty()) return listed.none { it.local }
+        if (listed.isNotEmpty()) return Admission.Pass(publicOnly = listed.none { it.local })
         val key = "$host:$port"
-        if (key in opened) return true
-        if (!mayLookUp(key)) return null
+        if (key in opened) return Admission.Pass(publicOnly = true)
+        when (lookUp(key)) {
+            Lookup.RECENT -> return Admission.Refused
+            Lookup.LIMITED -> return Admission.Later
+            Lookup.NOW -> Unit
+        }
         val yes =
             try {
                 runBlocking { approved(host, port) }
             } catch (e: CancellationException) {
+                forget(key)
                 throw e
             } catch (e: Exception) {
+                // Review round 2 of #277: a failed read is no answer, the client is told to try again.
+                forget(key)
                 warn("the network proxy could not read the approvals of $key: ${e.message ?: e}")
-                false
+                return Admission.Later
             }
-        if (!yes) return null
+        if (!yes) return Admission.Refused
         opened += key
-        return true
+        return Admission.Pass(publicOnly = true)
     }
+
+    /** What [lookUp] allows: a read [NOW], none since one said no less than a second ago ([RECENT]), or none yet ([LIMITED]). */
+    private enum class Lookup { NOW, RECENT, LIMITED }
 
     /**
      * Whether the approvals may be read for [key] now: at most once a second per host and port, at most
      * [ProxyLimits.lookupsPerSecond] times a second in all, and with no more than [ProxyLimits.asked] hosts kept.
      */
-    private fun mayLookUp(key: String): Boolean {
+    private fun lookUp(key: String): Lookup {
         val now = nanoTime()
         synchronized(lookupLock) {
             val last = asked[key]
-            if (last != null && now - last < APPROVAL_LOOKUP_NANOS) return false
+            if (last != null && now - last < APPROVAL_LOOKUP_NANOS) return Lookup.RECENT
             if (asked.size >= limits.asked) {
                 asked.entries.removeIf { now - it.value >= APPROVAL_LOOKUP_NANOS }
-                if (asked.size >= limits.asked) return false
+                if (asked.size >= limits.asked) return Lookup.LIMITED
             }
             if (lookupWindow == Long.MIN_VALUE || now - lookupWindow >= APPROVAL_LOOKUP_NANOS) {
                 lookupWindow = now
                 lookupCount = 0
             }
-            if (lookupCount >= limits.lookupsPerSecond) return false
+            if (lookupCount >= limits.lookupsPerSecond) return Lookup.LIMITED
             lookupCount++
             asked[key] = now
-            return true
+            return Lookup.NOW
         }
+    }
+
+    /** Forgets the lookup of [key], one that gave no answer. */
+    private fun forget(key: String) {
+        synchronized(lookupLock) { asked.remove(key) }
     }
 
     /** Records the refusal of [target] for [reason], once, then answers `403`. */
@@ -534,14 +618,26 @@ class NetworkProxy(
         private const val AUTH_REQUIRED = "407 Proxy Authentication Required"
         private const val BAD_GATEWAY = "502 Bad Gateway"
         private const val UNAVAILABLE = "503 Service Unavailable"
+        private const val RETRY = "Retry-After: 1\r\n"
         private const val UNSUPPORTED =
             "Loop's network proxy takes a CONNECT host:port or a plain http request in the absolute form, nothing else"
         private val ESTABLISHED = "HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
 
-        /** The head of a request, up to its empty line, null when the stream ends first or it passes [HEAD_MAX]. */
-        private fun readHead(input: InputStream): String? {
+        /**
+         * The head of a request from [client], up to its empty line, null when the stream ends first or it passes
+         * [HEAD_MAX]. Throws a [SocketTimeoutException] once [deadline], in [System.nanoTime], passed, however the bytes
+         * trickle in (review round 2 of #277).
+         */
+        private fun readHead(
+            client: Socket,
+            input: InputStream,
+            deadline: Long,
+        ): String? {
             val head = StringBuilder()
             while (head.length < HEAD_MAX) {
+                val left = (deadline - System.nanoTime()) / NANOS_PER_MS
+                if (left <= 0) throw SocketTimeoutException("the request head did not arrive in time")
+                client.soTimeout = left.toInt()
                 val byte = input.read()
                 if (byte < 0) return null
                 head.append(byte.toChar())
