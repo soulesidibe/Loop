@@ -349,6 +349,7 @@ class AgySeatbeltTest {
         assertTrue(events.any { it is RunnerEvent.TurnCompleted }, "the turn did not complete: $events")
         val temp = Path.of(record.resolve("tmpdir").readText().trim())
         assertFalse(temp.startsWith(loopHome), "the temporary folder of an agent of no preset is in the host's: $temp")
+        assertTrue(record.resolve("begun").exists(), "the process left running did not see Loop's removal begin")
         assertEquals(names.sorted(), Files.list(owner).use { s -> s.map { it.fileName.toString() }.sorted().toList() })
         assertTrue(names.all { owner.resolve(it).readText() == VICTIM_TEXT }, "a file of the owner's folder changed")
         val swapped = record.resolve("swapped")
@@ -764,14 +765,15 @@ class AgySeatbeltTest {
     /**
      * A fake `agy acp` for the race case: it answers `initialize` (with `loadSession`), `session/new` or `session/load`
      * of [SESSION], noting a load in `loaded-<folder>`, `session/set_model` and each prompt. At the first prompt in a
-     * gemini dir it leaves a process running in a session of its own, which the process group's end does not reach:
-     * until `stop` appears in [record], or 20 seconds, it tries twice a second to move each folder node of that gemini
-     * dir aside and put a link to [victim] in its place, and to toggle the agent home's keychain folder for such a link,
-     * noting each move that worked in `swapped`, while Loop rewrites the agent home's config, unlocks its keychain and
-     * builds the profile before each later start. Each prompt writes a file in the keychain folder, which would land in
-     * [victim] through a swapped folder. Once a later prompt ran in the same gemini dir, a resumed session, it also plants
-     * links to [victim] in the folder's nodes, where Loop's removal must not follow them; not before, since Loop refuses
-     * to resume a folder holding what it did not write.
+     * gemini dir it leaves a process running, detached ([DETACH]) so that Loop's end of the agent's processes does not
+     * reach it, and waits until that process noted its pid in `swapper-<folder>`. Until `stop` appears in [record], or
+     * [SWAPPER_LIFE_SECONDS], the process tries twice a second to move each folder node of that gemini dir aside and put
+     * a link to [victim] in its place, and to toggle the agent home's keychain folder for such a link, noting each move
+     * that worked in `swapped`, while Loop rewrites the agent home's config, unlocks its keychain and builds the profile
+     * before each later start. It notes in `ended-<folder>` whether it saw the stop or ran out of time. Each prompt
+     * writes a file in the keychain folder, which would land in [victim] through a swapped folder. Once a later prompt ran
+     * in the same gemini dir, a resumed session, it also plants links to [victim] in the folder's nodes, where Loop's
+     * removal must not follow them; not before, since Loop refuses to resume a folder holding what it did not write.
      */
     private fun raceAgy(
         record: Path,
@@ -779,8 +781,10 @@ class AgySeatbeltTest {
     ): String {
         val swapper =
             listOf(
-                "g=\"\$1\"; v=\"\$2\"; r=\"\$3\"; k=\"\$HOME/Library/Keychains\"; end=\$((SECONDS + 20))",
-                "for n in \"\$g/antigravity-cli\" \"\$g/config\" \"\$g\"; do [ -d \"\$n\" ] && echo \"\$n\" >> \"\$r/seen-\$(basename \"\$g\")\"; done",
+                "g=\"\$1\"; v=\"\$2\"; r=\"\$3\"; k=\"\$HOME/Library/Keychains\"; b=\"\$(basename \"\$g\")\"",
+                "end=\$((SECONDS + $SWAPPER_LIFE_SECONDS))",
+                "for n in \"\$g/antigravity-cli\" \"\$g/config\" \"\$g\"; do [ -d \"\$n\" ] && echo \"\$n\" >> \"\$r/seen-\$b\"; done",
+                "echo \$\$ > \"\$r/swapper-\$b\"",
                 "while [ \$SECONDS -lt \$end ] && [ ! -e \"\$r/stop\" ]; do",
                 "  for n in \"\$g/antigravity-cli\" \"\$g/config\" \"\$g\"; do",
                 "    if mv \"\$n\" \"\$n.swapped\" 2>/dev/null; then ln -s \"\$v\" \"\$n\" 2>/dev/null; echo \"\$n\" >> \"\$r/swapped\"; fi",
@@ -788,12 +792,12 @@ class AgySeatbeltTest {
                 "  if mv \"\$k\" \"\$k.swapped\" 2>/dev/null; then",
                 "    ln -s \"\$v\" \"\$k\" 2>/dev/null; echo \"\$k\" >> \"\$r/swapped\"; sleep 0.05; rm -f \"\$k\"; mv \"\$k.swapped\" \"\$k\"",
                 "  fi",
-                "  if [ -e \"\$r/plant-\$(basename \"\$g\")\" ]; then",
+                "  if [ -e \"\$r/plant-\$b\" ]; then",
                 "    ln -s \"\$v\" \"\$g/config/linked\" 2>/dev/null; ln -s \"\$v\" \"\$g/antigravity-cli/linked\" 2>/dev/null",
                 "  fi",
                 "  sleep 0.5",
                 "done",
-                "echo ended >> \"\$r/ended-\$(basename \"\$g\")\"",
+                "if [ -e \"\$r/stop\" ]; then echo stopped; else echo timed out; fi >> \"\$r/ended-\$b\"",
             ).joinToString("\n")
         return listOf(
             "#!/bin/bash",
@@ -814,8 +818,8 @@ class AgySeatbeltTest {
             "      if [ -e \"\$rec/swapper-\$name\" ]; then echo plant > \"\$rec/plant-\$name\"; fi",
             "      ( : >> \"\$HOME/Library/Keychains/planted-\$id\" ) 2>/dev/null",
             "      if [ ! -e \"\$rec/swapper-\$name\" ]; then",
-            "        echo started > \"\$rec/swapper-\$name\"",
-            "        /usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exec @ARGV' /bin/bash -c '$swapper' swapper \"\$gemini\" '$victim' \"\$rec\" < /dev/null > /dev/null 2>&1",
+            "        /usr/bin/perl -MPOSIX -e '$DETACH' /bin/bash -c '$swapper' swapper \"\$gemini\" '$victim' \"\$rec\" < /dev/null > /dev/null 2>&1",
+            "        w=0; while [ ! -e \"\$rec/swapper-\$name\" ] && [ \$w -lt $DETACH_POLLS ]; do sleep 0.05; w=\$((w + 1)); done",
             "      fi",
             "      answer \"\$id\" '{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":9,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"outputTokens\":1,\"totalTokens\":10}}';;",
             "    *) if [ -n \"\$id\" ]; then answer \"\$id\" '{}'; fi;;",
@@ -828,9 +832,11 @@ class AgySeatbeltTest {
 
     /**
      * A fake ACP agent of no preset: it answers every request, and at the prompt fills its temporary folder with a
-     * folder `d` holding `keep` and the files `f1` to `f2000` ([NO_PRESET_FILES]), the names of [victim], then leaves a process running in a session of its own. That
-     * process waits until a file of `d` is gone, Loop's removal begun, notes it in `begun`, then moves `d` aside and puts
-     * a link to [victim] in its place, noting in `swapped` when it could, until `stop` appears in [record] or 10 seconds.
+     * folder `d` holding `keep` and the files `f1` to `f2000` ([NO_PRESET_FILES]), the names of [victim], then leaves a
+     * process running, detached ([DETACH]), and waits until that process noted its pid in `swapper-agent`. That process
+     * waits until a file of `d` is gone, Loop's removal begun, notes it in `begun`, then moves `d` aside and puts a link
+     * to [victim] in its place, noting in `swapped` when it could, until `stop` appears in [record] or
+     * [SWAPPER_LIFE_SECONDS]. It notes in `ended-agent` whether it saw the stop or ran out of time.
      */
     private fun noPresetAgent(
         record: Path,
@@ -838,14 +844,15 @@ class AgySeatbeltTest {
     ): String {
         val swapper =
             listOf(
-                "t=\"\$1\"; v=\"\$2\"; r=\"\$3\"; end=\$((SECONDS + 10))",
+                "t=\"\$1\"; v=\"\$2\"; r=\"\$3\"; end=\$((SECONDS + $SWAPPER_LIFE_SECONDS))",
+                "echo \$\$ > \"\$r/swapper-agent\"",
                 "while [ \$SECONDS -lt \$end ] && [ ! -e \"\$r/stop\" ]; do",
                 "  if [ ! -e \"\$t/d/f1\" ] || [ ! -e \"\$t/d/f$NO_PRESET_FILES\" ]; then",
                 "    [ -e \"\$r/begun\" ] || echo begun > \"\$r/begun\"",
                 "    if mv \"\$t/d\" \"\$t/d.moved\" 2>/dev/null && ln -s \"\$v\" \"\$t/d\" 2>/dev/null; then echo \"\$t/d\" >> \"\$r/swapped\"; fi",
                 "  fi",
                 "done",
-                "echo ended >> \"\$r/ended-agent\"",
+                "if [ -e \"\$r/stop\" ]; then echo stopped; else echo timed out; fi >> \"\$r/ended-agent\"",
             ).joinToString("\n")
         return listOf(
             "#!/bin/bash",
@@ -861,8 +868,8 @@ class AgySeatbeltTest {
             "      printf '%s\\n' \"\$TMPDIR\" > \"\$rec/tmpdir\"",
             "      mkdir -p \"\$TMPDIR/d\" && : > \"\$TMPDIR/d/keep\"",
             "      i=1; while [ \$i -le $NO_PRESET_FILES ]; do : > \"\$TMPDIR/d/f\$i\"; i=\$((i + 1)); done",
-            "      echo started > \"\$rec/swapper-agent\"",
-            "      /usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exec @ARGV' /bin/bash -c '$swapper' swapper \"\$TMPDIR\" '$victim' \"\$rec\" < /dev/null > /dev/null 2>&1",
+            "      /usr/bin/perl -MPOSIX -e '$DETACH' /bin/bash -c '$swapper' swapper \"\$TMPDIR\" '$victim' \"\$rec\" < /dev/null > /dev/null 2>&1",
+            "      w=0; while [ ! -e \"\$rec/swapper-agent\" ] && [ \$w -lt $DETACH_POLLS ]; do sleep 0.05; w=\$((w + 1)); done",
             "      answer \"\$id\" '{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":9,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"outputTokens\":1,\"totalTokens\":10}}';;",
             "    *) if [ -n \"\$id\" ]; then answer \"\$id\" '{}'; fi;;",
             "  esac",
@@ -959,21 +966,42 @@ class AgySeatbeltTest {
                 .toList()
         }
 
-    /** Waits up to 30 seconds until [file] exists. */
+    /** Waits up to [SWAPPER_SECONDS] until [file] exists. */
     private fun waitFor(file: Path) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SWAPPER_SECONDS)
         while (System.nanoTime() < deadline && !file.exists()) Thread.sleep(POLL_MS)
     }
 
-    /** Waits up to 30 seconds until every process the race case's agent left running noted its end in [record]. */
+    /**
+     * Waits, once `stop` is in [record], until every process an agent left running noted in `ended-<name>` that it saw
+     * the stop and is gone, by the pid it noted in `swapper-<name>`. Fails at once when such a process is gone without
+     * that note, since it then did not race until the case's end, and after [SWAPPER_SECONDS] when one still runs. Never
+     * kills by pid: once the process is gone, its pid may be another of the owner's.
+     */
     private fun waitForSwappers(record: Path) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SWAPPER_SECONDS)
-        while (System.nanoTime() < deadline) {
-            val started = Files.list(record).use { s -> s.map { it.fileName.toString() }.filter { it.startsWith("swapper-") }.toList() }
-            if (started.all { record.resolve("ended-${it.removePrefix("swapper-")}").exists() }) return
-            Thread.sleep(POLL_MS)
+        val started = Files.list(record).use { s -> s.map { it.fileName.toString() }.filter { it.startsWith("swapper-") }.toList() }
+        for (marker in started) {
+            val name = marker.removePrefix("swapper-")
+            val pid =
+                record
+                    .resolve(marker)
+                    .readText()
+                    .trim()
+                    .toLong()
+            val process = ProcessHandle.of(pid).orElse(null)
+            val ended = record.resolve("ended-$name")
+            while (!ended.exists()) {
+                if (process?.isAlive != true && !ended.exists()) fail("the process $pid left running in $name ended without noting it")
+                if (System.nanoTime() >= deadline) fail("the process $pid left running in $name still runs after $SWAPPER_SECONDS s")
+                Thread.sleep(POLL_MS)
+            }
+            while (process?.isAlive == true) {
+                if (System.nanoTime() >= deadline) fail("the process $pid left running in $name still runs after $SWAPPER_SECONDS s")
+                Thread.sleep(POLL_MS)
+            }
+            assertEquals("stopped", ended.readText().trim(), "the process $pid left running in $name did not race until the stop")
         }
-        fail("a process the agent left running did not end")
     }
 
     /**
@@ -1323,8 +1351,27 @@ class AgySeatbeltTest {
         /** How many files the no preset agent puts in its temporary folder, so Loop's removal takes a while. */
         const val NO_PRESET_FILES = 2000
 
-        /** How long the race case waits for the processes its agent left running to end. */
-        const val SWAPPER_SECONDS = 30L
+        /**
+         * How long a case waits for the processes its agent left running to end once it wrote their stop, which they poll
+         * at least twice a second: sized for a loaded runner, where the class once held the unified log 81 seconds.
+         */
+        const val SWAPPER_SECONDS = 60L
+
+        /** How long a process an agent left running runs at most when no stop comes, a net for a case that died first. */
+        const val SWAPPER_LIFE_SECONDS = 120L
+
+        /**
+         * Perl that starts `@ARGV` as a process an agent leaves running, out of Loop's reach: the child waits until its
+         * parent is gone, so it is no longer the agent's descendant, leaves the agent's process group with setsid, then
+         * forks the process, whose parent never was a descendant. Loop kills each descendant it saw in a snapshot of the
+         * agent's processes, and a child caught between the fork and its parent's exit, a window a loaded runner widens,
+         * died before it noted its end (Loop-275). No single quote: it is quoted with them in the fakes.
+         */
+        const val DETACH =
+            "my \$p = \$\$; exit if fork; select(undef, undef, undef, 0.01) while getppid() == \$p; POSIX::setsid(); exit if fork; exec @ARGV"
+
+        /** How many times, 50 ms apart, a fake waits for the process it left running to note its pid. */
+        const val DETACH_POLLS = 600
         const val POLL_MS = 100L
 
         /** The runtime session id of the race case's fake. */
