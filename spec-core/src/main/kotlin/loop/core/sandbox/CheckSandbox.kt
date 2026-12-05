@@ -40,9 +40,9 @@ class CheckSandbox(
 ) {
     /**
      * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp], holding a
-     * resource of the kind [resource], null for none. The folders the resource grants that get rules of their own
-     * ([Profiles.grantedFolders]) are made once the profile is built, so it pins them. Throws when the profile cannot be
-     * built or a folder cannot be made.
+     * resource of the kind [resource], null for none. The build makes each missing folder the resource grants that gets a
+     * rule of its own ([Profiles.grantedFolders]), never through a link, so the profile pins it. Throws when the profile
+     * cannot be built or a folder cannot be made.
      */
     fun profile(
         process: CheckProcess,
@@ -59,14 +59,10 @@ class CheckSandbox(
                 loopHome = loopHome,
                 sharedObjects = sharedObjects(workspace, projectObjects),
             )
-        val built =
-            when (process) {
-                CheckProcess.CHECK -> Profiles.check(config, deny, attempt, host, needs)
-                CheckProcess.HOLDOUT -> Profiles.holdout(config, deny, attempt, host, needs)
-            }.getOrThrow()
-        // Made by Loop, never by the check: a pin keeps the check from making its own entry, a link included.
-        Profiles.grantedFolders(config, attempt, host, needs.writable).forEach { Files.createDirectories(it) }
-        return built
+        return when (process) {
+            CheckProcess.CHECK -> Profiles.check(config, deny, attempt, host, needs)
+            CheckProcess.HOLDOUT -> Profiles.holdout(config, deny, attempt, host, needs)
+        }.getOrThrow()
     }
 
     /** The environment of a check in [workspace] from the [env] it would get, its own [temp] as `TMPDIR` ([Profiles.environment]). */
