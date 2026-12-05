@@ -8,8 +8,13 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * How Claude Code runs in the sandbox (m5-19): every process of a session or of the merge risk reviewer starts wrapped by
@@ -31,12 +36,19 @@ import java.security.MessageDigest
  * folder lives in a holder that no profile names, and each start moves it to a fresh name there ([SessionHolder.claim])
  * before Loop checks or writes anything in it, and builds the profile on that name.
  *
+ * Why its folders are pinned (Loop-252): the profile is built from real paths, and a process that renamed `config` away,
+ * planted links in it and put it back would have the next start's profile follow them. So the session folder, its
+ * `config` and its `tmp` are given as the files of the process ([Session.nodes], a literal rule each that no profile
+ * writes, as Codex's since m5-21), the session folder is resolved once, after the claim, and every rule below it is that
+ * path plus the names as written; after the build Loop checks that none of them, nor the agent home's keychain folder,
+ * became a link ([agent], [reviewer]).
+ *
  * The tool homes (the question left open by the spec): Claude Code's Bash tool inherits its `HOME`, the agent home, so a
  * tool call's `~` is the agent home. Gradle and git still use the owner's: `GRADLE_USER_HOME` is the owner's `~/.gradle`
  * and `GIT_CONFIG_GLOBAL` the owner's `~/.gitconfig`, unless the agent's environment sets them. Whether the profile reads
  * them is the workflow's `sandbox:` block's call, like any path of the home folder.
  */
-internal class ClaudeSandbox(
+class ClaudeSandbox(
     private val runnerSandbox: RunnerSandbox,
     private val hostEnv: Map<String, String>,
     /** Unlocks the agent keychain before each start; by default `security` inside the agent home's profile ([unlockHome]). */
@@ -48,33 +60,82 @@ internal class ClaudeSandbox(
 
     private val prepareHome: (ClaudeAgentHome) -> Result<Unit> = prepareHome ?: { unlockHome(it, runnerSandbox, hostEnv) }
 
+    /** Whether the issue holders of closed issues were swept ([sweep]), once per instance, at its first issue start. */
+    private val swept = AtomicBoolean(false)
+
     /**
      * The folder of one session or review for one start, writable in its profile as its temporary folder: its config
-     * folder [config], `CLAUDE_CONFIG_DIR`, and its temporary folder [temp], `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
+     * folder [config], `CLAUDE_CONFIG_DIR`, and its temporary folder [temp], `TMPDIR` and `CLAUDE_CODE_TMPDIR`. [root] is
+     * the real path the claim gave, and the others that path plus their name as written.
      */
     class Session(
         val root: Path,
     ) {
         val config: Path = root.resolve(CONFIG)
         val temp: Path = root.resolve(TEMP)
+
+        /** The folders whose node no profile writes (Loop-252): never renamed, deleted or replaced by a link. */
+        val nodes: List<Path> = listOf(root, config, temp)
     }
 
     /**
      * The folder of the issue of [ctx] for one start, moved to a fresh name ([SessionHolder.claim]) in its holder,
      * `loop-claude-issue-` and a hash of its project and issue in the host's temporary folder, mode 0700, made when
-     * missing. Throws when the holder is not a folder of its own, a link for example.
+     * missing, and the issue's workspace recorded there ([SessionHolder.record]). The first call also sweeps the holders
+     * whose recorded workspace is gone ([sweep]). Throws when the holder is not a folder of its own, a link for example.
      */
     fun issueSession(ctx: AttemptContext): Session {
         val key = "${ctx.projectId.value}\n${ctx.issue.id}"
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-        return session(tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS)))
+        val holder = tempRoot.resolve(ISSUE_PREFIX + digest.take(ISSUE_DIGITS))
+        if (swept.compareAndSet(false, true)) sweep(keep = holder)
+        return session(holder).also { SessionHolder(holder).record(ctx.workspace) }
+    }
+
+    /**
+     * Deletes the issue holders of the temporary folder whose recorded workspace is gone, but [keep] (Loop-252): Loop
+     * removes an issue's workspace once the issue ends, so its sessions go too, as Codex's issue folders do. The record
+     * is Loop's, in the holder, which no profile writes; a holder with no record, or whose workspace is there, stays. A
+     * holder is renamed to a name of its own in the temporary folder first, out of every profile's reach, then deleted,
+     * a link never followed. Never throws: a holder another run deletes at the same time, or one that cannot be read, is
+     * left for a later sweep. Gives the holders it deleted.
+     */
+    fun sweep(keep: Path? = null): List<Path> {
+        val entries =
+            runCatching { Files.newDirectoryStream(tempRoot, "$ISSUE_PREFIX*").use { it.toList() } }.getOrDefault(emptyList())
+        return entries.filter { holder ->
+            runCatching {
+                if (holder == keep || !Files.isDirectory(holder, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+                val workspace = SessionHolder(holder).recorded() ?: return@runCatching false
+                if (Files.exists(workspace, LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+                val gone = tempRoot.resolve("$GONE_PREFIX${UUID.randomUUID()}")
+                Files.move(holder, gone, StandardCopyOption.ATOMIC_MOVE)
+                AgentFolders.deleteTree(gone)
+                true
+            }.getOrDefault(false)
+        }
     }
 
     /** The folder of a review, held in its settings folder [settingsDir], gone with it. */
     fun reviewSession(settingsDir: Path): Session = session(settingsDir.resolve(REVIEW))
 
-    /** The session of [holder], out of every running process's reach, with its temporary folder, a link there replaced. */
-    private fun session(holder: Path): Session = Session(SessionHolder(holder).claim()).also { AgentFolders.own(it.temp) }
+    /**
+     * The session of [holder], out of every running process's reach, with its config and temporary folders, a link there
+     * replaced. Its root is resolved once, right after the claim, as the holder's real path plus the claimed name: the
+     * holder is no profile's, so no process can swap it, and every path below the root is built from this value.
+     */
+    private fun session(holder: Path): Session {
+        val claimed = SessionHolder(holder).claim()
+        return Session(claimed.parent.toRealPath().resolve(claimed.fileName)).also {
+            AgentFolders.own(it.config)
+            AgentFolders.own(it.temp)
+        }
+    }
+
+    /** Deletes the sessions a review held in its settings folder [settingsDir], each moved out of reach first ([SessionHolder.discardAll]). */
+    fun discardReview(settingsDir: Path) {
+        SessionHolder(settingsDir.resolve(REVIEW)).discardAll()
+    }
 
     /**
      * Rewrites the agent home's config and the config of [session], and unlocks the agent keychain; null when done, else
@@ -116,24 +177,47 @@ internal class ClaudeSandbox(
         return ctx?.let { runnerSandbox.environment(it, env, session.temp) } ?: env
     }
 
-    /** The agent's launch of one process of [ctx] in its [session], reading the generated [files]. Throws when the profile cannot be built. */
+    /**
+     * The agent's launch of one process of [ctx] in its [session], reading the generated [files], the session's
+     * [Session.nodes] pinned. Throws when the profile cannot be built, or when a node became a link ([checkNodes]).
+     */
     fun agent(
         ctx: AttemptContext,
         session: Session,
         files: List<Path>,
-    ): SandboxLaunch =
-        SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.agent(ctx, RunnerProcess(session.root, home.needs(session.config), files)))
+    ): SandboxLaunch {
+        checkNodes(session)
+        val profile = runnerSandbox.agent(ctx, RunnerProcess(session.root, home.needs(session.config), files + session.nodes))
+        checkNodes(session)
+        return SandboxLaunch(runnerSandbox.sandbox, profile)
+    }
 
-    /** The reviewer's launch of one process in [workspace] and its [session]. Throws when the profile cannot be built. */
+    /** The reviewer's launch of one process in [workspace] and its [session]. Throws like [agent]. */
     fun reviewer(
         workspace: Path,
         session: Session,
         files: List<Path>,
-    ): SandboxLaunch =
-        SandboxLaunch(
-            runnerSandbox.sandbox,
-            runnerSandbox.reviewer(workspace, RunnerProcess(session.root, home.needs(session.config), files)),
-        )
+    ): SandboxLaunch {
+        checkNodes(session)
+        val profile = runnerSandbox.reviewer(workspace, RunnerProcess(session.root, home.needs(session.config), files + session.nodes))
+        checkNodes(session)
+        return SandboxLaunch(runnerSandbox.sandbox, profile)
+    }
+
+    /**
+     * Throws when a folder a profile of [session] is built from may have moved (Loop-252): each of [Session.nodes] and the
+     * agent home's keychain folder must be a folder and no link, and the session's root its own real path. Run before and
+     * after the build: the core builds a rule from a real path, so a node that was a link during the build may have opened
+     * its target. With the nodes pinned in every profile, no process can swap one back between the build and this check.
+     */
+    private fun checkNodes(session: Session) {
+        (session.nodes + listOf(home.keychains)).forEach { folder ->
+            check(!Files.isSymbolicLink(folder)) { "the folder $folder is a link, which Loop never follows" }
+            check(Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) { "the folder $folder is not a folder" }
+        }
+        val real = session.root.toRealPath()
+        check(real == session.root) { "the session folder ${session.root} is $real, which Loop never follows" }
+    }
 
     companion object {
         /** The command that makes the agent home and its keychain and signs Claude Code in there (m5-19). */
@@ -152,6 +236,9 @@ internal class ClaudeSandbox(
 
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
         const val ISSUE_PREFIX = "loop-claude-issue-"
+
+        /** What a swept holder is renamed to before it is deleted, under the `loop` prefix too. */
+        private const val GONE_PREFIX = "loop-gone-"
 
         /**
          * Unlocks the agent keychain of [home] with `security` and its empty password, wrapped by the sandbox of
