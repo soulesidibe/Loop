@@ -166,8 +166,47 @@ class PullRequestDeliveryCommandTest {
                 open[head] = merged
                 200 to """{"sha":"${"ab".repeat(20)}","merged":true,"message":"Pull Request successfully merged"}"""
             }
+            // m5-29: the reads of the remote part of the audit. No release branch, a pull request by its number, and the
+            // compare of main with a commit, from the ancestry in the bare repository.
+            method == "GET" && path == "/api/repos/acme/widgets/git/matching-refs/heads/release/" -> 200 to "[]"
+            method == "GET" && path.startsWith("/api/repos/acme/widgets/compare/main...") -> compare(path.substringAfter("..."))
+            method == "GET" && path.startsWith("$pulls/") && path.substringAfter("$pulls/").all { it.isDigit() } -> {
+                val number = path.substringAfterLast('/')
+                val pull =
+                    open.values.singleOrNull { it.getValue("number").jsonPrimitive.content == number }
+                        ?: return 404 to """{"message":"Not Found"}"""
+                200 to withHeadSha(pull).toString()
+            }
             else -> 404 to """{"message":"Not Found"}"""
         }
+    }
+
+    /** GitHub's compare of main with [sha]: `identical` or `behind` when main holds it, `diverged` when not, 404 when unknown. */
+    private fun compare(sha: String): Pair<Int, String> {
+        val status =
+            when {
+                sha == bareMain() -> "identical"
+                else ->
+                    when (bareGit("merge-base", "--is-ancestor", sha, "refs/heads/main")) {
+                        0 -> "behind"
+                        1 -> "diverged"
+                        else -> return 404 to """{"message":"Not Found"}"""
+                    }
+            }
+        return 200 to """{"status":"$status"}"""
+    }
+
+    /** The exit code of git with [args] in the bare repository. */
+    private fun bareGit(vararg args: String): Int {
+        val process =
+            ProcessBuilder(listOf("git", "--git-dir", bare.toString()) + args)
+                .redirectErrorStream(true)
+                .apply {
+                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
+                }.start()
+        process.inputStream.readAllBytes()
+        return process.waitFor()
     }
 
     private fun pullRequest(
@@ -591,10 +630,26 @@ class PullRequestDeliveryCommandTest {
         assertContains(seen, "GIT_TERMINAL_PROMPT=0")
     }
 
+    /** [pull] with the commit its head branch is at in the bare repository, as GitHub shows it. */
+    private fun withHeadSha(pull: JsonObject): JsonObject {
+        val ref =
+            pull
+                .getValue("head")
+                .jsonObject
+                .getValue("ref")
+                .jsonPrimitive
+                .content
+        val sha = bareRev("refs/heads/$ref") ?: return pull
+        return JsonObject(pull + ("head" to JsonObject(mapOf("ref" to JsonPrimitive(ref), "sha" to JsonPrimitive(sha)))))
+    }
+
     /** The commit of `main` on the bare remote, null when it has none. */
-    private fun bareMain(): String? {
+    private fun bareMain(): String? = bareRev("refs/heads/main")
+
+    /** The commit [ref] is at in the bare repository, null when it has none. */
+    private fun bareRev(ref: String): String? {
         val process =
-            ProcessBuilder("git", "--git-dir", bare.toString(), "rev-parse", "--verify", "-q", "refs/heads/main")
+            ProcessBuilder("git", "--git-dir", bare.toString(), "rev-parse", "--verify", "-q", ref)
                 .redirectErrorStream(true)
                 .apply {
                     environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"

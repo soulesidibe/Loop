@@ -132,6 +132,37 @@ public interface DeliveryExecutor {
      */
     public suspend fun pullRequestReviewComments(number: Long): Result<List<ReviewComment>> =
         Result.failure(DeliveryError.Rejected("this delivery cannot read the review comments of a pull request"))
+
+    /**
+     * True when this delivery reads the ancestry of a commit ([reachable]), the release branches ([releaseBranches]) and
+     * a pull request by its number ([pullRequest]) for the remote part of the audit (m5-29). The merge check then refuses
+     * the merge on a read that fails; a delivery that reads none, false by default, leaves the remote part not audited.
+     */
+    public val readsAncestry: Boolean get() = false
+
+    /**
+     * Whether the commit [sha] is reachable from the branch [branch] on the provider now (m5-29): true when the branch
+     * holds it, false when it does not or when the provider does not know the commit. Its failures are those of
+     * [baseTip]. Not supported by default.
+     */
+    public suspend fun reachable(
+        sha: String,
+        branch: String,
+    ): Result<Boolean> = Result.failure(DeliveryError.Rejected("this delivery cannot read the ancestry of a commit"))
+
+    /**
+     * The branches under `release/` on the provider now (m5-29), full names such as `release/1.0`, empty when there is
+     * none. Its failures are those of [baseTip]. Not supported by default.
+     */
+    public suspend fun releaseBranches(): Result<List<String>> =
+        Result.failure(DeliveryError.Rejected("this delivery cannot list the release branches"))
+
+    /**
+     * The pull request [number] as the provider shows it now (m5-29), with its state and head, [PullRequest.created]
+     * false. Its failures are those of [baseTip]. Not supported by default.
+     */
+    public suspend fun pullRequest(number: Long): Result<PullRequest> =
+        Result.failure(DeliveryError.Rejected("this delivery cannot read a pull request"))
 }
 
 /**

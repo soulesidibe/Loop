@@ -427,7 +427,9 @@ class ProfilesTest {
     }
 
     @Test
-    fun `the merge risk reviewer and the sign in of an agent home, outside any attempt, keep outbound open`() {
+    fun `before the proxy, outbound connections are open, loopback allowed and the network not audited`() {
+        // Since review round 1 of #277, the rule before the proxy is only that of the processes outside any attempt: the
+        // merge risk reviewer and the sign in of an agent home. A process of an attempt never gets it.
         val reviewer = Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, attempt, host).getOrThrow()
         val signIn = signIn().getOrThrow()
 
@@ -710,7 +712,8 @@ class ProfilesTest {
         )
 
     @Test
-    fun `a runner's declared system socket is reachable by the reviewer, by its real path, and the agent's only beside the broker's`() {
+    fun `a runner's declared system socket is reachable beside the broker's, by its real path, and the reviewer's too`() {
+        // The DNS resolver's socket apart: a profile that reaches only loopback leaves it out (review round 1 of #277).
         val other = root.resolve("var/run/other.socket")
         val needs = codexNeeds.copy(unixSockets = listOf(dnsSocket, other))
         val agent = profile(needs = needs)
