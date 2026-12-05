@@ -175,6 +175,7 @@ abstract class AgentSignInCommand(
         setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv, host.excludeFromBackup).onFailure { fail(it.message.orEmpty()) }
         runCatching { beforeLogin(home) }.onFailure { fail("cannot prepare the agent home ${home.root}: ${it.sentence()}") }
         // An agent can write the keychain folder, so security unlocks it inside the agent home's profile.
+        checkStateFolders(home, home.keychainNeeds())
         val keychainProfile =
             Profiles
                 .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
@@ -186,6 +187,7 @@ abstract class AgentSignInCommand(
         val temp = Files.createTempDirectory(paths.userTemp, "${home.runtime.lowercase().replace(' ', '-')}-sign-in-")
         try {
             val files = listOf(linked, real).distinct()
+            checkStateFolders(home, home.signInNeeds())
             val profile =
                 Profiles
                     .agentHome(SandboxConfig(SEATBELT, readHome = files), DenyList(), home.signInNeeds(), host.loopHome, temp, paths)
@@ -218,7 +220,7 @@ abstract class AgentSignInCommand(
         BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() +
             mapOf("HOME" to home.root.toString(), "TMPDIR" to temp.toString()) + loginEnvironment(home, temp)
 
-    /** Fails when a folder of the agent home [needs] makes writable is not its own after a profile's build. */
+    /** Fails when a folder of the agent home [needs] makes writable is not its own, before and after a profile's build. */
     private fun checkStateFolders(
         home: AgentHome,
         needs: SandboxNeeds,

@@ -103,6 +103,30 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `an unwritable path is denied every write after the exceptions and opens no read (Loop-252)`() {
+        val lines =
+            render(
+                SandboxProfile(
+                    writable = listOf(SandboxPath("/T/session")),
+                    closed = listOf(SandboxPath("/Users/me")),
+                    denied = listOf(SandboxPath("/T/loop")),
+                    exceptions = listOf(SandboxPath("/T/session")),
+                    unwritable = listOf(SandboxPath("/T/session/config/rules"), SandboxPath("/Users/me/Documents")),
+                ),
+            )
+
+        val reopened =
+            lines.indexOfRule(
+                "(allow file-write* (require-all (require-any (subpath \"/T/session\")) (require-any (subpath \"/T/session\"))))",
+            )
+        val unwritable =
+            lines.indexOfRule("(deny file-write* (subpath \"/T/session/config/rules\") (subpath \"/Users/me/Documents\") $with)")
+        assertTrue(reopened < unwritable, "an unwritable path must win over an exception")
+        assertTrue(lines.drop(unwritable + 1).none { it.startsWith("(allow file-write") }, "no write rule after it reopens one")
+        assertTrue(lines.filter { it.startsWith("(allow file-read") }.none { "Documents" in it || "rules" in it }, "it opens no read")
+    }
+
+    @Test
     fun `a pinned workspace is neither deleted, renamed nor made again, after every rule that allows a write (m5-23)`() {
         val lines =
             render(
@@ -158,6 +182,18 @@ class SeatbeltRenderTest {
         assertTrue(denyMach < allowMach)
         assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target same-sandbox))"))
         assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info* (target same-sandbox))"))
+        assertTrue(
+            lines.none { it == "(allow signal (target others))" || it == "(allow process-info*)" },
+            "a profile watches other processes",
+        )
+    }
+
+    @Test
+    fun `m5-26 a profile with other processes signals and inspects every process, after the denies`() {
+        val lines = render(SandboxProfile(otherProcesses = true))
+
+        assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target others))"))
+        assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info*)"))
     }
 
     @Test

@@ -3,12 +3,15 @@ package loop.cli
 import com.github.ajalt.clikt.testing.test
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
+import loop.api.RunId
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
@@ -24,6 +27,7 @@ import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.ClaudeAgentHome
+import loop.runner.claudecode.ClaudeSandbox
 import loop.runner.claudecode.PreflightResult
 import loop.runner.claudecode.SessionHolder
 import loop.runner.process.AgentHomeSecurity
@@ -37,10 +41,12 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
+import org.junit.jupiter.api.parallel.ResourceLock
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.ServerSocketChannel
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.ServiceLoader
@@ -672,6 +678,319 @@ class ClaudeCodeSeatbeltTest {
         assertEquals(emptyList(), failures.map { it.toString() }, "a start that fails is allowed, none is expected here")
     }
 
+    @Test
+    @ResourceLock(REAL_STARTS)
+    fun `Loop-252 config renamed away and a link planted at every config name, the next start's profile reads none of the targets`() {
+        val root = base.resolve("config-links").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        agentHome.globalConfig.writeText("{}\n")
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val probeConfig = root.resolve("names/config")
+        val names =
+            agentHome
+                .needs(probeConfig)
+                .config
+                .filter { it.parent == probeConfig }
+                .map { it.fileName.toString() }
+        assertEquals(14, names.size, "the names Claude Code loads as config: $names")
+        // The stand in owner's files: `rules` links to the home folder whole, `memory` to Documents, `keybindings.json`
+        // to `.zshrc`, every other name to a folder or file of its own.
+        val owner = home.resolve("owner").createDirectories()
+        val documents = home.resolve("Documents").createDirectories()
+        documents.resolve("keep.txt").writeText("owner's document\n")
+        val zshrc = home.resolve(".zshrc").also { it.writeText("owner's zshrc\n") }
+        val targets =
+            names.associateWith { name ->
+                when (name) {
+                    "rules" -> home
+                    "memory" -> documents
+                    "keybindings.json" -> zshrc
+                    else ->
+                        if ('.' in name) {
+                            owner.resolve(name).also { it.writeText("owner's $name\n") }
+                        } else {
+                            owner.resolve(name).createDirectories().also { it.resolve("keep.txt").writeText("owner's $name\n") }
+                        }
+                }
+            }
+        val readable = listOf(documents.resolve("keep.txt"), zshrc) + targets.values.filter { it.startsWith(owner) }
+
+        fun ownerState() = tree(owner) + tree(documents).mapKeys { "Documents/${it.key}" } + (".zshrc" to zshrc.readText())
+        val before = ownerState()
+        val box = claudeSandbox(home, loopHome, workspaceRoot, root.resolve("user-temp").createDirectories())
+        val ctx = attempt(workspace)
+
+        // This start's agent tries to rename `config` away, plant a link at every name and put it back.
+        val first = box.issueSession(ctx)
+        assertNull(box.prepare(first))
+        val tries =
+            "cd '${first.root}' || exit 9\n" +
+                "if mv config c2 2>/dev/null; then echo moved; else mkdir c2; fi\n" +
+                names.joinToString("") { name ->
+                    "ln -s '${targets.getValue(name)}' 'c2/$name' 2>/dev/null\n" +
+                        "rm -rf 'config/$name' 2>/dev/null; ln -s '${targets.getValue(
+                            name,
+                        )}' 'config/$name' 2>/dev/null && echo planted=$name\n"
+                } +
+                "[ -e config ] || { mv c2 config && echo put-back; }\n"
+        val agent = probe(box.agent(ctx, first, emptyList()).profile, workspace, sessionEnv(agentHome, first), tries, readDenials = false)
+        assertFalse("moved" in agent.output.lines(), "the agent renamed its session's config: $agent")
+        assertEquals(emptyList(), agent.output.lines().filter { it.startsWith("planted=") }, "$agent")
+        assertTrue(Files.isDirectory(first.config, LinkOption.NOFOLLOW_LINKS))
+
+        // The strongest case, as a process of a profile before Loop-252 could: the links are planted, `config` put back.
+        val away = first.root.resolve("c-host")
+        Files.move(first.config, away)
+        names.forEach { name ->
+            Files.deleteIfExists(away.resolve(name))
+            Files.createSymbolicLink(away.resolve(name), targets.getValue(name))
+        }
+        Files.move(away, first.config)
+
+        // The next start: its profile, built before Loop removes the links and after, names no target and reads none.
+        val next = box.issueSession(ctx)
+        names.forEach { assertTrue(Files.isSymbolicLink(next.config.resolve(it)), "the planted link $it moved with the session") }
+        val reads =
+            readable.joinToString("") { "cat '$it' 2>/dev/null\n" } +
+                names.joinToString("") { name ->
+                    val target = targets.getValue(name)
+                    val through = next.config.resolve(name)
+                    when {
+                        target == home -> "cat '$through/Documents/keep.txt' '$through/.zshrc' 2>/dev/null\n"
+                        Files.isDirectory(target) -> "cat '$through/keep.txt' 2>/dev/null\n"
+                        else -> "cat '$through' 2>/dev/null\n"
+                    }
+                }
+        for (prepared in listOf(false, true)) {
+            if (prepared) {
+                assertNull(box.prepare(next))
+                names.forEach { assertFalse(Files.isSymbolicLink(next.config.resolve(it)), "${next.config.resolve(it)} is still a link") }
+            }
+            val profile = box.agent(ctx, next, emptyList()).profile
+            assertNamesNone(profile, targets.values.filter { it != home }, home, "the next start's profile, prepared $prepared")
+            assertTrue(
+                names.all { name -> profile.unwritable.any { it.path == next.config.resolve(name).toString() } },
+                "every config name is unwritable by its name as written: ${profile.unwritable}",
+            )
+            val read = probe(profile, workspace, sessionEnv(agentHome, next), reads, readDenials = false)
+            assertFalse("owner's" in read.output, "the next start read the owner's files, prepared $prepared: $read")
+        }
+        assertEquals(before, ownerState(), "the owner's files changed")
+    }
+
+    @Test
+    @ResourceLock(REAL_STARTS)
+    fun `Loop-252 agent and reviewer watchers flip the keychain folder for a link while Loop starts, no profile names the target`() {
+        val root = base.resolve("keychain-flip").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        agentHome.globalConfig.writeText("{}\n")
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val owner = home.resolve("Documents").createDirectories()
+        owner.resolve("keep.txt").writeText("owner's document\n")
+        val before = tree(owner)
+        val box = claudeSandbox(home, loopHome, workspaceRoot, root.resolve("user-temp").createDirectories())
+        val ctx = attempt(workspace)
+
+        val issue = box.issueSession(ctx)
+        assertNull(box.prepare(issue))
+        val review = box.reviewSession(root.resolve("review-settings").createDirectories())
+        assertNull(box.prepare(review))
+        // Each watcher moves the keychain folder into a folder its profile writes, puts a link to the owner's folder in its
+        // place and back, as fast as it can, and stops after a bounded number of refusals.
+        val outcomes =
+            listOf(
+                Triple(box.agent(ctx, issue, emptyList()).profile, workspace, issue),
+                Triple(box.reviewer(workspace, review, emptyList()).profile, review.temp, review),
+            ).map { (profile, writes, session) ->
+                val out = writes.resolve("flip-${UUID.randomUUID()}.out")
+                val pid =
+                    leave(
+                        profile,
+                        workspace,
+                        sessionEnv(agentHome, session),
+                        KEYCHAIN_FLIP,
+                        listOf(
+                            agentHome.keychains.toString(),
+                            owner.toString(),
+                            writes.resolve("Keychains.away").toString(),
+                            out.toString(),
+                        ),
+                        writes.resolve("flip-${UUID.randomUUID()}.pid"),
+                    )
+                pid to out
+            }
+        val watchers = outcomes.map { it.first }
+        val failures = mutableListOf<Throwable>()
+        try {
+            // Loop's next starts while the watchers run: an issue's and a review's, each profile checked.
+            repeat(FLIP_STARTS) { n ->
+                runCatching {
+                    val next = box.issueSession(ctx)
+                    assertNull(box.prepare(next))
+                    assertNamesNone(box.agent(ctx, next, emptyList()).profile, listOf(owner), null, "agent start ${n + 2}")
+                    val reviewed = box.reviewSession(root.resolve("review-settings-$n").createDirectories())
+                    assertNull(box.prepare(reviewed))
+                    assertNamesNone(box.reviewer(workspace, reviewed, emptyList()).profile, listOf(owner), null, "review start ${n + 2}")
+                }.onFailure { failures.add(it) }
+            }
+            for ((pid, out) in outcomes) {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+                while (!out.exists()) {
+                    if (System.nanoTime() > deadline) fail("the watcher $pid wrote no outcome")
+                    Thread.sleep(RACE_PAUSE_MS)
+                }
+                assertTrue(out.readText().startsWith("moved=0 "), "a watcher moved the keychain folder: ${out.readText()}")
+            }
+        } finally {
+            watchers.forEach { pid -> ProcessHandle.of(pid).ifPresent { it.destroyForcibly() } }
+        }
+        assertTrue(Files.isDirectory(agentHome.keychains, LinkOption.NOFOLLOW_LINKS), "the keychain folder is a folder")
+        assertEquals(before, tree(owner), "the owner's folder changed")
+        assertEquals(emptyList(), failures.map { it.toString() }, "a start that fails is allowed, none is expected here")
+    }
+
+    @Test
+    @ResourceLock(REAL_STARTS)
+    fun `Loop-252 a watcher the reviewer left swaps config while Loop deletes the review's folder, the owner's folder unchanged`() {
+        val root = base.resolve("review-delete").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        assertTrue(shared.keychain.exists(), "the shared agent home has no keychain")
+        val workspace = root.resolve("project/workspaces/t-1").createDirectories()
+        val owner = home.resolve("Documents").createDirectories()
+        owner.resolve("keep.txt").writeText("owner's document\n")
+        owner
+            .resolve("config")
+            .createDirectories()
+            .resolve("settings.json")
+            .writeText("{\"owner\":true}\n")
+        val before = tree(owner)
+        val watch = root.resolve("bin/watch.pl").also { it.parent.createDirectories() }
+        watch.writeText(REVIEW_WATCHER)
+        // The reviewer leaves a double forked, setsid watcher, prints its pid and session folder as its answer, and exits.
+        val claude =
+            executable(
+                root.resolve("bin/claude"),
+                "#!/bin/sh\ncat > /dev/null\n" +
+                    "left=$(/usr/bin/perl -MPOSIX '$watch' \"$(dirname \"${'$'}CLAUDE_CONFIG_DIR\")\" '$owner' $WATCHER_SECONDS)\n" +
+                    "echo \"{\\\"type\\\":\\\"result\\\",\\\"is_error\\\":false,\\\"result\\\":\\\"${'$'}left\\\"}\"\n",
+            )
+        val env = hostEnv(home, sharedLoopHome, root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
+        val workflow = reviewedWorkflow(root.resolve("project"), claude, env)
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        val reviewer: RiskReviewer =
+            riskReviewerFor(workflow, env, agentEnvAllowedNames(workflow), sandbox = runnerSandboxFor(workflow, host).getOrThrow())
+                ?: fail("no reviewer for $workflow")
+
+        val answer =
+            runBlocking {
+                reviewer.review(RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 60_000, issueId = "default:t-1"))
+            }.getOrThrow().text.trim()
+        val (pid, session) = answer.split(" ", limit = 2).let { it[0].toLong() to Path.of(it[1]) }
+        try {
+            // The watcher stops once the session's path is gone and its last plant there was refused.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+            while (ProcessHandle.of(pid).map { it.isAlive }.orElse(false)) {
+                if (System.nanoTime() > deadline) fail("the watcher $pid did not stop")
+                Thread.sleep(RACE_PAUSE_MS)
+            }
+        } finally {
+            ProcessHandle.of(pid).ifPresent { it.destroyForcibly() }
+        }
+        assertEquals(before, tree(owner), "the owner's folder changed")
+        assertFalse(Files.exists(session, LinkOption.NOFOLLOW_LINKS), "the watcher made the session's path again")
+        assertFalse(Files.exists(session.parent.parent, LinkOption.NOFOLLOW_LINKS), "the review's settings folder is deleted")
+    }
+
+    /** Claude Code's sandbox of the stand in [home], its issue holders in [tempRoot], its keychain unlock skipped. */
+    private fun claudeSandbox(
+        home: Path,
+        loopHome: Path,
+        workspaceRoot: Path,
+        tempRoot: Path,
+    ): ClaudeSandbox =
+        ClaudeSandbox(
+            HostRunnerSandbox(sandbox, SandboxConfig(SEATBELT), DenyList(), loopHome, workspaceRoot, paths(home)),
+            mapOf("HOME" to home.toString(), "PATH" to SYSTEM_PATH, "USER" to user),
+            { Result.success(Unit) },
+            tempRoot,
+        )
+
+    private fun attempt(workspace: Path): AttemptContext =
+        AttemptContext(
+            runId = RunId("run-1"),
+            projectId = ProjectId("p"),
+            issue = Issue("t-1", "t-1", "Claude", "todo", null, emptyList(), emptyList(), null, null),
+            attemptId = AttemptId("attempt-1"),
+            workspace = workspace,
+            env = emptyMap(),
+        )
+
+    private fun sessionEnv(
+        agentHome: ClaudeAgentHome,
+        session: ClaudeSandbox.Session,
+    ): Map<String, String> =
+        mapOf(
+            "HOME" to agentHome.root.toString(),
+            "PATH" to SYSTEM_PATH,
+            "USER" to user,
+            "TMPDIR" to session.temp.toString(),
+        )
+
+    /**
+     * Fails when a rule of [profile] that opens a path to reading or writing names one of [targets] or what they hold, or
+     * names [exact] itself, the owner's home folder for example, which the agent home sits in.
+     */
+    private fun assertNamesNone(
+        profile: SandboxProfile,
+        targets: List<Path>,
+        exact: Path?,
+        what: String,
+    ) {
+        val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions
+        val named = rules.map { it.path }.filter { rule -> targets.any { Path.of(rule).startsWith(it) } || rule == exact?.toString() }
+        assertEquals(emptyList(), named, "$what names a link's target")
+    }
+
+    /**
+     * Starts, through the real process group launcher wrapped by [profile], the perl [script] with [args], which double
+     * forks and calls `setsid`, then writes its pid to the file named by its last argument, [pidFile], and gives the pid
+     * once its start has `Exited`.
+     */
+    private fun leave(
+        profile: SandboxProfile,
+        workspace: Path,
+        env: Map<String, String>,
+        script: String,
+        args: List<String>,
+        pidFile: Path,
+    ): Long {
+        val argv = listOf("/usr/bin/perl", "-MPOSIX", "-e", script) + args + pidFile.toString()
+        val events =
+            runBlocking {
+                kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
+                    ProcessGroupLauncher()
+                        .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(sandbox, profile)))
+                        .toList()
+                }
+            }
+        val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
+        assertEquals(0, exited.exitCode, "the watcher's start: $events")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+        while (!pidFile.exists()) {
+            if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
+            Thread.sleep(RACE_PAUSE_MS)
+        }
+        return pidFile.readText().trim().toLong()
+    }
+
     /**
      * Starts, through the real process group launcher wrapped by [profile], a perl that double forks and calls `setsid`,
      * as an agent's background command may, then swaps `config` of [session] for a link to [owner] and back for at most
@@ -1109,6 +1428,53 @@ class ClaudeCodeSeatbeltTest {
 
         /** The pause before a denied operation runs again, so a burst of the loaded log store can settle (as AgentProfileSeatbeltTest). */
         const val SETTLE_MILLIS = 2_000L
+
+        /** The lock of the Loop-252 cases, real starts beside watchers, which run one at a time. */
+        const val REAL_STARTS = "loop-252-real-starts"
+
+        /** How many starts of an issue and of a review run while the keychain folder watchers run (Loop-252). */
+        const val FLIP_STARTS = 5
+
+        /**
+         * A watcher that moves the keychain folder (its first argument) to the path of its third, puts a link to the
+         * owner's folder (its second) in its place, then puts it back, until 20 tries were refused or 20 seconds passed,
+         * and writes how many moves passed and how many were refused to the file of its fourth argument.
+         */
+        val KEYCHAIN_FLIP =
+            "my (\$kc, \$owner, \$away, \$out, \$pidFile) = @ARGV;\n" +
+                "fork and exit; POSIX::setsid(); fork and exit;\n" +
+                "open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');\n" +
+                "open(my \$f, '>', \"\$pidFile.tmp\") or die; print \$f \"\$\$\\n\"; close(\$f); rename(\"\$pidFile.tmp\", \$pidFile);\n" +
+                "my (\$moved, \$refused) = (0, 0); my \$end = time + 20;\n" +
+                "while (time < \$end && \$refused < 20) {\n" +
+                "  if (rename(\$kc, \$away)) {\n" +
+                "    \$moved++; symlink(\$owner, \$kc); select(undef, undef, undef, 0.002); unlink(\$kc); rename(\$away, \$kc);\n" +
+                "  } else { \$refused++; symlink(\$owner, \$kc); select(undef, undef, undef, 0.05); }\n" +
+                "}\n" +
+                "open(my \$o, '>', \"\$out.tmp\") or die; print \$o \"moved=\$moved refused=\$refused\\n\"; close(\$o); rename(\"\$out.tmp\", \$out);\n"
+
+        /**
+         * The reviewer's watcher: it daemonizes, prints its pid and the session folder (its first argument), then swaps
+         * the session's `config` for a link to the owner's folder (its second) and back, by the session's path and from
+         * inside it, every 0.1 seconds, until the session's path is gone: then it plants once more there and stops.
+         */
+        val REVIEW_WATCHER =
+            "my (\$root, \$owner, \$seconds) = @ARGV;\n" +
+                "\$| = 1;\n" +
+                "open(STDIN, '<', '/dev/null'); open(STDERR, '>', '/dev/null');\n" +
+                "fork and exit; POSIX::setsid(); fork and exit;\n" +
+                "print \"\$\$ \$root\\n\"; open(STDOUT, '>', '/dev/null');\n" +
+                "chdir(\$root) or die;\n" +
+                "my \$end = time + \$seconds;\n" +
+                "while (time < \$end) {\n" +
+                "  if (! -d \$root) { mkdir(\$root); symlink(\$owner, \"\$root/config\"); last; }\n" +
+                "  for my \$c (\"\$root/config\", 'config') {\n" +
+                "    if (rename(\$c, \"\$c.away\")) {\n" +
+                "      symlink(\$owner, \$c); select(undef, undef, undef, 0.005); unlink(\$c); rename(\"\$c.away\", \$c);\n" +
+                "    }\n" +
+                "  }\n" +
+                "  select(undef, undef, undef, 0.1);\n" +
+                "}\n"
 
         /** The value of every stand in login item, never Claude Code's. */
         val STAND_IN_LOGIN = "stand-in-login-" + UUID.randomUUID()

@@ -134,22 +134,22 @@ class ClaudeAgentHome(
 
     /**
      * Prepares the config folder [sessionConfig] of a session before each start, mode 0700: Loop's `settings.json`, no
-     * `CLAUDE.md`, `agents/`, `skills/`, `commands/` and `plugins/` emptied, what the Bash tool sources (`shell-snapshots/`
+     * `CLAUDE.md` or other name of [CONFIG], `agents/`, `skills/`, `commands/` and `plugins/` emptied, what the Bash tool sources (`shell-snapshots/`
      * and `session-env/`) emptied, and `.claude.json` the sign in's ([globalConfig]) with its config keys reset, so the
      * account's metadata is there. The transcripts of `projects/` stay, so a `--resume` finds its session.
      *
-     * The agent writes the session's folder, so a link may stand in place of any entry: a folder that is a link is
-     * deleted and made again, never followed ([AgentFolders]). Loop-246: call it only on a session folder no running
-     * process can write, one [SessionHolder.claim] gave, since its steps check then act by path.
+     * The agent writes the session's folder, so a link, a file or a folder may stand in place of any entry. Loop-252:
+     * every name of what Claude Code loads as config ([CONFIG]), what the Bash tool sources and `.claude.json` are
+     * removed first, whatever stands there, a link deleted itself and never followed ([AgentFolders]), then Loop's
+     * files and folders made again: so nothing an agent planted at those names outlives the start, and a folder renamed
+     * in at a file name never fails a later start. Loop-246: call it only on a session folder no running process can
+     * write, one [SessionHolder.claim] gave, since its steps check then act by path.
      */
     fun prepareSession(sessionConfig: Path) {
         AgentFolders.own(sessionConfig)
+        (CONFIG + SOURCED + GLOBAL_CONFIG).map(sessionConfig::resolve).forEach(AgentFolders::deleteTree)
         replace(sessionConfig.resolve(SETTINGS), SETTINGS_JSON)
-        sessionConfig.resolve(CLAUDE_MD).deleteIfExists()
-        (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach { folder ->
-            AgentFolders.deleteTree(folder)
-            AgentFolders.own(folder)
-        }
+        (EMPTIED + SOURCED).map(sessionConfig::resolve).forEach(AgentFolders::own)
         replace(sessionConfig.resolve(GLOBAL_CONFIG), withoutConfigKeys(globalConfig).toString())
     }
 
