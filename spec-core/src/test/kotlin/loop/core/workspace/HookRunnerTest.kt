@@ -5,8 +5,42 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import loop.api.AttemptId
+import loop.api.FakeSandbox
+import loop.api.FakeSandboxProvider
+import loop.api.IncompleteDenialsException
+import loop.api.ProjectId
+import loop.api.Redactor
+import loop.api.RunId
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxException
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
+import loop.api.SecretRedactor
+import loop.core.events.SandboxDenied
+import loop.core.log.KeyValueLog
+import loop.core.orchestrator.FakeParkedIssues
+import loop.core.orchestrator.FakeRunner
+import loop.core.orchestrator.FakeSink
+import loop.core.orchestrator.FakeTracker
+import loop.core.orchestrator.FixedClock
+import loop.core.orchestrator.Orchestrator
+import loop.core.orchestrator.issue
 import loop.core.process.SessionProcess
+import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPaths
+import loop.core.sandbox.SandboxConfig
+import loop.core.workflow.AgentConfig
+import loop.core.workflow.HooksConfig
+import loop.core.workflow.WorkflowConfig
+import loop.core.workflow.WorkflowFile
+import loop.core.workflow.commandRunner
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.deleteExisting
@@ -15,6 +49,7 @@ import kotlin.io.path.readLines
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -342,6 +377,513 @@ class HookRunnerTest {
         assertNull(result.exitCode)
         assertFalse(result.timedOut)
         assertEquals("fetching\n", result.output)
+    }
+
+    /** m5-24: the hook sandbox of a workflow with a sandbox, over [sandbox], its host paths under the test's root. */
+    private fun hookSandbox(
+        sandbox: Sandbox,
+        tempRoot: Path? = root.resolve("tmp").createDirectories(),
+    ): HookSandbox {
+        // Outside the project, which the hook profile reads, as Loop's keychain file must be.
+        val hostHome = createTempDirectory("loop-hooks-home").toRealPath()
+        val hostPaths =
+            HostPaths(
+                home = hostHome,
+                userTemp = root.resolve("T").createDirectories(),
+                userCache = root.resolve("C").createDirectories(),
+                keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
+                agentPath = "/usr/bin:/bin",
+            )
+        return HookSandbox(
+            sandbox = sandbox,
+            config = SandboxConfig(FakeSandboxProvider.KIND),
+            deny = DenyList(),
+            project = root.resolve("project").createDirectories(),
+            workspaceRoot = workspace.parent,
+            loopHome = hostHome.resolve(".loop"),
+            host = { Result.success(hostPaths) },
+            tempRoot = tempRoot,
+        )
+    }
+
+    @Test
+    fun `m5-24 the four workspace hooks run through the sandbox seam under the hook profile`() {
+        val sandbox = FakeSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val results =
+            listOf(HookName.AFTER_CREATE, HookName.BEFORE_RUN, HookName.AFTER_RUN, HookName.BEFORE_REMOVE).map { hook ->
+                runBlocking { runner.run(hook, "echo ${hook.id} >> ran.txt; echo TMPDIR=${'$'}TMPDIR > tmp.txt", workspace, env, 10_000) }
+            }
+
+        assertTrue(results.all { it.ok }, results.toString())
+        assertEquals(listOf("after_create", "before_run", "after_run", "before_remove"), workspace.resolve("ran.txt").readLines())
+        assertEquals(4, sandbox.wrapped.size)
+        val first = sandbox.wrapped.first()
+        // No login shell: the hook profile denies ~/.profile, so sh -l would only print its denial (review of #220).
+        assertEquals(listOf("sh", "-c"), first.command.argv.take(2))
+        assertEquals(workspace, first.command.cwd)
+        assertTrue(first.profile.writable.any { it.path == workspace.toString() }, "the workspace is writable")
+        // Each hook gets a temporary folder of its own as TMPDIR, removed once it ended.
+        val temp = first.command.environment.getValue("TMPDIR")
+        assertTrue(
+            Path
+                .of(temp)
+                .fileName
+                .toString()
+                .startsWith("loop-hook-"),
+            temp,
+        )
+        assertFalse(Path.of(temp).exists(), "the hook's temporary folder is removed")
+        assertEquals("1", first.command.environment["GIT_NO_LAZY_FETCH"], "the git pins still reach the hook")
+    }
+
+    @Test
+    fun `m5-24 on_human_needed runs unsandboxed with the sandbox on, as the other notice hooks`() {
+        val sandbox = FakeSandbox()
+        val started = mutableListOf<List<String>>()
+        val runner =
+            ShellHookRunner(
+                start = { command, cwd, env ->
+                    started += command
+                    SessionProcess.start(command, cwd, env, inheritEnv = false)
+                },
+                sandbox = hookSandbox(sandbox),
+            )
+
+        val results =
+            listOf(HookName.ON_HUMAN_NEEDED, HookName.ON_TOKEN_THRESHOLD, HookName.ON_BUDGET_WARNING).map { hook ->
+                runBlocking { runner.run(hook, "echo ${hook.id} >> notices.txt", workspace, env, 10_000) }
+            }
+
+        assertTrue(results.all { it.ok }, results.toString())
+        assertEquals(listOf("on_human_needed", "on_token_threshold", "on_budget_warning"), workspace.resolve("notices.txt").readLines())
+        assertEquals(emptyList(), sandbox.wrapped, "a notice hook never goes through the sandbox")
+        assertTrue(started.all { it.take(2) == listOf("sh", "-lc") }, "a notice hook keeps its login shell: $started")
+        assertTrue(results.all { it.denials.isEmpty() && it.denialsIncomplete == null })
+    }
+
+    @Test
+    fun `m5-24 a scripted denial on an after_create hook ends as a sandbox_denied event of kind hook, its target redacted`() =
+        // Real time: the wait for the denials is bounded by a timeout, which virtual time would end at once.
+        runBlocking {
+            val secret = "s3cr3tvalue0123456789"
+            val sandbox = FakeSandbox(denials = listOf(SandboxDenial("file-write-create", "/Users/me/app/$secret.txt")))
+            val projectRoot = createTempDirectory("loop-hook-denied").toRealPath()
+            val workflow =
+                WorkflowFile(
+                    path = projectRoot.resolve("WORKFLOW.md"),
+                    trackerKind = "files",
+                    trackerDir = projectRoot.resolve(".loop/issues"),
+                    activeStates = listOf("todo", "in_progress"),
+                    terminalStates = listOf("done", "canceled"),
+                    requiredLabels = listOf("ready-for-agent"),
+                    workspaceRoot = projectRoot.resolve("workspaces"),
+                    runner = commandRunner("./agent.sh"),
+                    pollingIntervalMs = 1000,
+                    promptTemplate = "Do {{ issue.identifier }}",
+                    config =
+                        WorkflowConfig(
+                            agent = AgentConfig(maxTurns = 1),
+                            hooks = HooksConfig(afterCreate = "echo created > made.txt"),
+                        ),
+                )
+            val hostHome = createTempDirectory("loop-hook-denied-home").toRealPath()
+            val hooks =
+                ShellHookRunner(
+                    sandbox =
+                        HookSandbox(
+                            sandbox = sandbox,
+                            config = SandboxConfig(FakeSandboxProvider.KIND),
+                            deny = DenyList(),
+                            project = projectRoot,
+                            workspaceRoot = workflow.workspaceRoot,
+                            loopHome = hostHome.resolve(".loop"),
+                            host = {
+                                Result.success(
+                                    HostPaths(
+                                        home = hostHome,
+                                        userTemp = projectRoot.resolve("T").createDirectories(),
+                                        userCache = projectRoot.resolve("C").createDirectories(),
+                                        keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
+                                        agentPath = "/usr/bin:/bin",
+                                    ),
+                                )
+                            },
+                            tempRoot = projectRoot.resolve("tmp").createDirectories(),
+                        ),
+                )
+            val sink = FakeSink()
+            val clock = FixedClock()
+            var next = 0
+            val orchestrator =
+                Orchestrator(
+                    workflow = workflow,
+                    tracker = FakeTracker(listOf(issue("m5-24"))),
+                    runner = FakeRunner(),
+                    sink = sink,
+                    log = KeyValueLog(out = { }, clock = clock, redactor = Redactor.NONE),
+                    clock = clock,
+                    workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), workflow.config.hooks, hooks),
+                    newId = { "a${++next}" },
+                    runId = RunId("r1"),
+                    projectId = ProjectId("p1"),
+                    launcher = projectRoot.resolve("install/bin/loop"),
+                    loopHome = hostHome.resolve(".loop"),
+                    hostPath = "/usr/bin",
+                    parked = FakeParkedIssues(),
+                    redactor = SecretRedactor(),
+                    secretsOf = { mapOf("LOOP_TRACKER_TOKEN" to secret) },
+                )
+
+            orchestrator.tick()
+
+            assertEquals(1, sandbox.wrapped.size, "after_create went through the sandbox")
+            val kinds = sink.events.map { it.kind }
+            val finished = assertNotNull(sink.events.singleOrNull { it.kind == "hook_finished" }, kinds.toString())
+            assertEquals("after_create", finished.data["hook"])
+            val denied = assertNotNull(sink.events.singleOrNull { it.kind == "sandbox_denied" }, kinds.toString())
+            assertEquals(
+                mapOf(
+                    SandboxDenied.OPERATION to "file-write-create",
+                    SandboxDenied.TARGET to "/Users/me/app/[redacted:LOOP_TRACKER_TOKEN].txt",
+                    SandboxDenied.PROCESS to "hook",
+                ),
+                denied.data,
+            )
+            assertEquals(AttemptId("a1"), denied.attemptId)
+            assertTrue(sink.events.indexOf(finished) < sink.events.indexOf(denied), "after its hook_finished")
+            assertFalse(secret in sink.events.joinToString { it.data.values.joinToString() })
+        }
+
+    @Test
+    fun `m5-24 denials the sandbox could not all hand back, or past the cap, come back as incomplete`() {
+        val read = listOf(SandboxDenial("file-read-data", "/a"), SandboxDenial("file-read-data", "/b"))
+        val failing =
+            object : Sandbox {
+                override val kind = "fake"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand =
+                    object : SandboxedCommand {
+                        override val argv = command.argv
+                        override val environment = command.environment
+
+                        override fun denials(): List<SandboxDenial> =
+                            throw IncompleteDenialsException("the end marker is missing", read.take(1))
+                    }
+            }
+
+        val incomplete =
+            runBlocking { ShellHookRunner(sandbox = hookSandbox(failing)).run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) }
+        assertTrue(incomplete.ok)
+        assertEquals(read.take(1), incomplete.denials)
+        assertNull(incomplete.denialsIncomplete?.dropped)
+        assertContains(incomplete.denialsIncomplete?.reason.orEmpty(), "the end marker is missing")
+
+        val capped =
+            runBlocking {
+                ShellHookRunner(sandbox = hookSandbox(FakeSandbox(denials = read)), maxDenials = 1)
+                    .run(HookName.AFTER_RUN, "true", workspace, env, 10_000)
+            }
+        assertEquals(read.take(1), capped.denials)
+        assertEquals(1, capped.denialsIncomplete?.dropped)
+    }
+
+    @Test
+    fun `m5-24 a hook the sandbox cannot wrap fails to start, naming the sandbox`() {
+        val refusing =
+            object : Sandbox {
+                override val kind = "fake"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = throw SandboxException("the fake sandbox cannot apply the profile")
+            }
+
+        val result =
+            runBlocking { ShellHookRunner(sandbox = hookSandbox(refusing)).run(HookName.AFTER_CREATE, "touch ran", workspace, env, 10_000) }
+
+        assertFalse(result.ok)
+        assertNull(result.exitCode)
+        assertFalse(workspace.resolve("ran").exists(), "the hook never ran")
+        assertContains(result.reason.orEmpty(), "the fake sandbox cannot wrap the hook")
+    }
+
+    @Test
+    fun `m5-24 a link the hook planted in its temporary folder is removed, never what it points to`() {
+        val outside = workspace.resolveSibling("outside").createDirectories()
+        outside.resolve("kept.txt").writeText("kept")
+        val sandbox = FakeSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val result =
+            runBlocking {
+                runner.run(
+                    HookName.AFTER_CREATE,
+                    "ln -s '$outside' \"${'$'}TMPDIR/link\" && mkdir \"${'$'}TMPDIR/sub\"",
+                    workspace,
+                    env,
+                    10_000,
+                )
+            }
+
+        assertTrue(result.ok, result.toString())
+        val temp =
+            Path.of(
+                sandbox.wrapped
+                    .single()
+                    .command.environment
+                    .getValue("TMPDIR"),
+            )
+        assertFalse(temp.exists(), "the hook's temporary folder is removed")
+        assertEquals("kept", outside.resolve("kept.txt").readText(), "what the link points to is kept")
+        val left = Files.list(temp.parent).use { list -> list.toList().filter { it.fileName.toString().startsWith("loop-hook-gone-") } }
+        assertEquals(emptyList(), left, "the folder moved out of reach is removed too")
+    }
+
+    @Test
+    fun `m5-24 a hook's temporary folder sits in the host's user temporary folder, named for the Loop that made it`() {
+        // Review round 3 of #220: every profile denies Loop's entries there, whatever TMPDIR Loop itself was given.
+        val sandbox = RecordingSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, tempRoot = null))
+
+        val result = runBlocking { runner.run(HookName.AFTER_CREATE, "true", workspace, env, 10_000) }
+
+        assertTrue(result.ok, result.toString())
+        assertEquals(root.resolve("T"), sandbox.temp.parent, "the host's user temporary folder")
+        val name = sandbox.temp.fileName.toString()
+        assertTrue(name.startsWith("loop-hook-p${ProcessHandle.current().pid()}-"), name)
+        assertFalse(sandbox.temp.exists())
+    }
+
+    @Test
+    fun `m5-24 the first sandboxed hook sweeps the temporary folders a gone Loop left, never a live one's or a link's target`() {
+        val tempRoot = root.resolve("tmp").createDirectories()
+        val outside = root.resolve("outside").createDirectories()
+        outside.resolve("kept.txt").writeText("kept")
+        val dead = ProcessBuilder("true").start().apply { waitFor() }.pid()
+        val live = ProcessHandle.current().pid()
+
+        fun folder(name: String): Path =
+            tempRoot.resolve(name).createDirectories().also {
+                it.resolve("file").writeText("left")
+                Files.createSymbolicLink(it.resolve("link"), outside)
+            }
+        val gone = folder("loop-hook-gone-0b7c")
+        val crashed = folder("loop-hook-p$dead-123")
+        val linked = Files.createSymbolicLink(tempRoot.resolve("loop-hook-p$dead-456"), outside)
+        val running = folder("loop-hook-p$live-789")
+        val unknown = folder("loop-hook-x")
+        val sandbox = RecordingSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, tempRoot = tempRoot))
+
+        val results = (1..2).map { runBlocking { runner.run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) } }
+
+        assertTrue(results.all { it.ok }, results.toString())
+        listOf(gone, crashed, linked).forEach { assertFalse(Files.exists(it, LinkOption.NOFOLLOW_LINKS), "$it is swept") }
+        assertTrue(running.exists(), "a folder of a Loop still running stays")
+        assertTrue(unknown.exists(), "a folder whose name is not one of Loop's hook folders stays")
+        assertEquals(listOf("kept.txt"), Files.list(outside).use { list -> list.toList().map { it.fileName.toString() } })
+        assertEquals(
+            setOf("loop-hook-p$live-789", "loop-hook-x"),
+            Files.list(tempRoot).use { list -> list.toList().map { it.fileName.toString() }.toSet() },
+        )
+    }
+
+    @Test
+    fun `m5-24 a temporary folder Loop cannot remove is said on a loop line, the hook's result kept`() {
+        val tempRoot = root.resolve("tmp").createDirectories()
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val sandbox = RecordingSandbox()
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, tempRoot = tempRoot), warn = { lines += it })
+
+        try {
+            // The hook takes the write right of the folder its temporary folder sits in, so Loop cannot move it away.
+            val result = runBlocking { runner.run(HookName.AFTER_RUN, "chmod 500 '$tempRoot'", workspace, env, 10_000) }
+
+            assertTrue(result.ok, result.toString())
+            val line = lines.single()
+            assertTrue(line.startsWith("loop: "), line)
+            assertContains(line, sandbox.temp.toString())
+        } finally {
+            Files.setPosixFilePermissions(tempRoot, PosixFilePermissions.fromString("rwx------"))
+        }
+    }
+
+    @Test
+    fun `m5-24 what the sweep cannot delete is said on one loop line, the hook still runs`() {
+        // Review round 4 of #220: a sweep that fails is said, never silent.
+        val tempRoot = root.resolve("tmp").createDirectories()
+        val dead = ProcessBuilder("true").start().apply { waitFor() }.pid()
+        val stuck = tempRoot.resolve("loop-hook-p$dead-1").resolve("stuck").createDirectories()
+        stuck.resolve("file").writeText("left")
+        Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("r-x------"))
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val runner = ShellHookRunner(sandbox = hookSandbox(RecordingSandbox(), tempRoot = tempRoot), warn = { lines += it })
+
+        try {
+            val results = (1..2).map { runBlocking { runner.run(HookName.BEFORE_RUN, "true", workspace, env, 10_000) } }
+
+            assertTrue(results.all { it.ok }, results.toString())
+            val line = lines.single()
+            assertTrue(line.startsWith("loop: "), line)
+            assertContains(line, tempRoot.toString())
+        } finally {
+            Files.walk(tempRoot).use { all ->
+                all.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.forEach {
+                    Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------"))
+                }
+            }
+        }
+    }
+
+    /**
+     * m5-24: a sandbox that records each command it wrapped, how often each was released and asked for its denials,
+     * starts the command unwrapped and hands back [denials].
+     */
+    private class RecordingSandbox(
+        private val denials: List<SandboxDenial> = emptyList(),
+    ) : Sandbox {
+        override val kind = "fake"
+        val environments = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+        val released =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+        val asked =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+
+        /** The `TMPDIR` of the last command wrapped. */
+        val temp: Path get() = Path.of(environments.last().getValue("TMPDIR"))
+
+        override fun wrap(
+            command: SandboxCommand,
+            profile: SandboxProfile,
+        ): SandboxedCommand {
+            environments += command.environment
+            return object : SandboxedCommand {
+                override val argv = command.argv
+                override val environment = command.environment
+
+                override fun denials(): List<SandboxDenial> = denials.also { asked.incrementAndGet() }
+
+                override fun release() {
+                    released.incrementAndGet()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `m5-24 a sandboxed hook that times out is stopped with its children, released, its temporary folder removed`() {
+        val denial = SandboxDenial("file-write-create", "/elsewhere")
+        val sandbox = RecordingSandbox(listOf(denial))
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+
+        val result =
+            runBlocking {
+                runner.run(HookName.AFTER_CREATE, "echo started; sleep 60 & echo \$! > child.pid; wait", workspace, env, 1_000)
+            }
+
+        assertTrue(result.timedOut, result.toString())
+        assertFalse(result.ok)
+        assertTrue("started" in result.output, result.output)
+        val child =
+            workspace
+                .resolve("child.pid")
+                .readText()
+                .trim()
+                .toLong()
+        assertTrue(gone(child), "child $child still alive")
+        assertEquals(listOf(denial), result.denials, "a timed out hook still hands back its denials")
+        assertEquals(1, sandbox.asked.get())
+        assertEquals(1, sandbox.released.get(), "the wrapped command is released once")
+        assertFalse(sandbox.temp.exists(), "the hook's temporary folder is removed")
+    }
+
+    @Test
+    fun `m5-24 a sandboxed hook stopped by a cancel asks for no denials, is released and its temporary folder removed`() {
+        val sandbox = RecordingSandbox(listOf(SandboxDenial("file-read-data", "/secret")))
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox))
+        var partial: HookResult? = null
+        runBlocking {
+            val job =
+                launch {
+                    runner.run(
+                        HookName.BEFORE_RUN,
+                        "echo fetching; sleep 60 & echo \$! > child.pid; touch ready; wait",
+                        workspace,
+                        env,
+                        20_000,
+                    ) {
+                        partial = it
+                    }
+                }
+            val ready = workspace.resolve("ready")
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (!ready.exists() && System.nanoTime() < deadline) delay(20)
+            assertTrue(ready.exists(), "the hook started")
+            job.cancel()
+            job.join()
+        }
+
+        val result = assertNotNull(partial, "the runner handed a partial result")
+        assertTrue(result.stopped)
+        assertEquals(emptyList(), result.denials)
+        val child =
+            workspace
+                .resolve("child.pid")
+                .readText()
+                .trim()
+                .toLong()
+        assertTrue(gone(child), "child $child still alive")
+        assertEquals(0, sandbox.asked.get(), "a stopped hook asks for no denials")
+        assertEquals(1, sandbox.released.get(), "the wrapped command is released once")
+        assertFalse(sandbox.temp.exists(), "the hook's temporary folder is removed")
+    }
+
+    @Test
+    fun `m5-24 a cancel while a sandboxed hook starts still stops its group, releases it and removes its temporary folder`() {
+        val sandbox = RecordingSandbox()
+        var session: SessionProcess? = null
+        var thrown: Throwable? = null
+        try {
+            runBlocking {
+                launch {
+                    val self = coroutineContext.job
+                    val cancelling =
+                        ShellHookRunner(
+                            start = { command, cwd, env ->
+                                SessionProcess.start(command, cwd, env).also {
+                                    session = it
+                                    self.cancel()
+                                }
+                            },
+                            sandbox = hookSandbox(sandbox),
+                        )
+                    try {
+                        cancelling.run(HookName.AFTER_CREATE, "sleep 30", workspace, env, 20_000)
+                    } catch (e: CancellationException) {
+                        thrown = e
+                        throw e
+                    }
+                }
+            }
+            val started = assertNotNull(session, "the hook was started")
+            assertTrue(thrown is CancellationException, "run threw $thrown")
+            val pgid = started.process.pid()
+            assertTrue(gone(pgid), "hook process $pgid still alive")
+            assertTrue(groupGone(pgid), "process group $pgid still has members")
+            assertEquals(0, sandbox.asked.get(), "a cancelled hook asks for no denials")
+            assertEquals(1, sandbox.released.get(), "the wrapped command is released once")
+            assertFalse(sandbox.temp.exists(), "the hook's temporary folder is removed")
+        } finally {
+            session?.process?.pid()?.let { signalGroup(it, "KILL") }
+        }
     }
 
     /** True once process group [pgid] has no member, polled up to 2 s. */
