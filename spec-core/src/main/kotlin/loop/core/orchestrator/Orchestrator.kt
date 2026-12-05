@@ -3807,7 +3807,11 @@ class Orchestrator(
                 val turn = TurnResult(number, maxTurns)
                 val current = session
                 val runs = sessionTurn
+                // m5-31: an approved command runs only during a turn, stopped and waited for once it ends, before the
+                // drain and any verification.
+                broker?.turnStarting(attemptId)
                 runTurn(turn) { current?.runTurn(input, runs) ?: runner.run(ctx, input) }
+                broker?.turnEnded(attemptId)
                 val limit = count.end(turn.wake)
                 // Before the end reason, max turns and the refresh: an attempt past a budget runs no further turn.
                 // The budget deliberately wins over the turn's own failure: the issue is parked, not retried.

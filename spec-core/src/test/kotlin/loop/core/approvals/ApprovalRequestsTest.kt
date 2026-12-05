@@ -3,6 +3,7 @@ package loop.core.approvals
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -41,6 +42,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -730,7 +732,7 @@ class ApprovalRequestsTest {
             val first = running.request(mine, "make deploy-staging", "needed")
             assertEquals("approved", first.field("status"), first.json)
             assertEquals("running", first.field("run"), first.json)
-            assertContains(first.field("message").orEmpty(), "call request_approval again later")
+            assertContains(first.field("message").orEmpty(), "call request_approval again with the same action before you end your turn")
             release.complete(Unit)
             withContext(Dispatchers.Default) {
                 withTimeout(10.seconds) { while (recorded.none { it.kind == "approved_command_ran" }) delay(10) }
@@ -762,6 +764,223 @@ class ApprovalRequestsTest {
             assertEquals("finished", later.field("run"), later.json)
             assertContains(later.field("message").orEmpty(), "Loop ran it already")
             assertEquals(1, checks.size)
+            scope.cancel()
+        }
+
+    /** Waits, on real time, until [done] holds. */
+    private suspend fun until(done: () -> Boolean) =
+        withContext(Dispatchers.Default) {
+            withTimeout(10.seconds) { while (!done()) delay(10) }
+        }
+
+    /** A runner that notes each command it runs, then gives [result] of it. */
+    private fun noting(
+        ran: MutableList<String>,
+        result: suspend (String) -> CheckResult = { CheckResult(0, timedOut = false, durationMs = 5, output = "done\n") },
+    ) = CheckRunner { check, _, _ ->
+        val command = (check as loop.core.workflow.CheckConfig.Command).run
+        ran += command
+        result(command)
+    }
+
+    @Test
+    fun `m5-31 an approval older than the request's timeout starts nothing, is recorded refused, and can be asked again`() =
+        runTest {
+            val ran = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
+            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { noting(ran) })
+            running.request(mine, "make deploy-staging", "needed")
+            now = asked + 1.minutes
+            answer("new1", approved = true)
+
+            now = asked + 31.minutes
+            val late = running.request(mine, "make deploy-staging", "needed")
+
+            assertEquals("approved", late.field("status"), late.json)
+            assertEquals("failed", late.field("run"), late.json)
+            val message = late.field("message").orEmpty()
+            assertContains(message, "the approval is 30 minutes old, and Loop starts an approved command only within 30 minutes")
+            assertContains(message, "Call request_approval again with the same action to ask a human again")
+            val refused = recorded.single { it.kind == "approved_command_refused" }
+            assertEquals("new1", refused.data["request"])
+            assertEquals(AttemptId("attempt-1"), refused.attemptId)
+            assertEquals(emptyList(), ran.toList(), "nothing ran")
+
+            val again = running.request(mine, "make deploy-staging", "needed")
+            assertEquals("pending", again.field("status"), again.json)
+            assertEquals("new2", again.field("request"), "the same action asked again is a new request")
+            answer("new2", approved = true)
+            assertEquals("running", running.request(mine, "make deploy-staging", "needed").field("run"))
+            until { recorded.any { it.kind == "approved_command_ran" } }
+            assertEquals(listOf("make deploy-staging"), ran.toList(), "the new approval runs it")
+            scope.cancel()
+        }
+
+    @Test
+    fun `m5-31 a command that could not start is recorded refused, not as run, and can be asked again`() =
+        runTest {
+            val ran = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
+            val broken = noting(ran) { CheckResult(null, timedOut = false, durationMs = 0, startError = "no sh on PATH") }
+            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { broken })
+            running.request(mine, "make deploy-staging", "needed")
+            answer("new1", approved = true)
+            running.request(mine, "make deploy-staging", "needed")
+            until { ran.isNotEmpty() }
+
+            var failed = running.request(mine, "make deploy-staging", "needed")
+            // The poll may come before the run's end is set.
+            while (failed.field("run") == "running") failed = running.request(mine, "make deploy-staging", "needed")
+
+            assertEquals("failed", failed.field("run"), failed.json)
+            assertContains(failed.field("message").orEmpty(), "Loop could not start it in your workspace: no sh on PATH")
+            assertEquals(1, recorded.count { it.kind == "approved_command_refused" })
+            assertTrue(recorded.none { it.kind == "approved_command_ran" }, "a start that failed is not a run")
+            val again = running.request(mine, "make deploy-staging", "needed")
+            assertEquals("pending", again.field("status"), again.json)
+            assertEquals("new2", again.field("request"))
+            assertEquals(1, ran.size)
+            scope.cancel()
+        }
+
+    @Test
+    fun `m5-31 a run's end that could not be recorded is told to warn`() =
+        runTest {
+            val ran = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val failing =
+                object : EventSink {
+                    override suspend fun record(event: RecordedEvent): Result<Unit> {
+                        if (event.kind == "approved_command_ran") return Result.failure(IllegalStateException("disk full."))
+                        recorded += event
+                        return Result.success(Unit)
+                    }
+                }
+            val running =
+                ApprovalRequests(
+                    history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                    sink = failing,
+                    clock = clock,
+                    denied = prefixes,
+                    warn = { warnings += it },
+                    newId = { "new${++ids}" },
+                    runs = ApprovedRuns(ApprovedCommand(), scope),
+                )
+            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { noting(ran) })
+            running.request(mine, "make deploy-staging", "needed")
+            answer("new1", approved = true)
+
+            running.request(mine, "make deploy-staging", "needed")
+            until { warnings.isNotEmpty() }
+
+            assertEquals(
+                listOf("the end of approved command request new1 of t-1 was not recorded: disk full"),
+                warnings.toList(),
+            )
+            scope.cancel()
+        }
+
+    @Test
+    fun `m5-31 attempt B cannot poll or run attempt A's approved request`() =
+        runTest {
+            val ran = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
+            val a = attempt.copy(workspace = Path.of("/workspace/a"), checks = { noting(ran) })
+            val b = a.copy(attemptId = AttemptId("attempt-2"), workspace = Path.of("/workspace/b"))
+            running.request(a, "make deploy-staging", "needed")
+            answer("new1", approved = true)
+
+            val other = running.request(b, "make deploy-staging", "needed")
+
+            assertEquals("pending", other.field("status"), other.json)
+            assertEquals("new2", other.field("request"), "attempt B gets a request of its own, never A's")
+            assertEquals(AttemptId("attempt-2"), recorded.last { it.kind == "approval_requested_mid_run" }.attemptId)
+            assertEquals("pending", running.request(b, "make deploy-staging", "needed").field("status"))
+            assertEquals(emptyList(), ran.toList(), "nothing ran for B")
+
+            assertEquals("running", running.request(a, "make deploy-staging", "needed").field("run"))
+            until { recorded.any { it.kind == "approved_command_ran" } }
+            val polled = running.request(b, "make deploy-staging", "needed")
+            assertEquals("pending", polled.field("status"), polled.json)
+            assertNull(polled.field("output"), "B never gets A's output")
+            assertEquals(listOf("make deploy-staging"), ran.toList(), "A's command ran once, for A")
+            scope.cancel()
+        }
+
+    @Test
+    fun `m5-31 a run is stopped at the turn's end and told stopped, and nothing starts until the next turn`() =
+        runTest {
+            val ran = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
+            val hanging = noting(ran) { awaitCancellation() }
+            val mine =
+                attempt.copy(
+                    commands = listOf(ApprovalCommand("make deploy-staging"), ApprovalCommand("make lint")),
+                    workspace = Path.of("/workspace"),
+                    checks = { hanging },
+                )
+            running.request(mine, "make deploy-staging", "needed")
+            running.request(mine, "make lint", "needed")
+            answer("new1", approved = true)
+            answer("new2", approved = true)
+            assertEquals("running", running.request(mine, "make deploy-staging", "needed").field("run"))
+            until { ran.isNotEmpty() }
+
+            // On real time: the wait of a stop is not the test's virtual time.
+            withContext(Dispatchers.Default) { running.stopRuns(mine.attemptId, RunStop.TurnEnded) }
+
+            val stopped = running.request(mine, "make deploy-staging", "needed")
+            assertEquals("stopped", stopped.field("run"), stopped.json)
+            assertContains(stopped.field("message").orEmpty(), "stopped it when your turn ended")
+            val end = recorded.single { it.kind == "approved_command_ran" }
+            assertEquals("turn_ended", end.data["stopped"])
+            assertEquals("true", end.data["stop_joined"])
+            val held = running.request(mine, "make lint", "needed")
+            assertEquals("not_started", held.field("run"), held.json)
+            assertEquals(listOf("make deploy-staging"), ran.toList(), "nothing started between the turns")
+
+            running.resumeRuns(mine.attemptId)
+            assertEquals("running", running.request(mine, "make lint", "needed").field("run"))
+            until { ran.size == 2 }
+            withContext(Dispatchers.Default) { running.stopRuns(mine.attemptId, RunStop.AttemptEnded) }
+            running.forget(mine.attemptId)
+            assertEquals("attempt_ended", recorded.last { it.kind == "approved_command_ran" }.data["stopped"])
+            scope.cancel()
+        }
+
+    @Test
+    fun `m5-31 a stop whose run outlasts its wait says so in the event and warns`() =
+        runTest {
+            val ran = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running =
+                ApprovalRequests(
+                    history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                    sink = sink,
+                    clock = clock,
+                    denied = prefixes,
+                    warn = { warnings += it },
+                    newId = { "new${++ids}" },
+                    runs = ApprovedRuns(ApprovedCommand(), scope, stopWait = 100.milliseconds),
+                )
+            // A run that does not end when stopped, as a process group that outlives its stop.
+            val stubborn = noting(ran) { withContext(NonCancellable) { delay(2_000) }.let { CheckResult(0, false, 1) } }
+            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { stubborn })
+            running.request(mine, "make deploy-staging", "needed")
+            answer("new1", approved = true)
+            running.request(mine, "make deploy-staging", "needed")
+            until { ran.isNotEmpty() }
+
+            withContext(Dispatchers.Default) { running.stopRuns(mine.attemptId, RunStop.TurnEnded) }
+
+            val end = recorded.single { it.kind == "approved_command_ran" }
+            assertEquals("turn_ended", end.data["stopped"])
+            assertEquals("false", end.data["stop_joined"])
+            assertContains(warnings.single(), "approved command request new1 of t-1 had not ended within the wait of its stop")
             scope.cancel()
         }
 }

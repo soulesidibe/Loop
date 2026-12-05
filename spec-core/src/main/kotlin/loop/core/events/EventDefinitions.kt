@@ -112,6 +112,7 @@ object EventDefinitions {
             ApprovalRequestedMidRun,
             ApprovalRequestAnswered,
             ApprovedCommandRan,
+            ApprovedCommandRefused,
             // Resources.
             ResourceRequested,
             ResourceQueued,

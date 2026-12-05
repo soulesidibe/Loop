@@ -457,7 +457,7 @@ class RunCommand(
         val noticesOf = AtomicReference<Orchestrator?>()
         val approvalNotices = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         // m5-31: an approved command runs here, host side, through its attempt's check runner, in a scope that ends with
-        // the run; the broker stops the runs of an attempt when its token is revoked.
+        // the run; the broker stops the runs of an attempt and waits for them at each turn's end and at its revoke.
         val approvedCommands = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val denyMatch = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) }
         val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.runs, workflow.config.deny.entries, denyMatch)
@@ -589,7 +589,7 @@ class RunCommand(
                     resourceLockStore = store,
                     // m4-25: and each provider gives back what an attempt prepared before its locks go.
                     resourceGrants = resourceGrants,
-                    broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget),
+                    broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget, turns = toolBroker),
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                     channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
