@@ -59,7 +59,8 @@ data class AttemptPaths(
  * paths (`/private/var`, not `/var`; a Homebrew link resolved into `Cellar`). The reviewer, check, holdout and hook
  * profiles are built from the agent's in m5-19, m5-23 and m5-24. Every profile of an attempt pins its workspace
  * ([SandboxProfile.pinned], m5-23): no process deletes, renames or makes the workspace's own entry, so none moves it away
- * and leaves a link in its place for a host side step that acts on it by path.
+ * and leaves a link in its place for a host side step that acts on it by path. Every profile that writes a state folder
+ * of an agent home, its keychain folder, pins that folder the same way (m5-22b).
  */
 object Profiles {
     /** Denied in every profile: an Apple Event to Terminal, `open` and `launchctl submit` run a command outside it. */
@@ -178,7 +179,7 @@ object Profiles {
             }
         val home = host.home
         val writable =
-            (needs.stateFolders + listOfNotNull(temp)).map(::subpath) + needs.stateFiles.map(::prefix) +
+            stateFolders(needs) + listOfNotNull(temp).map(::subpath) + needs.stateFiles.map(::prefix) +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
         val readable =
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome + sandbox.readOnly).map(::subpath) +
@@ -208,6 +209,7 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-21: the system sockets the runtime declares, the DNS resolver's for Codex's sign in; never a broker.
                 unixSockets = needs.unixSockets.map { real(it).toString() }.distinct(),
+                pinned = stateNodes(needs),
             ),
         )
     }
@@ -302,12 +304,12 @@ object Profiles {
         val checks = process == Process.CHECK || process == Process.HOLDOUT
         val terminal = if (checks) listOf(SandboxPath(DEVICE_TTY, Match.Literal)) else emptyList()
         val writable =
-            owned + (listOf(attempt.temp) + needs.stateFolders).map(::subpath) + needs.stateFiles.map(::prefix) + shared +
+            owned + subpath(attempt.temp) + stateFolders(needs) + needs.stateFiles.map(::prefix) + shared +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
         val generated = listOfNotNull(attempt.settingsFile) + attempt.runnerFiles
         val readable =
-            listOf(ownWorkspace) +
-                (needs.stateFolders + sandbox.writable + sandbox.readHome + attempt.sharedObjects).map(::subpath) +
+            listOf(ownWorkspace) + stateFolders(needs) +
+                (sandbox.writable + sandbox.readHome + attempt.sharedObjects).map(::subpath) +
                 needs.stateFiles.map(::prefix) + needs.login.map(::fileOrFolder) +
                 listOfNotNull(needs.home).map(::subpath)
         // The generated files carry the attempt's deny list and its broker token: readable again as an exception, never
@@ -350,9 +352,41 @@ object Profiles {
                 unixSockets = sockets,
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
-                pinned = listOf(SandboxPath(workspace.toString(), Match.Literal)),
+                pinned = listOf(SandboxPath(workspace.toString(), Match.Literal)) + stateNodes(needs),
             ),
         )
+    }
+
+    /**
+     * The rules of the runner's state folders ([SandboxNeeds.stateFolders]), each a subpath. A folder of the agent home
+     * is named by the agent home's real path and its name as written ([homeNode]), never by its own real path: the agent
+     * writes it, so a folder swapped for a link before the build would move the rule to the link's target, the owner's
+     * `~/Documents` for example (m5-22b, the review of PR #250).
+     */
+    private fun stateFolders(needs: SandboxNeeds): List<SandboxPath> =
+        needs.stateFolders.map { folder -> SandboxPath((homeNode(folder, needs.home) ?: real(folder)).toString(), Match.Subpath) }
+
+    /**
+     * The nodes of the runner's state folders in its agent home, the keychain folder among them, pinned by their literal
+     * path ([SandboxProfile.pinned]): the agent writes what they hold, but no process deletes, renames or makes the
+     * folder itself, so none swaps it for a link between Loop's check and its next step. The agent home itself is never
+     * pinned here: only the setup of its keychain writes it whole.
+     */
+    private fun stateNodes(needs: SandboxNeeds): List<SandboxPath> =
+        needs.stateFolders.mapNotNull { folder -> homeNode(folder, needs.home)?.let { SandboxPath(it.toString(), Match.Literal) } }
+
+    /**
+     * [folder] as the real path of the agent home [home] and the rest of its name as written, when it is a folder inside
+     * [home]; null otherwise.
+     */
+    private fun homeNode(
+        folder: Path,
+        home: Path?,
+    ): Path? {
+        val root = home?.toAbsolutePath()?.normalize() ?: return null
+        val path = folder.toAbsolutePath().normalize()
+        if (path == root || !path.startsWith(root)) return null
+        return real(root).resolve(root.relativize(path))
     }
 
     /**

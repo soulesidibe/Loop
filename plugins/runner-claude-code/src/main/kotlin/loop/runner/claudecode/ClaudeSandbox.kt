@@ -117,24 +117,31 @@ internal class ClaudeSandbox(
         return ctx?.let { runnerSandbox.environment(it, env, session.temp) } ?: env
     }
 
-    /** The agent's launch of one process of [ctx] in its [session], reading the generated [files]. Throws when the profile cannot be built. */
+    /**
+     * The agent's launch of one process of [ctx] in its [session], reading the generated [files]. Throws when the profile
+     * cannot be built, or when the agent home's keychain folder is not its own after the build
+     * ([loop.runner.process.AgentHome.checkStateFolders]).
+     */
     fun agent(
         ctx: AttemptContext,
         session: Session,
         files: List<Path>,
-    ): SandboxLaunch =
-        SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.agent(ctx, RunnerProcess(session.root, home.needs(session.config), files)))
+    ): SandboxLaunch {
+        val needs = home.needs(session.config)
+        val profile = runnerSandbox.agent(ctx, RunnerProcess(session.root, needs, files)).also { home.checkStateFolders(needs) }
+        return SandboxLaunch(runnerSandbox.sandbox, profile)
+    }
 
-    /** The reviewer's launch of one process in [workspace] and its [session]. Throws when the profile cannot be built. */
+    /** The reviewer's launch of one process in [workspace] and its [session]. Throws like [agent]. */
     fun reviewer(
         workspace: Path,
         session: Session,
         files: List<Path>,
-    ): SandboxLaunch =
-        SandboxLaunch(
-            runnerSandbox.sandbox,
-            runnerSandbox.reviewer(workspace, RunnerProcess(session.root, home.needs(session.config), files)),
-        )
+    ): SandboxLaunch {
+        val needs = home.needs(session.config)
+        val profile = runnerSandbox.reviewer(workspace, RunnerProcess(session.root, needs, files)).also { home.checkStateFolders(needs) }
+        return SandboxLaunch(runnerSandbox.sandbox, profile)
+    }
 
     companion object {
         /** The command that makes the agent home and its keychain and signs Claude Code in there (m5-19). */

@@ -11,6 +11,7 @@ import loop.api.IncompleteDenialsException
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.sandbox.DenyList
@@ -23,12 +24,10 @@ import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexSandbox
 import loop.runner.process.AgentHome
 import loop.runner.process.AgentHomeSecurity
+import loop.runner.process.SafeTree
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
-import kotlin.io.path.deleteRecursively
 
 /**
  * Makes a runtime's agent [home] under [loopHome] ready for a sign in (m5-19, agy's since m5-22b): its folders mode 0700 and its config
@@ -180,6 +179,7 @@ abstract class AgentSignInCommand(
             Profiles
                 .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
                 .getOrElse { fail("cannot build the profile that unlocks the agent keychain: ${it.sentence()}") }
+        checkStateFolders(home, home.keychainNeeds())
         home
             .unlock(AgentHomeSecurity(home.root, host.rawEnv, sandbox, keychainProfile))
             .onFailure { fail("cannot unlock the agent keychain ${home.agentKeychain.keychain}: ${it.sentence()}") }
@@ -190,6 +190,7 @@ abstract class AgentSignInCommand(
                 Profiles
                     .agentHome(SandboxConfig(SEATBELT, readHome = files), DenyList(), home.signInNeeds(), host.loopHome, temp, paths)
                     .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
+            checkStateFolders(home, home.signInNeeds())
             echo("Signing ${home.runtime} in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
             val argv = loginArgv(home, real)
             val code =
@@ -216,6 +217,14 @@ abstract class AgentSignInCommand(
     ): Map<String, String> =
         BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() +
             mapOf("HOME" to home.root.toString(), "TMPDIR" to temp.toString()) + loginEnvironment(home, temp)
+
+    /** Fails when a folder of the agent home [needs] makes writable is not its own after a profile's build. */
+    private fun checkStateFolders(
+        home: AgentHome,
+        needs: SandboxNeeds,
+    ) = runCatching {
+        home.checkStateFolders(needs)
+    }.getOrElse { fail("${it.sentence()}, run `${home.signInCommand}` again once it is a folder") }
 
     private fun fail(message: String): Nothing = throw StartupFailure(message)
 
@@ -269,13 +278,17 @@ class SignInAgyCommand(
 }
 
 /**
- * Deletes the sign in's temporary folder [temp] and what it holds. The runtime's login wrote it in the sandbox, so a link
- * in it is deleted, never followed (Loop-244). A failure is ignored, so it never hides the sign in's result.
+ * Deletes the sign in's temporary folder [temp] and what it holds. The runtime's login wrote it in the sandbox, and may
+ * have left a process running that still does, so it is first moved aside in one rename under a `loop` name of its
+ * folder, which every profile denies, then deleted there, a link deleted and never followed (Loop-244, m5-22b,
+ * [SafeTree.remove]). A failure is ignored, so it never hides the sign in's result.
  */
-@OptIn(ExperimentalPathApi::class)
 internal fun removeSignInTemp(temp: Path) {
-    runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
+    runCatching { SafeTree.remove(temp, temp.toAbsolutePath().parent, "could not remove $temp", SIGN_IN_GONE_PREFIX) }
 }
+
+/** The name of a sign in's temporary folder moved aside to be deleted, under the `loop` prefix every profile denies. */
+private const val SIGN_IN_GONE_PREFIX = "loop-sign-in-gone-"
 
 /**
  * The command and the profile of Codex's sign in (m5-21): [codex] `login`, with `--device-auth` when [deviceAuth], run by
@@ -384,8 +397,7 @@ class SignInCodexCommand(
             echo("Codex is signed in in ${home.login}.")
         } finally {
             // Never through a link: the sign in wrote the folder.
-            @OptIn(ExperimentalPathApi::class)
-            temp.deleteRecursively()
+            removeSignInTemp(temp)
         }
     }
 

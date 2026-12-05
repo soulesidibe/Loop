@@ -27,20 +27,27 @@ import java.util.UUID
  */
 object SafeTree {
     /**
-     * Removes [dir], first moved into [quarantine], a folder no agent can write on the same volume, under a fresh name,
-     * then deleted there without following a link. A link in place of [dir] is moved and removed alone. Null when done,
-     * else why not, after [prefix].
+     * Removes [dir], first moved into [quarantine], a folder no agent can write on the same volume, under a fresh name
+     * starting with [movedPrefix], then deleted there without following a link. Every removal of a folder an agent can
+     * write goes through here: a profile names a folder by its path, so once moved no process, one the agent left
+     * running included, can write the tree or swap a folder in it for a link. The [movedPrefix] must be a name no profile
+     * opens in [quarantine]: in the host's temporary folder one under the `loop` prefix, which every profile denies. A
+     * link in place of [dir] is moved and removed alone. [afterMove] runs between the two steps, for a test only. Null
+     * when done, else why not, after [prefix].
      */
     fun remove(
         dir: Path,
         quarantine: Path,
         prefix: String,
+        movedPrefix: String = QUARANTINE_PREFIX,
+        afterMove: (Path) -> Unit = {},
     ): String? {
-        val moved = quarantine.resolve("$QUARANTINE_PREFIX${UUID.randomUUID().toString().take(DIGITS)}")
+        val moved = quarantine.resolve("$movedPrefix${UUID.randomUUID().toString().take(DIGITS)}")
         try {
             if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return null
             Files.createDirectories(quarantine)
             Files.move(dir, moved, StandardCopyOption.ATOMIC_MOVE)
+            afterMove(moved)
         } catch (ignored: NoSuchFileException) {
             return null
         } catch (e: AtomicMoveNotSupportedException) {
@@ -53,9 +60,11 @@ object SafeTree {
 
     /**
      * Removes [dir] and what it holds without following a link, through a [SecureDirectoryStream] where the platform has
-     * one, else by a walk that never follows a link. Safe against a swap only in a folder no agent can write, where
-     * [remove] moves the tree first. A link in place of [dir] is removed alone and reported. Null when done, else why
-     * not, after [prefix].
+     * one, else by a walk by path. The JDK 21 of the toolchain has none on macOS, and a walk by path follows a folder a
+     * process swapped for a link after the walk listed it, so this is only for a folder no sandboxed process can write:
+     * a tree [remove] moved aside, Loop's own staging folder, a config folder every profile reads only. Every other
+     * removal goes through [remove], and `SafeTreeTest` fails on a new caller. A link in place of [dir] is removed alone
+     * and reported. Null when done, else why not, after [prefix].
      */
     fun deleteTree(
         dir: Path,

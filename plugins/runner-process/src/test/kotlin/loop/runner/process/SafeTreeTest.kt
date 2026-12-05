@@ -1,8 +1,11 @@
 package loop.runner.process
 
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.isSymbolicLink
@@ -100,5 +103,76 @@ class SafeTreeTest {
     @Test
     fun `a removal of what is missing does nothing`() {
         assertNull(SafeTree.remove(root.resolve("missing"), quarantine, "remove"))
+    }
+
+    @Test
+    fun `a removal walks the tree only once moved aside, so a swap at the old path after the move reaches nothing`() {
+        val folder = root.resolve("temp/child").createDirectories()
+        folder.resolve("own").writeText("own")
+        var movedTo: Path? = null
+
+        val said =
+            SafeTree.remove(root.resolve("temp"), quarantine, "remove", movedPrefix = "loop-gone-") { moved ->
+                movedTo = moved
+                // A process left running makes the old path again, its child a link to the owner's folder.
+                root.resolve("temp").createDirectories()
+                Files.createSymbolicLink(root.resolve("temp/child"), owner)
+            }
+
+        assertNull(said)
+        val moved = movedTo ?: error("nothing was moved")
+        assertTrue(moved.fileName.toString().startsWith("loop-gone-"), "$moved")
+        assertFalse(Files.exists(moved, LinkOption.NOFOLLOW_LINKS))
+        assertEquals(listOf("keep"), owner.listDirectoryEntries().map { it.fileName.toString() })
+        assertEquals("keep", owner.resolve("keep").readText())
+    }
+
+    /**
+     * m5-22b, the review of PR #250: [SafeTree.deleteTree] walks by path on the JDK 21 of macOS, so it is only for a
+     * folder no sandboxed process can write. Every caller in the main sources is listed here with why; a new one fails
+     * this test until it is either routed through [SafeTree.remove] or added here with its reason.
+     */
+    @Test
+    fun `every caller of the walk by path removes a folder no sandboxed process can write`() {
+        val allowed =
+            mapOf(
+                // A tree a removal moved aside into the agy root, which no profile names; Loop's own staging folder there.
+                "plugins/runner-acp/src/main/kotlin/loop/runner/acp/AgyIsolationDir.kt" to 2,
+                // agy's default gemini dir in its agent home, config every profile reads only; what a removal moved aside
+                // into the agent home's root, which no profile but the keychain setup writes.
+                "plugins/runner-acp/src/main/kotlin/loop/runner/acp/AgyAgentHome.kt" to 2,
+            )
+        val repo = generateSequence(Path.of("").toAbsolutePath()) { it.parent }.first { it.resolve("settings.gradle.kts").exists() }
+        val sources = mutableListOf<Path>()
+        Files.walkFileTree(
+            repo,
+            object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(
+                    dir: Path,
+                    attrs: BasicFileAttributes,
+                ): FileVisitResult =
+                    if (dir != repo && dir.fileName.toString() in SKIPPED) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
+
+                override fun visitFile(
+                    file: Path,
+                    attrs: BasicFileAttributes,
+                ): FileVisitResult {
+                    if (file.toString().endsWith(".kt") && "/src/main/" in file.toString()) sources.add(file)
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
+        val found =
+            sources
+                .associate { file ->
+                    repo.relativize(file).toString() to Regex("""SafeTree\s*\.\s*deleteTree\(""").findAll(file.readText()).count()
+                }.filterValues { it > 0 }
+
+        assertEquals(allowed, found)
+    }
+
+    private companion object {
+        /** The folders the scan of the main sources skips: build output, git's, Gradle's and the scratch folder. */
+        val SKIPPED = setOf("build", ".git", ".gradle", ".scratch", ".kotlin", "node_modules")
     }
 }

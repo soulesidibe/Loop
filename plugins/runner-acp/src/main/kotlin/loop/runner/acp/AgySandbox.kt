@@ -58,25 +58,26 @@ internal class AgySandbox(
     },
 ) {
     /**
-     * The temporary folder of one process, given as `TMPDIR`: in the host's temporary folder, or for `agy` (m5-22b) in
-     * the session's own gemini dir, which the process can write, so it is moved into [quarantine], the agy root no agent
-     * can write, before it is removed.
+     * The temporary folder of one process, given as `TMPDIR`, which the process can write: for `agy` (m5-22b) in the
+     * session's own gemini dir, for an ACP agent of another preset in the host's temporary folder. Either way it is moved
+     * into [quarantine] before it is removed, under a name no profile opens: the agy root, which no profile names, or the
+     * host's temporary folder under [GONE_PREFIX], a `loop` name every profile denies.
      */
     class Process(
         val temp: Path,
-        private val quarantine: Path? = null,
-    ) {
+        private val quarantine: Path,
         /** True when the folder is in the session's gemini dir, so `agy` runs with the agent home as `HOME`. */
-        val inGeminiDir: Boolean get() = quarantine != null
-
+        val inGeminiDir: Boolean,
+    ) {
         /**
-         * Removes the folder without following a link: the process can write there, so a link it planted is removed,
-         * never what it points to, and a link in place of the folder itself is refused, only the link removed. Null when
-         * done, else why it could not.
+         * Removes the folder, first moved aside in one rename, then deleted there without following a link: a process
+         * the agent left running can no longer swap a folder of it for a link while Loop walks it, and a link it planted
+         * is removed, never what it points to. A link in place of the folder itself is refused, only the link removed.
+         * Null when done, else why it could not.
          */
         fun delete(): String? {
             val prefix = "could not remove the temporary folder $temp"
-            return if (quarantine != null) SafeTree.remove(temp, quarantine, prefix) else deleteTree(temp, prefix)
+            return SafeTree.remove(temp, quarantine, prefix, if (inGeminiDir) SafeTree.QUARANTINE_PREFIX else GONE_PREFIX)
         }
     }
 
@@ -97,16 +98,18 @@ internal class AgySandbox(
 
     /**
      * A fresh temporary folder for one process, mode 0700, named after this Loop process (see [sweepStale]); for an
-     * `agy` session with its [geminiDir], a `.loop-tmp-` folder in it, the process's only writable folder.
+     * `agy` session with its [geminiDir], a `.loop-tmp-` folder in it, the process's only writable folder. An ACP agent
+     * of another preset runs in the agent's profile with no needs of its own: its workspace, this folder and what the
+     * workflow's `sandbox:` block opens.
      */
     fun process(geminiDir: AgyIsolationDir? = null): Process {
         val mode = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(FOLDER_MODE))
         val pid = ProcessHandle.current().pid()
         return if (geminiDir != null) {
             val prefix = "${AgyIsolationDir.PROCESS_TEMP_PREFIX}$pid-"
-            Process(Files.createTempDirectory(geminiDir.path, prefix, mode), quarantine = geminiDir.path.parent)
+            Process(Files.createTempDirectory(geminiDir.path, prefix, mode), quarantine = geminiDir.path.parent, inGeminiDir = true)
         } else {
-            Process(Files.createTempDirectory(tempRoot, "$TEMP_PREFIX$pid-", mode))
+            Process(Files.createTempDirectory(tempRoot, "$TEMP_PREFIX$pid-", mode), quarantine = tempRoot, inGeminiDir = false)
         }
     }
 
@@ -136,7 +139,8 @@ internal class AgySandbox(
      * writable, and its gemini dir as its own folder, writable and an exception to the deny on `LOOP_HOME`, so the `agy/`
      * root and the folders of the other attempts stay denied. The gemini dir's folders Loop writes in
      * ([AgyIsolationDir.nodes]) are read only by their literal path, so the process cannot rename them or put a link in
-     * their place.
+     * their place. The agent home's keychain folder is named by the home's real path and its name as written, its node
+     * unreplaceable in every profile, and checked after the build ([loop.runner.process.AgentHome.checkStateFolders]).
      */
     fun launch(
         ctx: AttemptContext,
@@ -150,6 +154,7 @@ internal class AgySandbox(
                 RunnerProcess(process.temp, SandboxNeeds.NONE)
             }
         val profile = if (reviewer) runnerSandbox.reviewer(ctx.workspace, declared) else runnerSandbox.agent(ctx, declared)
+        if (geminiDir != null) agentHome.checkStateFolders(declared.needs)
         return SandboxLaunch(runnerSandbox.sandbox, profile)
     }
 
@@ -161,6 +166,12 @@ internal class AgySandbox(
         const val TEMP_PREFIX = "loop-agy-"
 
         /**
+         * The name of a temporary folder moved aside to be removed, under [TEMP_PREFIX], so no profile opens it and a
+         * sweep removes what a crash left of it.
+         */
+        const val GONE_PREFIX = "${TEMP_PREFIX}gone-"
+
+        /**
          * The hosts `agy` reaches, declared for the proxy (m5-33): its model API, `cloudcode-pa.googleapis.com`, which
          * its quota errors name, and Google's token endpoint, `oauth2.googleapis.com`, which a refresh of its login calls.
          */
@@ -168,8 +179,10 @@ internal class AgySandbox(
 
         /**
          * Removes the temporary folders of `agy` processes in [tempRoot] whose Loop process, the PID after
-         * [TEMP_PREFIX] in the name, is no longer alive, or whose name holds none, so a crash leaves none behind for
-         * long. Never follows a link: a link with that name is left alone. Why some could not go.
+         * [TEMP_PREFIX] in the name, is no longer alive, or whose name holds none, a folder moved aside under
+         * [GONE_PREFIX] included, so a crash leaves none behind for long. A process left running may still write such a
+         * folder, so each is moved aside first ([SafeTree.remove]). Never follows a link: a link with that name is left
+         * alone. Why some could not go.
          */
         fun sweepStale(
             tempRoot: Path,
@@ -190,14 +203,8 @@ internal class AgySandbox(
                 } catch (e: IOException) {
                     return listOf("could not list $tempRoot: ${e.message}")
                 }
-            return stale.mapNotNull { deleteTree(it, "could not remove the stale temporary folder $it") }
+            return stale.mapNotNull { SafeTree.remove(it, tempRoot, "could not remove the stale temporary folder $it", GONE_PREFIX) }
         }
-
-        /** Removes [dir] and what it holds without following a link, see [SafeTree.deleteTree]. */
-        internal fun deleteTree(
-            dir: Path,
-            prefix: String,
-        ): String? = SafeTree.deleteTree(dir, prefix)
 
         private const val TMPDIR = "TMPDIR"
         private const val HOME = "HOME"

@@ -92,6 +92,27 @@ class AgySandboxTest {
         assertEquals("keep", victim.resolve("inner/keep").readText())
     }
 
+    @Test
+    fun `m5-22b a temporary folder of another preset is moved aside under a loop name before its walk, and a crash's leftover is swept`() {
+        val tmp = dir.resolve("tmp").createDirectories()
+        val process = sandbox().process()
+        process.temp
+            .resolve("a")
+            .createDirectories()
+            .resolve("own")
+            .writeText("own")
+        val leftover = tmp.resolve("${AgySandbox.GONE_PREFIX}1a2b3c4d").createDirectories()
+        Files.createSymbolicLink(leftover.resolve("link"), victim("victim"))
+
+        assertNull(process.delete())
+        val errors = AgySandbox.sweepStale(tmp, isPidAlive = { true })
+
+        assertEquals(emptyList(), errors)
+        assertEquals(emptyList(), Files.list(tmp).use { it.toList() })
+        assertEquals("keep", dir.resolve("victim/keep").readText())
+        assertTrue(AgySandbox.GONE_PREFIX.startsWith("loop"), "every profile denies the loop names of the temporary folder")
+    }
+
     private fun sandbox(): AgySandbox =
         AgySandbox(
             FakeRunnerSandbox(dir.resolve("loop-home").createDirectories()),

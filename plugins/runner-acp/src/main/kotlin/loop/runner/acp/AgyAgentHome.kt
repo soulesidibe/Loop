@@ -5,7 +5,9 @@ import loop.runner.process.AgentHome
 import loop.runner.process.AgentKeychain
 import loop.runner.process.SafeTree
 import loop.runner.process.SecurityCommand
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 
 /**
  * agy's agent home (m5-22b, the spec's open question 12, decided 2026-12-03): `<LOOP_HOME>/agy-home`, outside every
@@ -66,16 +68,31 @@ class AgyAgentHome(
     override fun writeConfig() {
         listOf(root, agentKeychain.preferences).forEach(AgentKeychain::ownFolder)
         agentKeychain.ownKeychains()
+        removeMovedAside()
         SafeTree.deleteTree(defaultGeminiDir, "could not empty $defaultGeminiDir")?.let { throw IllegalStateException(it) }
         val settings = defaultGeminiDir.resolve(SETTINGS_SUBDIR)
         listOf(defaultGeminiDir, settings).forEach(AgentKeychain::ownFolder)
         SafeTree.writeAtomically(settings, SETTINGS_FILE, AgyIsolationDir.SETTINGS_JSON)
     }
 
-    /** Empties the sign in's gemini dir [signInDir], never following a link, so the sign in starts from nothing. */
+    /**
+     * Empties the sign in's gemini dir [signInDir], so the sign in starts from nothing. The sign in's profile writes it,
+     * so a process the sign in left running may swap a folder of it for a link: it is first moved aside in one rename into
+     * the agent home's root, which no profile writes ([SafeTree.remove]), then made again, mode 0700, never through a
+     * link. A link in its place is removed alone. Throws naming why it could not.
+     */
     fun writeSignInDir() {
-        SafeTree.deleteTree(signInDir, "could not empty $signInDir")?.let { throw IllegalStateException(it) }
-        AgentKeychain.ownFolder(signInDir)
+        if (Files.isSymbolicLink(signInDir)) Files.delete(signInDir)
+        SafeTree.remove(signInDir, root, "could not empty $signInDir")?.let { throw IllegalStateException(it) }
+        Files.createDirectory(signInDir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(AgentKeychain.FOLDER_MODE)))
+        AgentKeychain.chmod(signInDir, AgentKeychain.FOLDER_MODE)
+        AgentKeychain.checkFolder(signInDir, root)
+    }
+
+    /** Removes what a removal moved aside in the agent home's root and could not delete, which no profile writes. */
+    private fun removeMovedAside() {
+        val moved = Files.newDirectoryStream(root, "${SafeTree.QUARANTINE_PREFIX}*").use { it.toList() }
+        moved.forEach { SafeTree.deleteTree(it, "could not remove $it")?.let { why -> throw IllegalStateException(why) } }
     }
 
     /**
