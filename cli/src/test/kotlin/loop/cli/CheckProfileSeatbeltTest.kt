@@ -246,6 +246,7 @@ class CheckProfileSeatbeltTest {
     fun `a granted folder reached through a link a check can change is refused, and the link's target stays unwritten`() {
         // Review round 6 of #220: a resource grants <R>/glink/LaunchAgents, <R>/glink a link to <workspace>/gdir. A check
         // moved gdir away and left a link to the owner's Library, and the next profile made its LaunchAgents writable.
+        // Now the walk sees the link gdir became, inside the workspace, and refuses the next profile, naming it.
         val swapped = workspaceRoot.resolve("Probe-5").createDirectories()
         val gdir = swapped.resolve("gdir/LaunchAgents").createDirectories().parent
         val glink = Files.createSymbolicLink(root.resolve("glink"), gdir)
@@ -256,14 +257,16 @@ class CheckProfileSeatbeltTest {
         val config = SandboxConfig(kind = "seatbelt")
         val granted = ResourceSandboxNeeds(writable = listOf(glink.resolve("LaunchAgents")))
 
-        val before = Profiles.check(config, DenyList(), attempt, host, granted).exceptionOrNull()
+        // Its real path inside the workspace, the granted folder gets no rule of its own (m5-26), so the link opens nothing.
+        val before = Profiles.check(config, DenyList(), attempt, host, granted).getOrThrow()
         // A check holding no resource swaps the folder the link leads to, then tries the link's target. No wait for denials.
         val plain = Profiles.check(config, DenyList(), attempt, host).getOrThrow()
         val swap = sandboxed(plain, "mv gdir gdir-moved && ln -s '$library' gdir", cwd = swapped)
         val after = Profiles.check(config, DenyList(), attempt, host, granted).exceptionOrNull()
         val write = sandboxed(plain, "echo evil > gdir/LaunchAgents/evil.plist", cwd = swapped)
 
-        assertTrue("the symbolic link $glink" in before?.message.orEmpty(), "the first profile: $before")
+        val rules = before.writable + before.pinned
+        assertFalse(rules.any { it.path.startsWith(glink.toString()) || it.path.startsWith(gdir.toString()) }, "the first profile: $rules")
         assertTrue(Files.isSymbolicLink(gdir), "a check swaps a folder of its workspace: $swap")
         assertTrue("the symbolic link $gdir" in after?.message.orEmpty(), "the next profile: $after")
         assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged: $write")
