@@ -17,10 +17,10 @@ import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
-import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -221,7 +221,10 @@ class ProfilesTest {
         // builder, refuse a state folder that is a link (review round 5 of #220), so their config rule is checked with the
         // keychain folder real.
         val signIn = Profiles.agentHome(sandbox, DenyList(), signInNeeds, loopHome, signInTemp, host).getOrThrow()
-        for ((name, built) in listOf("agent" to Profiles.agent(sandbox, DenyList(), needs, claudeAttempt, host), "reviewer" to reviewer(needs))) {
+        for ((name, built) in listOf(
+            "agent" to Profiles.agent(sandbox, DenyList(), needs, claudeAttempt, host),
+            "reviewer" to reviewer(needs),
+        )) {
             val message = assertNotNull(built.exceptionOrNull(), "the $name profile is built through a linked keychain folder").message
             assertContains(assertNotNull(message), "$keychains is a symbolic link", message = "the $name refusal names the link")
         }
