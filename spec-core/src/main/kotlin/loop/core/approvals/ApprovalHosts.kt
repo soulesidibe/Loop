@@ -39,7 +39,7 @@ sealed interface HostCheck {
  * IPv4 address written as IPv6 is checked as the IPv4 address it is, and an IPv6 address that carries an IPv4 one to a
  * gateway, NAT64 (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16), Teredo (2001::/32) or IPv4 translated
  * (::ffff:0:0:0/96), is refused whatever it carries. A public name that resolves to such an address is the proxy's to
- * refuse when it connects (m5-33): no name is resolved here.
+ * refuse when it connects (m5-33, [notPublic]): no name is resolved here.
  */
 object ApprovalHosts {
     /** The longest host name, as DNS allows. */
@@ -100,6 +100,12 @@ object ApprovalHosts {
             null
         }
     }
+
+    /**
+     * Why [address] is not public, null when it is: what a request may not ask for, and what the network proxy refuses
+     * to connect an approved host to when its name resolves there (m5-33).
+     */
+    fun notPublic(address: InetAddress): String? = local(address)
 
     /** Why [address] is not public, null when it is. */
     private fun local(address: InetAddress): String? {
