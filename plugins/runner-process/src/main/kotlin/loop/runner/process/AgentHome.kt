@@ -84,8 +84,8 @@ interface AgentHome {
     /**
      * Throws when a folder of the agent home that [needs] makes writable, the keychain folder among them, is a link, not
      * a folder or not where its name says ([AgentKeychain.checkFolder]). Run before and after each profile built from
-     * [needs], as Loop-252 does: the core names such a folder by the real path of the folder that holds it and its own name and pins its
-     * node, so no process swaps it after the check, and the check holds for the rest of the start.
+     * [needs], as Loop-252 does: the core names such a folder by the real path of the folder that holds it and its own
+     * name and pins its node, so no process swaps it after the check, and the check holds for the rest of the start.
      */
     fun checkStateFolders(needs: SandboxNeeds) =
         needs.stateFolders.filter { it != root && it.startsWith(root) }.forEach { AgentKeychain.checkFolder(it, root) }
@@ -148,9 +148,9 @@ class AgentKeychain(
 
     /**
      * Throws when the keychain folder is a link, not a folder, or anywhere but in the agent home's real path under its
-     * name as written. Run before and after each profile that writes it is built: the profile names the folder by its
-     * folder's real path and its own name, never the folder's real path, and every such profile pins its node (Loop-252),
-     * so a check after the build holds for the rest of the start (m5-22b, the review of PR #250).
+     * name as written. Run before and after each profile that writes it is built: the profile names the folder by the real
+     * path of the folder that holds it and its own name, never what a link there points to, and every such profile pins
+     * its node (Loop-252), so a check after the build holds for the rest of the start (m5-22b, the review of PR #250).
      */
     fun checkKeychains() = checkFolder(keychains, root)
 
