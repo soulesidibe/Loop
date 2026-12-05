@@ -28,6 +28,12 @@ object MergeCheck {
     /** The `step` of a `delivery_failed` of the merge itself, the base read included. */
     const val STEP_MERGE = "merge"
 
+    /**
+     * The `step` of a `delivery_failed` of the remote part of the audit, which the merge check runs again just before
+     * the merge (m5-29): a violation refuses the merge, a read of GitHub that fails is a failed step like any other.
+     */
+    const val STEP_AUDIT = "audit"
+
     /** The `reason` of the `issue_commented` events of the merge check. */
     const val COMMENT_REASON = "merge_check"
 
@@ -133,6 +139,9 @@ object MergeCheck {
     ): String =
         "Your last result was verified and approved, then Loop judged your branch against $base at $sha, already in " +
             "your branch, and diff_policy failed, so the pull request was not merged.\n\n$findings"
+
+    /** Why the merge check refused a merge on what the remote part of the audit found ([found], m5-29). */
+    fun auditRefusal(found: String): String = "the remote part of the audit found $found on GitHub"
 
     /** The short form of a commit id in texts. */
     fun short(sha: String): String = sha.take(SHORT_SHA)

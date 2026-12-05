@@ -358,7 +358,7 @@ class AuditOrchestratorTest {
             assertEquals(listOf(AuditViolation.POLICY_DENIED), violations().map { it[AuditViolation.SOURCE] })
             assertEquals(listOf(AuditFinished.VERIFY), auditFinished().map { it[AuditFinished.WHEN] })
             val notAudited = auditFinished().single()[AuditFinished.NOT_AUDITED]
-            assertEquals("refs,protected_files,sandbox_denials,network", notAudited, "no sandbox ran, its denials are not audited")
+            assertEquals("refs,protected_files,sandbox_denials,remote,network", notAudited, "no sandbox ran, its denials are not audited")
             assertParkedForAudit()
             assertEquals(emptyList(), tracker.moves, "no delivery starts")
             assertEquals(emptyList(), sink.events.filter { it.kind == "issue_moved" })
@@ -412,7 +412,7 @@ class AuditOrchestratorTest {
             val finished = auditFinished().single()
             assertEquals("0", finished[AuditFinished.VIOLATIONS])
             assertEquals("1", finished[AuditFinished.EVIDENCE])
-            assertEquals("refs,protected_files,network", finished[AuditFinished.NOT_AUDITED], "a sandbox ran, its denials are audited")
+            assertEquals("refs,protected_files,remote,network", finished[AuditFinished.NOT_AUDITED], "a sandbox ran, its denials are audited")
             assertEquals(emptyMap(), parked.records)
             assertEquals(emptyList(), channel.notices)
             assertEquals(listOf("id-m5-27" to "review"), tracker.moves, "the delivery follows the checks")

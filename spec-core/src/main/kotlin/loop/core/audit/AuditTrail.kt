@@ -11,7 +11,11 @@ import loop.api.EventSink
 import loop.api.RecordedEvent
 import loop.core.delivery.MergeCheck
 import loop.core.events.BaseFetched
+import loop.core.events.BranchPushed
 import loop.core.events.PolicyDenied
+import loop.core.events.PullRequestMerged
+import loop.core.events.PullRequestOpened
+import loop.core.events.PullRequestUpdated
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.events.Verdict
@@ -20,8 +24,10 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * What the audit reads of a run (m5-27), in memory, fed by every event the run records ([watching]) before the store sees
  * it, so a failed store write hides nothing from the audit. Per attempt [open] since its snapshot, until [forget]: its
- * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `verdict` and `base_fetched` events. Run wide: where
- * each base fetch of the run wrote `refs/loop/base/<base>` ([baseWrites]).
+ * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `verdict` and `base_fetched` events. Per issue, for the
+ * whole run, whatever the attempt: Loop's own deliveries, its `branch_pushed`, `pull_request_opened`,
+ * `pull_request_updated` and `pull_request_merged` events ([delivered], m5-29). Run wide: where each base fetch of the
+ * run wrote `refs/loop/base/<base>` ([baseWrites]).
  *
  * Every base fetch of the run goes through [baseFetch] ([fetching]), which sets the commit it wrote before it counts as
  * ended. A fetch starts only while no audit is in [readingBases], and [readingBases] waits until no fetch is in flight and
@@ -35,6 +41,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class AuditTrail {
     private val attempts = ConcurrentHashMap<AttemptId, MutableList<RecordedEvent>>()
+
+    /** Loop's delivery events of each issue in this run, by issue id. */
+    private val deliveries = ConcurrentHashMap<String, MutableList<RecordedEvent>>()
 
     /** Held by an audit while it reads the base refs, and by a fetch only to start. */
     private val reading = Mutex()
@@ -57,6 +66,12 @@ class AuditTrail {
 
     /** Reads one recorded [event]. */
     fun saw(event: RecordedEvent) {
+        if (event.kind in DELIVERIES) {
+            event.issueId?.let { issueId ->
+                val kept = deliveries.computeIfAbsent(issueId) { mutableListOf() }
+                synchronized(kept) { kept += event }
+            }
+        }
         if (event.kind !in KEPT) return
         val kept = event.attemptId?.let { attempts[it] } ?: return
         synchronized(kept) { kept += event }
@@ -65,6 +80,12 @@ class AuditTrail {
     /** The kept events of [attemptId], in recording order; none for an attempt not [open]. */
     fun events(attemptId: AttemptId): List<RecordedEvent> {
         val kept = attempts[attemptId] ?: return emptyList()
+        return synchronized(kept) { kept.toList() }
+    }
+
+    /** Loop's delivery events of [issueId] in this run, in recording order, whatever their attempt (m5-29). */
+    fun delivered(issueId: String): List<RecordedEvent> {
+        val kept = deliveries[issueId] ?: return emptyList()
         return synchronized(kept) { kept.toList() }
     }
 
@@ -189,5 +210,6 @@ class AuditTrail {
 
     private companion object {
         val KEPT = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name, Verdict.name, BaseFetched.name)
+        val DELIVERIES = setOf(BranchPushed.name, PullRequestOpened.name, PullRequestUpdated.name, PullRequestMerged.name)
     }
 }
