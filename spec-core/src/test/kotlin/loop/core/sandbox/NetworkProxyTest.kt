@@ -10,6 +10,7 @@ import java.net.Socket
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -372,7 +373,7 @@ class NetworkProxyTest {
     }
 
     @Test
-    fun `a flood of new connections never closes one that waits less than a second for its head`() {
+    fun `a flood of new connections never closes one that waited less than a short floor for its head`() {
         // Review round 3 of #277: a client that waited a little before its head was closed by a flood of strangers.
         val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(unauthenticated = 4))
         val client = Socket()
@@ -399,6 +400,31 @@ class NetworkProxyTest {
             assertEquals(emptyList(), recorded.toList())
         } finally {
             client.close()
+            strangers.forEach { runCatching { it.close() } }
+        }
+    }
+
+    @Test
+    fun `a flood that keeps every unread place taken closes the oldest past a short floor, so a new client still gets in`() {
+        // Review round 4 of #277: 4,096 strangers held open made every new connection get 503 while the flood lasted.
+        val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(unauthenticated = 4, headFloorMs = 30))
+        val strangers =
+            List(4) {
+                Socket().apply {
+                    soTimeout = TIMEOUT_MS
+                    connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+                }
+            }
+        try {
+            eventually { proxy.unreadCount() == 4 }
+            now += 31_000_000L
+            val client = tunnel(proxy, "registry.example.com:443")
+
+            assertTrue(client.startsWith("HTTP/1.1 200") && "hello from upstream" in client, client)
+            assertEquals(-1, strangers.first().getInputStream().read(), "the oldest stranger was closed for the client")
+            assertEquals(false, proxy.recordedAll(), "a connection was closed before its head")
+            assertEquals(emptyList(), recorded.toList())
+        } finally {
             strangers.forEach { runCatching { it.close() } }
         }
     }
@@ -509,6 +535,50 @@ class NetworkProxyTest {
         assertEquals(emptyList(), recorded.toList())
         // Review round 3 of #277: the proxy could not judge a request of its attempt, a gap in the record.
         assertEquals(false, proxy.recordedAll(), "a failed read stays told")
+    }
+
+    @Test
+    fun `a read of the approvals ended by a cancellation or an error is answered 503 and makes the record incomplete`() {
+        // Review round 4 of #277: such a read was not counted as failed.
+        val cancelled = proxy(approved = { _, _ -> throw CancellationException("the run stops") })
+        val errored = proxy(approved = { _, _ -> throw NotImplementedError("no store") })
+
+        val first = tunnel(cancelled, "approved.example.org:443")
+        val second = tunnel(errored, "approved.example.org:443")
+
+        assertTrue(first.startsWith("HTTP/1.1 503"), first)
+        assertTrue(second.startsWith("HTTP/1.1 503"), second)
+        assertEquals(false, cancelled.recordedAll(), "a cancelled read is a gap in the record")
+        assertEquals(false, errored.recordedAll(), "a read ended by an error is a gap in the record")
+        assertEquals(emptyList(), recorded.toList())
+    }
+
+    @Test
+    fun `a read of the approvals that hangs is answered 503 at its bound, its waiters too, and makes the record incomplete`() {
+        // Review round 4 of #277: with a hung read, the requests for one unlisted host waited with no end, each holding a slot.
+        val release = CountDownLatch(1)
+        val proxy =
+            proxy(
+                approved = { _, _ ->
+                    release.await()
+                    true
+                },
+                limits = ProxyLimits(lookupTimeoutMs = 300),
+            )
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val started = System.nanoTime()
+            val answers = List(4) { pool.submit<String> { tunnel(proxy, "hung.example.org:443") } }.map { it.get(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS) }
+            val waited = (System.nanoTime() - started) / 1_000_000
+
+            answers.forEach { assertTrue(it.startsWith("HTTP/1.1 503") && "Retry-After: 1" in it, it) }
+            assertTrue(waited < TIMEOUT_MS, "answered after $waited ms")
+            assertEquals(false, proxy.recordedAll(), "a read past its bound is a gap in the record")
+            assertEquals(emptyList(), recorded.toList())
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
     }
 
     @Test
