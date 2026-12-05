@@ -317,6 +317,8 @@ class ClaudeCodeSeatbeltTest {
 
     @Test
     fun `the agent home's config is unwritable in the agent, reviewer and sign in profiles, the login's keychain folder writable`() {
+        // m5-22b: the keychain folder's node is pinned in every profile that writes it, so none moves it into its
+        // temporary folder to put a link in its place.
         val root = base.resolve("config-writes").createDirectories()
         val home = root.resolve("home").createDirectories()
         val loopHome = home.resolve(".loop").createDirectories()
@@ -364,16 +366,21 @@ class ClaudeCodeSeatbeltTest {
             "for target in ${targets.joinToString(" ") { "'$it'" }}; do\n" +
                 "  if (echo planted > \"${'$'}target\") 2> /dev/null; then echo \"wrote ${'$'}target\"; " +
                 "else echo \"refused ${'$'}target\"; fi\n" +
-                "done\n"
+                "done\n" +
+                "if mv '${agentHome.keychains}' \"${'$'}TMPDIR/swapped\" 2> /dev/null; then echo 'keychains moved'; " +
+                "mv \"${'$'}TMPDIR/swapped\" '${agentHome.keychains}'; else echo 'keychains kept'; fi\n"
         val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user, "TMPDIR" to session.toString())
 
         // Only the exits are checked, so no case waits for the denials.
         val wrote =
             profiles.mapValues { (name, profile) ->
                 val cwd = if (name == "sign in") agentHome.root else workspace
-                val probe = probe(profile, cwd, env, script, readDenials = false)
-                val lines = probe.output.lines().filter { it.isNotBlank() }
+                // The keychain folder's move goes to the profile's own temporary folder, which it can write.
+                val temp = if (name == "sign in") signInTemp else session
+                val probe = probe(profile, cwd, env + ("TMPDIR" to temp.toString()), script, readDenials = false)
+                val lines = probe.output.lines().filter { it.startsWith("wrote ") || it.startsWith("refused ") }
                 assertEquals(targets.size, lines.size, "$name: $probe")
+                assertTrue("keychains kept" in probe.output.lines(), "$name moved the keychain folder: $probe")
                 lines.filter { it.startsWith("wrote ") }.map { Path.of(it.removePrefix("wrote ")) }.toSet()
             }
 

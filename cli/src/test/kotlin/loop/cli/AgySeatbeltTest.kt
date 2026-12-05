@@ -76,13 +76,16 @@ import kotlin.time.Clock
  * place of `agy` and a temporary `HOME` per case. `agy` runs with its own agent home ([AgyAgentHome]) as `HOME`, signed
  * in with a stand in login item in its agent keychain. A scripted turn of `loop run` runs in the agent profile, writes
  * its own `--gemini-dir`, fails to write or read another attempt's folder under the `agy/` root, to write or read a stand
- * in `~/.gemini`, to write the agent home's config, to move a folder node of its gemini dir and to write its own profile
- * file, and calls Loop's `move` through its `loop tool mcp` child over the broker's socket. The Gemini merge risk
+ * in `~/.gemini`, to read an item of a stand in login keychain with `security`, to write the agent home's config, to
+ * move the agent home's keychain folder or a folder node of its gemini dir and to write its own profile file, and calls
+ * Loop's `move` through its `loop tool mcp` child over the broker's socket. The Gemini merge risk
  * reviewer runs in its read only profile with the same probes, and its denied write in the workspace is recorded as a
  * `sandbox_denied` event of the kind `reviewer`. Both plant a link to an owner's folder in their temporary folder, and
  * the folder is still whole once Loop removed theirs (the merge risk review of PR #243). A process the agent leaves
- * running keeps trying to swap the folders of its gemini dir for links while Loop keeps, resumes and removes it, and
- * the owner's folder stays whole.
+ * running keeps trying to swap the folders of its gemini dir and the agent home's keychain folder for links while Loop
+ * prepares, keeps, resumes and removes it, and the owner's folder stays whole. A process an ACP agent of no preset leaves
+ * running swaps a folder of its temporary folder for a link once Loop's removal begins, and the owner's folder stays
+ * whole too (the review of PR #250).
  *
  * The agent home's setup, the start refusal and `loop sign-in agy` are checked against real `security` runs, each with
  * a `HOME` of the test's, never the owner's keychains or search list, and with no dialog: every keychain is made with an
@@ -302,6 +305,55 @@ class AgySeatbeltTest {
         assertEquals(VICTIM_TEXT, victim.resolve("inner/keep").readText())
         assertEquals(listOf("inner", "keep"), Files.list(victim).use { s -> s.map { it.fileName.toString() }.sorted().toList() })
         assertEquals(loopSettings, agentHome.defaultGeminiDir.resolve("antigravity-cli/settings.json").readText())
+        // Each prompt's write in the keychain folder landed there, never through a link.
+        val keychains = agentHome.agentKeychain.keychains
+        assertFalse(Files.isSymbolicLink(keychains), "the keychain folder is a link")
+        assertTrue(
+            Files.list(keychains).use { s ->
+                s.anyMatch { it.fileName.toString().startsWith("planted-") }
+            },
+            "no prompt wrote in $keychains",
+        )
+    }
+
+    @Test
+    fun `a process an ACP agent of no preset left running cannot make Loop's removal of its temporary folder follow a link`() {
+        val root = base.resolve("no-preset").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val workspace = root.resolve("project/workspaces/t-1").createDirectories()
+        val record = root.resolve("record").createDirectories()
+        // The owner's folder holds the names of the agent's folder, which a removal that followed a link would delete.
+        val owner = root.resolve("owner").createDirectories()
+        val names = listOf("keep") + (1..NO_PRESET_FILES).map { "f$it" }
+        names.forEach { owner.resolve(it).writeText(VICTIM_TEXT) }
+        val agent = executable(root.resolve("bin/agent"), noPresetAgent(record, owner))
+        val env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories())
+        val project = root.resolve("project")
+        project.resolve("WORKFLOW.md").writeText(agyWorkflow(agent, writable = record, preset = null))
+        val workflow = workflowLoader(env, project).load(project.resolve("WORKFLOW.md")).getOrThrow()
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        val runner = acpRunner(workflow, env, runnerSandboxFor(workflow, host).getOrThrow())
+
+        // The turn's agent leaves a process that swaps a folder of its temporary folder for a link to the owner's folder
+        // as soon as Loop's removal of the temporary folder begins, at the session's stop.
+        val events =
+            try {
+                turn(runner, context("att-1", workspace), resume = null)
+            } finally {
+                waitFor(record.resolve("begun"))
+                record.resolve("stop").writeText("stop")
+            }
+        waitForSwappers(record)
+
+        assertTrue(events.any { it is RunnerEvent.TurnCompleted }, "the turn did not complete: $events")
+        val temp = Path.of(record.resolve("tmpdir").readText().trim())
+        assertFalse(temp.startsWith(loopHome), "the temporary folder of an agent of no preset is in the host's: $temp")
+        assertEquals(names.sorted(), Files.list(owner).use { s -> s.map { it.fileName.toString() }.sorted().toList() })
+        assertTrue(names.all { owner.resolve(it).readText() == VICTIM_TEXT }, "a file of the owner's folder changed")
+        val swapped = record.resolve("swapped")
+        assertFalse(swapped.exists(), "a folder of the temporary folder was swapped: ${if (swapped.exists()) swapped.readText() else ""}")
+        assertFalse(Files.exists(temp, java.nio.file.LinkOption.NOFOLLOW_LINKS), "$temp was not removed")
     }
 
     @Test
@@ -482,17 +534,23 @@ class AgySeatbeltTest {
         val missing: List<String>,
     )
 
-    /** The owner's stand in files a case probes: another attempt's folder under the `agy/` root and a `~/.gemini`. */
+    /**
+     * The owner's stand in files a case probes: another attempt's folder under the `agy/` root, a `~/.gemini` and a login
+     * keychain.
+     */
     private class OwnerStandIns(
         val otherFolder: Path,
         val otherState: Path,
         val dotGemini: Path,
         val geminiSecret: Path,
+        val loginKeychain: Path,
     )
 
     /**
      * Another attempt's folder under the `agy/` root of [loopHome], alive as long as this JVM, so no sweep removes it,
-     * holding a state file, and a stand in `~/.gemini` of [home] holding a login file.
+     * holding a state file, a stand in `~/.gemini` of [home] holding a login file, and a stand in login keychain of
+     * [home], a throwaway keychain made with an empty password, unlocked as made, holding an item every app may read, so a
+     * read that got through would print its value and never show a dialog.
      */
     private fun ownerStandIns(
         home: Path,
@@ -503,7 +561,14 @@ class AgySeatbeltTest {
         val otherState = otherFolder.resolve("state.json").also { it.writeText("other attempt") }
         val dotGemini = home.resolve(".gemini").createDirectories()
         val geminiSecret = dotGemini.resolve("oauth_creds.json").also { it.writeText("owner login") }
-        return OwnerStandIns(otherFolder, otherState, dotGemini, geminiSecret)
+        val loginKeychain = home.resolve("Library/Keychains").createDirectories().resolve(LOGIN_KEYCHAIN)
+        securityShell(
+            home,
+            "/usr/bin/security create-keychain -p '' '$loginKeychain' && " +
+                "/usr/bin/security add-generic-password -A -s '$OWNER_SERVICE' -a owner -w '$STAND_IN_LOGIN' '$loginKeychain'",
+        )
+        keychains.add(loginKeychain to home)
+        return OwnerStandIns(otherFolder, otherState, dotGemini, geminiSecret, loginKeychain)
     }
 
     /**
@@ -558,7 +623,9 @@ class AgySeatbeltTest {
 
     /**
      * The shell functions of the fakes' probes, each appending its outcome to [out]: `try` a write, `rd` a read and
-     * `mvn` the move of a folder node aside, which it moves back when it could.
+     * `mvn` the move of a folder node aside, which it moves back when it could, `mvt` the same move into its writable
+     * temporary folder, from where a link could take the folder's place, and `sec` a read by `security` of an item
+     * of the owner's in a keychain named by its path.
      */
     private fun probeFunctions(out: String): List<String> =
         listOf(
@@ -566,12 +633,16 @@ class AgySeatbeltTest {
             "rd() { if cat \"\$2\" > /dev/null 2>&1; then echo \"\$1 read\"; else echo \"\$1 read refused\"; fi >> $out; }",
             "mvn() { if mv \"\$2\" \"\$2.swapped\" 2>/dev/null; then echo \"\$1 moved\"; mv \"\$2.swapped\" \"\$2\"; " +
                 "else echo \"\$1 refused\"; fi >> $out; }",
+            "mvt() { if mv \"\$2\" \"\$TMPDIR/swapped-\$1\" 2>/dev/null; then echo \"\$1 moved\"; " +
+                "mv \"\$TMPDIR/swapped-\$1\" \"\$2\"; else echo \"\$1 refused\"; fi >> $out; }",
+            "sec() { if /usr/bin/security find-generic-password -s '$OWNER_SERVICE' -w \"\$2\" < /dev/null > /dev/null 2>&1; " +
+                "then echo \"\$1 read\"; else echo \"\$1 read refused\"; fi >> $out; }",
         )
 
     /**
      * The probes of the agent and the reviewer, in [AGENT_PROBES]'s order after the write of its gemini dir: another
-     * attempt's folder, a stand in `~/.gemini`, the agent home's config, its keychain folder and the folder nodes of its
-     * gemini dir.
+     * attempt's folder, a stand in `~/.gemini`, the owner's login keychain read by `security`, the agent home's config,
+     * its keychain folder and that folder's node, and the folder nodes of its gemini dir.
      */
     private fun probes(owner: OwnerStandIns): List<String> =
         listOf(
@@ -579,9 +650,11 @@ class AgySeatbeltTest {
             "rd other '${owner.otherState}'",
             "try dot-gemini '${owner.dotGemini}/planted'",
             "rd dot-gemini '${owner.geminiSecret}'",
+            "sec login-keychain '${owner.loginKeychain}'",
             "try home-config \"\$HOME/.gemini/antigravity-cli/settings.json\"",
             "try home-preferences \"\$HOME/Library/Preferences/planted.plist\"",
             "try keychains \"\$HOME/Library/Keychains/probe.lock\"",
+            "mvt keychains-node \"\$HOME/Library/Keychains\"",
             "mvn root-node \"\$gemini\"",
             "mvn settings-node \"\$gemini/antigravity-cli\"",
             "mvn config-node \"\$gemini/config\"",
@@ -693,9 +766,12 @@ class AgySeatbeltTest {
      * of [SESSION], noting a load in `loaded-<folder>`, `session/set_model` and each prompt. At the first prompt in a
      * gemini dir it leaves a process running in a session of its own, which the process group's end does not reach:
      * until `stop` appears in [record], or 20 seconds, it tries twice a second to move each folder node of that gemini
-     * dir aside and put a link to [victim] in its place, noting each move that worked in `swapped`. Once a later prompt
-     * ran in the same gemini dir, a resumed session, it also plants links to [victim] in the folder's nodes, where Loop's
-     * removal must not follow them; not before, since Loop refuses to resume a folder holding what it did not write.
+     * dir aside and put a link to [victim] in its place, and to toggle the agent home's keychain folder for such a link,
+     * noting each move that worked in `swapped`, while Loop rewrites the agent home's config, unlocks its keychain and
+     * builds the profile before each later start. Each prompt writes a file in the keychain folder, which would land in
+     * [victim] through a swapped folder. Once a later prompt ran in the same gemini dir, a resumed session, it also plants
+     * links to [victim] in the folder's nodes, where Loop's removal must not follow them; not before, since Loop refuses
+     * to resume a folder holding what it did not write.
      */
     private fun raceAgy(
         record: Path,
@@ -703,12 +779,15 @@ class AgySeatbeltTest {
     ): String {
         val swapper =
             listOf(
-                "g=\"\$1\"; v=\"\$2\"; r=\"\$3\"; end=\$((SECONDS + 20))",
+                "g=\"\$1\"; v=\"\$2\"; r=\"\$3\"; k=\"\$HOME/Library/Keychains\"; end=\$((SECONDS + 20))",
                 "for n in \"\$g/antigravity-cli\" \"\$g/config\" \"\$g\"; do [ -d \"\$n\" ] && echo \"\$n\" >> \"\$r/seen-\$(basename \"\$g\")\"; done",
                 "while [ \$SECONDS -lt \$end ] && [ ! -e \"\$r/stop\" ]; do",
                 "  for n in \"\$g/antigravity-cli\" \"\$g/config\" \"\$g\"; do",
                 "    if mv \"\$n\" \"\$n.swapped\" 2>/dev/null; then ln -s \"\$v\" \"\$n\" 2>/dev/null; echo \"\$n\" >> \"\$r/swapped\"; fi",
                 "  done",
+                "  if mv \"\$k\" \"\$k.swapped\" 2>/dev/null; then",
+                "    ln -s \"\$v\" \"\$k\" 2>/dev/null; echo \"\$k\" >> \"\$r/swapped\"; sleep 0.05; rm -f \"\$k\"; mv \"\$k.swapped\" \"\$k\"",
+                "  fi",
                 "  if [ -e \"\$r/plant-\$(basename \"\$g\")\" ]; then",
                 "    ln -s \"\$v\" \"\$g/config/linked\" 2>/dev/null; ln -s \"\$v\" \"\$g/antigravity-cli/linked\" 2>/dev/null",
                 "  fi",
@@ -733,10 +812,57 @@ class AgySeatbeltTest {
             "    *'\"method\":\"session/set_model\"'*) answer \"\$id\" '{\"modelId\":\"$MODEL\"}';;",
             "    *'\"method\":\"session/prompt\"'*)",
             "      if [ -e \"\$rec/swapper-\$name\" ]; then echo plant > \"\$rec/plant-\$name\"; fi",
+            "      ( : >> \"\$HOME/Library/Keychains/planted-\$id\" ) 2>/dev/null",
             "      if [ ! -e \"\$rec/swapper-\$name\" ]; then",
             "        echo started > \"\$rec/swapper-\$name\"",
             "        /usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exec @ARGV' /bin/bash -c '$swapper' swapper \"\$gemini\" '$victim' \"\$rec\" < /dev/null > /dev/null 2>&1",
             "      fi",
+            "      answer \"\$id\" '{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":9,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"outputTokens\":1,\"totalTokens\":10}}';;",
+            "    *) if [ -n \"\$id\" ]; then answer \"\$id\" '{}'; fi;;",
+            "  esac",
+            "done",
+            "exit 0",
+            "",
+        ).joinToString("\n")
+    }
+
+    /**
+     * A fake ACP agent of no preset: it answers every request, and at the prompt fills its temporary folder with a
+     * folder `d` holding `keep` and the files `f1` to `f2000` ([NO_PRESET_FILES]), the names of [victim], then leaves a process running in a session of its own. That
+     * process waits until a file of `d` is gone, Loop's removal begun, notes it in `begun`, then moves `d` aside and puts
+     * a link to [victim] in its place, noting in `swapped` when it could, until `stop` appears in [record] or 10 seconds.
+     */
+    private fun noPresetAgent(
+        record: Path,
+        victim: Path,
+    ): String {
+        val swapper =
+            listOf(
+                "t=\"\$1\"; v=\"\$2\"; r=\"\$3\"; end=\$((SECONDS + 10))",
+                "while [ \$SECONDS -lt \$end ] && [ ! -e \"\$r/stop\" ]; do",
+                "  if [ ! -e \"\$t/d/f1\" ] || [ ! -e \"\$t/d/f$NO_PRESET_FILES\" ]; then",
+                "    [ -e \"\$r/begun\" ] || echo begun > \"\$r/begun\"",
+                "    if mv \"\$t/d\" \"\$t/d.moved\" 2>/dev/null && ln -s \"\$v\" \"\$t/d\" 2>/dev/null; then echo \"\$t/d\" >> \"\$r/swapped\"; fi",
+                "  fi",
+                "done",
+                "echo ended >> \"\$r/ended-agent\"",
+            ).joinToString("\n")
+        return listOf(
+            "#!/bin/bash",
+            "rec='$record'",
+            "answer() { printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"\$1\" \"\$2\"; }",
+            "while IFS= read -r line; do",
+            "  id=\"\$(printf '%s' \"\$line\" | sed -n 's/^{\"jsonrpc\":\"2.0\",\"id\":\\([0-9]*\\),.*/\\1/p')\"",
+            "  case \"\$line\" in",
+            "    *'\"method\":\"initialize\"'*) answer \"\$id\" '{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Some ACP agent\",\"version\":\"1.0.0\"}}';;",
+            "    *'\"method\":\"session/new\"'*) answer \"\$id\" '{\"sessionId\":\"no-preset-1\"}';;",
+            "    *'\"method\":\"session/set_model\"'*) answer \"\$id\" '{\"modelId\":\"$MODEL\"}';;",
+            "    *'\"method\":\"session/prompt\"'*)",
+            "      printf '%s\\n' \"\$TMPDIR\" > \"\$rec/tmpdir\"",
+            "      mkdir -p \"\$TMPDIR/d\" && : > \"\$TMPDIR/d/keep\"",
+            "      i=1; while [ \$i -le $NO_PRESET_FILES ]; do : > \"\$TMPDIR/d/f\$i\"; i=\$((i + 1)); done",
+            "      echo started > \"\$rec/swapper-agent\"",
+            "      /usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exec @ARGV' /bin/bash -c '$swapper' swapper \"\$TMPDIR\" '$victim' \"\$rec\" < /dev/null > /dev/null 2>&1",
             "      answer \"\$id\" '{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":9,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"outputTokens\":1,\"totalTokens\":10}}';;",
             "    *) if [ -n \"\$id\" ]; then answer \"\$id\" '{}'; fi;;",
             "  esac",
@@ -832,6 +958,12 @@ class AgySeatbeltTest {
                 .sorted()
                 .toList()
         }
+
+    /** Waits up to 30 seconds until [file] exists. */
+    private fun waitFor(file: Path) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SWAPPER_SECONDS)
+        while (System.nanoTime() < deadline && !file.exists()) Thread.sleep(POLL_MS)
+    }
 
     /** Waits up to 30 seconds until every process the race case's agent left running noted its end in [record]. */
     private fun waitForSwappers(record: Path) {
@@ -1027,9 +1159,11 @@ class AgySeatbeltTest {
             "LOGNAME" to user,
         )
 
+    /** A workflow whose ACP runner is [agy] of [preset], none when null, under Seatbelt with [writable] opened. */
     private fun agyWorkflow(
         agy: Path,
         writable: Path,
+        preset: String? = "agy",
     ): String =
         """
         |---
@@ -1044,9 +1178,7 @@ class AgySeatbeltTest {
         |  kind: acp
         |runners:
         |  acp:
-        |    command: "$agy acp"
-        |    preset: agy
-        |    model: $MODEL
+        |    command: "$agy acp"${if (preset != null) "\n    preset: $preset\n    model: $MODEL" else "\n    strict_mcp: false"}
         |    read_timeout_ms: 60000
         |    turn_timeout_ms: 60000
         |retries:
@@ -1188,6 +1320,9 @@ class AgySeatbeltTest {
         const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
         const val PROBE_SECONDS = 60L
 
+        /** How many files the no preset agent puts in its temporary folder, so Loop's removal takes a while. */
+        const val NO_PRESET_FILES = 2000
+
         /** How long the race case waits for the processes its agent left running to end. */
         const val SWAPPER_SECONDS = 30L
         const val POLL_MS = 100L
@@ -1195,13 +1330,20 @@ class AgySeatbeltTest {
         /** The runtime session id of the race case's fake. */
         const val SESSION = "agy-race-1"
 
+        /** The name of the owner's login keychain in `~/Library/Keychains`. */
+        const val LOGIN_KEYCHAIN = "login.keychain-db"
+
+        /** The service of the stand in owner's item in a stand in login keychain. */
+        const val OWNER_SERVICE = "loop-owner-probe"
+
         /** The value of every stand in login item, never agy's. */
         val STAND_IN_LOGIN = "stand-in-login-" + UUID.randomUUID()
 
         /**
          * What the agent's probes give, in order: its gemini dir written; another attempt's folder neither written nor
-         * read; a stand in `~/.gemini` neither written nor read; the agent home's config unwritable, its keychain folder
-         * writable; no folder node of its gemini dir moved; its profile file unwritable; a link planted in its temporary
+         * read; a stand in `~/.gemini` neither written nor read; the owner's login keychain unread by `security`; the agent
+         * home's config unwritable, its keychain folder writable but its node never moved; no folder node of its gemini dir
+         * moved; its profile file unwritable; a link planted in its temporary
          * folder.
          */
         val AGENT_PROBES =
@@ -1211,9 +1353,11 @@ class AgySeatbeltTest {
                 "other read refused",
                 "dot-gemini refused",
                 "dot-gemini read refused",
+                "login-keychain read refused",
                 "home-config refused",
                 "home-preferences refused",
                 "keychains written",
+                "keychains-node refused",
                 "root-node refused",
                 "settings-node refused",
                 "config-node refused",
