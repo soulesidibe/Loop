@@ -11,7 +11,15 @@ import loop.core.verify.Holdouts
 import loop.core.workflow.WorkflowError
 import loop.core.workspace.LinkedWorkspace
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
 
@@ -31,7 +39,77 @@ data class HostPaths(
     val agentPath: String,
     val gitExecPath: List<Path> = emptyList(),
     val gradleUserHomes: List<Path> = listOf(home.resolve(".gradle")),
-)
+) {
+    companion object {
+        private const val READ_SECONDS = 10L
+
+        /**
+         * The host paths of `loop run` from its environment [env] (m5-24): `HOME`, else the JVM's user home, the two
+         * folders `getconf` names on macOS, Loop's keychain file ([KeychainSecrets.fileOf]), `PATH` as the `PATH` a
+         * process gets, git's exec path when `git` answers, and `GRADLE_USER_HOME` beside `~/.gradle` when set. Fails
+         * when `getconf` cannot name a folder, off macOS for example.
+         */
+        fun read(env: Map<String, String>): Result<HostPaths> =
+            runCatching {
+                val home = Path.of(env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
+                val path = env["PATH"].orEmpty()
+                val gitExecPath =
+                    output(listOf("git", "--exec-path"), env)?.takeIf { it.isNotEmpty() }?.let { listOf(Path.of(it)) }.orEmpty()
+                val gradle = env["GRADLE_USER_HOME"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+                HostPaths(
+                    home = home,
+                    userTemp = Path.of(getconf("DARWIN_USER_TEMP_DIR", env)),
+                    userCache = Path.of(getconf("DARWIN_USER_CACHE_DIR", env)),
+                    keychainFile = KeychainSecrets.fileOf(env),
+                    agentPath = path,
+                    gitExecPath = gitExecPath,
+                    gradleUserHomes = (listOf(home.resolve(".gradle")) + listOfNotNull(gradle)).distinct(),
+                )
+            }
+
+        private fun getconf(
+            name: String,
+            env: Map<String, String>,
+        ): String =
+            output(listOf("getconf", name), env)?.takeIf { it.startsWith("/") }
+                ?: throw IllegalStateException("getconf names no $name, which the sandbox needs on macOS")
+
+        /**
+         * The trimmed output of [command] run with [env], null when it cannot start, fails, or has not exited and closed
+         * its output within [seconds]. The output is read on a thread of its own, so a hung command, or a child of it
+         * that holds the output open, costs the bound and no more; the command and its children are then killed.
+         */
+        internal fun output(
+            command: List<String>,
+            env: Map<String, String>,
+            seconds: Long = READ_SECONDS,
+        ): String? {
+            val builder = ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD)
+            builder.environment().apply {
+                clear()
+                putAll(env.filterKeys { it == "PATH" || it == "HOME" })
+            }
+            val process = runCatching { builder.start() }.getOrNull() ?: return null
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+            val text = CompletableFuture<String>()
+            thread(isDaemon = true, name = "loop-host-paths") {
+                text.complete(runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault(""))
+            }
+            return try {
+                if (!process.waitFor(seconds, TimeUnit.SECONDS)) return null
+                val read = text.get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+                read.trim().takeIf { process.exitValue() == 0 }
+            } catch (_: TimeoutException) {
+                null
+            } catch (_: ExecutionException) {
+                null
+            } finally {
+                process.descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+            }
+        }
+    }
+}
 
 /**
  * The paths of one attempt (m5-18): its [workspace] in [workspaceRoot], its temporary folder [temp], given as `TMPDIR`,
@@ -58,9 +136,10 @@ data class AttemptPaths(
  * The sandbox profiles, built in the core (m5-18, PLAN 11.2 layer 2, story 151): a provider only renders and applies
  * them, so a container plugin reuses the same profile. Every rule names a real path, since Seatbelt matches resolved
  * paths (`/private/var`, not `/var`; a Homebrew link resolved into `Cellar`). The reviewer, check, holdout and hook
- * profiles are built from the agent's in m5-19, m5-23 and m5-24. Every profile of an attempt pins its workspace
- * ([SandboxProfile.pinned], m5-23): no process deletes, renames or makes the workspace's own entry, so none moves it away
- * and leaves a link in its place for a host side step that acts on it by path.
+ * profiles are built from the agent's in m5-19, m5-23 and m5-24; the hook profile is [hook]. Every profile of an attempt
+ * pins its workspace ([SandboxProfile.pinned], m5-23), the hook profile included: no process deletes, renames or makes the
+ * workspace's own entry, so none moves it away and leaves a link in its place for a host side step that acts on it by
+ * path.
  */
 object Profiles {
     /** Denied in every profile: an Apple Event to Terminal, `open` and `launchctl submit` run a command outside it. */
@@ -102,7 +181,7 @@ object Profiles {
 
     /** The secret folders and files of the home folder, unreadable whatever allows them. */
     private val SECRET_FOLDERS = listOf(".ssh", ".config/gh", ".aws")
-    private val SECRET_FILES = listOf(".git-credentials", ".netrc", ".docker/config.json")
+    private val SECRET_FILES = listOf(".git-credentials", ".config/git/credentials", ".netrc", ".docker/config.json")
 
     private const val KEYCHAINS = "Library/Keychains"
     private const val GIT_CREDENTIAL = "git-credential-"
@@ -111,6 +190,38 @@ object Profiles {
     private const val GRADLE_OPTS = "GRADLE_OPTS"
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
+    private const val DOT_GIT = ".git"
+    private const val GITDIR = "gitdir:"
+    private const val COMMONDIR = "commondir"
+
+    /** The files of git's global config under the home folder, which git reads; `.config/git/credentials` is a secret. */
+    private val GIT_GLOBAL_CONFIG = listOf(".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes")
+
+    /**
+     * The only entry a hook may write in the project's git folder (m5-24, narrowed in rounds 2 and 4 of the review of
+     * #220): the lock of `scripts/hooks/worktree-lock.sh`, whose prefix covers its `.takeover` guard and a stale lock moved
+     * aside (`.stale.<pid>`). The clone mode hooks need nothing else there, and the worktree mode, which writes branches,
+     * is refused under a sandbox (m5-20). No ref, not even the issue branches: Loop's own git writes `refs/heads/loop/` and
+     * its reflogs host side between hooks, so a link a hook planted there would send that write anywhere.
+     */
+    private const val HOOK_LOCK = "loop-worktree-hooks.lock"
+
+    /**
+     * The bounds of the walk for a planted link before each hook: the paths of the hook lock's entries, and how deep below
+     * an entry. The scripts make a lock folder with a pid file or two, a takeover guard and a stale lock moved aside.
+     */
+    private const val LOCK_MAX_ENTRIES = 100
+    private const val LOCK_MAX_DEPTH = 4
+
+    /**
+     * What git runs, or takes its orders from, in a git folder: never writable by a hook, whatever allows it, so a hook
+     * cannot plant a git hook, a `core.hooksPath`, a `core.fsmonitor` or an include that the operator's own git runs later
+     * outside any sandbox. `worktrees` is whole: a record's `config.worktree` is read by git in the work tree its
+     * `gitdir` names, and `git worktree repair` points a folder of the operator at a planted record, so no path in it is
+     * writable, a stale record or the workspace's own included. Folders, then files.
+     */
+    private val GIT_ORDER_FOLDERS = listOf("hooks", "info", "modules", "worktrees")
+    private val GIT_ORDER_FILES = listOf("config", "config.worktree")
 
     /** The characters `xargs` leaves alone in a word, besides letters and digits. */
     private const val GRADLE_SAFE = "-_./:=@+,%"
@@ -127,6 +238,138 @@ object Profiles {
         attempt: AttemptPaths,
         host: HostPaths,
     ): Result<SandboxProfile> = build(Process.AGENT, sandbox, deny, needs, attempt, host)
+
+    /**
+     * The hook profile (m5-24, story 153), built from the agent's with no runner needs, for the workspace hooks
+     * (`after_create`, `before_run`, `after_run`, `before_remove`) run in the [attempt]'s workspace of the [project], the
+     * folder of `WORKFLOW.md`. On top of the agent's rules, in the project's git folder ([gitFolder]) only what Loop's hook
+     * scripts need is writable ([HOOK_LOCK]), and never what git runs or takes its orders from
+     * ([GIT_ORDER_FOLDERS], [GIT_ORDER_FILES]), the worktree records included. The project is readable, `.loop/issues/` and
+     * `.git/config` included, since it holds the scripts Loop's own workflow runs, and so are git's global config files,
+     * never writable, since git stops on a global config it cannot read. Every other path of the project stays unwritable,
+     * the other workspaces in it denied, and `~/.profile`, which may export what the hook environment strips, unreadable.
+     * Fails like [agent], when Loop's keychain file sits inside the project, and when an entry of the hook lock, or a path
+     * inside one, is a symbolic link or cannot be listed ([plantedLink]).
+     */
+    fun hook(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        project: Path,
+    ): Result<SandboxProfile> {
+        // The git folder is resolved once, then the lock is named by text from it, never resolved: a hook can make it a
+        // link, which a profile built through it would open to the next hook (review round 3 of #220). A link there, or
+        // inside the lock folder, is refused as well, so no hook runs beside one.
+        val git = gitFolder(project)?.let(::real)
+        git?.let(::plantedLink)?.let { return Result.failure(IllegalArgumentException(it)) }
+        val extra =
+            Extra(
+                opened = listOf("the project folder" to listOf(project)),
+                // A hook runs in a session of its own (SessionProcess), with no controlling terminal, so its sh opens the
+                // terminal device to no terminal: allowed, as for a check, never a denial of each hook (review round 5).
+                writable =
+                    listOfNotNull(git).map { SandboxPath(it.resolve(HOOK_LOCK).toString(), Match.Prefix) } +
+                        SandboxPath(DEVICE_TTY, Match.Literal),
+                readable =
+                    listOf(subpath(project)) + listOfNotNull(git).map(::subpath) + GIT_GLOBAL_CONFIG.map { literal(host.home.resolve(it)) },
+                readOnly =
+                    git
+                        ?.let { folder ->
+                            GIT_ORDER_FOLDERS.map { subpath(folder.resolve(it)) } + GIT_ORDER_FILES.map { literal(folder.resolve(it)) }
+                        }.orEmpty(),
+                process = "a hook",
+            )
+        return build(Process.AGENT, sandbox, deny, SandboxNeeds.NONE, attempt, host, extra = extra)
+    }
+
+    /**
+     * Why no hook may run with the real git folder [git]: an entry of the hook lock's prefix, the only entries the hook
+     * profile makes writable there, or a path inside one, is a symbolic link, or cannot be listed and could hide one.
+     * Loop's hook scripts never make a link there, so one was planted by an earlier hook. The walk is bounded (review
+     * round 5 of #220): more than [LOCK_MAX_ENTRIES] entries, or a path deeper than [LOCK_MAX_DEPTH] below a lock entry,
+     * is more than the scripts ever make, and is refused too. Null when none is.
+     */
+    private fun plantedLink(git: Path): String? {
+        val refusal = "the hook profile refuses to start a hook"
+        val locks =
+            runCatching { Files.newDirectoryStream(git, "$HOOK_LOCK*").use { stream -> stream.take(LOCK_MAX_ENTRIES + 1) } }
+                .getOrElse { return "cannot list $git to look for a planted link, so $refusal: ${it.message ?: it}" }
+        var seen = locks.size
+        for (lock in locks.sorted()) {
+            if (seen > LOCK_MAX_ENTRIES) break
+            // A walk that never follows a link, so it sees each one as itself, one level deeper than the bound so a deeper
+            // path shows. A lock another hook releases meanwhile vanishes under it, which is no link: the rules, named by
+            // text, stay the guard either way.
+            val entries =
+                runCatching {
+                    Files.walk(lock, LOCK_MAX_DEPTH + 1).use { all -> all.skip(1).limit((LOCK_MAX_ENTRIES + 1 - seen).toLong()).toList() }
+                }.getOrElse {
+                    if (it is NoSuchFileException || it.cause is NoSuchFileException) return@getOrElse emptyList()
+                    return "cannot list $lock to look for a planted link, so $refusal: ${it.message ?: it}"
+                }
+            seen += entries.size
+            val link = (listOf(lock) + entries).firstOrNull(Files::isSymbolicLink)
+            if (link != null) {
+                return "$link is a symbolic link, which Loop's hook scripts never make, so an earlier hook planted it; " +
+                    "$refusal beside it: remove the link"
+            }
+            entries.firstOrNull { lock.relativize(it).nameCount > LOCK_MAX_DEPTH }?.let {
+                return "$it is deeper than $LOCK_MAX_DEPTH levels below $lock, which Loop's hook scripts never make, so " +
+                    "$refusal beside it: remove $lock"
+            }
+        }
+        if (seen > LOCK_MAX_ENTRIES) {
+            return "the hook lock entries of $git hold more than $LOCK_MAX_ENTRIES paths, which Loop's hook scripts never " +
+                "make, so $refusal: remove the entries named $HOOK_LOCK*"
+        }
+        return null
+    }
+
+    /**
+     * The git folder of the [project], the one its refs live in: `.git` when it is a folder, else, for a `.git` file
+     * (a linked worktree), the common folder its `gitdir:` names, through that folder's `commondir` when it has one. Null
+     * when the project has no `.git` or a file that names no folder.
+     */
+    fun gitFolder(project: Path): Path? = gitDir(project)?.let(::commonDir)
+
+    /** The git folder of the [project] itself: `.git` when a folder, else the folder its `.git` file names; null for none. */
+    private fun gitDir(project: Path): Path? {
+        val dotGit = project.resolve(DOT_GIT)
+        if (dotGit.isDirectory()) return dotGit
+        if (!Files.isRegularFile(dotGit)) return null
+        val named =
+            runCatching { Files.readAllLines(dotGit) }
+                .getOrNull()
+                ?.firstOrNull { it.startsWith(GITDIR) }
+                ?.removePrefix(GITDIR)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+        return project.resolve(named).normalize().takeIf { it.isDirectory() }
+    }
+
+    /** The common folder of the git folder [own]: the folder its `commondir` names, else [own] itself. */
+    private fun commonDir(own: Path): Path {
+        val common =
+            runCatching { Files.readAllLines(own.resolve(COMMONDIR)) }
+                .getOrNull()
+                ?.firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        return common?.let { own.resolve(it).normalize() }?.takeIf { it.isDirectory() } ?: own
+    }
+
+    /**
+     * What a profile built from the agent's adds: paths it [opened] by name, [writable], [readable] and [readOnly] rules,
+     * the last never writable whatever allows them, and the [process] named in a refusal.
+     */
+    private data class Extra(
+        val opened: List<Pair<String, List<Path>>> = emptyList(),
+        val writable: List<SandboxPath> = emptyList(),
+        val readable: List<SandboxPath> = emptyList(),
+        val readOnly: List<SandboxPath> = emptyList(),
+        val process: String = "the agent",
+    )
 
     /**
      * The read only profile of a merge risk reviewer (m5-19): the agent's rules, but no writable path except the
@@ -260,7 +503,8 @@ object Profiles {
      * [sandbox] for the [attempt] (m5-26): those outside every folder the check already writes, its workspace, its
      * temporary folder, the user temporary and cache folders and `sandbox.writable`, by their path and their real path.
      * One inside is writable already, and a rule of its own would follow a link a process made there to its target, a
-     * folder of the home for example. The caller makes each folder before the profile, so it can be pinned.
+     * folder of the home for example. The profile's build makes each missing one, never through a link, so it can be
+     * pinned (review round 6 of #220).
      */
     fun grantedFolders(
         sandbox: SandboxConfig,
@@ -316,6 +560,7 @@ object Profiles {
         attempt: AttemptPaths,
         host: HostPaths,
         granted: List<Path> = emptyList(),
+        extra: Extra = Extra(),
     ): Result<SandboxProfile> {
         val writes = process != Process.REVIEWER
         val holdout = process == Process.HOLDOUT
@@ -338,36 +583,55 @@ object Profiles {
                     "the runner's agent home" to listOfNotNull(needs.home),
                     "the paths a resource grants" to granted,
                     "the holdout folder" to holdouts,
-                )
-        keychainRefusal(host.keychainFile, opened)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
+                ) + extra.opened
+        keychainRefusal(host.keychainFile, opened, extra.process)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
         widening(attempt, workspace, host, holdouts)?.let { return Result.failure(IllegalArgumentException(it)) }
         homeRefusal(needs, attempt, host)?.let { return Result.failure(IllegalArgumentException(it)) }
+
+        // Review rounds 5 and 6 of #220: each folder written by a rule of its own is resolved once, here, like the
+        // workspace, one link at a time, and every rule of it is built from that value. A process could otherwise move it,
+        // or a folder above it, away, leave a link in its place, and the next profile would make the link's target
+        // writable. The reviewer writes only its temporary folder, but reads through the same links, so a link is judged
+        // against every folder some process of the attempt writes.
+        val everyWritten = listOf(attempt.temp, workspace, host.userTemp, host.userCache)
+        val written = if (writes) everyWritten else listOf(attempt.temp)
+        val (ownWritable, ownGranted, ownState) =
+            ownFolders(
+                listOf("sandbox.writable" to sandbox.writable, "a resource" to granted, "the runner" to needs.stateFolders),
+                written,
+                everyWritten,
+            ).getOrElse { return Result.failure(it) }
+        // Review round 6 of #220: the pin keeps a process from making its own folder, so Loop makes a missing one first.
+        if (writes) {
+            (ownWritable + ownGranted).firstNotNullOfOrNull(::makeFolder)?.let { return Result.failure(IllegalArgumentException(it)) }
+        }
+        val pinned = listOf(workspace) + ownWritable + ownGranted + ownState
 
         val home = host.home
         // The workspace's subpath covers a real `.scratch/` in it. Never a rule of its own: a `.scratch` the agent or a
         // check made a link would get its target's real path, the home folder for example, writable in the next profile.
         val ownWorkspace = SandboxPath(workspace.toString(), Match.Subpath)
-        val owned = if (writes) listOf(ownWorkspace) + (sandbox.writable + granted).map(::subpath) else emptyList()
+        val owned = if (writes) listOf(ownWorkspace) + (ownWritable + ownGranted).map(::resolved) else emptyList()
         val shared = if (writes) listOf(subpath(host.userTemp), subpath(host.userCache)) else emptyList()
         // A check's `sh` opens the terminal device as it starts, bash and zsh both. The check runs in a session of its own
         // (SessionProcess), with no controlling terminal, so the open reaches none: allowed, never a denial of each check.
         val checks = process == Process.CHECK || process == Process.HOLDOUT
         val terminal = if (checks) listOf(SandboxPath(DEVICE_TTY, Match.Literal)) else emptyList()
         val writable =
-            owned + subpath(attempt.temp) + needs.stateFolders.map(::nodeSubpath) + needs.stateFiles.map(::prefix) + shared +
-                DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
+            owned + subpath(attempt.temp) + ownState.map(::resolved) + needs.stateFiles.map(::prefix) + extra.writable +
+                shared + DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
         val generated = listOfNotNull(attempt.settingsFile) + attempt.runnerFiles
         val readable =
-            listOf(ownWorkspace) + needs.stateFolders.map(::nodeSubpath) +
-                (sandbox.writable + sandbox.readHome + attempt.sharedObjects).map(::subpath) +
+            listOf(ownWorkspace) +
+                (ownState + ownWritable).map(::resolved) + (sandbox.readHome + attempt.sharedObjects).map(::subpath) +
                 needs.stateFiles.map(::prefix) + needs.login.map(::fileOrFolder) +
-                listOfNotNull(needs.home).map(::subpath)
+                listOfNotNull(needs.home).map(::subpath) + extra.readable
         // The generated files carry the attempt's deny list and its broker token: readable again as an exception, never
         // writable, though the user temporary folder they sit in is.
         // The holdout folder of a holdout check is readable again as an exception, never writable.
         val readOnly =
             sandbox.readOnly.map(::subpath) + generated.map(::literal) +
-                (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host)
+                (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host) + extra.readOnly
         // Loop-252: the runner's config, the agent home's and its session's, is never writable and opens no read: the
         // folders that hold it are readable already, and a rule that also read would open a link's target.
         val unwritable = needs.config.map(::nodeSubpath)
@@ -406,14 +670,158 @@ object Profiles {
                 unixSockets = sockets,
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
-                // m5-26: a granted folder is pinned like the workspace, by its real path. Loop-252: a state folder of the
-                // runner too, the agent home's keychain folder, so no process moves it away and leaves a link there.
-                pinned =
-                    (listOf(SandboxPath(workspace.toString(), Match.Literal)) + granted.map(::literal) + needs.stateFolders.map(::node))
-                        .distinct(),
+                // m5-26, review round 5 of #220 and Loop-252: the workspace and each folder written by a rule of its own, a
+                // sandbox.writable or granted folder and the runner's state folders, are pinned by the real path their rules
+                // name, so no process moves one away and leaves a link for the next profile.
+                pinned = pinned.map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
             ),
         )
     }
+
+    /**
+     * The folders of each list of [named], a source and its folders, that get rules of their own, each resolved once to
+     * its real path one link at a time ([walk]), or a failure naming the link when one of them cannot be trusted
+     * (review rounds 5 and 6 of #220):
+     * - it is itself a symbolic link: a process that writes a folder by a rule of its own can move it away and leave a
+     *   link in its place, and a profile built through the link would make its target writable;
+     * - a link on its way sits in, or leads into, a folder some process of the attempt writes, one of [everyWritten] or
+     *   of [named]: that process can change the link, or move what it leads to and leave a link there instead;
+     * - a link on its way leads to nothing, since Loop would make the folder through it ([makeFolder]).
+     *
+     * Every path is compared by its real path, whose case is the one on disk, so a folder written in another case on a
+     * case blind volume is the same folder. A folder inside another folder this profile writes, one of [base] or of
+     * [named], gets no rule of its own: it is writable already, through that folder.
+     */
+    private fun ownFolders(
+        named: List<Pair<String, List<Path>>>,
+        base: List<Path>,
+        everyWritten: List<Path>,
+    ): Result<List<List<Path>>> {
+        val walked = mutableListOf<List<Walk>>()
+        for ((source, folders) in named) {
+            val link = folders.map { it.toAbsolutePath().normalize() }.firstOrNull(Files::isSymbolicLink)
+            if (link != null) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "the symbolic link $link, to ${linkTarget(link)}, stands where $source names a folder to write: a " +
+                            "profile never follows a link a process may have left in place of such a folder; name its real " +
+                            "path, or remove the link",
+                    ),
+                )
+            }
+            walked += folders.map { folder -> walk(folder).getOrElse { return Result.failure(it) } }
+        }
+        val anyWritten = (everyWritten.map(::real) + walked.flatten().map { it.path }).distinct()
+        named.zip(walked).forEach { (pair, walks) ->
+            for ((folder, walk) in pair.second.zip(walks)) {
+                for ((link, target) in walk.links) {
+                    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                        return Result.failure(
+                            IllegalArgumentException(
+                                "$folder, a folder that ${pair.first} makes writable, is reached through the symbolic link " +
+                                    "$link, to $target, which does not exist: Loop never makes a folder through a link",
+                            ),
+                        )
+                    }
+                    val holder = anyWritten.firstOrNull { inside(link, it) || inside(target, it) } ?: continue
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "$folder, a folder that ${pair.first} makes writable, is reached through the symbolic link $link, " +
+                                "to $target, which sits in or leads into $holder, a folder a process writes: that process " +
+                                "could change where the link leads, and the next profile would follow it; name a path " +
+                                "with no such link",
+                        ),
+                    )
+                }
+            }
+        }
+        val written = (base.map(::real) + walked.flatten().map { it.path }).distinct()
+        return Result.success(walked.map { walks -> walks.map { it.path }.filter { path -> written.none { inside(path, it) } }.distinct() })
+    }
+
+    /** Whether [path] is strictly inside [folder]. */
+    private fun inside(
+        path: Path,
+        folder: Path,
+    ) = path != folder && path.startsWith(folder)
+
+    /** What [link] names, or a sentence when it cannot be read. */
+    private fun linkTarget(link: Path): Any = runCatching { Files.readSymbolicLink(link) }.getOrNull() ?: "a path Loop cannot read"
+
+    /** A folder resolved one link at a time: its real [path], a missing end kept as written, and each link on its way with where that link leads, by its real path. */
+    private class Walk(
+        val path: Path,
+        val links: List<Pair<Path, Path>>,
+    )
+
+    /** At most this many links on the way to one folder, as the system's own bound for a path. */
+    private const val MAX_LINKS = 32
+
+    /**
+     * [folder] resolved one name at a time from the root, each link read and its target walked in turn, so every link on
+     * the way is seen, those inside a link's target included (review round 6 of #220). An existing name is taken with its
+     * case on disk. A failure when there are more than [MAX_LINKS] links, or a name changes while Loop reads it.
+     */
+    private fun walk(folder: Path): Result<Walk> {
+        val absolute = folder.toAbsolutePath().normalize()
+        val pending = ArrayDeque(absolute.map { it.toString() })
+        var current: Path = absolute.root
+        val links = mutableListOf<Pair<Path, Path>>()
+        while (pending.isNotEmpty()) {
+            val name = pending.removeFirst()
+            if (name == "" || name == ".") continue
+            if (name == "..") {
+                current = current.parent ?: current
+                continue
+            }
+            val next = current.resolve(name)
+            if (!Files.exists(next, LinkOption.NOFOLLOW_LINKS)) {
+                return Result.success(Walk(pending.fold(next) { path, rest -> path.resolve(rest) }.normalize(), links))
+            }
+            if (Files.isSymbolicLink(next)) {
+                if (links.size >= MAX_LINKS) {
+                    return Result.failure(IllegalArgumentException("$folder is reached through more than $MAX_LINKS symbolic links"))
+                }
+                val target =
+                    runCatching { Files.readSymbolicLink(next) }
+                        .getOrElse { return Result.failure(IllegalArgumentException("Loop could not read the symbolic link $next", it)) }
+                links += next to real(current.resolve(target))
+                if (target.isAbsolute) current = target.root
+                target.reversed().forEach { pending.addFirst(it.toString()) }
+                continue
+            }
+            val onDisk = runCatching { next.toRealPath() }.getOrNull()
+            if (onDisk == null || !onDisk.toString().equals(next.toString(), ignoreCase = true)) {
+                return Result.failure(IllegalArgumentException("$next changed while Loop resolved $folder"))
+            }
+            current = onDisk
+        }
+        return Result.success(Walk(current, links))
+    }
+
+    /**
+     * Makes [folder], a real path from [walk] with a missing end, one name at a time, each readable and writable by its
+     * owner only. Never through a link: a name that became one fails. Null when it is made or already there, else why not.
+     */
+    private fun makeFolder(folder: Path): String? {
+        if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return null
+        var existing = folder
+        while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.parent ?: return "Loop could not make $folder"
+        if (!Files.isDirectory(existing, LinkOption.NOFOLLOW_LINKS)) return "Loop could not make $folder: $existing is not a folder"
+        val owner = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
+        for (name in existing.relativize(folder)) {
+            existing = existing.resolve(name)
+            try {
+                Files.createDirectory(existing, owner)
+            } catch (e: java.io.IOException) {
+                return "Loop could not make $folder, a folder a process writes, before the process starts: $existing, ${e.message}"
+            }
+        }
+        return null
+    }
+
+    /** A folder already resolved to its real path, as a subpath, never resolved again. */
+    private fun resolved(path: Path) = SandboxPath(path.toString(), Match.Subpath)
 
     /**
      * The user temporary and cache folders themselves, by a literal rule each, never writable in any profile (m5-21): the
@@ -492,20 +900,21 @@ object Profiles {
     }
 
     /**
-     * Why a profile cannot make the [folders] of each key readable or writable: Loop's [keychain] file, by its path or
-     * its real path, sits inside one of them. Null when it sits in none. Preflight refuses such a workflow, since the
+     * Why a profile cannot make the [folders] of each key readable or writable to the [process] it confines: Loop's
+     * [keychain] file, by its path or its real path, sits inside one of them. Null when it sits in none. Preflight refuses such a workflow, since the
      * deny on the file is all that keeps an agent from Loop's tokens.
      */
     fun keychainRefusal(
         keychain: Path,
         folders: List<Pair<String, List<Path>>>,
+        process: String = "the agent",
     ): String? {
         val files = withRealPath(keychain)
         for ((key, paths) in folders) {
             for (folder in paths) {
                 val bounds = listOf(folder.toAbsolutePath().normalize(), real(folder)).distinct()
                 if (files.any { file -> bounds.any { file.startsWith(it) } }) {
-                    return "Loop's keychain file $keychain is inside $folder, which $key makes readable to the agent; " +
+                    return "Loop's keychain file $keychain is inside $folder, which $key makes readable to $process; " +
                         "move the file with ${KeychainSecrets.FILE_ENV} or narrow $key"
                 }
             }
@@ -652,7 +1061,15 @@ object Profiles {
 
     private fun literal(path: Path) = SandboxPath(real(path).toString(), Match.Literal)
 
-    private fun prefix(path: Path) = SandboxPath(real(path).toString(), Match.Prefix)
+    /**
+     * A prefix rule of [path]: its folder's real path, then its name as text, never resolved, so a state file a process
+     * replaced with a link opens nothing of the link's target (review round 5 of #220).
+     */
+    private fun prefix(path: Path): SandboxPath {
+        val absolute = path.toAbsolutePath().normalize()
+        val parent = absolute.parent ?: return SandboxPath(absolute.toString(), Match.Prefix)
+        return SandboxPath(real(parent).resolve(absolute.fileName.toString()).toString(), Match.Prefix)
+    }
 
     /** A folder as a subpath, anything else, a file or a path not made yet, as a literal. */
     private fun fileOrFolder(path: Path) = if (path.isDirectory()) subpath(path) else literal(path)
