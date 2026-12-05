@@ -156,6 +156,9 @@ class SeatbeltSandboxTest {
         assertTrue(SeatbeltSandbox.writableUnder(profile, "/T/loop-attempt-7/x"))
         assertFalse(SeatbeltSandbox.writableUnder(profile.copy(readOnly = listOf(SandboxPath("/T/loop-attempt-7"))), "/T/loop-attempt-7/x"))
         assertFalse(SeatbeltSandbox.writableUnder(profile.copy(secrets = listOf(SandboxPath("/T/loop-attempt-7"))), "/T/loop-attempt-7/x"))
+        assertFalse(
+            SeatbeltSandbox.writableUnder(profile.copy(unwritable = listOf(SandboxPath("/T/loop-attempt-7"))), "/T/loop-attempt-7/x"),
+        )
         assertTrue(SeatbeltSandbox.writableUnder(profile, "/T/other"))
     }
 

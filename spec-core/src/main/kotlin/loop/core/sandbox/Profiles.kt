@@ -420,12 +420,13 @@ object Profiles {
             }
         val home = host.home
         val writable =
-            (needs.stateFolders + listOfNotNull(temp)).map(::subpath) + needs.stateFiles.map(::prefix) +
+            needs.stateFolders.map(::nodeSubpath) + listOfNotNull(temp).map(::subpath) + needs.stateFiles.map(::prefix) +
                 DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
         val readable =
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome + sandbox.readOnly).map(::subpath) +
                 needs.login.map(::fileOrFolder)
-        val readOnly = needs.config.map(::subpath) + sharedNodes(host)
+        val readOnly = sharedNodes(host)
+        val unwritable = needs.config.map(::nodeSubpath)
         val exceptions = (listOf(agentHome) + listOfNotNull(temp)).map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
@@ -438,6 +439,7 @@ object Profiles {
                 writable = writable.distinct(),
                 readable = readable.distinct(),
                 readOnly = readOnly.distinct(),
+                unwritable = unwritable.distinct(),
                 closed = listOf(subpath(home)),
                 denied = denied.map { (folder, match) -> SandboxPath(folder.toString(), match) }.distinct(),
                 exceptions = exceptions.distinct(),
@@ -450,6 +452,8 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-21: the system sockets the runtime declares, the DNS resolver's for Codex's sign in; never a broker.
                 unixSockets = needs.unixSockets.map { real(it).toString() }.distinct(),
+                // Loop-252: no process renames, deletes or replaces a state folder it writes.
+                pinned = needs.stateFolders.map(::node).distinct(),
             ),
         )
     }
@@ -612,11 +616,14 @@ object Profiles {
                 needs.stateFiles.map(::prefix) + needs.login.map(::fileOrFolder) +
                 listOfNotNull(needs.home).map(::subpath) + extra.readable
         // The generated files carry the attempt's deny list and its broker token: readable again as an exception, never
-        // writable, though the user temporary folder they sit in is. The agent home's config likewise.
+        // writable, though the user temporary folder they sit in is.
         // The holdout folder of a holdout check is readable again as an exception, never writable.
         val readOnly =
-            sandbox.readOnly.map(::subpath) + generated.map(::literal) + needs.config.map(::subpath) +
+            sandbox.readOnly.map(::subpath) + generated.map(::literal) +
                 (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host) + extra.readOnly
+        // Loop-252: the runner's config, the agent home's and its session's, is never writable and opens no read: the
+        // folders that hold it are readable already, and a rule that also read would open a link's target.
+        val unwritable = needs.config.map(::nodeSubpath)
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
         // also writable, its state.
@@ -640,6 +647,7 @@ object Profiles {
                 writable = writable.distinct(),
                 readable = readable.distinct(),
                 readOnly = readOnly.distinct(),
+                unwritable = unwritable.distinct(),
                 closed = listOf(subpath(home)),
                 denied = denied.distinct(),
                 exceptions = exceptions.distinct(),
@@ -651,8 +659,9 @@ object Profiles {
                 unixSockets = sockets,
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
-                // m5-26 and review round 5 of #220: each folder written by a rule of its own is pinned like the workspace,
-                // by the real path its rules name, so no process moves it away and leaves a link for the next profile.
+                // m5-26, review round 5 of #220 and Loop-252: the workspace and each folder written by a rule of its own, a
+                // sandbox.writable or granted folder and the runner's state folders, are pinned by the real path their rules
+                // name, so no process moves one away and leaves a link for the next profile.
                 pinned = pinned.map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
             ),
         )
@@ -913,6 +922,22 @@ object Profiles {
             .sorted()
 
     private fun subpath(path: Path) = SandboxPath(real(path).toString(), Match.Subpath)
+
+    /**
+     * A runner's state folder or config path (Loop-252): the real path of its folder, then its own name as written, so a
+     * link a process made at that name is named itself, never followed to its target. A process can replace a state
+     * folder it writes, and Loop builds the next profile from the same path: had the rule followed the link, it would
+     * open the target, the owner's files for example.
+     */
+    private fun nodePath(path: Path): Path {
+        val absolute = path.toAbsolutePath().normalize()
+        val name = absolute.fileName ?: return real(absolute)
+        return real(absolute.parent).resolve(name)
+    }
+
+    private fun nodeSubpath(path: Path) = SandboxPath(nodePath(path).toString(), Match.Subpath)
+
+    private fun node(path: Path) = SandboxPath(nodePath(path).toString(), Match.Literal)
 
     private fun literal(path: Path) = SandboxPath(real(path).toString(), Match.Literal)
 
