@@ -17,7 +17,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import loop.api.AttemptId
 import loop.api.EventSink
+import loop.api.ProjectId
+import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
@@ -28,9 +31,11 @@ import loop.core.approvals.ApprovedCommand
 import loop.core.approvals.ApprovedRuns
 import loop.core.approvals.DeniedAction
 import loop.core.audit.AttemptAudits
+import loop.core.audit.NetworkAudit
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
+import loop.core.broker.NetworkProxyBroker
 import loop.core.broker.SocketBroker
 import loop.core.broker.ToolBroker
 import loop.core.channel.TerminalChannel
@@ -54,6 +59,7 @@ import loop.core.orchestrator.highestRecordedThreshold
 import loop.core.reactions.ReactionMarks
 import loop.core.resources.ResourceGrants
 import loop.core.resources.ResourceLocks
+import loop.core.sandbox.HostPaths
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckRunner
 import loop.core.verify.EvidenceFiles
@@ -63,6 +69,7 @@ import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
+import loop.core.workspace.HookSandbox
 import loop.core.workspace.ShellHookRunner
 import loop.core.workspace.WorkspaceClones
 import loop.core.workspace.WorkspaceManager
@@ -75,6 +82,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -268,6 +276,14 @@ class RunCommand(
         val runnerPlugins = host.runnerPlugins.getOrThrow()
         // m5-19: under a sandbox kind other than none, every process of the runner and of the reviewer is wrapped by it.
         val runnerSandbox = runnerSandboxFor(workflow, host).getOrElse { fail("cannot build the sandbox of the runner: ${it.sentence()}") }
+        // m5-33: the network proxies of the attempts in the sandbox, set once the broker exists below. A runner's process
+        // adds its hosts to its attempt's proxy, a check gets its attempt's proxy in its env, and the audit hears whether
+        // the proxy ran for the whole attempt.
+        val networkProxies = AtomicReference<NetworkProxyBroker?>()
+        val runnerHosts = { attempt: AttemptId, hosts: List<String> -> networkProxies.get()?.allowHosts(attempt, hosts) ?: Unit }
+        // Review round 2 of #277: the workspace keys where a merge risk reviewer ran with open outbound, outside any proxy.
+        val openReviews: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val openReview = { key: String -> openReviews += key }
         val runnerOf = { wf: WorkflowFile ->
             runnerFor(
                 wf,
@@ -275,7 +291,7 @@ class RunCommand(
                 hostEnv = host.rawEnv,
                 allowedEnvNames = agentEnvAllowedNames(wf),
                 holdoutDir = holdoutDir,
-                sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+                sandbox = runnerSandboxFor(wf, host, runnerHosts, openReview).getOrThrow(),
             )
         }
         // m5-19: a runner that cannot run in the sandbox the workflow asks for never starts outside it.
@@ -292,12 +308,17 @@ class RunCommand(
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
         riskReviewerWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
+        // m5-24: the host paths of the hook profile, read once, when the first sandboxed hook needs them.
+        val hookHostPaths by lazy { HostPaths.read(host.rawEnv) }
         val workspacesOf = { wf: WorkflowFile ->
             // bl-28: with workspace.git: clone, Loop makes each workspace a clone of the project, its git pinned. bl-253: the
             // git it runs in a workspace passes the layout check and gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE.
             val clones = WorkspaceClones.of(wf, host.rawEnv)
+            // m5-24: with a sandbox, the workspace hooks run in the hook profile; kind: none, or no sandbox block, changes nothing.
+            val hookSandbox =
+                HookSandbox.of(wf, { kind -> host.sandboxPlugins.getOrNull()?.provider(kind) }, host.loopHome) { hookHostPaths }
             // m5-12: hooks keep of the host env only the basic names and hooks.env_allow, less the referenced names.
-            val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv)
+            val hookRunner = ShellHookRunner(envAllow = wf.config.hookEnvAllowed, host = host.rawEnv, sandbox = hookSandbox)
             WorkspaceManager(Workspaces(wf.workspaceRoot), wf.config.hooks, hookRunner, clones)
         }
         val launcher = host.launcher().getOrElse { fail(it.sentence()) }
@@ -418,7 +439,8 @@ class RunCommand(
                     )
                 }
                 withCheckResource(resourceGrants, check, env, waiting) { resourceEnv ->
-                    runner.run(check, cwd, agentEnvironment(overrides = env + resourceEnv, allowed = allowed, host = host.rawEnv), process)
+                    val checkEnv = checkEnvironment(env + resourceEnv, allowed, host.rawEnv) { networkProxies.get()?.env(it) }
+                    runner.run(check, cwd, checkEnv, process)
                 }
             }
         }
@@ -466,11 +488,20 @@ class RunCommand(
         val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.runs, workflow.config.deny.entries, denyMatch)
         approvalWarnings.forEach { warn(redactor.redact(it)) }
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
-        val audits = AttemptAudits(home = host.home, keychainFile = host.keychain.file)
+        val audits =
+            AttemptAudits(
+                home = host.home,
+                keychainFile = host.keychain.file,
+                networkAudited = { attempt -> networkProxies.get()?.networkAudit(attempt) ?: NetworkAudit.NOT_AUDITED },
+                reviewedOpen = { key -> key in openReviews },
+            )
         val brokerSink = audits.watching(sink)
+        val approvalHistory: suspend (ProjectId) -> Result<List<RecordedEvent>> = { project ->
+            store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } }
+        }
         val approvals =
             ApprovalRequests(
-                history = { project -> store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } } },
+                history = approvalHistory,
                 sink = brokerSink,
                 clock = clock,
                 denied = denyMatch,
@@ -490,6 +521,17 @@ class RunCommand(
         // Loop-160: a throw before the use below takes the socket over closes it too, so it is never left to the next
         // sweep with its pid file. A close is idempotent, so the one of the use makes this one a no op.
         try {
+            // m5-33: each attempt in the sandbox gets its network proxy with its broker token, both gone at its revoke.
+            // The proxy opens a host a human approved for the attempt, read from this run's store.
+            val attemptBroker =
+                NetworkProxyBroker(
+                    delegate = SocketBroker(brokerSocket.path, tokens, toolBroker::forget, turns = toolBroker),
+                    sink = brokerSink,
+                    clock = clock,
+                    redactor = redactor,
+                    history = approvalHistory,
+                    warn = { reason -> log.log(LogLevel.WARN, "network_proxy", LogOutcome.FAILED, context, reason = reason) },
+                ).also(networkProxies::set)
             val orchestrator =
                 Orchestrator(
                     workflow = workflow,
@@ -568,7 +610,7 @@ class RunCommand(
                             host.rawEnv,
                             agentEnvAllowedNames(wf),
                             holdoutDir,
-                            sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+                            sandbox = runnerSandboxFor(wf, host, openReview = openReview).getOrThrow(),
                             denials =
                                 ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
                                     sink.record(event).onFailure { error ->
@@ -595,7 +637,7 @@ class RunCommand(
                     resourceLockStore = store,
                     // m4-25: and each provider gives back what an attempt prepared before its locks go.
                     resourceGrants = resourceGrants,
-                    broker = SocketBroker(brokerSocket.path, tokens, toolBroker::forget, turns = toolBroker),
+                    broker = attemptBroker,
                     audits = audits,
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.

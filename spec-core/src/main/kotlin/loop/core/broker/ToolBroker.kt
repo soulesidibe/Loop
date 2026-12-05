@@ -460,6 +460,7 @@ class ToolBroker(
                 timeout = grant.approvals.timeout,
                 workspace = grant.workspace(),
                 checks = grant.checks,
+                network = grant.network,
             )
         val answer =
             approvals.request(attempt, redactor.redact(action), redactor.redact(reason), ledger.gate) { entry ->

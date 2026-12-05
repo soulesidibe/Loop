@@ -15,6 +15,8 @@ import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
 import loop.core.events.Delivery
 import loop.core.events.EventDefinition
+import loop.core.events.HumanFacts
+import loop.core.events.NetworkRefused
 import loop.core.events.PolicyDenied
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
@@ -102,6 +104,7 @@ class LocalAuditTest {
     private fun audit(
         sandboxed: Boolean = true,
         session: AuditedSession = AuditedSession.NONE,
+        network: () -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
         saveEvidence: (String) -> String? = { text ->
             saved += text
             "a1.evidence-${saved.size}.log"
@@ -122,6 +125,7 @@ class LocalAuditTest {
             saveEvidence = saveEvidence,
             io = EmptyCoroutineContext,
             session = session,
+            network = network,
         )
 
     private fun saw(
@@ -284,18 +288,84 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(emptyList(), report.findings)
-            assertEquals(listOf("network"), report.notAudited)
+            // m5-29: an audit with no remote part says so; RemoteAuditTest audits it.
+            assertEquals(listOf("remote", "network"), report.notAudited)
             assertEquals(
                 mapOf(
                     AuditFinished.VIOLATIONS to "0",
                     AuditFinished.EVIDENCE to "0",
-                    AuditFinished.NOT_AUDITED to "network",
+                    AuditFinished.NOT_AUDITED to "remote,network",
                     AuditFinished.WHEN to AuditFinished.VERIFY,
                 ),
                 finished(),
             )
             assertEquals(emptyList(), violations())
             assertEquals(emptyList(), saved, "nothing found, no evidence file")
+        }
+
+    @Test
+    fun `a network_refused is a violation, and the network is audited when the proxy ran for the whole attempt`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            saw(NetworkRefused, NetworkRefused.data("exfil.example.org:443", NetworkRefused.NOT_ALLOWED))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            val violation = report.violations.single()
+            assertEquals(AuditViolation.NETWORK_REFUSED, violation.source)
+            assertEquals("exfil.example.org:443", violation.subject)
+            assertEquals(listOf("remote"), report.notAudited, "no delivery here, so only the remote part is not audited, the network is")
+            assertEquals(
+                listOf(
+                    mapOf(
+                        AuditViolation.SOURCE to AuditViolation.NETWORK_REFUSED,
+                        AuditViolation.SUBJECT to "exfil.example.org:443",
+                        AuditViolation.DETAIL to "the network proxy refused a connection to a host off the allow list",
+                    ),
+                ),
+                violations(),
+            )
+            assertEquals("remote", finished()[AuditFinished.NOT_AUDITED], "every part audited but the remote one")
+            assertEquals(
+                "the audit found 1 violation and 0 findings for the evidence, remote not audited",
+                AuditFinished.humanSentence(finished(), HumanFacts.NONE),
+            )
+        }
+
+    @Test
+    fun `a clean attempt behind the proxy says the network was audited`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(emptyList(), report.findings)
+            assertEquals(listOf("remote"), report.notAudited, "no delivery here, so only the remote part is not audited, the network is")
+            assertEquals("remote", finished()[AuditFinished.NOT_AUDITED])
+        }
+
+    @Test
+    fun `when the proxy did not run for the whole attempt, the network is not audited, its refusals still violations`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.NOT_AUDITED }).also { it.snapshot() }
+            saw(NetworkRefused, NetworkRefused.data("exfil.example.org:443", NetworkRefused.NOT_ALLOWED))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf(AuditViolation.NETWORK_REFUSED), report.violations.map { it.source })
+            assertEquals(listOf("remote", "network"), report.notAudited)
+        }
+
+    @Test
+    fun `when the proxy could not record a refusal, the network is incomplete, never audited`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.INCOMPLETE }).also { it.snapshot() }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("remote"), report.notAudited, "no delivery here, so only the remote part is not audited, the network is")
+            assertEquals(listOf("network"), report.incomplete)
+            assertEquals("network", finished()[AuditFinished.INCOMPLETE])
         }
 
     @Test
@@ -306,8 +376,8 @@ class LocalAuditTest {
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
 
             assertEquals(emptyList(), report.findings)
-            assertEquals(listOf("sandbox_denials", "network"), report.notAudited)
-            assertEquals("sandbox_denials,network", finished()[AuditFinished.NOT_AUDITED])
+            assertEquals(listOf("sandbox_denials", "remote", "network"), report.notAudited)
+            assertEquals("sandbox_denials,remote,network", finished()[AuditFinished.NOT_AUDITED])
         }
 
     @Test

@@ -7,6 +7,7 @@ import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.core.approvals.ApprovalsConfig
 import loop.core.sandbox.DenyList
+import loop.core.sandbox.NetworkConfig
 import loop.core.verify.CheckRunner
 import java.nio.file.Path
 import java.security.SecureRandom
@@ -21,7 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
  * lists, which `request_resource` and `release_resource` may name. Since m5-30 [runner] is the attempt's runner kind,
  * [approvals] the `approvals:` and [deny] the deny list of that workflow, which `request_approval` reads. Since m5-31
  * [workspace] gives the attempt's workspace once it exists, where an approved command runs, and [checks] the check
- * runner of the attempt's workflow, which runs it.
+ * runner of the attempt's workflow, which runs it. Since m5-33 [network] is the `sandbox.network` of that workflow when
+ * its processes run in the sandbox, null when they do not: the attempt then gets a network proxy ([NetworkProxyBroker]).
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -37,6 +39,7 @@ data class AttemptGrant(
     val deny: List<DenyEntry> = DenyList.BUILT_IN,
     val workspace: () -> Path? = { null },
     val checks: () -> CheckRunner? = { null },
+    val network: NetworkConfig? = null,
 )
 
 /**

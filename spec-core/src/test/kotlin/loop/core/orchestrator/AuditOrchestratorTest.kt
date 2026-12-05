@@ -25,6 +25,7 @@ import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TrackerError
 import loop.api.TurnId
+import loop.core.audit.AttemptAudit
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.log.KeyValueLog
@@ -42,6 +43,8 @@ import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
+import loop.core.workflow.KindMatch
+import loop.core.workflow.KindWorkspace
 import loop.core.workflow.KindsConfig
 import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.WorkflowConfig
@@ -52,9 +55,11 @@ import loop.core.workspace.Workspaces
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.exists
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -358,7 +363,7 @@ class AuditOrchestratorTest {
             assertEquals(listOf(AuditViolation.POLICY_DENIED), violations().map { it[AuditViolation.SOURCE] })
             assertEquals(listOf(AuditFinished.VERIFY), auditFinished().map { it[AuditFinished.WHEN] })
             val notAudited = auditFinished().single()[AuditFinished.NOT_AUDITED]
-            assertEquals("refs,protected_files,sandbox_denials,network", notAudited, "no sandbox ran, its denials are not audited")
+            assertEquals("refs,protected_files,sandbox_denials,remote,network", notAudited, "no sandbox ran, its denials are not audited")
             assertParkedForAudit()
             assertEquals(emptyList(), tracker.moves, "no delivery starts")
             assertEquals(emptyList(), sink.events.filter { it.kind == "issue_moved" })
@@ -412,7 +417,11 @@ class AuditOrchestratorTest {
             val finished = auditFinished().single()
             assertEquals("0", finished[AuditFinished.VIOLATIONS])
             assertEquals("1", finished[AuditFinished.EVIDENCE])
-            assertEquals("refs,protected_files,network", finished[AuditFinished.NOT_AUDITED], "a sandbox ran, its denials are audited")
+            assertEquals(
+                "refs,protected_files,remote,network",
+                finished[AuditFinished.NOT_AUDITED],
+                "a sandbox ran, its denials are audited",
+            )
             assertEquals(emptyMap(), parked.records)
             assertEquals(emptyList(), channel.notices)
             assertEquals(listOf("id-m5-27" to "review"), tracker.moves, "the delivery follows the checks")
@@ -574,6 +583,111 @@ class AuditOrchestratorTest {
 
             assertEquals(commits[1], git(root, "rev-parse", "refs/loop/base/main"))
             assertNoAuditPark()
+        }
+
+    /**
+     * m5-29: GitHub as the remote part of the audit reads it, every commit of [onMain] reachable from `main`, as after the
+     * operator pushed it; no pull request, no release branch. Its base fetch writes nothing.
+     */
+    private class Ancestry(
+        val onMain: Set<String>,
+    ) : DeliveryExecutor {
+        override val repository: String = "acme/widgets"
+        override val readsAncestry: Boolean = true
+        val compares = mutableListOf<Pair<String, String>>()
+
+        override suspend fun reachable(
+            sha: String,
+            branch: String,
+        ): Result<Boolean> {
+            compares += sha to branch
+            return Result.success(branch == "main" && sha in onMain)
+        }
+
+        override suspend fun baseTip(): Result<String> = Result.success(onMain.first())
+
+        override suspend fun releaseBranches(): Result<List<String>> = Result.success(emptyList())
+
+        override suspend fun push(
+            sha: String,
+            branch: String,
+        ): Result<Unit> = Result.success(Unit)
+
+        override suspend fun findPullRequest(branch: String): Result<PullRequest?> = Result.success(null)
+
+        override suspend fun openPullRequest(
+            branch: String,
+            title: String,
+            body: String,
+        ): Result<PullRequest> = error("no pull request is opened")
+
+        override suspend fun updatePullRequest(
+            number: Long,
+            title: String,
+            body: String,
+        ): Result<PullRequest> = error("no pull request is updated")
+    }
+
+    /**
+     * The `code` kind delivers a pull request on main, the kind of the label `notes` delivers none, its workspace [workspace]:
+     * the remote part is the code kind's alone.
+     */
+    private fun twoKinds(workspace: KindWorkspace): WorkflowFile {
+        val pullRequest = DeliveryConfig(DeliveryPolicy.Auto, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
+        val code = KindConfig(listOf(CheckConfig.Command("./gradlew test")), delivery = pullRequest)
+        val notes =
+            KindConfig(
+                listOf(CheckConfig.Command("notes-check")),
+                delivery = DeliveryConfig(DeliveryPolicy.Auto),
+                match = KindMatch(label = "notes"),
+                workspace = workspace,
+            )
+        val base = workflow()
+        return base.copy(config = base.config.copy(kinds = KindsConfig(linkedMapOf("code" to code, "notes" to notes))))
+    }
+
+    /** The attempt of `n-1` verified, with no audit park and no remote compare: its kind delivers no pull request. */
+    private fun assertNoRemoteAudit(
+        remote: Ancestry,
+        tracker: FakeTracker,
+    ) {
+        assertEquals("verified", verdict()["verdict"], verdict().toString())
+        assertEquals(emptyList(), violations())
+        assertEquals(emptyList(), remote.compares, "a kind with no pull request is never read on GitHub")
+        assertTrue(AttemptAudit.REMOTE in auditFinished().single()[AuditFinished.NOT_AUDITED].orEmpty().split(","))
+        assertEquals(emptyList(), parked.records.values.filter { it.reason == ParkReason.Audit })
+        assertEquals(emptyList(), channel.notices)
+        assertEquals(listOf("id-n-1" to "review"), tracker.moves)
+    }
+
+    @Test
+    fun `a plain kind under the project in hooks mode is not audited on GitHub, the operator's pulled commits never park it (m5-29)`() =
+        runTest {
+            val (first, second) = projectRepository()
+            // A code attempt fetched main at first; the operator then pulled second, which is on main on GitHub.
+            git(root, "update-ref", "refs/loop/base/main", first)
+            val remote = Ancestry(setOf(second))
+            val tracker = FakeTracker(listOf(issue("n-1", labels = listOf("ready-for-agent", "notes"))))
+
+            orchestrator(tracker, reviewingRunner(), twoKinds(KindWorkspace.Plain), remote).tick()
+
+            assertFalse(root.resolve("workspaces/n-1/.git").exists(), "the plain workspace has no git of its own")
+            assertNoRemoteAudit(remote, tracker)
+        }
+
+    @Test
+    fun `a worktree of a kind with no pull request, started at a commit the operator then pushes, is not parked (m5-29)`() =
+        runTest {
+            val (first, second) = projectRepository()
+            git(root, "update-ref", "refs/loop/base/main", first)
+            // The hooks started the worktree at the operator's local second, which the operator pushed since.
+            git(root, "worktree", "add", "-q", "-b", "loop/n-1", root.resolve("workspaces/n-1").toString(), second)
+            val remote = Ancestry(setOf(second))
+            val tracker = FakeTracker(listOf(issue("n-1", labels = listOf("ready-for-agent", "notes"))))
+
+            orchestrator(tracker, reviewingRunner(), twoKinds(KindWorkspace.Git), remote).tick()
+
+            assertNoRemoteAudit(remote, tracker)
         }
 
     private companion object {

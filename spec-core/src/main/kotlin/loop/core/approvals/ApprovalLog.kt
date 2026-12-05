@@ -8,6 +8,7 @@ import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
 import loop.core.events.ApprovedCommandRefused
+import loop.core.sandbox.HostPattern
 import kotlin.time.Duration
 import kotlin.time.Instant
 
@@ -76,6 +77,18 @@ data class ApprovalRequest(
 
     /** The minutes it waited for an answer, as the agent and the operator are told. */
     val timeoutMinutes: Long get() = (deadline - at).inWholeMinutes.coerceAtLeast(0)
+
+    /**
+     * The [action] as a human reads it: a host asked with no port says the ports it covers, 443 and 80 (review round 1 of
+     * #277), so whoever approves it knows what opens.
+     */
+    val shownAction: String
+        get() =
+            if (kind == ApprovalKind.Host && HostPattern.normalize(action)?.let { it.second == null } == true) {
+                "$action (ports ${HostPattern.DEFAULT_PORTS.joinToString(" and ")})"
+            } else {
+                action
+            }
 
     companion object {
         /** The wait of a request recorded before m5-31, which carries no deadline: the default `timeout_minutes`. */

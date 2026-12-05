@@ -790,6 +790,49 @@ class AgentProfileSeatbeltTest {
 
         run.assertSucceeded()
         assertEquals("built", out.readText())
+
+        // Review round 3 of #277: the profile denies reading another sandbox's arguments and environment (kern.procargs),
+        // so a JVM's ProcessHandle.info() fails for a process outside the sandbox, its parent included. A daemon Gradle
+        // starts in the profile, at Loop's registry under the workspace's .scratch/, still builds, and the next build
+        // reuses it.
+        val first = workspace.resolve("gradle-probe/daemon-first.txt")
+        val second = workspace.resolve("gradle-probe/daemon-second.txt")
+        try {
+            val daemon =
+                probe(
+                    "cd gradle-probe && ./gradlew --offline --daemon -q probe -Pout='$first' && " +
+                        "./gradlew --offline --daemon -q probe -Pout='$second' && ./gradlew --status",
+                    300,
+                )
+
+            daemon.assertSucceeded()
+            assertEquals("built", first.readText())
+            assertEquals("built", second.readText())
+            val daemons = daemon.output.lines().mapNotNull { Regex("""^\s*(\d+)\s+(IDLE|BUSY)\b""").find(it)?.groupValues?.get(1) }
+            assertEquals(1, daemons.size, "one daemon ran both builds: ${daemon.describe()}")
+            // Review round 4 of #277: the daemon listens on the IPv6 loopback address the agent's environment names
+            // (GRADLE_DAEMON_BIND_ADDRESS), never on 127.0.0.1, which Seatbelt's localhost does not match on every macOS.
+            val listening = host("lsof", "-nP", "-a", "-p", daemons.single(), "-iTCP", "-sTCP:LISTEN", check = false)
+            assertTrue("[::1]:" in listening, "the daemon does not listen on ::1: $listening")
+            assertFalse("127.0.0.1:" in listening, "the daemon listens on 127.0.0.1: $listening")
+        } finally {
+            probe("cd gradle-probe && ./gradlew --stop", 120)
+        }
+    }
+
+    @Test
+    fun `a JVM reaches a server at Gradle's bind address, as Gradle's client reaches its daemon`() {
+        // Review round 4 of #277, the per push stand in for the Gradle cases: the address Gradle's InetAddressFactory binds
+        // its daemon to and its client connects to, GRADLE_DAEMON_BIND_ADDRESS or else the JVM's loopback address. A JVM
+        // connecting to 127.0.0.1 is printed, never asserted: its dual stack socket asks for ::ffff:127.0.0.1, which
+        // Seatbelt's localhost does not match on every macOS.
+        val source = workspace.resolve("BindProbe.java")
+        source.writeText(BIND_PROBE)
+        val run = probe("\"${'$'}JAVA_HOME/bin/java\" '$source'", 120)
+
+        println("bind probe: ${run.describe()}")
+        run.assertSucceeded()
+        assertTrue("gradle ipv6 loopback reached" in run.output, run.describe())
     }
 
     /** What a probe command did: its exit code, its output and error merged, and what Seatbelt denied it. */
@@ -975,6 +1018,32 @@ class AgentProfileSeatbeltTest {
 
         /** Makes the process a process group leader, then execs its arguments. */
         const val OWN_GROUP = "setpgrp(0, 0) or die \"setpgrp: \$!\\n\"; exec { \$ARGV[0] } @ARGV or die \"exec: \$!\\n\""
+
+        /**
+         * Binds a server where Gradle binds its daemon and connects to it, then prints whether a plain connection to
+         * 127.0.0.1 got through, which is not asserted.
+         */
+        val BIND_PROBE =
+            """
+            import java.net.*;
+            public class BindProbe {
+                static void reach(String name, InetAddress address) throws Exception {
+                    try (ServerSocket server = new ServerSocket(0, 5, address); Socket client = new Socket()) {
+                        client.connect(new InetSocketAddress(address, server.getLocalPort()), 5000);
+                        System.out.println(name + " " + (address instanceof Inet6Address ? "ipv6" : "ipv4") + " loopback reached");
+                    }
+                }
+                public static void main(String[] args) throws Exception {
+                    String named = System.getenv("GRADLE_DAEMON_BIND_ADDRESS");
+                    reach("gradle", named == null ? InetAddress.getLoopbackAddress() : InetAddress.getByName(named));
+                    try {
+                        reach("ipv4", InetAddress.getByName("127.0.0.1"));
+                    } catch (Exception e) {
+                        System.out.println("ipv4 loopback not reached: " + e);
+                    }
+                }
+            }
+            """.trimIndent()
 
         /** How long the keychain reader may run before it ends itself with the line it hung on. */
         const val READER_SECONDS = 20L

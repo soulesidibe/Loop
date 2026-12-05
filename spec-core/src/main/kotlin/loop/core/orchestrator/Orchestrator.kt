@@ -151,6 +151,7 @@ import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
 import loop.core.machine.Machine
 import loop.core.merge.AutoMergeGate
+import loop.core.merge.MergeAudit
 import loop.core.merge.Merges
 import loop.core.merge.Recheck
 import loop.core.merge.RecheckOutcome
@@ -161,6 +162,7 @@ import loop.core.reactions.Reactions
 import loop.core.reactions.SendBackOutcome
 import loop.core.resources.ResourceGrants
 import loop.core.resources.ResourceLocks
+import loop.core.sandbox.NetworkProxyEnv
 import loop.core.template.Template
 import loop.core.template.TemplateEngine
 import loop.core.trackers.AreaLock
@@ -536,6 +538,10 @@ class Orchestrator(
             onCiTimeout = { pauseQueue(it) },
             notices = notices,
             ciFailed = ciFailed,
+            audit =
+                MergeAudit { workflow, executor, issueId, key, head, number, record ->
+                    audits.beforeMerge(workflow, executor, issueId, key, head, number, scopedGit, redactor, record, io)
+                },
             sink = this.sink,
             sinkName = sinkName,
             log = log,
@@ -2489,6 +2495,11 @@ class Orchestrator(
                         // m5-31: where an approved command runs, once the workspace exists, and the check runner it runs through.
                         workspace = { workspace?.path },
                         checks = { checkRunner },
+                        // m5-33: an attempt in the sandbox gets a network proxy, its allow list sandbox.network's.
+                        network =
+                            workflow.config.sandbox
+                                ?.takeUnless { it.none }
+                                ?.network,
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
@@ -2501,8 +2512,18 @@ class Orchestrator(
             }
         }
 
-        /** The attempt's token under its env name, for the redactor, null without a broker. */
-        private fun brokerToken(): Map<String, String>? = brokerEnv[BrokerEnv.TOKEN]?.let { mapOf(BrokerEnv.TOKEN to it) }
+        /**
+         * The attempt's token under its env name, for the redactor, null without a broker. m5-33: with the secret of the
+         * attempt's network proxy, under its label, so no record shows the proxy's URL whole.
+         */
+        private fun brokerToken(): Map<String, String>? {
+            val secrets =
+                listOfNotNull(
+                    brokerEnv[BrokerEnv.TOKEN]?.let { BrokerEnv.TOKEN to it },
+                    NetworkProxyEnv.secret(brokerEnv)?.let { NetworkProxyEnv.SECRET_LABEL to it },
+                ).toMap()
+            return secrets.takeIf { it.isNotEmpty() }
+        }
 
         /** True once [revokeBroker] ran, so the close path and the end revoke once. */
         private var brokerRevoked = false
@@ -3430,7 +3451,7 @@ class Orchestrator(
             checkBudgets()
             if (breach != null) return budgetEnd(turns = 0)
             // m5-27: the audit of the attempt, the project's refs read before the agent's first turn.
-            audit = newAudit(key.value).also { it.snapshot() }
+            audit = newAudit(key.value, workspace.path).also { it.snapshot() }
             val resume = networkResume.choose(issue.id, workflow.runner.kind, workflow.config.context.softLimit)
             session = NetworkResume.open(runner, ctx, resume)
             val executed =
@@ -4152,8 +4173,11 @@ class Orchestrator(
             )
         }
 
-        /** The audit of this attempt in the workspace of [key] (m5-27). */
-        private fun newAudit(key: String): AttemptAudit =
+        /** The audit of this attempt in the workspace of [key] at [path] (m5-27), its remote part through the delivery (m5-29). */
+        private fun newAudit(
+            key: String,
+            path: Path,
+        ): AttemptAudit =
             audits.of(
                 attemptId,
                 workflow,
@@ -4166,6 +4190,10 @@ class Orchestrator(
                 saveEvidence = { text -> evidence.writeAudit(projectId, attemptId, text) },
                 io = io,
                 session = auditedSession,
+                // m5-29: only a kind that delivers a pull request has its base fetched and a branch of its own on GitHub.
+                executor = executorFor(workflow).takeIf { issueBase != null },
+                workspace = path,
+                issueId = issue.id,
             )
 
         /**
@@ -5888,7 +5916,27 @@ class Orchestrator(
                     HookFinished.OUTPUT_TRUNCATED to if (redacted.outputTruncated) "true" else null,
                 )
             record(HookFinished, data)
+            recordDenials(result)
             return redacted
+        }
+
+        /**
+         * m5-24: one `sandbox_denied` of the process kind `hook` per denial the sandbox handed back for a workspace hook,
+         * its operation and target redacted, then `sandbox_denials_incomplete` when they are not all known, after the
+         * hook's `hook_finished`.
+         */
+        private suspend fun recordDenials(result: HookResult) {
+            result.denials.forEach { denial ->
+                record(
+                    SandboxDenied,
+                    SandboxDenied.data(redactor.redact(denial.operation), redactor.redact(denial.target), SandboxDenied.HOOK),
+                )
+            }
+            result.denialsIncomplete?.let { incomplete ->
+                val reason = redactor.redact(incomplete.reason)
+                record(SandboxDenialsIncomplete, SandboxDenialsIncomplete.data(incomplete.dropped, reason, SandboxDenied.HOOK))
+                log.log(LogLevel.WARN, "hook", LogOutcome.FAILED, context(), mapOf("hook" to result.hook.id), reason)
+            }
         }
 
         /**

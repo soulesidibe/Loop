@@ -182,6 +182,8 @@ class SeatbeltRenderTest {
         assertTrue(denyMach < allowMach)
         assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target same-sandbox))"))
         assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info* (target same-sandbox))"))
+        // Review round 2 of #277: the arguments and environment of another process are a sysctl, not a process-info read.
+        lines.indexOfRule("(deny sysctl-read (sysctl-name-prefix \"kern.procargs\") $with)")
         assertTrue(
             lines.none { it == "(allow signal (target others))" || it == "(allow process-info*)" },
             "a profile watches other processes",
@@ -194,6 +196,7 @@ class SeatbeltRenderTest {
 
         assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target others))"))
         assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info*)"))
+        assertTrue(lines.none { it.startsWith("(deny sysctl-read") }, "a profile with other processes cannot read their arguments")
     }
 
     @Test
@@ -214,6 +217,20 @@ class SeatbeltRenderTest {
         val denySockets = lines.indexOfRule("(deny network-outbound (remote unix-socket) $with)")
         val allowSocket = lines.indexOfRule("(allow network-outbound (remote unix-socket (path-literal \"/T/loop/a1b2.sock\")))")
         assertTrue(outbound < denySockets && denySockets < allowSocket, "the socket deny must follow the open network")
+    }
+
+    @Test
+    fun `behind the proxy every outbound ip is denied but loopback, where the proxy listens`() {
+        val lines = render(SandboxProfile(network = SandboxNetwork.PROXY, unixSockets = listOf("/T/loop/a1b2.sock")))
+
+        val deny = lines.indexOfRule("(deny network-outbound (remote ip) $with)")
+        lines.indexOfRule("(allow network* (remote ip \"localhost:*\"))")
+        val denySockets = lines.indexOfRule("(deny network-outbound (remote unix-socket) $with)")
+        lines.indexOfRule("(allow network-outbound (remote unix-socket (path-literal \"/T/loop/a1b2.sock\")))")
+        val loopback = lines.indexOfRule("(allow network-outbound (remote ip \"localhost:*\"))")
+        // Seatbelt lets a later deny of network-outbound, the unix sockets' too, deny loopback again: its allow comes last.
+        assertTrue(deny < loopback && denySockets < loopback, "the loopback allow must follow every network-outbound deny")
+        assertTrue(lines.none { it == "(allow network-outbound (remote ip))" })
     }
 
     @Test
@@ -275,7 +292,7 @@ class SeatbeltRenderTest {
             )
 
         val denies = text.lines().filter { it.startsWith("(deny ") }
-        assertEquals(11, denies.size, text)
+        assertEquals(12, denies.size, text)
         assertTrue(denies.all { it.endsWith(" $with)") }, text)
     }
 }

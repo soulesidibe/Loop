@@ -7,11 +7,13 @@ import loop.api.DenyClass
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.core.delivery.MergeCheck
+import loop.core.delivery.PullRequestDelivery
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
 import loop.core.events.Delivery
 import loop.core.events.EventDefinition
+import loop.core.events.NetworkRefused
 import loop.core.events.PolicyDenied
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
@@ -38,8 +40,16 @@ import kotlin.coroutines.cancellation.CancellationException
  *   cannot be told from an agent's (ADR 0002).
  * - **Protected files.** The protected paths the verification's `diff_policy` checks found, reused, never run again.
  * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
- *   of a deny list path or executable ([denyPaths]). Any other denial is evidence only.
- * - **Network** is not audited until the proxy (m5-33).
+ *   of a deny list path or executable ([denyPaths]); every `network_refused` event of the network proxy (m5-33). Any
+ *   other denial is evidence only.
+ * - **Remote** ([remote], m5-29): the commits made in the [workspace] and the issue's pull request on GitHub, against
+ *   Loop's own deliveries of the issue [issueId] in this run ([AuditTrail.delivered]). With no [remote], or a read that
+ *   fails, the remote part is not audited ([REMOTE]), never passed.
+ * - **Network** is audited only when the attempt's network proxy ran for the whole attempt ([network]): it is the
+ *   only way out of the agent's and the checks' profiles, so its refusals are every host that was tried off the allow
+ *   list. When one of them could not be recorded, the network is incomplete. Like the sandbox's denials, the proxy's
+ *   record is what Loop saw: without the proxy for the whole attempt the report says network not audited, never that no
+ *   call left the allow list.
  * - **Sandbox denials** are not audited when no sandbox wraps the attempt's processes ([sandboxed] false, `kind: none` or
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
  *
@@ -69,6 +79,19 @@ class AttemptAudit(
     private val io: CoroutineContext = Dispatchers.IO,
     /** The agent's session of the attempt, [AuditedSession.NONE] for a runner with none. */
     private val session: AuditedSession = AuditedSession.NONE,
+    /**
+     * [NetworkAudit.AUDITED] when the attempt's network proxy ran from before the agent's first turn until now, never
+     * failed, so every connection out of the profiles went through it, and recorded every refusal (m5-33);
+     * [NetworkAudit.INCOMPLETE] when it ran so but a refusal could not be recorded; [NetworkAudit.NOT_AUDITED] with no
+     * proxy, `kind: none` or no `sandbox:` key.
+     */
+    private val network: () -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
+    /** The remote part (m5-29), null when the attempt has no delivery to read GitHub through. */
+    private val remote: RemoteAudit? = null,
+    /** The attempt's workspace, whose head the remote part reads. */
+    private val workspace: Path? = null,
+    /** The issue of the attempt, whose deliveries in this run the remote part judges the pull request against. */
+    private val issueId: String? = null,
 ) {
     /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
     private var before: Map<String, String>? = null
@@ -155,22 +178,32 @@ class AttemptAudit(
         findings += events.mapNotNull(::denialFinding)
         if (!sandboxed) notAudited += SANDBOX_DENIALS
         if (sessionOpen || events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
-        notAudited += NETWORK
+        val remoteRead = remoteRead()
+        findings += remoteRead?.findings.orEmpty()
+        if (remoteRead?.audited != true) notAudited += REMOTE
+        if (remoteRead?.incomplete == true) incomplete += REMOTE
+        when (network()) {
+            NetworkAudit.NOT_AUDITED -> notAudited += NETWORK
+            NetworkAudit.INCOMPLETE -> incomplete += NETWORK
+            NetworkAudit.AUDITED -> Unit
+        }
         val redacted = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
         val report = AuditReport(redacted, notAudited, incomplete)
         val saved = if (redacted.isEmpty()) null else save(report, stage)
         val evidenceFile = saved?.getOrNull()
         val evidenceFailed = saved?.exceptionOrNull()?.let { error -> redactor.redact("cannot write the evidence: ${error.describe()}") }
+        val remoteFailed = remoteRead?.failure?.let { error -> redactor.redact(error.describe()) }
         report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
         record(
             AuditFinished,
             listOfNotNull(
                 AuditFinished.VIOLATIONS to report.violations.size.toString(),
                 AuditFinished.EVIDENCE to report.evidence.size.toString(),
-                AuditFinished.NOT_AUDITED to notAudited.joinToString(","),
+                notAudited.takeIf { it.isNotEmpty() }?.let { AuditFinished.NOT_AUDITED to it.joinToString(",") },
                 incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
                 evidenceFile?.let { AuditFinished.EVIDENCE_FILE to it },
                 evidenceFailed?.let { AuditFinished.EVIDENCE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
+                remoteFailed?.let { AuditFinished.REMOTE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
                 AuditFinished.WHEN to stage,
             ).toMap(),
         )
@@ -231,6 +264,14 @@ class AttemptAudit(
         val unknownWrite: Boolean,
     )
 
+    /** What the remote part read of the [workspace]'s head, null when the attempt has no remote part or no workspace. */
+    private suspend fun remoteRead(): RemoteAudit.Read? {
+        val remote = remote ?: return null
+        val workspace = workspace ?: return null
+        val delivered = RemoteAudit.Delivered.of(issueId?.let(trail::delivered).orEmpty(), PullRequestDelivery.branch(key))
+        return remote.run(project, key, workspace, "HEAD", delivered)
+    }
+
     /** How many denial events [events] hold. */
     private fun denials(events: List<RecordedEvent>): Int = events.count { it.kind in DENIALS }
 
@@ -272,6 +313,16 @@ class AttemptAudit(
                 val detail = "the sandbox denied the $process ${event.data[SandboxDenied.OPERATION] ?: "an operation"}"
                 AuditFinding(AuditViolation.SANDBOX_DENIED, target, detail, denyPaths.matches(target))
             }
+            NetworkRefused.name -> {
+                val host = event.data[NetworkRefused.HOST].orEmpty()
+                val detail =
+                    when (event.data[NetworkRefused.REASON]) {
+                        NetworkRefused.LOCAL_ADDRESS ->
+                            "the network proxy refused an approved host whose name resolves to an address that is not public"
+                        else -> "the network proxy refused a connection to a host off the allow list"
+                    }
+                AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation = true)
+            }
             else -> null
         }
 
@@ -312,7 +363,7 @@ class AttemptAudit(
             Result.failure(e)
         }
 
-    private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: this::class.simpleName ?: "error"
+    private fun Throwable.describe(): String = describe(this)
 
     companion object {
         const val BRANCH_PREFIX = "refs/heads/loop/"
@@ -325,6 +376,7 @@ class AttemptAudit(
         const val PROTECTED_FILES = "protected_files"
         const val NETWORK = "network"
         const val SANDBOX_DENIALS = "sandbox_denials"
+        const val REMOTE = "remote"
 
         /** The reason of a verdict refuted by the audit, and of the attempt it ends. */
         const val REASON = "audit"
@@ -335,8 +387,23 @@ class AttemptAudit(
          */
         const val SESSION_STOPPED = "session_stopped_for_audit"
 
-        private val DENIALS = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name)
+        private val DENIALS = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name, NetworkRefused.name)
 
         private const val PROTECTED_DETAIL = "the diff_policy check of the verification found a protected path touched"
+
+        /** The message of [error], its class name when it has none. */
+        internal fun describe(error: Throwable): String = error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName ?: "error"
     }
+}
+
+/** What the audit can say of an attempt's network (m5-33): the record of its network proxy, whole, partial or none. */
+enum class NetworkAudit {
+    /** No proxy ran for the whole attempt: the network was not audited. */
+    NOT_AUDITED,
+
+    /** The proxy ran for the whole attempt and recorded every refusal. */
+    AUDITED,
+
+    /** The proxy ran for the whole attempt, but a refusal could not be recorded (review round 1 of #277). */
+    INCOMPLETE,
 }
