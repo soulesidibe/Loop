@@ -80,6 +80,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -278,6 +279,9 @@ class RunCommand(
         // the proxy ran for the whole attempt.
         val networkProxies = AtomicReference<NetworkProxyBroker?>()
         val runnerHosts = { attempt: AttemptId, hosts: List<String> -> networkProxies.get()?.allowHosts(attempt, hosts) ?: Unit }
+        // Review round 2 of #277: the workspace keys where a merge risk reviewer ran with open outbound, outside any proxy.
+        val openReviews: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val openReview = { key: String -> openReviews += key }
         val runnerOf = { wf: WorkflowFile ->
             runnerFor(
                 wf,
@@ -285,7 +289,7 @@ class RunCommand(
                 hostEnv = host.rawEnv,
                 allowedEnvNames = agentEnvAllowedNames(wf),
                 holdoutDir = holdoutDir,
-                sandbox = runnerSandboxFor(wf, host, runnerHosts).getOrThrow(),
+                sandbox = runnerSandboxFor(wf, host, runnerHosts, openReview).getOrThrow(),
             )
         }
         // m5-19: a runner that cannot run in the sandbox the workflow asks for never starts outside it.
@@ -480,9 +484,12 @@ class RunCommand(
         approvalWarnings.forEach { warn(redactor.redact(it)) }
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
         val audits =
-            AttemptAudits(home = host.home, keychainFile = host.keychain.file) { attempt ->
-                networkProxies.get()?.networkAudit(attempt) ?: NetworkAudit.NOT_AUDITED
-            }
+            AttemptAudits(
+                home = host.home,
+                keychainFile = host.keychain.file,
+                networkAudited = { attempt -> networkProxies.get()?.networkAudit(attempt) ?: NetworkAudit.NOT_AUDITED },
+                reviewedOpen = { key -> key in openReviews },
+            )
         val brokerSink = audits.watching(sink)
         val approvalHistory: suspend (ProjectId) -> Result<List<RecordedEvent>> = { project ->
             store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } }
@@ -597,7 +604,7 @@ class RunCommand(
                             host.rawEnv,
                             agentEnvAllowedNames(wf),
                             holdoutDir,
-                            sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+                            sandbox = runnerSandboxFor(wf, host, openReview = openReview).getOrThrow(),
                             denials =
                                 ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
                                     sink.record(event).onFailure { error ->

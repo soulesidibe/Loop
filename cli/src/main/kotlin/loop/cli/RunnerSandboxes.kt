@@ -19,6 +19,7 @@ import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
+import loop.api.SandboxNetwork
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.broker.BrokerEnv
@@ -60,7 +61,9 @@ import kotlin.time.Clock
  *
  * m5-33: an agent whose env names its attempt's network proxy ([NetworkProxyEnv.PROXY]) gets the proxy's network rule,
  * outbound only to loopback, and the hosts its runner declares ([SandboxNeeds.hosts], its model API's) are handed to
- * [networkHosts], which adds them to that proxy's allow list.
+ * [networkHosts], which adds them to that proxy's allow list. A merge risk reviewer keeps open outbound for its model API,
+ * outside any proxy: the workspace key of each reviewer profile built is told to [openReview], so the audit says the
+ * network of that workspace incomplete (review round 2 of #277).
  */
 class HostRunnerSandbox(
     override val sandbox: Sandbox,
@@ -72,6 +75,7 @@ class HostRunnerSandbox(
     private val launcherHome: Path? = null,
     private val projectObjects: Path? = null,
     private val networkHosts: (AttemptId, List<String>) -> Unit = { _, _ -> },
+    private val openReview: (key: String) -> Unit = {},
 ) : RunnerSandbox {
     override val userTemp: Path get() = host.userTemp
 
@@ -110,6 +114,20 @@ class HostRunnerSandbox(
     }
 
     override fun reviewer(
+        workspace: Path,
+        process: RunnerProcess,
+    ): SandboxProfile =
+        reviewerProfile(workspace, process).also { profile ->
+            if (profile.network.outbound == SandboxNetwork.Outbound.Open) openReview(keyOf(workspace))
+        }
+
+    /** The workspace key of [workspace], its name under the workspace root, the name of its real path elsewhere. */
+    private fun keyOf(workspace: Path): String {
+        val real = runCatching { workspace.toRealPath() }.getOrDefault(workspace)
+        return real.fileName?.toString() ?: workspace.toString()
+    }
+
+    private fun reviewerProfile(
         workspace: Path,
         process: RunnerProcess,
     ): SandboxProfile =
@@ -178,12 +196,14 @@ fun hostPaths(
 /**
  * The sandbox of the runner and the reviewer of [workflow] (m5-19): null when it has no `sandbox:` block or its kind is
  * `none`, else a [HostRunnerSandbox] over the provider of [host] that serves the kind. Fails naming why it cannot be built.
- * [networkHosts] adds a runner's hosts to its attempt's network proxy (m5-33).
+ * [networkHosts] adds a runner's hosts to its attempt's network proxy (m5-33), and [openReview] hears the workspace key of
+ * each reviewer that runs with open outbound.
  */
 fun runnerSandboxFor(
     workflow: WorkflowFile,
     host: Host,
     networkHosts: (AttemptId, List<String>) -> Unit = { _, _ -> },
+    openReview: (key: String) -> Unit = {},
 ): Result<RunnerSandbox?> =
     runCatching {
         val config = workflow.config.sandbox?.takeUnless { it.none } ?: return Result.success(null)
@@ -201,6 +221,7 @@ fun runnerSandboxFor(
             launcherHome = host.launcher().getOrNull()?.let { runCatching { it.toRealPath() }.getOrDefault(it).parent?.parent },
             projectObjects = projectObjects(workflow, host.rawEnv),
             networkHosts = networkHosts,
+            openReview = openReview,
         )
     }
 
