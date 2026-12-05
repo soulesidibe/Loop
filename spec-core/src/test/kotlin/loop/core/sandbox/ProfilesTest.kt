@@ -17,6 +17,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -183,9 +184,82 @@ class ProfilesTest {
         var allowed = covers(profile.writable, path)
         if (covers(profile.denied, path)) allowed = false
         if (covers(profile.exceptions, path) && covers(profile.writable, path)) allowed = true
-        if (covers(profile.readOnly, path)) allowed = false
+        if (covers(profile.readOnly + profile.unwritable, path)) allowed = false
         if (covers(profile.secrets, path)) allowed = false
         return allowed
+    }
+
+    @Test
+    fun `Loop-252 a runner's config denies writes and opens no read, in the agent, reviewer and sign in profiles`() {
+        val documents = home.resolve("Documents").createDirectories()
+        val needs = claudeNeeds.copy(config = claudeNeeds.config + listOf(documents))
+        val profiles =
+            listOf(
+                "agent" to Profiles.agent(sandbox, DenyList(), needs, claudeAttempt, host),
+                "reviewer" to reviewer(needs),
+                "sign in" to Profiles.agentHome(sandbox, DenyList(), signInNeeds.copy(config = needs.config), loopHome, signInTemp, host),
+            )
+        for ((name, built) in profiles) {
+            val profile = built.getOrThrow()
+            assertFalse(readable(profile, documents.resolve("x")), "the $name profile reads a config path no other rule opens")
+            assertFalse(writable(profile, documents.resolve("x")), "the $name profile writes a config path")
+            assertContains(profile.unwritable, subpath(documents), "the $name profile")
+            assertFalse(covers(profile.readOnly + profile.readable, documents), "the $name profile opens the config path to reading")
+            unwritableInHome.forEach { assertFalse(writable(profile, it), "the $name profile writes $it") }
+        }
+    }
+
+    @Test
+    fun `Loop-252 a link at a config name or at the keychain folder opens nothing of its target, the rule names the link`() {
+        val documents = home.resolve("Documents").createDirectories()
+        val projects = home.resolve("Projects").createDirectories()
+        Files.createSymbolicLink(sessionConfig.createDirectories().resolve("rules"), documents)
+        val keychains = agentHome.resolve("Library").createDirectories().resolve("Keychains")
+        Files.createSymbolicLink(keychains, projects)
+        val needs = claudeNeeds.copy(config = claudeNeeds.config + listOf(sessionConfig.resolve("rules")))
+        // The sign in profile names the linked keychain folder itself. The agent and the reviewer, built by the core's
+        // builder, refuse a state folder that is a link (review round 5 of #220), so their config rule is checked with the
+        // keychain folder real.
+        val signIn = Profiles.agentHome(sandbox, DenyList(), signInNeeds, loopHome, signInTemp, host).getOrThrow()
+        for ((name, built) in listOf("agent" to Profiles.agent(sandbox, DenyList(), needs, claudeAttempt, host), "reviewer" to reviewer(needs))) {
+            val message = assertNotNull(built.exceptionOrNull(), "the $name profile is built through a linked keychain folder").message
+            assertContains(assertNotNull(message), "$keychains is a symbolic link", message = "the $name refusal names the link")
+        }
+        Files.delete(keychains)
+        keychains.createDirectories()
+        val profiles =
+            listOf(
+                "agent" to Profiles.agent(sandbox, DenyList(), needs, claudeAttempt, host).getOrThrow(),
+                "reviewer" to reviewer(needs).getOrThrow(),
+                "sign in" to signIn,
+            )
+        for ((name, profile) in profiles) {
+            val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions + profile.unwritable + profile.pinned
+            val opened = rules.filter { it.path.startsWith(documents.toString()) || it.path.startsWith(projects.toString()) }
+            assertEquals(emptyList(), opened, "the $name profile names a link's target")
+            assertContains(profile.writable, subpath(keychains), "the $name profile names the keychain folder as written")
+            listOf(documents, projects).forEach {
+                assertFalse(readable(profile, it.resolve("x")), "the $name profile reads $it")
+                assertFalse(writable(profile, it.resolve("x")), "the $name profile writes $it")
+            }
+        }
+        val agent = profiles.first().second
+        assertContains(agent.unwritable, subpath(sessionConfig.resolve("rules")), "the config rule names the link itself")
+    }
+
+    @Test
+    fun `Loop-252 a state folder's node is pinned in the agent, reviewer and sign in profiles`() {
+        val keychains = agentHome.resolve("Library/Keychains")
+        val profiles =
+            listOf(
+                "agent" to Profiles.agent(sandbox, DenyList(), claudeNeeds, claudeAttempt, host),
+                "reviewer" to reviewer(claudeNeeds),
+                "sign in" to signIn(),
+            )
+        for ((name, built) in profiles) {
+            assertContains(built.getOrThrow().pinned, literal(keychains), "the $name profile")
+        }
+        assertContains(setup().getOrThrow().pinned, literal(agentHome), "the setup pins the agent home it writes whole")
     }
 
     @Test
@@ -1323,6 +1397,7 @@ class ProfilesTest {
                 assertFalse(writable(profile, it), "the $name writes $it")
                 assertFalse(readable(profile, it), "the $name reads $it")
             }
+            // The agent's state folder is pinned too (Loop-252), and sandbox.writable's folder (review round 5 of #220).
             val runner = if (name == "agent") listOf(literal(state)) else emptyList()
             assertEquals(listOf(literal(workspace), literal(gradle)) + runner, profile.pinned, "the pins of the $name")
             assertFalse(profile.unixSockets.any { "testmanagerd" in it }, "the $name reaches the test runner's socket")
