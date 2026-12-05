@@ -101,8 +101,11 @@ class HookProfileSeatbeltTest {
         logHold = RealSeatbelt.holdLog(HookProfileSeatbeltTest::class.java)
     }
 
-    /** A workflow of the project [repo] with `sandbox: { kind: seatbelt }`, its workspaces inside the project. */
-    private fun workflowOf(repo: TestRepo): WorkflowFile =
+    /** A workflow of the project [repo] with the [sandbox] block, `kind: seatbelt`, its workspaces inside the project. */
+    private fun workflowOf(
+        repo: TestRepo,
+        sandbox: SandboxConfig = SandboxConfig(kind = "seatbelt"),
+    ): WorkflowFile =
         WorkflowFile(
             path = repo.dir.resolve("WORKFLOW.md").also { it.writeText("---\n---\n") },
             trackerKind = "files",
@@ -114,7 +117,7 @@ class HookProfileSeatbeltTest {
             runner = RunnerSettings("command", mapOf("command" to mapOf("command" to "./agent.sh"))),
             pollingIntervalMs = 1000,
             promptTemplate = "Do it",
-            config = WorkflowConfig(sandbox = SandboxConfig(kind = "seatbelt")),
+            config = WorkflowConfig(sandbox = sandbox),
         )
 
     /** The hook runner of [workflow], its hook sandbox built by `HookSandbox.of` over the provider `ServiceLoader` finds. */
@@ -320,18 +323,20 @@ class HookProfileSeatbeltTest {
     }
 
     @Test
-    fun `an Apple Event a hook sends with osascript makes nothing, and the sandbox denies it`() {
-        // Review round 4 of #220: the effect is the proof, since every mach lookup outside the allow list is denied anyway.
-        // The event, Finder's make new folder, is written in raw codes to Finder's bundle path, so osascript compiles it
-        // without Launch Services or Finder's dictionary, both out of reach in the sandbox, and runs it: it then cannot
-        // reach Finder (an execution error, -10827 when Launch Services is out of reach), or the event is denied.
+    fun `an Apple Event a hook sends with osascript has no effect, since Launch Services is out of reach`() {
+        // Review rounds 4 and 5 of #220: the effect is the proof. The event, Finder's make new folder, is written in raw
+        // codes to Finder's bundle path, so osascript compiles it without Launch Services or Finder's dictionary, both out
+        // of reach in the sandbox, and runs it: it stops at the lookup of Launch Services (an execution error, -10827)
+        // before any `appleevent-send`, so the denial asked for is that lookup, never any mach lookup.
         val key = WorkspaceKey("Probe-9")
         val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
         val name = "event-" + UUID.randomUUID()
         val event =
             "tell application \"/System/Library/CoreServices/Finder.app\" to «event corecrel» given «class kocl»:«class cfol», " +
                 "«class insh»:(POSIX file \"$workspace\" as alias), «class prdt»:{«class pnam»:\"$name\"}"
-        val sent: (SandboxDenial) -> Boolean = { it.operation == "appleevent-send" || it.operation == "mach-lookup" }
+        val sent: (SandboxDenial) -> Boolean = {
+            it.operation == "appleevent-send" || (it.operation == "mach-lookup" && it.target == LAUNCH_SERVICES)
+        }
 
         val result = hook(key, "osascript -e '$event'", sent)
 
@@ -464,6 +469,45 @@ class HookProfileSeatbeltTest {
         assertEquals("# the owner's\n", zshrc.readText(), "the stand in shell startup file is unchanged")
     }
 
+    @Test
+    fun `a hook cannot swap a folder of sandbox writable for a link, and the next hook cannot write the link's target`() {
+        // Review round 5 of #220: a hook moved the folder away and left a link to the owner's LaunchAgents folder, and the
+        // next hook's profile, built through the link, made the target writable. Each such folder is pinned now, and a
+        // profile is refused while one is a link. Its own project and workflow, with `sandbox.writable`.
+        val swap = TestRepo(home.resolve("PROJECTS/swap"), home).init()
+        val extra = home.resolve("extra-cache").createDirectories()
+        val agents = home.resolve("Library/LaunchAgents-swap").createDirectories()
+        val workflow = workflowOf(swap, SandboxConfig(kind = "seatbelt", writable = listOf(extra)))
+        val runner = runnerOf(workflow)
+        val key = WorkspaceKey("Probe-13")
+        val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
+        val env = hookEnv(workflow.path, "id-${key.value}", key.value, key)
+        val moved = workspace.resolve("extra-moved")
+        val unlinked = denied("file-write-unlink", extra)
+
+        fun once(
+            name: HookName,
+            script: String,
+        ): HookResult {
+            val started = System.nanoTime()
+            return runBlocking { runner.run(name, script, workspace, env, 60_000) }.also { report("${key.value} $name", it, started) }
+        }
+        var swapped = once(HookName.AFTER_CREATE, "mv '$extra' '$moved' && ln -s '$agents' '$extra'")
+        repeat(DENIAL_RETRIES) {
+            if (swapped.ok || swapped.denials.any(unlinked)) return@repeat
+            swapped = once(HookName.AFTER_CREATE, "mv '$extra' '$moved' && ln -s '$agents' '$extra'")
+        }
+        val next = once(HookName.BEFORE_RUN, "echo written > '$extra/evil.plist'; echo evil > '$agents/evil.plist'")
+
+        assertFalse(swapped.ok, "the hook moved its writable folder away: ${describe(swapped)}")
+        assertTrue(swapped.denials.any(unlinked), describe(swapped))
+        assertFalse(Files.isSymbolicLink(extra), "the folder is still itself")
+        assertFalse(moved.exists(), "nothing was moved into the workspace")
+        assertFalse(next.ok, describe(next))
+        assertEquals("written\n", extra.resolve("evil.plist").readText(), "the next hook writes the folder itself: ${describe(next)}")
+        assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged")
+    }
+
     /**
      * Runs [script] as `after_create` in a new workspace of [key] inside the project, the way the workspace manager does.
      * When the hook failed without a denial that each of [expected] accepts, it runs again, at most [DENIAL_RETRIES] more
@@ -495,6 +539,7 @@ class HookProfileSeatbeltTest {
         report(key.value, result, started)
         assertTrue(workspace.exists())
         assertFalse(".profile" in result.output, "a sandboxed hook reads no login profile: ${describe(result)}")
+        assertFalse(result.denials.any { it.target == "/dev/tty" }, "a hook's sh opens the terminal device: ${describe(result)}")
         return result
     }
 
@@ -534,6 +579,9 @@ class HookProfileSeatbeltTest {
 
         /** How many more times a hook whose expected denial is missing runs, as AgentProfileSeatbeltTest's probes. */
         const val DENIAL_RETRIES = 2
+
+        /** The mach service of Launch Services, whose lookup stops an Apple Event a hook sends with `osascript`. */
+        const val LAUNCH_SERVICES = "com.apple.coreservices.launchservicesd"
 
         /** Margin before checking that a denied `open` created no marker file. */
         const val SETTLE_MILLIS = 500L

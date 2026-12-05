@@ -1143,7 +1143,11 @@ class ProfilesTest {
         lock.resolve("a/b/c/d/e/f").createDirectories()
         val deep = Profiles.hook(sandbox, DenyList(), hookAttempt, host, project).exceptionOrNull()
         lock.toFile().deleteRecursively()
-        lock.resolve("a").createDirectories().resolve("pid").writeText("42\n")
+        lock
+            .resolve("a")
+            .createDirectories()
+            .resolve("pid")
+            .writeText("42\n")
 
         assertIs<IllegalArgumentException>(many)
         assertContains(many.message.orEmpty(), "more than")

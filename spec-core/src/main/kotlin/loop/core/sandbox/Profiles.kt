@@ -651,7 +651,12 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26 and review round 5 of #220: each folder written by a rule of its own is pinned like the workspace,
                 // by the real path its rules name, so no process moves it away and leaves a link for the next profile.
-                pinned = (listOf(workspace) + ownWritable + ownGranted + ownState).map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
+                pinned =
+                    (
+                        listOf(
+                            workspace,
+                        ) + ownWritable + ownGranted + ownState
+                    ).map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
             ),
         )
     }
