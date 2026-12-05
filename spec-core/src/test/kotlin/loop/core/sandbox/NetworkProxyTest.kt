@@ -268,6 +268,68 @@ class NetworkProxyTest {
         assertTrue(pastShared.startsWith("HTTP/1.1 503"), pastShared)
         (held + heldShared).forEach { it.close() }
         assertEquals(emptyList(), recorded.toList(), "a busy proxy records no refusal")
+        // Review round 2 of #277: a request of the attempt turned away for lack of a slot is a gap in the record.
+        assertEquals(false, proxy.recordedAll(), "the proxy turned a request of its attempt away")
+        assertEquals(false, b.recordedAll(), "the proxy turned a request of its attempt away")
+        assertEquals(true, a.recordedAll(), "the proxy turned nothing away")
+    }
+
+    @Test
+    fun `a slow loris without the secret holds no slot and never starves the attempt's own client`() {
+        // Review round 2 of #277: strangers that trickle a head forever, more of them than the proxy keeps unread.
+        val proxy =
+            proxy(
+                allow = listOf("registry.example.com"),
+                limits = ProxyLimits(connections = 2, slots = ConnectionSlots(2), unauthenticated = 4),
+            )
+        val strangers =
+            List(12) {
+                Socket().apply {
+                    soTimeout = TIMEOUT_MS
+                    connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+                    getOutputStream().write("CONNECT registry.example.com:443 HTTP/1.1\r\n".toByteArray())
+                    getOutputStream().flush()
+                }
+            }
+        try {
+            val first = tunnel(proxy, "registry.example.com:443")
+            val second = tunnel(proxy, "registry.example.com:443")
+
+            assertTrue(first.startsWith("HTTP/1.1 200") && "hello from upstream" in first, first)
+            assertTrue(second.startsWith("HTTP/1.1 200") && "hello from upstream" in second, second)
+            assertEquals(-1, strangers.first().getInputStream().read(), "the oldest stranger was closed for the newer ones")
+            assertEquals(true, proxy.recordedAll(), "no request of the attempt was turned away")
+            assertEquals(emptyList(), recorded.toList(), "a stranger records nothing")
+        } finally {
+            strangers.forEach { runCatching { it.close() } }
+        }
+    }
+
+    @Test
+    fun `a head still incomplete at the deadline is closed, however it trickles`() {
+        val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(headTimeoutMs = 300))
+
+        Socket().use { socket ->
+            socket.soTimeout = TIMEOUT_MS
+            socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+            val started = System.nanoTime()
+            val trickle =
+                thread(isDaemon = true) {
+                    runCatching {
+                        "CONNECT registry.example.com:443 HTTP/1.1\r\nHost: x\r\n".forEach { char ->
+                            socket.getOutputStream().write(char.code)
+                            socket.getOutputStream().flush()
+                            Thread.sleep(50)
+                        }
+                    }
+                }
+            val read = runCatching { socket.getInputStream().read() }.getOrDefault(-1)
+            val waited = (System.nanoTime() - started) / 1_000_000
+            trickle.interrupt()
+
+            assertEquals(-1, read, "the proxy answered a head it never got whole")
+            assertTrue(waited in 250..2_000, "closed after $waited ms, the deadline is 300 ms")
+        }
     }
 
     @Test
@@ -304,6 +366,49 @@ class NetworkProxyTest {
         assertEquals(3, first, "the lookups of one second")
         assertEquals(6, lookups.get(), "three more in the next second")
         assertTrue(proxy.askedCount() <= 8, "asked holds ${proxy.askedCount()}")
+        // Review round 2 of #277: a host the limit kept from a lookup is answered 503, never refused or recorded.
+        assertEquals(6, recorded.size, "only the hosts looked up and not approved are recorded: $recorded")
+    }
+
+    @Test
+    fun `a host approved while the lookups are limited is answered 503 to retry, never refused, then passes`() {
+        val proxy =
+            proxy(
+                approved = { host, _ -> host == "approved.example.org" },
+                limits = ProxyLimits(lookupsPerSecond = 2),
+            )
+
+        tunnel(proxy, "rotate0.example.org:443")
+        tunnel(proxy, "rotate1.example.org:443")
+        val limited = tunnel(proxy, "approved.example.org:443")
+        now += 1_000_000_000L
+        val passed = tunnel(proxy, "approved.example.org:443")
+
+        assertTrue(limited.startsWith("HTTP/1.1 503") && "Retry-After: 1" in limited, limited)
+        assertTrue(passed.startsWith("HTTP/1.1 200"), passed)
+        assertEquals(
+            listOf("rotate0.example.org:443", "rotate1.example.org:443"),
+            recorded.map { it.second[NetworkRefused.HOST] },
+        )
+        assertEquals(true, proxy.recordedAll())
+    }
+
+    @Test
+    fun `a lookup of the approvals that fails is answered 503 and records nothing`() {
+        var failing = true
+        val proxy =
+            proxy(approved = { _, _ ->
+                if (failing) error("the store is down")
+                true
+            })
+
+        val failed = tunnel(proxy, "approved.example.org:443")
+        failing = false
+        val passed = tunnel(proxy, "approved.example.org:443")
+
+        assertTrue(failed.startsWith("HTTP/1.1 503"), failed)
+        assertTrue(passed.startsWith("HTTP/1.1 200"), passed)
+        assertEquals(emptyList(), recorded.toList())
     }
 
     @Test
