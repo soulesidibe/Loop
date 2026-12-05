@@ -549,7 +549,7 @@ class NetworkProxy(
                 Lookup.Limited -> return Admission.Later
                 // Review round 3 of #277: a request that comes while its host is read waits for that read's answer.
                 is Lookup.Wait -> lookup.answer.join()
-                is Lookup.Read -> read(host, port, key, lookup.answer)
+                is Lookup.Read -> readApprovals(host, port, key, lookup.answer)
             }
         return when (answer) {
             true -> Admission.Pass(publicOnly = true)
@@ -563,7 +563,7 @@ class NetworkProxy(
      * host, false is kept with the time the read ended, and a read that fails gives null, a gap in the record (review
      * round 3 of #277), and is answered `503` to try again.
      */
-    private fun read(
+    private fun readApprovals(
         host: String,
         port: Int,
         key: String,
