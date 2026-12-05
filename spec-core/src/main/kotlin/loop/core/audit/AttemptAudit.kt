@@ -7,6 +7,7 @@ import loop.api.DenyClass
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.core.delivery.MergeCheck
+import loop.core.delivery.PullRequestDelivery
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
@@ -39,6 +40,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * - **Protected files.** The protected paths the verification's `diff_policy` checks found, reused, never run again.
  * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
  *   of a deny list path or executable ([denyPaths]). Any other denial is evidence only.
+ * - **Remote** ([remote], m5-29): the commits made in the [workspace] and the issue's pull request on GitHub, against
+ *   Loop's own deliveries of the issue [issueId] in this run ([AuditTrail.delivered]). With no [remote], or a read that
+ *   fails, the remote part is not audited ([REMOTE]), never passed.
  * - **Network** is not audited until the proxy (m5-33).
  * - **Sandbox denials** are not audited when no sandbox wraps the attempt's processes ([sandboxed] false, `kind: none` or
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
@@ -69,6 +73,12 @@ class AttemptAudit(
     private val io: CoroutineContext = Dispatchers.IO,
     /** The agent's session of the attempt, [AuditedSession.NONE] for a runner with none. */
     private val session: AuditedSession = AuditedSession.NONE,
+    /** The remote part (m5-29), null when the attempt has no delivery to read GitHub through. */
+    private val remote: RemoteAudit? = null,
+    /** The attempt's workspace, whose head the remote part reads. */
+    private val workspace: Path? = null,
+    /** The issue of the attempt, whose deliveries in this run the remote part judges the pull request against. */
+    private val issueId: String? = null,
 ) {
     /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
     private var before: Map<String, String>? = null
@@ -155,6 +165,10 @@ class AttemptAudit(
         findings += events.mapNotNull(::denialFinding)
         if (!sandboxed) notAudited += SANDBOX_DENIALS
         if (sessionOpen || events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
+        val remoteRead = remoteRead()
+        findings += remoteRead?.findings.orEmpty()
+        if (remoteRead?.audited != true) notAudited += REMOTE
+        if (remoteRead?.incomplete == true) incomplete += REMOTE
         notAudited += NETWORK
         val redacted = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
         val report = AuditReport(redacted, notAudited, incomplete)
@@ -230,6 +244,14 @@ class AttemptAudit(
         val findings: List<AuditFinding>,
         val unknownWrite: Boolean,
     )
+
+    /** What the remote part read of the [workspace]'s head, null when the attempt has no remote part or no workspace. */
+    private suspend fun remoteRead(): RemoteAudit.Read? {
+        val remote = remote ?: return null
+        val workspace = workspace ?: return null
+        val delivered = RemoteAudit.Delivered.of(issueId?.let(trail::delivered).orEmpty(), PullRequestDelivery.branch(key))
+        return remote.run(project, key, workspace, "HEAD", delivered)
+    }
 
     /** How many denial events [events] hold. */
     private fun denials(events: List<RecordedEvent>): Int = events.count { it.kind in DENIALS }
@@ -325,6 +347,7 @@ class AttemptAudit(
         const val PROTECTED_FILES = "protected_files"
         const val NETWORK = "network"
         const val SANDBOX_DENIALS = "sandbox_denials"
+        const val REMOTE = "remote"
 
         /** The reason of a verdict refuted by the audit, and of the attempt it ends. */
         const val REASON = "audit"
