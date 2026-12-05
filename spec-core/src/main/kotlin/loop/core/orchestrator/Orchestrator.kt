@@ -2490,8 +2490,11 @@ class Orchestrator(
                         workflow.config.resources,
                         // m5-30: what request_approval reads, from the workflow the attempt started with.
                         runner = workflow.runner.kind,
-                        approvalCommands = workflow.config.approvals.commands,
+                        approvals = workflow.config.approvals,
                         deny = workflow.config.deny.entries,
+                        // m5-31: where an approved command runs, once the workspace exists, and the check runner it runs through.
+                        workspace = { workspace?.path },
+                        checks = { checkRunner },
                         // m5-33: an attempt in the sandbox gets a network proxy, its allow list sandbox.network's.
                         network =
                             workflow.config.sandbox
@@ -3852,7 +3855,11 @@ class Orchestrator(
                 val turn = TurnResult(number, maxTurns)
                 val current = session
                 val runs = sessionTurn
+                // m5-31: an approved command runs only during a turn, stopped and waited for once it ends, before the
+                // drain and any verification.
+                broker?.turnStarting(attemptId)
                 runTurn(turn) { current?.runTurn(input, runs) ?: runner.run(ctx, input) }
+                broker?.turnEnded(attemptId)
                 val limit = count.end(turn.wake)
                 // Before the end reason, max turns and the refresh: an attempt past a budget runs no further turn.
                 // The budget deliberately wins over the turn's own failure: the issue is parked, not retried.
