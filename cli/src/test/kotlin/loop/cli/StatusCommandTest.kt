@@ -269,7 +269,14 @@ class StatusCommandTest {
                 "loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  reason=\"npm install needs the registry\"",
             line,
         )
-        assertEquals(line, fixture.inProcess("status", fixture.workflow.toString()).stdout.lines().single { it.startsWith("Approval request ") })
+        assertEquals(
+            line,
+            fixture
+                .inProcess("status", fixture.workflow.toString())
+                .stdout
+                .lines()
+                .single { it.startsWith("Approval request ") },
+        )
 
         assertEquals(0, fixture.inProcess("deny", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString()).exitCode)
         val dismissed = fixture.inProcess("status", fixture.workflow.toString())

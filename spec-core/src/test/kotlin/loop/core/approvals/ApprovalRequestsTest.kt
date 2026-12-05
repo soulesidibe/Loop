@@ -747,7 +747,13 @@ class ApprovalRequestsTest {
             val ran = recorded.single { it.kind == "approved_command_ran" }
             assertEquals(AttemptId("attempt-1"), ran.attemptId)
             assertEquals(
-                mapOf("request" to "new1", "command" to "make deploy-staging", "exit_code" to "0", "timed_out" to "false", "duration_ms" to "12"),
+                mapOf(
+                    "request" to "new1",
+                    "command" to "make deploy-staging",
+                    "exit_code" to "0",
+                    "timed_out" to "false",
+                    "duration_ms" to "12",
+                ),
                 ran.data,
             )
 
