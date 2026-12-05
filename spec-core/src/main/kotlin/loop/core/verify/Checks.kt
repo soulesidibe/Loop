@@ -30,6 +30,12 @@ data class CheckResult(
     val output: String = "",
     /** True when [output] went past [ShellRun.FULL_OUTPUT_MAX] and its head was dropped. */
     val outputTruncated: Boolean = false,
+    /**
+     * The protected paths a `diff_policy` check compared and found touched, each as its change and the glob that protects
+     * it, empty when it touched none; null for any other check and for one that could not compare (m5-27). The audit
+     * reads it, so the check never runs twice.
+     */
+    val protectedPaths: List<String>? = null,
     /** What the sandbox denied the check's process (m5-23), null when it ran outside any sandbox or started none. */
     val sandbox: CheckDenials? = null,
 ) {

@@ -91,7 +91,7 @@ object Verdict : EventDefinition("verdict") {
     /** The evidence references the verdict rests on, comma separated. */
     const val EVIDENCE = "evidence"
 
-    /** m2-08: why the verdict is `unverified`. */
+    /** m2-08: why the verdict is `unverified`; m5-27: `audit` for a verdict the audit refuted. */
     const val REASON = "reason"
 
     /** m2-09: the acceptance criteria with no command, never passed. */
