@@ -221,9 +221,12 @@ class SeatbeltRenderTest {
         val lines = render(SandboxProfile(network = SandboxNetwork.PROXY, unixSockets = listOf("/T/loop/a1b2.sock")))
 
         val deny = lines.indexOfRule("(deny network-outbound (remote ip) $with)")
-        val loopback = lines.indexOfRule("(allow network* (remote ip \"localhost:*\"))")
+        lines.indexOfRule("(allow network* (remote ip \"localhost:*\"))")
+        val denySockets = lines.indexOfRule("(deny network-outbound (remote unix-socket) $with)")
         lines.indexOfRule("(allow network-outbound (remote unix-socket (path-literal \"/T/loop/a1b2.sock\")))")
-        assertTrue(deny < loopback, "the loopback allow must follow the outbound deny")
+        val loopback = lines.indexOfRule("(allow network-outbound (remote ip \"localhost:*\"))")
+        // Seatbelt lets a later deny of network-outbound, the unix sockets' too, deny loopback again: its allow comes last.
+        assertTrue(deny < loopback && denySockets < loopback, "the loopback allow must follow every network-outbound deny")
         assertTrue(lines.none { it == "(allow network-outbound (remote ip))" })
     }
 
