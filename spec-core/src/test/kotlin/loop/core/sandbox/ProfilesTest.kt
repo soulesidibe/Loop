@@ -2,6 +2,7 @@ package loop.core.sandbox
 
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.api.ResourceSandboxNeeds
 import loop.api.SandboxNeeds
 import loop.api.SandboxNetwork
 import loop.api.SandboxPath
@@ -777,9 +778,10 @@ class ProfilesTest {
     /** What an iOS resource could grant a check (m5-26): a DerivedData folder of its own, outside the workspace. */
     private val granted: Path = home.resolve("Library/Developer/Xcode/DerivedData/Loop-131").createDirectories()
 
-    private fun check() = Profiles.check(sandbox, DenyList(), attempt, host, granted = listOf(granted)).getOrThrow()
+    private fun check() = Profiles.check(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(granted))).getOrThrow()
 
-    private fun holdout() = Profiles.holdout(sandbox, DenyList(), attempt, host, granted = listOf(granted)).getOrThrow()
+    private fun holdout() =
+        Profiles.holdout(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(granted))).getOrThrow()
 
     private val holdoutFile: Path = loopHome.resolve("holdout/Loop-131/acceptance.sh")
 
@@ -858,9 +860,104 @@ class ProfilesTest {
     @Test
     fun `a resource's granted path that holds Loop's keychain file is refused`() {
         val refused =
-            Profiles.check(sandbox, DenyList(), attempt, host, granted = listOf(home.resolve("Library"))).exceptionOrNull()
+            Profiles
+                .check(sandbox, DenyList(), attempt, host, ResourceSandboxNeeds(writable = listOf(home.resolve("Library"))))
+                .exceptionOrNull()
 
         assertIs<WorkflowError.InvalidConfig>(refused)
         assertContains(refused.message.orEmpty(), "the paths a resource grants")
+    }
+
+    /** SwiftPM's cache, which an iOS simulator grants its checks since no flag moves Xcode's manifest cache (m5-05). */
+    private val swiftpmCache: Path = home.resolve("Library/Caches/org.swift.swiftpm").createDirectories()
+
+    /** What the iOS simulator provider declares for a check that holds one (m5-26), in short. */
+    private val simulator =
+        ResourceSandboxNeeds(
+            machServices =
+                listOf(
+                    "com.apple.CoreSimulator.CoreSimulatorService",
+                    "com.apple.CoreSimulator.SimLaunchHost-arm64",
+                    "com.apple.dt.instruments.dtarbiter.xpc",
+                    "com.apple.FSEvents",
+                ),
+            writable = listOf(granted, swiftpmCache),
+            unixSockets = listOf(Path.of("/private/var/tmp/com.apple.launchd.a1b2/com.apple.testmanagerd.unix-domain.socket")),
+            pseudoTerminal = true,
+            otherProcesses = true,
+        )
+
+    @Test
+    fun `m5-26 a check holding an iOS simulator gets CoreSimulator, its DerivedData path and caches, a check holding none gets none`() {
+        val ios =
+            mapOf(
+                "check" to Profiles.check(sandbox, DenyList(), attempt, host, simulator).getOrThrow(),
+                "holdout" to Profiles.holdout(sandbox, DenyList(), attempt, host, simulator).getOrThrow(),
+            )
+        val plain =
+            mapOf(
+                "check" to Profiles.check(sandbox, DenyList(), attempt, host).getOrThrow(),
+                "holdout" to Profiles.holdout(sandbox, DenyList(), attempt, host).getOrThrow(),
+                "agent" to profile(),
+            )
+        val written = listOf(granted.resolve("Build/Products/x"), swiftpmCache.resolve("manifests/x"))
+
+        for ((name, profile) in ios) {
+            assertEquals(
+                Profiles.CHECK_MACH_SERVICES + simulator.machServices.minus(Profiles.CHECK_MACH_SERVICES.toSet()),
+                profile.machServices,
+            )
+            written.forEach { assertTrue(writable(profile, it), "the iOS $name writes $it") }
+            assertFalse(writable(profile, granted.resolveSibling("Other/x")), "the iOS $name writes another DerivedData folder")
+            assertFalse(readable(profile, home.resolve(".ssh/id_ed25519")), "the iOS $name reads a secret")
+            assertEquals(listOf(literal(workspace), literal(granted), literal(swiftpmCache)), profile.pinned, "the pins of the iOS $name")
+            assertEquals(simulator.unixSockets.map { it.toString() }, profile.unixSockets, "the test runner's socket of the iOS $name")
+            assertTrue(profile.pseudoTerminal, "the iOS $name opens a pseudo terminal for xcodebuild test")
+            assertTrue(profile.otherProcesses, "the iOS $name watches the test host")
+        }
+        for ((name, profile) in plain) {
+            assertFalse(profile.machServices.any { it.startsWith("com.apple.CoreSimulator.") }, "the $name looks up CoreSimulator")
+            assertFalse("com.apple.dt.instruments.dtarbiter.xpc" in profile.machServices, "the $name looks up Xcode's instruments")
+            written.forEach {
+                assertFalse(writable(profile, it), "the $name writes $it")
+                assertFalse(readable(profile, it), "the $name reads $it")
+            }
+            assertEquals(listOf(literal(workspace)), profile.pinned, "the pins of the $name")
+            assertFalse(profile.unixSockets.any { "testmanagerd" in it }, "the $name reaches the test runner's socket")
+            assertFalse(profile.otherProcesses, "the $name watches processes outside its sandbox")
+        }
+        assertFalse(plain.getValue("check").pseudoTerminal, "a check holding no simulator opens a pseudo terminal")
+    }
+
+    @Test
+    fun `m5-26 a resource that grants a relative socket or folder makes the check one that cannot run`() {
+        for (needs in listOf(
+            ResourceSandboxNeeds(unixSockets = listOf(Path.of("testmanagerd.socket"))),
+            ResourceSandboxNeeds(writable = listOf(Path.of("DerivedData"))),
+        )) {
+            val failure = Profiles.check(sandbox, DenyList(), attempt, host, needs).exceptionOrNull()
+            assertContains(failure?.message.orEmpty(), "a resource grants the relative path")
+        }
+    }
+
+    @Test
+    fun `m5-26 a granted path inside a folder the check already writes gets no rule of its own, so a link there opens nothing`() {
+        val documents = home.resolve("Documents").createDirectories()
+        // The agent made each a link to a folder of the home: in its workspace, in the user temporary folder, in a cache.
+        val links =
+            listOf(
+                workspace.resolve(".scratch").createDirectories().resolve("DerivedData"),
+                userTemp.resolve("DerivedData"),
+                home.resolve(".gradle").createDirectories().resolve("DerivedData"),
+            ).onEach { Files.createSymbolicLink(it, documents) }
+        val needs = ResourceSandboxNeeds(writable = links + listOf(granted))
+
+        val profile = Profiles.check(sandbox, DenyList(), attempt, host, needs).getOrThrow()
+
+        assertEquals(listOf(granted), Profiles.grantedFolders(sandbox, attempt, host, needs.writable))
+        assertFalse(writable(profile, documents.resolve("x")), "the check writes through a link")
+        assertFalse(readable(profile, documents.resolve("x")), "the check reads through a link")
+        assertTrue(writable(profile, granted.resolve("x")), "the check writes its granted folder")
+        assertEquals(listOf(literal(workspace), literal(granted)), profile.pinned)
     }
 }

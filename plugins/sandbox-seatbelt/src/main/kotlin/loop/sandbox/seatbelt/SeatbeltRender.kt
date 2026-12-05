@@ -22,6 +22,7 @@ import loop.api.SandboxProfile
  * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
  *    the same sandbox, and the information of every process outside the same sandbox: `lsof` lists no listener of the
  *    machine and no process reads another's arguments or environment, another attempt's broker token for example (#202).
+ *    A profile with [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
  * 8. The network: outbound open before the proxy (m5-33), loopback allowed, and of the Unix sockets only the listed ones.
  *
  * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
@@ -91,6 +92,10 @@ internal object SeatbeltRender {
         rules += "(allow signal (target same-sandbox))"
         rules += "(deny process-info* $with)"
         rules += "(allow process-info* (target same-sandbox))"
+        if (profile.otherProcesses) {
+            rules += "(allow signal (target others))"
+            rules += "(allow process-info*)"
+        }
 
         rules += "(allow network-outbound (remote ip))"
         if (profile.network.loopback) {

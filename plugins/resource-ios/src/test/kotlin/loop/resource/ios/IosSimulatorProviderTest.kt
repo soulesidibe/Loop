@@ -8,6 +8,7 @@ import loop.api.ResourceHolder
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -54,6 +55,7 @@ class IosSimulatorProviderTest {
                 listOf("simctl", "create", "loop-sim-iphone-16-4242@a-1", "iPhone 16", "iOS 18.2"),
                 listOf("simctl", "boot", created.udid),
                 listOf("simctl", "bootstatus", created.udid, "-b"),
+                listOf("simctl", "getenv", created.udid, "TESTMANAGERD_SIM_SOCK"),
             ),
             fake.calls(),
         )
@@ -166,7 +168,7 @@ class IosSimulatorProviderTest {
         )
         assertEquals(
             "provider.devicetype of iphone-16 is not a key of the ios-simulator provider, use one of device_type, runtime, base, " +
-                "prepare_timeout_seconds",
+                "prepare_timeout_seconds, derived_data_path",
             refused("devicetype" to "iPhone 16"),
         )
         assertEquals(
@@ -309,5 +311,136 @@ class IosSimulatorProviderTest {
         val failure = assertFailsWith<ResourceException> { provider.release(simulator()) }
 
         assertEquals("xcrun simctl list devices -j timed out after 1s", failure.message)
+    }
+
+    /** The mach services the m5-05 spike found `xcodebuild`, SwiftPM and `simctl` look up (finding 5), as written. */
+    private val spikeServices =
+        listOf(
+            "com.apple.CoreDevice.CoreDeviceService",
+            "com.apple.CoreServices.coreservicesd",
+            "com.apple.CoreSimulator.CoreSimulatorService",
+            "com.apple.CoreSimulator.SimLaunchHost-arm64",
+            "com.apple.CoreSimulator.simdiskimaged",
+            "com.apple.DiskArbitration.diskarbitrationd",
+            "com.apple.FSEvents",
+            "com.apple.PowerManagement.control",
+            "com.apple.SecurityServer",
+            "com.apple.SystemConfiguration.configd",
+            "com.apple.analyticsd",
+            "com.apple.backupd.sandbox.xpc",
+            "com.apple.cfprefsd.agent",
+            "com.apple.cfprefsd.daemon",
+            "com.apple.coreservices.quarantine-resolver",
+            "com.apple.diagnosticd",
+            "com.apple.distributed_notifications@Uv3",
+            "com.apple.dt.instruments.dtarbiter.xpc",
+            "com.apple.dt.instruments.dtsecurity.xpc",
+            "com.apple.logd.events",
+            "com.apple.logd",
+            "com.apple.lsd.mapdb",
+            "com.apple.metadata.mds",
+            "com.apple.mobileassetd.v2",
+            "com.apple.security.syspolicy.exec",
+            "com.apple.security.syspolicy",
+            "com.apple.securityd.xpc",
+            "com.apple.system.notification_center",
+            "com.apple.system.opendirectoryd.libinfo",
+            "com.apple.system.opendirectoryd.membership",
+            "com.apple.tccd.system",
+            "com.apple.testmanagerd.control",
+            "com.apple.trustd.agent",
+            "com.apple.windowserver.active",
+        )
+
+    /** The iPhone 16 entry naming [path] as its DerivedData folder. */
+    private fun derivedAt(path: String) = simulator(provider = arrayOf("device_type" to "iPhone 16", "derived_data_path" to path))
+
+    private val home: Path by lazy { root.resolve("home") }
+
+    private val workspace: Path by lazy { root.resolve("workspaces/Loop-139") }
+
+    @Test
+    fun `m5-26 a check holding a simulator needs the services of the spike, SwiftPM's cache and the DerivedData path its entry names`() {
+        val provider = fake.provider()
+
+        fun needs(path: String) = provider.sandboxNeeds(derivedAt(path), home, workspace)
+
+        val relative = needs(".build/DerivedData")
+
+        assertEquals(34, spikeServices.size)
+        assertEquals(spikeServices + "com.apple.CoreSimulator.SimLaunchHost-x86_64", relative.machServices)
+        val cache = home.resolve("Library/Caches/org.swift.swiftpm")
+        assertEquals(listOf(cache, workspace.resolve(".build/DerivedData")), relative.writable)
+        assertEquals(
+            listOf(cache, home.resolve("Library/Developer/Xcode/DerivedData/Loop-139")),
+            needs("~/Library/Developer/Xcode/DerivedData/Loop-139").writable,
+        )
+        assertEquals(listOf(cache, Path.of("/tmp/derived/Loop-139")), needs(" /tmp/derived/./Loop-139/ ").writable)
+        assertEquals(listOf(cache), provider.sandboxNeeds(simulator(), home, workspace).writable, "no DerivedData path is set")
+        assertEquals(emptyList(), fake.calls(), "the needs ran xcrun")
+    }
+
+    @Test
+    fun `m5-26 a DerivedData path that climbs out of its folder or names another user's home is refused, naming the key`() {
+        val provider = fake.provider()
+
+        fun refused(path: String) =
+            assertFailsWith<ResourceException> {
+                provider.sandboxNeeds(derivedAt(path), home, workspace)
+            }.message.orEmpty()
+
+        for (path in listOf("../Loop-140/DerivedData", "~/../other/DerivedData", "/tmp/a/../../etc")) {
+            assertEquals(
+                "provider.derived_data_path of iphone-16 holds a .. segment, name the folder without one, not \"$path\"",
+                refused(path),
+            )
+        }
+        assertContains(refused("~other/DerivedData"), "provider.derived_data_path of iphone-16 starts with ~ but not ~/")
+        assertEquals(emptyList(), fake.calls())
+    }
+
+    @Test
+    fun `m5-26 prepare takes a DerivedData path, which is the check's, not the simulator's`() {
+        val prepared = fake.provider().prepare(derivedAt("DerivedData"), attempt)
+
+        assertEquals(mapOf("udid" to fake.loop("iphone-16")!!.udid), prepared)
+    }
+
+    @Test
+    fun `m5-26 a check holding a prepared simulator connects to its test runner's socket, opens a terminal and watches the test host`() {
+        val provider = fake.provider()
+        val resource = simulator()
+        val before = provider.sandboxNeeds(resource, home, workspace)
+
+        val udid = provider.prepare(resource, attempt).getValue("udid")
+        val prepared = provider.sandboxNeeds(resource, home, workspace)
+        provider.release(resource)
+        val released = provider.sandboxNeeds(resource, home, workspace)
+
+        assertEquals(emptyList(), before.unixSockets, "a simulator nobody prepared has no socket")
+        assertEquals(
+            listOf(Path.of("/private/var/tmp/com.apple.launchd.$udid/com.apple.testmanagerd.unix-domain.socket")),
+            prepared.unixSockets,
+        )
+        assertEquals(emptyList(), released.unixSockets, "the socket of a released simulator is still granted")
+        for (needs in listOf(before, prepared, released)) {
+            assertTrue(needs.pseudoTerminal, "xcodebuild test opens a pseudo terminal")
+            assertTrue(needs.otherProcesses, "xcodebuild test watches the test host launchd_sim started")
+        }
+        assertEquals(
+            emptyList(),
+            provider.sandboxNeeds(simulator(id = "ipad"), home, workspace).unixSockets,
+            "another entry got the socket",
+        )
+    }
+
+    @Test
+    fun `m5-26 a simulator whose test runner's socket cannot be read is still prepared, and its checks get no socket`() {
+        val provider = fake.provider(mapOf("FAKE_XCRUN_FAIL" to "getenv"))
+
+        val prepared = provider.prepare(simulator(), attempt)
+
+        assertEquals(mapOf("udid" to fake.loop("iphone-16")!!.udid), prepared)
+        assertEquals(emptyList(), provider.sandboxNeeds(simulator(), home, workspace).unixSockets)
     }
 }
