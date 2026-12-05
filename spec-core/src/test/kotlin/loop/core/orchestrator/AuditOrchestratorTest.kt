@@ -412,7 +412,11 @@ class AuditOrchestratorTest {
             val finished = auditFinished().single()
             assertEquals("0", finished[AuditFinished.VIOLATIONS])
             assertEquals("1", finished[AuditFinished.EVIDENCE])
-            assertEquals("refs,protected_files,remote,network", finished[AuditFinished.NOT_AUDITED], "a sandbox ran, its denials are audited")
+            assertEquals(
+                "refs,protected_files,remote,network",
+                finished[AuditFinished.NOT_AUDITED],
+                "a sandbox ran, its denials are audited",
+            )
             assertEquals(emptyMap(), parked.records)
             assertEquals(emptyList(), channel.notices)
             assertEquals(listOf("id-m5-27" to "review"), tracker.moves, "the delivery follows the checks")

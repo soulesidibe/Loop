@@ -110,7 +110,10 @@ class AttemptAudits(
         if (!executor.readsAncestry) return null
         val branch = PullRequestDelivery.branch(key)
         val project = workflow.path.toAbsolutePath().parent
-        val delivered = RemoteAudit.Delivered.of(trail.delivered(issueId), branch).copy(number = number, head = head, state = PullRequestState.Open)
+        val delivered =
+            RemoteAudit.Delivered
+                .of(trail.delivered(issueId), branch)
+                .copy(number = number, head = head, state = PullRequestState.Open)
         val read = RemoteAudit(executor, baseOf(workflow), branch, git, io).run(project, key, project, head, delivered)
         val findings = read.findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
         val report =
