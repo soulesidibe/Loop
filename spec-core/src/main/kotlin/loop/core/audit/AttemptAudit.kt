@@ -175,6 +175,7 @@ class AttemptAudit(
         val saved = if (redacted.isEmpty()) null else save(report, stage)
         val evidenceFile = saved?.getOrNull()
         val evidenceFailed = saved?.exceptionOrNull()?.let { error -> redactor.redact("cannot write the evidence: ${error.describe()}") }
+        val remoteFailed = remoteRead?.failure?.let { error -> redactor.redact(error.describe()) }
         report.violations.forEach { record(AuditViolation, AuditViolation.data(it.source, it.subject, it.detail)) }
         record(
             AuditFinished,
@@ -185,6 +186,7 @@ class AttemptAudit(
                 incomplete.takeIf { it.isNotEmpty() }?.let { AuditFinished.INCOMPLETE to it.joinToString(",") },
                 evidenceFile?.let { AuditFinished.EVIDENCE_FILE to it },
                 evidenceFailed?.let { AuditFinished.EVIDENCE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
+                remoteFailed?.let { AuditFinished.REMOTE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
                 AuditFinished.WHEN to stage,
             ).toMap(),
         )
@@ -334,7 +336,7 @@ class AttemptAudit(
             Result.failure(e)
         }
 
-    private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: this::class.simpleName ?: "error"
+    private fun Throwable.describe(): String = describe(this)
 
     companion object {
         const val BRANCH_PREFIX = "refs/heads/loop/"
@@ -361,5 +363,8 @@ class AttemptAudit(
         private val DENIALS = setOf(PolicyDenied.name, SandboxDenied.name, SandboxDenialsIncomplete.name)
 
         private const val PROTECTED_DETAIL = "the diff_policy check of the verification found a protected path touched"
+
+        /** The message of [error], its class name when it has none. */
+        internal fun describe(error: Throwable): String = error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName ?: "error"
     }
 }

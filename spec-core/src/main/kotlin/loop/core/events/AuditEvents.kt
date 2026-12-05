@@ -10,7 +10,8 @@ import loop.api.RecordedEvent
  * ([EVIDENCE_FAILED], redacted, cut at [EVIDENCE_FAILED_MAX] characters, absent when it was) and [WHEN] it ran: [VERIFY],
  * as a phase of a verification after the holdouts, [END], on its own at the end of an attempt that ended without a
  * result, or [MERGE_CHECK], the remote part alone just before a merge (m5-29). [NOT_AUDITED] names `sandbox_denials` when
- * no sandbox wrapped the attempt's processes, and `remote` when GitHub could not be read.
+ * no sandbox wrapped the attempt's processes, and `remote` when GitHub could not be read, why in [REMOTE_FAILED] (redacted,
+ * cut at [EVIDENCE_FAILED_MAX] characters, absent when it was read).
  */
 object AuditFinished : EventDefinition("audit_finished") {
     const val VIOLATIONS = "violations"
@@ -19,6 +20,7 @@ object AuditFinished : EventDefinition("audit_finished") {
     const val INCOMPLETE = "incomplete"
     const val EVIDENCE_FILE = "evidence_file"
     const val EVIDENCE_FAILED = "evidence_failed"
+    const val REMOTE_FAILED = "remote_failed"
     const val WHEN = "when"
 
     const val EVIDENCE_FAILED_MAX = 300
@@ -48,6 +50,7 @@ object AuditFinished : EventDefinition("audit_finished") {
         add(INCOMPLETE, event.data[INCOMPLETE])
         add(EVIDENCE_FILE, event.data[EVIDENCE_FILE])
         add(EVIDENCE_FAILED, event.data[EVIDENCE_FAILED])
+        add(REMOTE_FAILED, event.data[REMOTE_FAILED])
     }
 
     /**

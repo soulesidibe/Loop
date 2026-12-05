@@ -188,12 +188,15 @@ class GitHubPullRequests(
 
     /**
      * The pull request [number] (m5-29), `GET /repos/<owner>/<repo>/pulls/<number>`, with its state and head. An answer
-     * that is not a pull request fails with [TrackerError.Malformed]; other failures are those of [GitHubClient.send].
+     * that is not a pull request, or whose `state` is neither `open` nor `closed`, fails with [TrackerError.Malformed],
+     * never read as open; other failures are those of [GitHubClient.send].
      */
     suspend fun pull(number: Long): PullRequest {
         val url = URI("$pullsPath/$number")
         val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for a pull request read")
-        return readResponse(response, url, created = false)
+        val item = GitHubClient.parse(response.body, url) as? JsonObject ?: throw TrackerError.Malformed(url.toString())
+        if (item.string("state") !in KNOWN_STATES) throw TrackerError.Malformed(url.toString())
+        return read(item, created = false) ?: throw TrackerError.Malformed(url.toString())
     }
 
     /** The ref of [base] on the API, refused before any request when [base] is no branch name Loop reads. */
@@ -510,6 +513,9 @@ class GitHubPullRequests(
 
         /** The prefix of the release branches the remote part of the audit reads (m5-29). */
         private const val RELEASE_PREFIX = "release/"
+
+        /** The `state` values of a pull request on GitHub, a merged one is `closed` with `merged_at`. */
+        private val KNOWN_STATES = setOf("open", "closed")
 
         /** The `ref` of the [side] (`head` or `base`) of a pull request. */
         private fun JsonObject.ref(side: String): String? = (this[side] as? JsonObject)?.string("ref")

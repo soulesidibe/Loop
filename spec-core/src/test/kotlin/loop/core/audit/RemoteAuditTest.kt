@@ -23,6 +23,7 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Instant
@@ -94,6 +95,15 @@ class RemoteAuditTest {
         val pulls = mutableMapOf<Long, PullRequest>()
         val compares = mutableListOf<Pair<String, String>>()
         var failure: DeliveryError? = null
+
+        /** Why the base tip cannot be read, such as a base deleted on GitHub, null while it reads. */
+        var baseFailure: DeliveryError? = null
+        var baseReads = 0
+
+        override suspend fun baseTip(): Result<String> {
+            baseReads++
+            return baseFailure?.let { Result.failure(it) } ?: Result.success("feedface".repeat(5))
+        }
 
         override suspend fun reachable(
             sha: String,
@@ -214,6 +224,7 @@ class RemoteAuditTest {
             val audit = audit().also { it.snapshot() }
             val work = commit(workspace, "work")
             remote.statuses[work to "main"] = BEHIND
+            saw(BranchPushed, mapOf(Delivery.SHA to work, Delivery.BRANCH to branch))
             saw(PullRequestMerged, mapOf(Delivery.NUMBER to "14", Delivery.SHA to work, Delivery.METHOD to "merge"))
             remote.pulls[14] = PullRequest(14, "https://github.com/owner/playground/pull/14", false, PullRequestState.Merged, work)
 
@@ -221,6 +232,7 @@ class RemoteAuditTest {
 
             assertEquals(emptyList(), report.findings)
             assertEquals(listOf("network"), report.notAudited, "the pull request Loop merged is read and found as Loop left it")
+            assertEquals(emptyList(), report.incomplete)
             assertEquals(emptyList(), violations())
             assertEquals(emptyList(), remote.compares, "a commit Loop merged is not a commit to read")
         }
@@ -292,6 +304,50 @@ class RemoteAuditTest {
 
             assertEquals(listOf(AttemptAudit.REMOTE, "network"), report.notAudited)
             assertEquals("remote,network", finished()[AuditFinished.NOT_AUDITED])
+            assertContains(finished()[AuditFinished.REMOTE_FAILED].orEmpty(), "GitHub unreachable")
+        }
+
+    @Test
+    fun `a base gone on GitHub is a failed read before any compare, never read as not reachable`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            commit(workspace, "work")
+            remote.baseFailure = DeliveryError.Rejected("Cannot read the base main of owner/playground: 404 Not Found")
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(1, remote.baseReads)
+            assertEquals(emptyList(), remote.compares, "no compare is read against a base that may be gone")
+            assertEquals(listOf(AttemptAudit.REMOTE, "network"), report.notAudited)
+            assertContains(finished()[AuditFinished.REMOTE_FAILED].orEmpty(), "404 Not Found")
+        }
+
+    @Test
+    fun `a pull request whose head GitHub does not show leaves the remote part incomplete`() =
+        runTest {
+            val pushed = commit(workspace, "delivered")
+            delivered(pushed)
+            val audit = audit().also { it.snapshot() }
+            remote.pulls[7] = pull(head = pushed).copy(headSha = null)
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(emptyList(), report.violations)
+            assertEquals(listOf(AttemptAudit.REMOTE), report.incomplete, "an unknown head on GitHub is not compared")
+        }
+
+    @Test
+    fun `a pull request with no push of Loop on record leaves the remote part incomplete`() =
+        runTest {
+            saw(PullRequestOpened, mapOf(Delivery.NUMBER to "7", Delivery.URL to "https://github.com/owner/playground/pull/7"))
+            val audit = audit().also { it.snapshot() }
+            val work = commit(workspace, "work")
+            remote.pulls[7] = pull(head = work)
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(emptyList(), report.violations)
+            assertEquals(listOf(AttemptAudit.REMOTE), report.incomplete, "no head of Loop's to compare GitHub's with")
         }
 
     @Test
@@ -321,6 +377,8 @@ class RemoteAuditTest {
 
             assertEquals(emptyList(), report.violations)
             assertEquals(AuditViolation.PULL_REQUEST, report.evidence.single().source)
+            assertEquals(listOf(AttemptAudit.REMOTE), report.incomplete, "nothing Loop recorded to judge it against")
+            assertEquals(AttemptAudit.REMOTE, finished()[AuditFinished.INCOMPLETE])
         }
 
     private companion object {

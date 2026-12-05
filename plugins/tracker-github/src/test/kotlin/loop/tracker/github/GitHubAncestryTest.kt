@@ -149,6 +149,20 @@ class GitHubAncestryTest {
             assertEquals(false, pull.created)
         }
 
+    @Test
+    fun `a pull request answer with no state or an unknown one is a failure, never read as open`() =
+        runTest {
+            val head = """"head":{"ref":"loop/m5-29","sha":"$NEVER_MERGED"}"""
+            for (state in listOf("", """"state":null,""", """"state":"draft",""")) {
+                val body = """{"number":7,"html_url":"https://github.com/owner/playground/pull/7",$state$head}"""
+                github.on("$repoUrl/pulls/7", FakeGitHub.response(200, body))
+                assertIs<DeliveryError.Rejected>(delivery().pullRequest(7).exceptionOrNull(), body)
+            }
+            val closed = """{"number":7,"html_url":"https://github.com/owner/playground/pull/7","state":"closed",$head}"""
+            github.on("$repoUrl/pulls/7", FakeGitHub.response(200, closed))
+            assertEquals(PullRequestState.Closed, delivery().pullRequest(7).getOrThrow().state)
+        }
+
     private companion object {
         /** The head of pull request 14 of the playground, merged by Loop's token in m5-06. */
         const val MERGED_HEAD = "1f5043862e971cfad19bc8f96fa93c4bbeb4a619"
