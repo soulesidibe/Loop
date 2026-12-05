@@ -39,7 +39,8 @@ data class HostPaths(
  * settings file the runner generated for it ([settingsFile], Claude Code's `--settings`), the broker's socket
  * ([brokerSocket]) and the objects a `clone --shared` workspace borrows from the project ([sharedObjects]). The other
  * files the runner generated for the process ([runnerFiles], Claude Code's `--mcp-config`, m5-19) are readable and never
- * writable, like the settings file.
+ * writable, like the settings file. [networkProxy] is true when the attempt's network proxy runs (m5-33): the profile
+ * then reaches only the loopback interface, where the proxy listens.
  */
 data class AttemptPaths(
     val workspace: Path,
@@ -52,6 +53,7 @@ data class AttemptPaths(
     val brokerSocket: Path? = null,
     val sharedObjects: List<Path> = emptyList(),
     val runnerFiles: List<Path> = emptyList(),
+    val networkProxy: Boolean = false,
 )
 
 /**
@@ -141,7 +143,14 @@ object Profiles {
         attempt: AttemptPaths,
         host: HostPaths,
     ): Result<SandboxProfile> =
-        build(Process.REVIEWER, sandbox, deny, needs, attempt.copy(brokerSocket = null, loopHomeNeeds = emptyList()), host)
+        build(
+            Process.REVIEWER,
+            sandbox,
+            deny,
+            needs,
+            attempt.copy(brokerSocket = null, loopHomeNeeds = emptyList(), networkProxy = false),
+            host,
+        )
 
     /**
      * The profile of a process Loop starts in a runner's agent home outside any attempt (m5-19): the setup of its
@@ -207,6 +216,7 @@ object Profiles {
                 deniedExecutables = deniedExecutables(deny, host),
                 deniedOperations = DENIED_OPERATIONS,
                 machServices = needs.machServices,
+                // Outside any attempt, so no network proxy: the owner's sign in reaches the runtime's login hosts.
                 network = SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-21: the system sockets the runtime declares, the DNS resolver's for Codex's sign in; never a broker.
@@ -404,7 +414,8 @@ object Profiles {
                 deniedOperations = DENIED_OPERATIONS,
                 machServices = needs.machServices,
                 unixSockets = sockets,
-                network = SandboxNetwork.BEFORE_PROXY,
+                // m5-33: behind the attempt's network proxy, only loopback, where it listens; the proxy keeps its allow list.
+                network = if (attempt.networkProxy) SandboxNetwork.PROXY else SandboxNetwork.BEFORE_PROXY,
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26: a granted folder is pinned like the workspace, by its real path. Loop-252: a state folder of the
                 // runner too, the agent home's keychain folder, so no process moves it away and leaves a link there.
@@ -534,9 +545,12 @@ object Profiles {
     /**
      * The environment of a process under [sandbox], from the [env] it would get: `TMPDIR` the attempt's temporary folder
      * [temp], Loop's own Gradle daemon registry under the [workspace]'s `.scratch/` added at the end of `GRADLE_OPTS`, so
-     * it wins over one the workflow sets while the rest of its options stay, quoted when its path needs it, and clang's module cache under the same
-     * folder unless the workflow names one. Unchanged without a sandbox or under `kind: none`. The agent's environment
-     * gets it in the first runner slice in the sandbox (m5-19), every check's in m5-23.
+     * it wins over one the workflow sets while the rest of its options stay, quoted when its path needs it, and clang's
+     * module cache under the same folder unless the workflow names one. When [env] names the attempt's network proxy
+     * ([NetworkProxyEnv.PROXY], m5-33), Gradle's proxy system properties ([NetworkProxyEnv.gradleOptions]) go into
+     * `GRADLE_OPTS` before the registry: the JVM reads no proxy variable, and Loop never sets `JAVA_TOOL_OPTIONS`.
+     * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
+     * sandbox (m5-19), every check's in m5-23.
      */
     fun environment(
         sandbox: SandboxConfig?,
@@ -546,8 +560,9 @@ object Profiles {
     ): Map<String, String> {
         if (sandbox == null || sandbox.none) return env
         val scratch = workspace.resolve(SCRATCH)
-        val registry = gradleOption("-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}")
-        val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $registry" } ?: registry
+        val proxy = NetworkProxyEnv.port(env)?.let(NetworkProxyEnv::gradleOptions).orEmpty()
+        val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
+        val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
         return env + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
             (CLANG_MODULE_CACHE to (env[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString()))
     }

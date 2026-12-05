@@ -217,6 +217,17 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `behind the proxy every outbound ip is denied but loopback, where the proxy listens`() {
+        val lines = render(SandboxProfile(network = SandboxNetwork.PROXY, unixSockets = listOf("/T/loop/a1b2.sock")))
+
+        val deny = lines.indexOfRule("(deny network-outbound (remote ip) $with)")
+        val loopback = lines.indexOfRule("(allow network* (remote ip \"localhost:*\"))")
+        lines.indexOfRule("(allow network-outbound (remote unix-socket (path-literal \"/T/loop/a1b2.sock\")))")
+        assertTrue(deny < loopback, "the loopback allow must follow the outbound deny")
+        assertTrue(lines.none { it == "(allow network-outbound (remote ip))" })
+    }
+
+    @Test
     fun `loopback off is denied`() {
         val lines = render(SandboxProfile(network = SandboxNetwork(SandboxNetwork.Outbound.Open, loopback = false)))
 

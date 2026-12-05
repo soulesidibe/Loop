@@ -396,6 +396,22 @@ class ProfilesTest {
     }
 
     @Test
+    fun `behind the attempt's network proxy, the agent and the checks reach only loopback, the reviewer stays open`() {
+        val proxied = attempt.copy(networkProxy = true)
+
+        val agent = Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, proxied, host).getOrThrow()
+        val check = Profiles.check(sandbox, DenyList(), proxied, host).getOrThrow()
+        val holdout = Profiles.holdout(sandbox, DenyList(), proxied, host).getOrThrow()
+        val reviewer = Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, proxied, host).getOrThrow()
+
+        listOf(agent, check, holdout).forEach { profile ->
+            assertEquals(SandboxNetwork(SandboxNetwork.Outbound.Proxy, loopback = true), profile.network)
+            assertTrue(profile.network.audited)
+        }
+        assertEquals(SandboxNetwork.BEFORE_PROXY, reviewer.network, "a reviewer runs after its attempt, with no proxy")
+    }
+
+    @Test
     fun `Loop's own entries in the user temporary folder are denied, entries made later included, but the attempt's own`() {
         val profile = profile()
 
@@ -884,6 +900,21 @@ class ProfilesTest {
         val none = mapOf("GRADLE_OPTS" to "-Xmx2g")
         assertEquals(none, Profiles.environment(SandboxConfig(SandboxConfig.NONE), none, workspace, attemptTemp))
         assertEquals(none, Profiles.environment(null, none, workspace, attemptTemp))
+    }
+
+    @Test
+    fun `with the attempt's network proxy in the env, Gradle gets its address as system properties in GRADLE_OPTS`() {
+        val proxy = NetworkProxyEnv.of("127.0.0.1:41234")
+        val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
+        val options =
+            "-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=41234 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=41234"
+
+        val merged = Profiles.environment(sandbox, proxy + ("GRADLE_OPTS" to "-Xmx2g"), workspace, attemptTemp)
+
+        assertEquals("-Xmx2g $options $registry", merged["GRADLE_OPTS"])
+        assertEquals("http://127.0.0.1:41234", merged["HTTPS_PROXY"])
+        assertFalse("JAVA_TOOL_OPTIONS" in merged)
+        assertEquals(registry, Profiles.environment(sandbox, emptyMap(), workspace, attemptTemp)["GRADLE_OPTS"], "no proxy, no option")
     }
 
     /** What an iOS resource could grant a check (m5-26): a DerivedData folder of its own, outside the workspace. */

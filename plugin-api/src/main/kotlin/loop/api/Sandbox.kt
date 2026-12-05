@@ -115,13 +115,23 @@ public data class SandboxNetwork(
 
     /** Where outbound connections may go. */
     public enum class Outbound {
-        /** Anywhere, until the proxy of m5-33. */
+        /** Anywhere: a process with no network proxy, outside an attempt for example. */
         Open,
+
+        /**
+         * Only to the loopback interface, where the attempt's network proxy listens (m5-33): every other outbound
+         * connection is denied, so the proxy, which allows the hosts of its allow list only, is the one way out.
+         * Needs [loopback], or nothing reaches the proxy.
+         */
+        Proxy,
     }
 
     public companion object {
-        /** The rule before the proxy (m5-33): outbound open, loopback allowed, not audited. */
+        /** The rule of a process with no network proxy: outbound open, loopback allowed, not audited. */
         public val BEFORE_PROXY: SandboxNetwork = SandboxNetwork(Outbound.Open, loopback = true)
+
+        /** The rule of a process behind the attempt's network proxy (m5-33): outbound only to loopback, audited. */
+        public val PROXY: SandboxNetwork = SandboxNetwork(Outbound.Proxy, loopback = true)
     }
 }
 
@@ -183,8 +193,9 @@ public data class SandboxProfile(
  * and rename it. Its [config], what the runtime loads as config, instructions or code, is never writable, whatever
  * else allows it, since the home is shared by every attempt and the reviewer.
  *
- * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, for the
- * proxy's allow list (m5-33). Until the proxy lands, outbound connections stay open and no profile reads them.
+ * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, which the
+ * attempt's network proxy allows for the runner's processes (m5-33). Each is a host name, or `*.` and a name for every
+ * name under it.
  *
  * The [unixSockets] are the system's sockets the runtime connects to, beside the attempt's broker socket, which stays the
  * only socket of Loop's a profile reaches (m5-21): Codex resolves its model API's name through the DNS resolver's socket
