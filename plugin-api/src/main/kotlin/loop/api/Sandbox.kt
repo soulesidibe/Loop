@@ -136,11 +136,17 @@ public data class SandboxNetwork(
  * - [denied] is unreadable and unwritable whatever allows it, but for the attempt's own [exceptions], which are readable
  *   again, and writable again when also under [writable] and not under [readOnly] (the attempt's settings file).
  * - [secrets] is unreadable and unwritable whatever any other rule says, the [exceptions] included.
+ * - The [pinned] folders stay where they are whatever any other rule says (m5-23): nothing deletes, renames or makes
+ *   the entry itself, so no process moves its workspace away and leaves a link in its place, while what they hold stays
+ *   as the rules above say. Only literal paths.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
  *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
  * - [pseudoTerminal] makes `/dev/ptmx` and `/dev/ttys*` writable, for a runner that declares it needs one; the process
  *   starts in a new session with no controlling terminal either way.
+ * - [otherProcesses] lets the process inspect and signal every process outside its sandbox too (m5-26): `xcodebuild
+ *   test` watches the test host a simulator started, and stops it. Only a check that holds a resource whose provider
+ *   asks for it gets it, an iOS simulator, whose checks already run host commands outside the profile (open question 11).
  */
 public data class SandboxProfile(
     public val writable: List<SandboxPath> = emptyList(),
@@ -157,6 +163,8 @@ public data class SandboxProfile(
     public val unixSockets: List<String> = emptyList(),
     public val network: SandboxNetwork = SandboxNetwork.BEFORE_PROXY,
     public val pseudoTerminal: Boolean = false,
+    public val pinned: List<SandboxPath> = emptyList(),
+    public val otherProcesses: Boolean = false,
 )
 
 /**

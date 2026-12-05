@@ -2,6 +2,7 @@ package loop.core.verify
 
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.TestLanguage
+import loop.core.workspace.LinkedWorkspace
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -569,6 +570,8 @@ object CoreChecks {
         workspace: Path,
         path: String,
     ): Located {
+        // m5-23: a workspace a check swapped for a link is never read through it.
+        LinkedWorkspace.reason(workspace)?.let { throw IOException(it) }
         val root = workspace.toRealPath()
         val candidate = root.resolve(path)
         if (!Files.exists(candidate)) return Located.Missing
@@ -727,6 +730,8 @@ object CoreChecks {
                     scope.refusal(dir)?.let { throw IOException("Loop runs no git in the clone $dir: $it") }
                     refuseLayout(dir, WorkspaceGit(env))
                 }
+                // m5-23: a workspace a check swapped for a link gets no git, which would run in the link's target.
+                LinkedWorkspace.reason(workspace)?.let { throw IOException(it) }
                 return Git(workspace.toRealPath(), env, startProcess, scope != null)
             }
 

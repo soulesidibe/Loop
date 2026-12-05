@@ -1,10 +1,21 @@
 package loop.core.verify
 
+import loop.api.SandboxCommand
+import loop.api.SandboxedCommand
+import loop.core.events.SandboxDenied
 import loop.core.process.SessionProcess
+import loop.core.process.ShellResult
 import loop.core.process.ShellRun
+import loop.core.sandbox.CheckDenials
+import loop.core.sandbox.CheckSandbox
 import loop.core.workflow.CheckConfig
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 
 /**
  * What one check run did (m2-03). [exitCode] is null when the check timed out, could not start
@@ -25,6 +36,8 @@ data class CheckResult(
      * reads it, so the check never runs twice.
      */
     val protectedPaths: List<String>? = null,
+    /** What the sandbox denied the check's process (m5-23), null when it ran outside any sandbox or started none. */
+    val sandbox: CheckDenials? = null,
 ) {
     val passed: Boolean get() = !timedOut && exitCode == 0
 
@@ -72,6 +85,17 @@ data class CheckResult(
 internal fun seconds(ms: Long): String = if (ms % 1000 == 0L) "${ms / 1000} s" else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
 
 /**
+ * The kind of process a check runs as (m5-23): a visible [CHECK] or a [HOLDOUT] check, each in its own sandbox profile
+ * when the workflow has a sandbox, and the process kind of the `sandbox_denied` events of its denials ([kind]).
+ */
+enum class CheckProcess(
+    val kind: String,
+) {
+    CHECK(SandboxDenied.CHECK),
+    HOLDOUT(SandboxDenied.HOLDOUT),
+}
+
+/**
  * Runs one check of a kind's verify contract with exactly [env], nothing inherited; the seam
  * between the orchestrator, which records the check events, and processes. Like [loop.core.workspace.HookRunner].
  */
@@ -82,9 +106,42 @@ fun interface CheckRunner {
         env: Map<String, String>,
     ): CheckResult
 
+    /**
+     * Runs [check] as a process of the kind [process] (m5-23), which picks its sandbox profile: what the verification
+     * calls. A runner with no sandbox runs every kind alike, so by default it is [run].
+     */
+    suspend fun run(
+        check: CheckConfig,
+        cwd: Path,
+        env: Map<String, String>,
+        process: CheckProcess,
+    ): CheckResult = run(check, cwd, env)
+
     companion object {
         /** Refuses every check, so an orchestrator without a check runner never lets an unchecked move through. */
         val NONE: CheckRunner = CheckRunner { _, _, _ -> CheckResult(null, false, 0, startError = "no check runner") }
+
+        /**
+         * A runner that hands the kind of process of each check on to [block] (m5-23), for a wrapper around a sandboxed
+         * runner: a check it is asked to run with no kind is a visible [CheckProcess.CHECK].
+         */
+        fun byProcess(
+            block: suspend (check: CheckConfig, cwd: Path, env: Map<String, String>, process: CheckProcess) -> CheckResult,
+        ): CheckRunner =
+            object : CheckRunner {
+                override suspend fun run(
+                    check: CheckConfig,
+                    cwd: Path,
+                    env: Map<String, String>,
+                ): CheckResult = block(check, cwd, env, CheckProcess.CHECK)
+
+                override suspend fun run(
+                    check: CheckConfig,
+                    cwd: Path,
+                    env: Map<String, String>,
+                    process: CheckProcess,
+                ): CheckResult = block(check, cwd, env, process)
+            }
     }
 }
 
@@ -93,32 +150,97 @@ fun interface CheckRunner {
  * with only the env it is given, and `file_exists`, `file_matches`, `diff_policy` and `changed_line_coverage` (bl-117)
  * in process, see [CoreChecks]. [clones] are the clone workspaces of the workflow (bl-254): there the git of
  * `diff_policy` and `changed_line_coverage` passes the clone layout check and is pinned to the clone, as [WorkspaceGit].
+ *
+ * m5-23: with a [sandbox], the workflow's when its kind is not `none`, a `command` check starts wrapped by it, in the
+ * check profile or, for a holdout, the holdout profile, with a temporary folder of its own as `TMPDIR`, and its result
+ * carries the denials the sandbox handed back once it ended ([CheckResult.sandbox]). A sandbox that could not be built,
+ * a profile that cannot be built or a wrap the sandbox refuses is a check that could not run: it never runs outside the
+ * sandbox. The in process checks run no code of the agent's and stay in Loop's process, their git pinned as above.
  */
 class CoreCheckRunner(
     private val shell: ShellRun = ShellRun(start = { command, cwd, env -> SessionProcess.start(command, cwd, env, inheritEnv = false) }),
     private val clones: CloneRoots = CloneRoots.NONE,
+    private val sandbox: Result<CheckSandbox>? = null,
 ) : CheckRunner {
     override suspend fun run(
         check: CheckConfig,
         cwd: Path,
         env: Map<String, String>,
+    ): CheckResult = run(check, cwd, env, CheckProcess.CHECK)
+
+    override suspend fun run(
+        check: CheckConfig,
+        cwd: Path,
+        env: Map<String, String>,
+        process: CheckProcess,
     ): CheckResult =
         when (check) {
-            is CheckConfig.Command -> {
-                val result = shell.run(check.run, cwd, env, check.timeoutMs, keepAll = true)
-                CheckResult(
-                    exitCode = result.exitCode,
-                    timedOut = result.timedOut,
-                    durationMs = result.durationMs,
-                    startError = result.startError?.let { "requires perl on PATH: $it" },
-                    output = result.fullOutput.orEmpty(),
-                    outputTruncated = result.fullOutputTruncated,
-                )
-            }
+            is CheckConfig.Command ->
+                if (sandbox == null) {
+                    commandResult(shell.run(check.run, cwd, env, check.timeoutMs, keepAll = true))
+                } else {
+                    sandboxed(sandbox, check, cwd, env, process)
+                }
             is CheckConfig.FileExists -> CoreChecks.fileExists(check, cwd)
             is CheckConfig.FileMatches -> CoreChecks.fileMatches(check, cwd)
             is CheckConfig.DiffPolicy -> CoreChecks.diffPolicy(check, cwd, env, clones)
             is CheckConfig.ChangedLineCoverage -> CoreChecks.changedLineCoverage(check, cwd, env, clones)
             is CheckConfig.AcceptanceCommands -> CheckResult(null, false, 0, startError = "acceptance commands run as command checks")
         }
+
+    /**
+     * Runs the command [check] wrapped by the [built] sandbox under the profile of [process], then reads its denials. The
+     * temporary folder is removed and the wrapped command released whatever happens, a cancellation included.
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private suspend fun sandboxed(
+        built: Result<CheckSandbox>,
+        check: CheckConfig.Command,
+        cwd: Path,
+        env: Map<String, String>,
+        process: CheckProcess,
+    ): CheckResult {
+        val checks = built.getOrElse { return couldNotStart("the sandbox of the checks cannot be built: ${it.message ?: it}") }
+        val kind = checks.sandbox.kind
+        val temp =
+            runCatching { checks.newTemp() }
+                .getOrElse { return couldNotStart("cannot make the temporary folder of the check: ${it.message ?: it}") }
+        try {
+            val wrapped: SandboxedCommand =
+                try {
+                    val profile = checks.profile(process, cwd, temp, check.resource)
+                    checks.sandbox.wrap(SandboxCommand(listOf("sh", "-lc", check.run), cwd, checks.environment(env, cwd, temp)), profile)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return couldNotStart("the $kind sandbox cannot wrap the check: ${e.message ?: e}")
+                }
+            try {
+                val run =
+                    ShellRun(start = { _, dir, _ -> SessionProcess.start(wrapped.argv, dir, wrapped.environment, inheritEnv = false) })
+                val result = run.run(check.run, cwd, env, check.timeoutMs, keepAll = true)
+                // A check that never started has no denials to read.
+                val denials = if (result.startError != null) null else checks.denials(wrapped)
+                return commandResult(result).copy(sandbox = denials)
+            } finally {
+                runCatching { wrapped.release() }
+            }
+        } finally {
+            // A link the check left is deleted, never followed (Loop-244): a check that linked a folder of the home from
+            // its TMPDIR would otherwise make Loop, outside the sandbox, delete the folder's files.
+            runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
+        }
+    }
+
+    private fun couldNotStart(reason: String) = CheckResult(null, timedOut = false, durationMs = 0, startError = reason)
+
+    private fun commandResult(result: ShellResult) =
+        CheckResult(
+            exitCode = result.exitCode,
+            timedOut = result.timedOut,
+            durationMs = result.durationMs,
+            startError = result.startError?.let { "requires perl on PATH: $it" },
+            output = result.fullOutput.orEmpty(),
+            outputTruncated = result.fullOutputTruncated,
+        )
 }

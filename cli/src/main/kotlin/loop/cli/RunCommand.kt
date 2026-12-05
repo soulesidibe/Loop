@@ -282,6 +282,8 @@ class RunCommand(
         claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m5-21: Codex in the sandbox, runner or reviewer, runs on its agent login, so it must be signed in there.
         codexLoginRefusal(workflow, runnerSandbox)?.let { fail(it) }
+        // m5-23: nor does a check, so a sandbox of the checks that cannot be built stops the run here.
+        checkSandboxFor(workflow, host)?.onFailure { fail("cannot build the sandbox of the checks: ${it.sentence()}") }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
@@ -388,13 +390,16 @@ class RunCommand(
         // m2-03: a check runs code the agent wrote, so it gets the agent env policy, never the full host env, and
         // the orchestrator adds only the issue and attempt ids: no tool config and no launcher on PATH. m5-11: of the
         // host only the basic names and agent.env_allow; a holdout gets LOOP_HOLDOUT from the verification.
+        // m5-23: under a sandbox kind other than none, a command check starts in the check profile and a holdout check in
+        // the holdout profile, the only one that reads the holdout folder.
         val checksOf = { wf: WorkflowFile ->
             val allowed = agentEnvAllowedNames(wf)
-            val runner = coreCheckRunnerOf(wf)
-            CheckRunner {
+            val runner = coreCheckRunnerOf(wf, checkSandboxFor(wf, host))
+            CheckRunner.byProcess {
                 check,
                 cwd,
                 env,
+                process,
                 ->
                 // m4-26: a command check that declares `resource:` holds a resource of that kind while it runs.
                 val waiting = { kind: String, waited: Duration ->
@@ -409,7 +414,7 @@ class RunCommand(
                     )
                 }
                 withCheckResource(resourceGrants, check, env, waiting) { resourceEnv ->
-                    runner.run(check, cwd, agentEnvironment(overrides = env + resourceEnv, allowed = allowed, host = host.rawEnv))
+                    runner.run(check, cwd, agentEnvironment(overrides = env + resourceEnv, allowed = allowed, host = host.rawEnv), process)
                 }
             }
         }

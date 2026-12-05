@@ -103,6 +103,25 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `a pinned workspace is neither deleted, renamed nor made again, after every rule that allows a write (m5-23)`() {
+        val lines =
+            render(
+                SandboxProfile(
+                    writable = listOf(SandboxPath("/ws/Loop-1"), SandboxPath("/T")),
+                    denied = listOf(SandboxPath("/ws")),
+                    exceptions = listOf(SandboxPath("/ws/Loop-1")),
+                    secrets = listOf(SandboxPath("/Users/me/.ssh")),
+                    pinned = listOf(SandboxPath("/ws/Loop-1", Match.Literal)),
+                ),
+            )
+
+        val pinned = lines.indexOfRule("(deny file-write-unlink file-write-create (literal \"/ws/Loop-1\") $with)")
+        val secrets = lines.indexOfRule("(deny file-read* file-write* (subpath \"/Users/me/.ssh\") $with)")
+        assertTrue(secrets < pinned, "the pin comes after the path rules")
+        assertTrue(lines.drop(pinned + 1).none { it.startsWith("(allow file-") }, "no file rule after the pin reopens the entry")
+    }
+
+    @Test
     fun `a denied executable is refused by its literal path or by a prefix`() {
         val lines =
             render(
@@ -139,6 +158,18 @@ class SeatbeltRenderTest {
         assertTrue(denyMach < allowMach)
         assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target same-sandbox))"))
         assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info* (target same-sandbox))"))
+        assertTrue(
+            lines.none { it == "(allow signal (target others))" || it == "(allow process-info*)" },
+            "a profile watches other processes",
+        )
+    }
+
+    @Test
+    fun `m5-26 a profile with other processes signals and inspects every process, after the denies`() {
+        val lines = render(SandboxProfile(otherProcesses = true))
+
+        assertTrue(lines.indexOfRule("(deny signal $with)") < lines.indexOfRule("(allow signal (target others))"))
+        assertTrue(lines.indexOfRule("(deny process-info* $with)") < lines.indexOfRule("(allow process-info*)"))
     }
 
     @Test

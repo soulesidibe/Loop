@@ -127,6 +127,35 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
         }
 
     @Test
+    fun `a link the reviewer leaves in its folder never makes Loop delete the link's target`() =
+        runBlocking {
+            val victim = Files.createDirectories(folder.resolve("owner/Documents/victim"))
+            val file = victim.resolve("thesis.txt").also { it.writeText("keep me") }
+            val claude =
+                fakeClaude(
+                    """cat > /dev/null
+ln -s '$victim' "${'$'}TMPDIR/l"
+echo '{"type":"result","is_error":false,"result":"ok"}'""",
+                )
+            val loopHome = Files.createDirectories(folder.resolve("loop-home"))
+            val sandbox = FakeRunnerSandbox(loopHome)
+            val reviewer =
+                ClaudeCodeRiskReviewer(
+                    claude.toString(),
+                    host,
+                    emptySet(),
+                    null,
+                    DeniedCommands.ENTRIES,
+                    ClaudeSandbox(sandbox, host, prepareHome = { Result.success(Unit) }),
+                )
+
+            assertEquals("ok", reviewer.review(request()).getOrThrow().text)
+
+            assertTrue(file.exists(), "Loop deleted the target of the reviewer's link")
+            assertEquals("keep me", file.readText())
+        }
+
+    @Test
     fun `the answer is the result text with its usage and cost, from a read only run in the workspace`() =
         runBlocking {
             val result =
