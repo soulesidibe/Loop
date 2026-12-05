@@ -11,39 +11,40 @@ import loop.api.IncompleteDenialsException
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
-import loop.runner.claudecode.AgentHomeSecurity
+import loop.runner.acp.AgyAgentHome
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexSandbox
+import loop.runner.process.AgentHome
+import loop.runner.process.AgentHomeSecurity
+import loop.runner.process.SafeTree
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
-import kotlin.io.path.deleteRecursively
 
 /**
- * Makes Claude Code's agent [home] under [loopHome] ready for a sign in (m5-19): its folders mode 0700 and its config
+ * Makes a runtime's agent [home] under [loopHome] ready for a sign in (m5-19, agy's since m5-22b): its folders mode 0700 and its config
  * rewritten, the home excluded from Time Machine, then its keychain made with its empty password, the default and only
  * user keychain of that `HOME`, by `security` wrapped by [sandbox] inside the setup profile, which writes the agent home
  * whole, the search list in its preferences included, and nothing else: a mistake can never change the owner's search
  * list or default keychain ([paths] are this machine's, [hostEnv] gives `USER`). [excludeFromBackup] is
- * [ClaudeAgentHome.excludeFromBackup], `tmutil addexclusion`, which takes about 11 seconds on macOS 27 with no backup
+ * [AgentHome.excludeFromBackup], `tmutil addexclusion`, which takes about 11 seconds on macOS 27 with no backup
  * destination: tests that do not check the exclusion pass their own. Fails with a sentence naming the step.
  */
 fun setUpAgentHome(
-    home: ClaudeAgentHome,
+    home: AgentHome,
     sandbox: Sandbox,
     paths: HostPaths,
     loopHome: Path,
     hostEnv: Map<String, String>,
-    excludeFromBackup: (ClaudeAgentHome) -> Result<Unit> = ClaudeAgentHome::excludeFromBackup,
+    excludeFromBackup: (AgentHome) -> Result<Unit> = AgentHome::excludeFromBackup,
 ): Result<Unit> =
     runCatching {
         runCatching { home.writeConfig() }.onFailure {
@@ -56,16 +57,16 @@ fun setUpAgentHome(
             Profiles
                 .agentHome(SandboxConfig(SEATBELT), DenyList(), home.setupNeeds(), loopHome, null, paths)
                 .getOrElse { throw IllegalStateException("cannot build the profile of the agent home's setup: ${it.sentence()}", it) }
-        home.createKeychain(AgentHomeSecurity(home, hostEnv, sandbox, setup)).onFailure {
-            throw IllegalStateException("cannot make the agent keychain ${home.keychain}: ${it.sentence()}", it)
+        home.createKeychain(AgentHomeSecurity(home.root, hostEnv, sandbox, setup)).onFailure {
+            throw IllegalStateException("cannot make the agent keychain ${home.agentKeychain.keychain}: ${it.sentence()}", it)
         }
     }
 
 private const val SEATBELT = "seatbelt"
 
 /**
- * What the sign in says of the sandbox's denials [read] of `claude auth login`: a line per denial, then, when the read was
- * incomplete or failed, a line saying so, since the list may then miss some.
+ * What the sign in [prefix] says of the sandbox's denials [read] of the runtime's login: a line per denial, then, when
+ * the read was incomplete or failed, a line saying so, since the list may then miss some.
  */
 internal fun signInDenialLines(
     read: Result<List<SandboxDenial>>,
@@ -110,7 +111,7 @@ class SignInCommand(
     host: Host,
 ) : CliktCommand(name = "sign-in") {
     init {
-        subcommands(SignInClaudeCodeCommand(host), SignInCodexCommand(host))
+        subcommands(SignInClaudeCodeCommand(host), SignInCodexCommand(host), SignInAgyCommand(host))
     }
 
     override fun help(context: Context): String = "Sign a runtime in in its own agent home, for its runs in the sandbox"
@@ -119,95 +120,177 @@ class SignInCommand(
 }
 
 /**
- * `loop sign-in claude-code` (m5-19): makes Claude Code's agent home under `LOOP_HOME` and its keychain when missing,
- * rewrites the home's config files, then runs `claude auth login` there, with the agent home's `HOME` and
- * `CLAUDE_CONFIG_DIR`, inside the Seatbelt sandbox, never with more reach than an agent: the home folder unreadable but
- * the agent home and the `claude` it runs, all of `~/Library/Keychains` denied, `lsopen`, `appleevent-send` and
- * `job-creation` refused, so the owner opens the printed address by hand. The keychain is made inside a profile that
- * writes only the agent home, so `security` never changes the owner's search list or default keychain. The browser sign
- * in is the owner's: Loop reads nothing of the login. It refuses to run without the Seatbelt sandbox, off macOS for
- * example, and exits with the code of `claude auth login`.
+ * `loop sign-in <runtime>` for a runtime with an agent home of Loop's (m5-19, agy's since m5-22b): makes the agent home
+ * under `LOOP_HOME` and its keychain when missing, rewrites the home's config files first, then runs the runtime's own
+ * login ([loginArgv]) at the real path of its command, with the agent home's `HOME`, inside the Seatbelt sandbox, never
+ * with more reach than an agent: the home folder unreadable but the agent home and the command it runs, all of
+ * `~/Library/Keychains` denied, `lsopen`, `appleevent-send` and `job-creation` refused, so the owner opens the printed
+ * address by hand. The keychain is made inside a profile that writes only the agent home, so `security` never changes the
+ * owner's search list or default keychain. The browser sign in is the owner's: Loop reads nothing of the login. It
+ * refuses to run without the Seatbelt sandbox, off macOS for example, and exits with the code of the login.
  */
-class SignInClaudeCodeCommand(
-    private val host: Host,
-) : GuardedCommand("claude-code", host) {
+abstract class AgentSignInCommand(
+    name: String,
+    protected val host: Host,
+    defaultCommand: String,
+) : GuardedCommand(name, host) {
     private val command by option(
         "--command",
-        help = "The Claude Code command to sign in with, default claude, looked up on PATH",
-    ).default(DEFAULT_COMMAND)
+        help = "The command to sign in with, default $defaultCommand, looked up on PATH",
+    ).default(defaultCommand)
 
-    override fun help(context: Context): String = "Sign Claude Code in in its agent home, the login kept in its agent keychain"
+    /** The agent home of `LOOP_HOME` [loopHome]. */
+    protected abstract fun home(loopHome: Path): AgentHome
+
+    /** The runtime's own login at the [real] path of its command, run in [home]. */
+    protected abstract fun loginArgv(
+        home: AgentHome,
+        real: Path,
+    ): List<String>
+
+    /** What the runtime's login needs in its environment besides `HOME`, its own [temp] as `TMPDIR` and the basic names. */
+    protected open fun loginEnvironment(
+        home: AgentHome,
+        temp: Path,
+    ): Map<String, String> = emptyMap()
+
+    /** What the sign in does in [home] once its config is rewritten, before the login. */
+    protected open fun beforeLogin(home: AgentHome) = Unit
 
     override fun body(scope: RedactorScope) {
-        val home = ClaudeAgentHome.of(host.loopHome)
+        val home = home(host.loopHome)
         val provider =
             host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
                 ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
-        val claude =
-            resolveCommand(command, host.rawEnv)?.let { Path.of(it) } ?: fail("cannot find $command, install Claude Code or pass --command")
+        val linked =
+            resolveCommand(command, host.rawEnv)?.let { Path.of(it) }
+                ?: fail("cannot find $command, install ${home.runtime} or pass --command")
+        // A command that is a link, in the home folder for example, runs at its real path, which the profile reads.
+        val real = runCatching { linked.toRealPath() }.getOrElse { fail("cannot resolve $linked: ${it.sentence()}") }
         val paths =
             hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
         val sandbox = provider.create()
         setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv, host.excludeFromBackup).onFailure { fail(it.message.orEmpty()) }
+        runCatching { beforeLogin(home) }.onFailure { fail("cannot prepare the agent home ${home.root}: ${it.sentence()}") }
         // An agent can write the keychain folder, so security unlocks it inside the agent home's profile.
+        checkStateFolders(home, home.keychainNeeds())
         val keychainProfile =
             Profiles
                 .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
                 .getOrElse { fail("cannot build the profile that unlocks the agent keychain: ${it.sentence()}") }
+        checkStateFolders(home, home.keychainNeeds())
         home
-            .unlock(AgentHomeSecurity(home, host.rawEnv, sandbox, keychainProfile))
-            .onFailure { fail("cannot unlock the agent keychain ${home.keychain}: ${it.sentence()}") }
-        val temp = Files.createTempDirectory(paths.userTemp, TEMP_PREFIX)
+            .unlock(AgentHomeSecurity(home.root, host.rawEnv, sandbox, keychainProfile))
+            .onFailure { fail("cannot unlock the agent keychain ${home.agentKeychain.keychain}: ${it.sentence()}") }
+        val temp = Files.createTempDirectory(paths.userTemp, "${home.runtime.lowercase().replace(' ', '-')}-sign-in-")
         try {
-            val claudeFiles = listOf(claude, runCatching { claude.toRealPath() }.getOrDefault(claude)).distinct()
+            val files = listOf(linked, real).distinct()
+            checkStateFolders(home, home.signInNeeds())
             val profile =
                 Profiles
-                    .agentHome(SandboxConfig(SEATBELT, readHome = claudeFiles), DenyList(), home.signInNeeds(), host.loopHome, temp, paths)
+                    .agentHome(SandboxConfig(SEATBELT, readHome = files), DenyList(), home.signInNeeds(), host.loopHome, temp, paths)
                     .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
-            echo("Signing Claude Code in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            checkStateFolders(home, home.signInNeeds())
+            echo("Signing ${home.runtime} in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            val argv = loginArgv(home, real)
             val code =
                 runOnTerminal(
-                    sandbox.wrap(SandboxCommand(listOf(claude.toString(), "auth", "login"), home.root, environment(home, temp)), profile),
+                    sandbox.wrap(SandboxCommand(argv, home.root, environment(home, temp)), profile),
                     home.root,
-                    CLAUDE_SIGN_IN_PREFIX,
+                    home.signInCommand,
                 ) { echo(redact(it), err = true) }
             if (code != 0) {
-                echo(redact("loop sign-in claude-code: claude auth login exited with $code."), err = true)
+                val login = (listOf(linked.fileName.toString()) + argv.drop(1)).joinToString(" ")
+                echo(redact("${home.signInCommand}: $login exited with $code."), err = true)
                 throw ProgramResult(code)
             }
-            echo("Claude Code is signed in in ${home.keychain}.")
+            echo("${home.runtime} is signed in in ${home.agentKeychain.keychain}.")
         } finally {
             removeSignInTemp(temp)
         }
     }
 
-    /** The sign in's environment: the agent home's `HOME` and `CLAUDE_CONFIG_DIR`, its own [temp], and the host's basic names. */
+    /** The sign in's environment: the agent home's `HOME`, its own [temp], the host's basic names and [loginEnvironment]. */
     private fun environment(
-        home: ClaudeAgentHome,
+        home: AgentHome,
         temp: Path,
     ): Map<String, String> =
-        BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() + home.environment(home.configDir) +
-            mapOf("TMPDIR" to temp.toString(), "CLAUDE_CODE_TMPDIR" to temp.createDirectories().toString())
+        BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() +
+            mapOf("HOME" to home.root.toString(), "TMPDIR" to temp.toString()) + loginEnvironment(home, temp)
+
+    /** Fails when a folder of the agent home [needs] makes writable is not its own, before and after a profile's build. */
+    private fun checkStateFolders(
+        home: AgentHome,
+        needs: SandboxNeeds,
+    ) = runCatching {
+        home.checkStateFolders(needs)
+    }.getOrElse { fail("${it.sentence()}, run `${home.signInCommand}` again once it is a folder") }
 
     private fun fail(message: String): Nothing = throw StartupFailure(message)
 
     private companion object {
-        const val DEFAULT_COMMAND = "claude"
-        const val TEMP_PREFIX = "claude-sign-in-"
         val BASIC_NAMES = listOf("PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL")
     }
 }
 
 /**
- * Deletes the sign in's temporary folder [temp] and what it holds. `claude auth login` wrote it in the sandbox, so a link
- * in it is deleted, never followed (Loop-244). A failure is ignored, so it never hides the sign in's result.
+ * `loop sign-in claude-code` (m5-19): `claude auth login` in Claude Code's agent home, with `CLAUDE_CONFIG_DIR` the
+ * agent home's config folder, see [AgentSignInCommand].
  */
-@OptIn(ExperimentalPathApi::class)
-internal fun removeSignInTemp(temp: Path) {
-    runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
+class SignInClaudeCodeCommand(
+    host: Host,
+) : AgentSignInCommand("claude-code", host, "claude") {
+    override fun help(context: Context): String = "Sign Claude Code in in its agent home, the login kept in its agent keychain"
+
+    override fun home(loopHome: Path): AgentHome = ClaudeAgentHome.of(loopHome)
+
+    override fun loginArgv(
+        home: AgentHome,
+        real: Path,
+    ): List<String> = listOf(real.toString(), "auth", "login")
+
+    override fun loginEnvironment(
+        home: AgentHome,
+        temp: Path,
+    ): Map<String, String> {
+        val claude = home as ClaudeAgentHome
+        return claude.environment(claude.configDir) + mapOf("CLAUDE_CODE_TMPDIR" to temp.createDirectories().toString())
+    }
 }
+
+/**
+ * `loop sign-in agy` (m5-22b): `agy acp --login` in agy's agent home, with its own gemini dir, emptied first, so the
+ * login lands in the agent keychain as the item of [AgyAgentHome.SERVICE], see [AgentSignInCommand].
+ */
+class SignInAgyCommand(
+    host: Host,
+) : AgentSignInCommand("agy", host, "agy") {
+    override fun help(context: Context): String = "Sign agy in in its agent home, the login kept in its agent keychain"
+
+    override fun home(loopHome: Path): AgentHome = AgyAgentHome.of(loopHome)
+
+    override fun loginArgv(
+        home: AgentHome,
+        real: Path,
+    ): List<String> = (home as AgyAgentHome).signInArgv(real)
+
+    override fun beforeLogin(home: AgentHome) = (home as AgyAgentHome).writeSignInDir()
+}
+
+/**
+ * Deletes the sign in's temporary folder [temp] and what it holds. The runtime's login wrote it in the sandbox, and may
+ * have left a process running that still does, so it is first moved aside in one rename under a `loop` name of its
+ * folder, which every profile denies, then deleted there, a link deleted and never followed (Loop-244, m5-22b,
+ * [SafeTree.remove]). A failure is ignored, so it never hides the sign in's result.
+ */
+internal fun removeSignInTemp(temp: Path) {
+    runCatching { SafeTree.remove(temp, temp.toAbsolutePath().parent, "could not remove $temp", SIGN_IN_GONE_PREFIX) }
+}
+
+/** The name of a sign in's temporary folder moved aside to be deleted, under the `loop` prefix every profile denies. */
+private const val SIGN_IN_GONE_PREFIX = "loop-sign-in-gone-"
 
 /**
  * The command and the profile of Codex's sign in (m5-21): [codex] `login`, with `--device-auth` when [deviceAuth], run by
@@ -316,8 +399,7 @@ class SignInCodexCommand(
             echo("Codex is signed in in ${home.login}.")
         } finally {
             // Never through a link: the sign in wrote the folder.
-            @OptIn(ExperimentalPathApi::class)
-            temp.deleteRecursively()
+            removeSignInTemp(temp)
         }
     }
 

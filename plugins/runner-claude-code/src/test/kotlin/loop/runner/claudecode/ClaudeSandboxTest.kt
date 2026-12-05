@@ -20,6 +20,8 @@ import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.runner.process.ProcessGroupLauncher
+import loop.runner.process.SecurityCommand
+import loop.runner.process.SecurityOutcome
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -248,7 +250,7 @@ class ClaudeSandboxTest {
 
     @Test
     fun `a keychain or a folder of the agent home replaced by a link is refused, its target's mode never changed`() {
-        val security = ClaudeAgentHome.SecurityCommand { ClaudeAgentHome.Outcome(0, "") }
+        val security = SecurityCommand { SecurityOutcome(0, "") }
         val ownerFile = ownerHome.resolve("notes.txt").also { it.writeText("mine") }
         val ownerFolder = ownerHome.resolve("Projects").createDirectories()
         Files.setPosixFilePermissions(ownerFile, PosixFilePermissions.fromString("rw-r--r--"))

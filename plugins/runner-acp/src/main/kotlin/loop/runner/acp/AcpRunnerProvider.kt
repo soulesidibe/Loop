@@ -41,8 +41,8 @@ class AcpRunnerProvider : RunnerProvider {
     ): AgentRunner = create(config, env, holdoutDir, denyList, null)
 
     /**
-     * The runner whose every process starts wrapped by [sandbox] (m5-22a), null without one. It still declares no
-     * `sandbox` capability, so `loop run` refuses it under a sandbox until agy's agent home lands (m5-22b).
+     * The runner whose every process starts wrapped by [sandbox] (m5-22a), null without one, `agy` with its own agent
+     * home as `HOME` (m5-22b).
      */
     override fun create(
         config: Map<String, Any?>,

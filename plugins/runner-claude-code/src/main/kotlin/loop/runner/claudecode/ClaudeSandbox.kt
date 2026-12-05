@@ -6,6 +6,7 @@ import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SandboxLaunch
 import java.nio.file.Files
@@ -205,16 +206,18 @@ class ClaudeSandbox(
     }
 
     /**
-     * Throws when a folder a profile of [session] is built from may have moved (Loop-252): each of [Session.nodes] and the
-     * agent home's keychain folder must be a folder and no link, and the session's root its own real path. Run before and
-     * after the build: the core builds a rule from a real path, so a node that was a link during the build may have opened
-     * its target. With the nodes pinned in every profile, no process can swap one back between the build and this check.
+     * Throws when a folder a profile of [session] is built from may have moved (Loop-252): each of [Session.nodes] must be
+     * a folder and no link, the agent home's keychain folder too ([loop.runner.process.AgentHome.checkStateFolders], shared
+     * with agy's agent home since m5-22b), and the session's root its own real path. Run before and after the build: the
+     * core builds a rule from a real path, so a node that was a link during the build may have opened its target. With the
+     * nodes pinned in every profile, no process can swap one back between the build and this check.
      */
     private fun checkNodes(session: Session) {
-        (session.nodes + listOf(home.keychains)).forEach { folder ->
+        session.nodes.forEach { folder ->
             check(!Files.isSymbolicLink(folder)) { "the folder $folder is a link, which Loop never follows" }
             check(Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) { "the folder $folder is not a folder" }
         }
+        home.checkStateFolders(home.needs(session.config))
         val real = session.root.toRealPath()
         check(real == session.root) { "the session folder ${session.root} is $real, which Loop never follows" }
     }
