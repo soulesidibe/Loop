@@ -972,6 +972,16 @@ class ProfilesTest {
     }
 
     @Test
+    fun `Gradle's daemon, client and workers talk over the IPv6 loopback address, unless the workflow names another`() {
+        val merged = Profiles.environment(sandbox, mapOf("PATH" to "/usr/bin"), workspace, attemptTemp)
+        assertEquals("::1", merged["GRADLE_DAEMON_BIND_ADDRESS"])
+
+        val named = Profiles.environment(sandbox, mapOf("GRADLE_DAEMON_BIND_ADDRESS" to "127.0.0.1"), workspace, attemptTemp)
+        assertEquals("127.0.0.1", named["GRADLE_DAEMON_BIND_ADDRESS"])
+        assertFalse("GRADLE_DAEMON_BIND_ADDRESS" in Profiles.environment(SandboxConfig(SandboxConfig.NONE), emptyMap(), workspace, attemptTemp))
+    }
+
+    @Test
     fun `with the attempt's network proxy in the env, Gradle gets its address and secret as system properties in GRADLE_OPTS`() {
         val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
         val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
