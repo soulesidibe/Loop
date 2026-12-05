@@ -68,8 +68,10 @@ object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
 /**
  * m5-31: Loop ran the [COMMAND] a human approved for the mid run request [REQUEST], host side in the attempt's workspace
  * in the check profile: its [EXIT_CODE] when it ended by itself, [TIMED_OUT] `true` when Loop stopped it at its timeout,
- * how long it ran ([DURATION_MS]), and the [ERROR] that kept it from starting. Its output goes to the agent only, never
- * to the store. Recorded once per request, so a restart never runs it again.
+ * and how long it ran ([DURATION_MS]). [STOPPED] says Loop stopped it before its end, `turn_ended` or `attempt_ended`,
+ * and then [STOP_JOINED] `false` says its run had not ended within the wait of the stop, so its processes may have
+ * outlived it. Its output goes to the agent only, never to the store. Recorded once per request, so a restart never runs
+ * it again.
  */
 object ApprovedCommandRan : EventDefinition("approved_command_ran") {
     const val REQUEST = ApprovalRequestedMidRun.REQUEST
@@ -77,7 +79,8 @@ object ApprovedCommandRan : EventDefinition("approved_command_ran") {
     const val EXIT_CODE = "exit_code"
     const val TIMED_OUT = "timed_out"
     const val DURATION_MS = "duration_ms"
-    const val ERROR = "error"
+    const val STOPPED = "stopped"
+    const val STOP_JOINED = "stop_joined"
 
     override val trace = TraceShow.TIMELINE
     override val human = HumanShow.ISSUE
@@ -89,12 +92,38 @@ object ApprovedCommandRan : EventDefinition("approved_command_ran") {
         data: Map<String, String>,
         facts: HumanFacts,
     ): String {
+        val stopped = data[STOPPED]?.let { if (it == "attempt_ended") "the attempt ended" else "the turn ended" }
         val end =
             when {
-                data[ERROR] != null -> "it could not start"
+                stopped != null && data[STOP_JOINED] == "false" -> "stopped when $stopped, still not ended after the wait"
+                stopped != null -> "stopped when $stopped"
                 data[TIMED_OUT] == "true" -> "stopped at its timeout"
                 else -> "exit ${data[EXIT_CODE].orEmpty()}"
             }
         return "ran the approved command ${data[COMMAND].orEmpty()} (request ${data[REQUEST].orEmpty()}), $end"
     }
+}
+
+/**
+ * m5-31: Loop did not start the [COMMAND] a human approved for the mid run request [REQUEST], for [REASON]: it is not a
+ * command of the attempt's `approvals.commands`, the approval is older than the request's timeout, or the command could
+ * not start. Recorded when the agent is told; the request is then over, and the same action asked again is a new request
+ * a human answers anew.
+ */
+object ApprovedCommandRefused : EventDefinition("approved_command_refused") {
+    const val REQUEST = ApprovalRequestedMidRun.REQUEST
+    const val COMMAND = ApprovalRequestedMidRun.COMMAND
+    const val REASON = "reason"
+
+    override val trace = TraceShow.TIMELINE
+    override val human = HumanShow.ISSUE
+    override val sample =
+        mapOf(REQUEST to "3f9a1c2e", COMMAND to "make deploy-staging", REASON to "the approval is 31 minutes old, over the 30 allowed")
+
+    /** `did not run the approved command make deploy-staging (request 3f9a1c2e): <reason>`. */
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ): String =
+        "did not run the approved command ${data[COMMAND].orEmpty()} (request ${data[REQUEST].orEmpty()}): ${data[REASON].orEmpty()}"
 }

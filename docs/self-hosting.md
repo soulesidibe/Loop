@@ -207,6 +207,8 @@ approvals:
     - make smoke-test
 ```
 
+Loop stops an approved command still running when the agent's turn ends, and waits for it, before it verifies or delivers anything, so the agent must poll for its output during the same turn. Loop starts it only within `approvals.timeout_minutes` of your approval. Your approval covers the command line as written, not what it runs: a script of the workspace that the command calls is whatever the agent left there, so list only commands whose effect you accept whatever the workspace holds. A command Loop could not start is recorded as refused, and the agent can ask for it again.
+
 The agent must ask for a command exactly as written there. A listed command that is also on the deny list is warned about at startup, since asking for it is refused at once. Loop's own `WORKFLOW.md` lists no command yet. Details in [the 30 minute timeout and the approved command](spec-decisions.md#the-30-minute-timeout-and-the-approved-command-extension-m5-31).
 
 ### Agent commands and the full build

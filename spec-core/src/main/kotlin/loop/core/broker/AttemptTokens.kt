@@ -48,6 +48,15 @@ interface AttemptBroker {
     fun grant(grant: AttemptGrant): Map<String, String>
 
     fun revoke(attemptId: AttemptId)
+
+    /** m5-31: a turn of the attempt starts, so a command a human approved may start again. */
+    fun turnStarting(attemptId: AttemptId) {}
+
+    /**
+     * m5-31: a turn of the attempt ended. The approved commands it started and still running are stopped, and this
+     * returns once they ended or a bound passed, before Loop applies the turn's requests and verifies.
+     */
+    suspend fun turnEnded(attemptId: AttemptId) {}
 }
 
 /**
@@ -85,12 +94,22 @@ class AttemptTokens(
 /**
  * The broker of `loop run` as the orchestrator sees it: [tokens] reached through the socket at [socket]. A revoke
  * also tells [revoked], the [ToolBroker]'s `forget`, so what the broker kept of the attempt goes with its token (m5-16).
+ * The turns' ends and starts go to [turns], the [ToolBroker] (m5-31).
  */
 class SocketBroker(
     private val socket: Path,
     private val tokens: AttemptTokens,
     private val revoked: (AttemptId) -> Unit = {},
+    private val turns: ToolBroker? = null,
 ) : AttemptBroker {
+    override fun turnStarting(attemptId: AttemptId) {
+        turns?.turnStarting(attemptId)
+    }
+
+    override suspend fun turnEnded(attemptId: AttemptId) {
+        turns?.turnEnded(attemptId)
+    }
+
     override fun grant(grant: AttemptGrant): Map<String, String> =
         mapOf(BrokerEnv.SOCKET to socket.toString(), BrokerEnv.TOKEN to tokens.grant(grant))
 

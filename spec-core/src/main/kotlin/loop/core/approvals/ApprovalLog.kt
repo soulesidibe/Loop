@@ -7,6 +7,7 @@ import loop.api.RunId
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
+import loop.core.events.ApprovedCommandRefused
 import kotlin.time.Duration
 import kotlin.time.Instant
 
@@ -33,12 +34,12 @@ data class ApprovalAnswer(
 
 /**
  * What Loop recorded of its run of an approved command (m5-31): its [exitCode] when it ended by itself, [timedOut] when
- * Loop stopped it, and the [error] that kept it from starting.
+ * Loop stopped it at its timeout, and [stopped], the wire name of a [RunStop], when Loop stopped it before its end.
  */
 data class CommandRan(
     val exitCode: Int?,
     val timedOut: Boolean,
-    val error: String?,
+    val stopped: String? = null,
 )
 
 /**
@@ -47,7 +48,8 @@ data class CommandRan(
  *
  * Since m5-31 a request nobody answered is denied at its [deadline], on Loop's clock ([timedOut]). Its notice and its
  * `loop status` entry stay until an operator answers it late: that answer is its [dismissal], which clears both and
- * changes nothing else, so the request stays denied. [ran] is what Loop recorded of its run of an approved command.
+ * changes nothing else, so the request stays denied. [ran] is what Loop recorded of its run of an approved command, and
+ * [refused] why Loop did not start it: a request so refused is over, and the same action asked again is a new request.
  */
 data class ApprovalRequest(
     val id: String,
@@ -64,6 +66,7 @@ data class ApprovalRequest(
     val deadline: Instant = at + DEFAULT_TIMEOUT,
     val dismissal: ApprovalAnswer? = null,
     val ran: CommandRan? = null,
+    val refused: String? = null,
 ) {
     /** Nobody answered it and nobody dismissed it: its notice stands and `loop status` lists it, timed out or not. */
     val pending: Boolean get() = answer == null && dismissal == null
@@ -84,12 +87,13 @@ data class ApprovalRequest(
  * The mid run approval requests folded from the store's events (m5-30): each `approval_requested_mid_run` is a
  * request, and its first `approval_request_answered` its answer, so a restart keeps both and no table is needed. An
  * answer to no known request, and every answer after the first, are left out. Since m5-31 a first answer marked
- * dismissed is the request's [ApprovalRequest.dismissal], never its answer, and its first `approved_command_ran` is
- * what Loop recorded of the command's run.
+ * dismissed is the request's [ApprovalRequest.dismissal], never its answer, its first `approved_command_ran` is what
+ * Loop recorded of the command's run, and its first `approved_command_refused` why Loop did not start it.
  */
 object ApprovalLog {
     /** The event kinds the fold reads, which a caller asks the store for. */
-    val KINDS: Set<String> = setOf(ApprovalRequestedMidRun.name, ApprovalRequestAnswered.name, ApprovedCommandRan.name)
+    val KINDS: Set<String> =
+        setOf(ApprovalRequestedMidRun.name, ApprovalRequestAnswered.name, ApprovedCommandRan.name, ApprovedCommandRefused.name)
 
     /** Every request of [events], in the order asked, each with its first answer. */
     fun requests(events: List<RecordedEvent>): List<ApprovalRequest> {
@@ -108,6 +112,10 @@ object ApprovalLog {
                 ApprovedCommandRan.name -> {
                     val request = requests[id] ?: continue
                     if (request.ran == null) requests[id] = request.copy(ran = ran(event))
+                }
+                ApprovedCommandRefused.name -> {
+                    val request = requests[id] ?: continue
+                    if (request.refused == null) requests[id] = request.copy(refused = event.data[ApprovedCommandRefused.REASON].orEmpty())
                 }
             }
         }
@@ -143,7 +151,7 @@ object ApprovalLog {
         CommandRan(
             exitCode = event.data[ApprovedCommandRan.EXIT_CODE]?.toIntOrNull(),
             timedOut = event.data[ApprovedCommandRan.TIMED_OUT] == "true",
-            error = event.data[ApprovedCommandRan.ERROR],
+            stopped = event.data[ApprovedCommandRan.STOPPED],
         )
 
     private fun answer(event: RecordedEvent): ApprovalAnswer? {
