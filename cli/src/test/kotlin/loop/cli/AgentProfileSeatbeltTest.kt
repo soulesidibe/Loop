@@ -790,33 +790,25 @@ class AgentProfileSeatbeltTest {
 
         run.assertSucceeded()
         assertEquals("built", out.readText())
-    }
 
-    @Test
-    @ResourceLock(GRADLE_PROBE_LOCK)
-    @DisabledIfEnvironmentVariable(
-        named = EXCLUDE_GRADLE,
-        matches = "1",
-        disabledReason = "Gradle daemon and offline build cases run in seatbelt-simulator.yml instead of per push",
-    )
-    fun `a Gradle build on a daemon started inside the profile succeeds, and the next build reuses that daemon`() {
         // Review round 3 of #277: the profile denies reading another sandbox's arguments and environment (kern.procargs),
-        // so a JVM's ProcessHandle.info() fails for a process outside the sandbox, its parent included. Gradle's client and
-        // a daemon it starts in the profile, at Loop's registry under the workspace's .scratch/, still build.
+        // so a JVM's ProcessHandle.info() fails for a process outside the sandbox, its parent included. A daemon Gradle
+        // starts in the profile, at Loop's registry under the workspace's .scratch/, still builds, and the next build
+        // reuses it.
         val first = workspace.resolve("gradle-probe/daemon-first.txt")
         val second = workspace.resolve("gradle-probe/daemon-second.txt")
-        val run =
+        val daemon =
             probe(
                 "cd gradle-probe && ./gradlew --offline --daemon -q probe -Pout='$first' && " +
                     "./gradlew --offline --daemon -q probe -Pout='$second' && ./gradlew --status",
                 300,
             )
 
-        run.assertSucceeded()
+        daemon.assertSucceeded()
         assertEquals("built", first.readText())
         assertEquals("built", second.readText())
-        val daemons = run.output.lines().filter { Regex("""^\s*\d+\s+(IDLE|BUSY)\b""").containsMatchIn(it) }
-        assertEquals(1, daemons.size, "one daemon ran both builds: ${run.describe()}")
+        val daemons = daemon.output.lines().filter { Regex("""^\s*\d+\s+(IDLE|BUSY)\b""").containsMatchIn(it) }
+        assertEquals(1, daemons.size, "one daemon ran both builds: ${daemon.describe()}")
     }
 
     /** What a probe command did: its exit code, its output and error merged, and what Seatbelt denied it. */
