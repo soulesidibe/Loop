@@ -121,14 +121,14 @@ internal class SeatbeltSandbox(
 
         /**
          * Whether a process under [profile] may write [path], by the order of the rendered rules: a secret or read only
-         * path never, a denied one only when an exception and writable, any other when writable.
+         * or unwritable path never, a denied one only when an exception and writable, any other when writable.
          */
         fun writableUnder(
             profile: SandboxProfile,
             path: String,
         ): Boolean {
             fun List<SandboxPath>.cover() = any { covers(it, path) }
-            if (profile.secrets.cover() || profile.readOnly.cover()) return false
+            if (profile.secrets.cover() || profile.readOnly.cover() || profile.unwritable.cover()) return false
             val writable = profile.writable.cover()
             return if (profile.denied.cover()) writable && profile.exceptions.cover() else writable
         }

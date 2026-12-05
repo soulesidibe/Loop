@@ -119,6 +119,44 @@ class SessionHolderTest {
         assertOwnerKept()
     }
 
+    @Test
+    fun `Loop-252 the workspace record stays in the holder across claims, a link in its place never read`() {
+        val workspace = root.resolve("workspaces/t-1").createDirectories()
+        val session = holder.claim()
+        holder.record(workspace)
+
+        val next = holder.claim()
+
+        assertEquals(workspace, holder.recorded())
+        assertEquals(
+            setOf(next.fileName.toString(), "workspace"),
+            holder.folder
+                .listDirectoryEntries()
+                .map { it.fileName.toString() }
+                .toSet(),
+        )
+        assertFalse(session.exists())
+        Files.delete(holder.folder.resolve("workspace"))
+        Files.createSymbolicLink(holder.folder.resolve("workspace"), owner.resolve("keep.txt"))
+        assertEquals(null, holder.recorded(), "a record that is a link is never read")
+    }
+
+    @Test
+    fun `Loop-252 discarding the holder's sessions moves each out of reach, then deletes it, a link never followed`() {
+        val session = holder.claim()
+        Files.createSymbolicLink(session.resolve("config"), owner)
+        session
+            .resolve("tmp")
+            .createDirectories()
+            .resolve("x")
+            .writeText("x")
+
+        holder.discardAll()
+
+        assertEquals(emptyList(), holder.folder.listDirectoryEntries(), "every session is gone")
+        assertOwnerKept()
+    }
+
     private fun assertOwnerKept() {
         assertEquals(listOf(owner.resolve("keep.txt")), owner.listDirectoryEntries(), "the owner's folder holds what it held")
         assertEquals("owner's", owner.resolve("keep.txt").readText())
