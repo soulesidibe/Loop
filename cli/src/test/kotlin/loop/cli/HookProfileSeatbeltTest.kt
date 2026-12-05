@@ -577,14 +577,17 @@ class HookProfileSeatbeltTest {
         val plant = "echo evil > '$through/made-by-loop/sub/evil.plist'"
 
         val before = hookIn(shared, config, WorkspaceKey("Probe-16"), HookName.AFTER_CREATE, plant)
-        val swapped =
-            hookIn(shared, SandboxConfig(kind = "seatbelt"), WorkspaceKey("Probe-17"), HookName.AFTER_CREATE, "mv dir dir-moved && ln -s '$library' dir")
+        val swap = "mv dir dir-moved && ln -s '$library' dir"
+        val swapped = hookIn(shared, SandboxConfig(kind = "seatbelt"), WorkspaceKey("Probe-17"), HookName.AFTER_CREATE, swap)
         val after = hookIn(shared, config, WorkspaceKey("Probe-16"), HookName.BEFORE_RUN, plant)
 
         assertEquals(null, before.exitCode, "the hook started: ${describe(before)}")
         assertTrue("the symbolic link $through" in before.output, describe(before))
         assertFalse(folder.resolve("made-by-loop").exists(), "Loop made a folder through the link")
-        assertTrue(swapped.ok && Files.isSymbolicLink(folder), "the other issue's hook swaps a folder of its workspace: ${describe(swapped)}")
+        assertTrue(
+            swapped.ok && Files.isSymbolicLink(folder),
+            "the other issue's hook swaps a folder of its workspace: ${describe(swapped)}",
+        )
         assertEquals(null, after.exitCode, "the next hook started: ${describe(after)}")
         assertTrue("the symbolic link $through" in after.output, describe(after))
         assertEquals(emptyList(), Files.list(library).use { it.toList() }, "the stand in Library is unchanged, nothing made in it")

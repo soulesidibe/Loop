@@ -1388,7 +1388,9 @@ class ProfilesTest {
     @Test
     fun `m5-24 profiles built at once on one missing folder all make it or find it made`() {
         // Review round 7 of #220: eight builds at once failed 15 of 160 with "Loop could not make".
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        val pool =
+            java.util.concurrent.Executors
+                .newFixedThreadPool(8)
         try {
             repeat(20) { round ->
                 val config = sandbox.copy(writable = listOf(home.resolve("race/$round/a/b")))

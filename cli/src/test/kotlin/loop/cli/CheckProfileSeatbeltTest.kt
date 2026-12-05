@@ -246,7 +246,8 @@ class CheckProfileSeatbeltTest {
     fun `a granted folder reached through a link a check can change is refused, and the link's target stays unwritten`() {
         // Review round 6 of #220: a resource grants <R>/glink/LaunchAgents, <R>/glink a link to <workspace>/gdir. A check
         // moved gdir away and left a link to the owner's Library, and the next profile made its LaunchAgents writable.
-        // Now the walk sees the link gdir became, inside the workspace, and refuses the next profile, naming it.
+        // Now the next profile is refused, naming glink, the first link on the way, which root does not own (review round
+        // 7 of #220); before round 7 the walk refused it at gdir, the link a check left inside the workspace.
         val swapped = workspaceRoot.resolve("Probe-5").createDirectories()
         val gdir = swapped.resolve("gdir/LaunchAgents").createDirectories().parent
         val glink = Files.createSymbolicLink(root.resolve("glink"), gdir)
@@ -268,7 +269,7 @@ class CheckProfileSeatbeltTest {
         val rules = before.writable + before.pinned
         assertFalse(rules.any { it.path.startsWith(glink.toString()) || it.path.startsWith(gdir.toString()) }, "the first profile: $rules")
         assertTrue(Files.isSymbolicLink(gdir), "a check swaps a folder of its workspace: $swap")
-        assertTrue("the symbolic link $gdir" in after?.message.orEmpty(), "the next profile: $after")
+        assertTrue("the symbolic link $glink" in after?.message.orEmpty(), "the next profile: $after")
         assertEquals(emptyList(), Files.list(agents).use { it.toList() }, "the stand in LaunchAgents folder is unchanged: $write")
     }
 
