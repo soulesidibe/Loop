@@ -3,13 +3,14 @@ package loop.runner.claudecode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import loop.api.SandboxNeeds
+import loop.runner.process.AgentHome
+import loop.runner.process.AgentKeychain
+import loop.runner.process.SecurityCommand
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.text.Normalizer
-import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -31,16 +32,22 @@ import kotlin.io.path.writeText
  * only the keychain folder ([needs]); its config, written by Loop ([writeConfig]), and its `Library/Preferences` never.
  *
  * The keychain holds only Claude Code's login, which the agent may read anyway, so its password is empty. Loop makes it
- * the default and only user keychain of that `HOME` ([createKeychain]) with `HOME` set to the agent home, through a
+ * the default and only user keychain of that `HOME` ([AgentKeychain.create]) with `HOME` set to the agent home, through a
  * [SecurityCommand] the caller runs inside a profile that writes only the agent home, so a mistake never changes the
  * owner's search list or default keychain. Loop unlocks it before each start ([unlock]), since a restart locks it, and
  * checks the login by the item's attributes ([hasLogin]), never its value.
  */
 class ClaudeAgentHome(
     root: Path,
-) {
+) : AgentHome {
     /** The agent home, absolute: the `HOME` Claude Code runs with. */
-    val root: Path = root.toAbsolutePath().normalize()
+    override val root: Path = root.toAbsolutePath().normalize()
+
+    override val agentKeychain: AgentKeychain = AgentKeychain(this.root)
+
+    override val runtime: String = "Claude Code"
+
+    override val signInCommand: String = SIGN_IN_COMMAND
 
     /** Claude Code's config folder of the sign in, `CLAUDE_CONFIG_DIR` there and `CLAUDE_SECURESTORAGE_CONFIG_DIR` of every session. */
     val configDir: Path = this.root.resolve(CONFIG_DIR)
@@ -52,13 +59,13 @@ class ClaudeAgentHome(
     val settings: Path = configDir.resolve(SETTINGS)
 
     /** The keychain folder, writable where the login is: `security` makes a lock file there. */
-    val keychains: Path = this.root.resolve(KEYCHAINS)
+    val keychains: Path = agentKeychain.keychains
 
     /** The agent keychain, the default and only user keychain of the agent home. */
-    val keychain: Path = keychains.resolve(KEYCHAIN)
+    val keychain: Path = agentKeychain.keychain
 
     /** Where `security` keeps the agent home's search list and default keychain. */
-    val preferences: Path = this.root.resolve(PREFERENCES)
+    val preferences: Path = agentKeychain.preferences
 
     /**
      * The service of Claude Code's login item: `Claude Code-credentials-` and the first 8 hex digits of the SHA-256 of
@@ -68,7 +75,7 @@ class ClaudeAgentHome(
     val service: String = SERVICE_PREFIX + sha256(Normalizer.normalize(configDir.toString(), Normalizer.Form.NFC)).take(HASH_DIGITS)
 
     /** What Claude Code loads as config, instructions or code in the agent home: written by Loop, never writable. */
-    val config: List<Path> = listOf(preferences) + CONFIG.map(configDir::resolve)
+    override val config: List<Path> = listOf(preferences) + CONFIG.map(configDir::resolve)
 
     /**
      * The environment of a session whose config folder is [sessionConfig]: `HOME` the agent home, `CLAUDE_CONFIG_DIR`
@@ -98,7 +105,7 @@ class ClaudeAgentHome(
      * writable at the keychain folder, where the login lands, and at `.claude.json` (by prefix, since Claude Code writes it
      * through a temporary file beside it), where the account's metadata lands, its config never writable.
      */
-    fun signInNeeds(): SandboxNeeds =
+    override fun signInNeeds(): SandboxNeeds =
         SandboxNeeds(
             home = root,
             stateFolders = listOf(keychains),
@@ -109,29 +116,12 @@ class ClaudeAgentHome(
         )
 
     /**
-     * What `security` needs to unlock the agent keychain and look its login item up ([unlock], [hasLogin]), which Loop
-     * runs inside a profile of the agent home, since an agent can write the keychain folder: of the home folder only the
-     * agent home readable, so a keychain file an agent replaced with a link to the owner's login keychain is denied, only
-     * the keychain folder writable (`security` makes a lock file there), its config never, and the mach services of
-     * [MACH_SERVICES].
-     */
-    fun keychainNeeds(): SandboxNeeds =
-        SandboxNeeds(home = root, stateFolders = listOf(keychains), config = config, machServices = MACH_SERVICES)
-
-    /**
-     * What the setup of the keychain needs ([createKeychain]): the agent home readable and writable whole, its
-     * preferences included, where `security` keeps the search list and the default keychain of that `HOME`, and the
-     * mach services of [MACH_SERVICES], `com.apple.SecurityServer` among them.
-     */
-    fun setupNeeds(): SandboxNeeds = SandboxNeeds(home = root, stateFolders = listOf(root), machServices = MACH_SERVICES)
-
-    /**
      * Makes the agent home's folders, mode 0700, and rewrites what Claude Code loads as config: `settings.json` is Loop's
      * ([SETTINGS_JSON]), `CLAUDE.md` is removed, `agents/`, `skills/`, `commands/` and `plugins/` are emptied, and the
      * config keys of `.claude.json` ([resetGlobalConfig]) are reset. Run before each start of Claude Code in the agent
      * home and before the sign in.
      */
-    fun writeConfig() {
+    override fun writeConfig() {
         ownFolders()
         replace(settings, SETTINGS_JSON)
         configDir.resolve(CLAUDE_MD).deleteIfExists()
@@ -183,61 +173,10 @@ class ClaudeAgentHome(
         runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
 
     /**
-     * Makes the agent keychain with its empty password, unless it exists, the default and only user keychain of the
-     * agent home with no lock timeout, mode 0600, through [security], which runs `/usr/bin/security` with `HOME` set to
-     * the agent home inside a profile that writes only there. Fails naming the command that failed.
+     * Whether the agent keychain holds Claude Code's login item, the item [service], read by its attributes, never its
+     * value, see [AgentKeychain.hasItem].
      */
-    fun createKeychain(security: SecurityCommand): Result<Unit> =
-        runCatching {
-            ownFolders()
-            if (!keychain.exists()) security.require(listOf("create-keychain", "-p", "", keychain.toString()))
-            security.require(listOf("list-keychains", "-d", "user", "-s", keychain.toString()))
-            security.require(listOf("default-keychain", "-d", "user", "-s", keychain.toString()))
-            security.require(listOf("set-keychain-settings", keychain.toString()))
-            AgentFolders.chmod(keychain, FILE_MODE)
-        }
-
-    /**
-     * Excludes the agent home from Time Machine backups with `tmutil addexclusion`, a sticky exclusion kept by the folder
-     * itself, so the agent keychain and the session state never land in a backup. Fails naming why.
-     */
-    fun excludeFromBackup(): Result<Unit> =
-        runCatching {
-            val process =
-                ProcessBuilder(TMUTIL, "addexclusion", root.toString())
-                    .redirectErrorStream(true)
-                    .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
-                    .start()
-            val output = process.inputStream.readAllBytes().decodeToString()
-            if (!process.waitFor(TMUTIL_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                throw IllegalStateException("tmutil addexclusion did not end within $TMUTIL_SECONDS seconds")
-            }
-            check(process.exitValue() == 0) { "tmutil addexclusion failed, exit ${process.exitValue()}: ${output.trim().take(LINE_MAX)}" }
-        }
-
-    /** Unlocks the agent keychain with its empty password, since a restart locks it. Fails naming why. */
-    fun unlock(security: SecurityCommand): Result<Unit> =
-        runCatching {
-            if (!keychain.exists()) throw IllegalStateException("the agent keychain $keychain does not exist")
-            security.require(listOf("unlock-keychain", "-p", "", keychain.toString()))
-        }
-
-    /**
-     * Whether the agent keychain holds Claude Code's login item, the item [service], read by its attributes with
-     * `security find-generic-password` without `-g` or `-w`, so its value is never read. Fails when the keychain is
-     * missing or `security` fails otherwise than finding no item.
-     */
-    fun hasLogin(security: SecurityCommand): Result<Boolean> =
-        runCatching {
-            if (!keychain.exists()) throw IllegalStateException("the agent keychain $keychain does not exist")
-            val result = security.run(listOf("find-generic-password", "-s", service, keychain.toString()))
-            when (result.exitCode) {
-                0 -> true
-                NOT_FOUND -> false
-                else -> throw IllegalStateException("security find-generic-password failed, exit ${result.exitCode}: ${result.firstLine()}")
-            }
-        }
+    override fun hasLogin(security: SecurityCommand): Result<Boolean> = agentKeychain.hasItem(security, service)
 
     /**
      * The agent home's folders, made when missing, mode 0700. Every agent writes the keychain folder, so it may be a
@@ -246,15 +185,11 @@ class ClaudeAgentHome(
      */
     private fun ownFolders() {
         listOf(root, configDir, preferences).forEach(::ownFolder)
-        keychains.createDirectories()
-        AgentFolders.chmod(keychains, FOLDER_MODE)
+        agentKeychain.ownKeychains()
     }
 
-    /** A folder of the agent home that no sandboxed process writes, made when missing, mode 0700. */
-    private fun ownFolder(folder: Path) {
-        folder.createDirectories()
-        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
-    }
+    /** A folder of the agent home, made when missing, mode 0700. */
+    private fun ownFolder(folder: Path) = AgentKeychain.ownFolder(folder)
 
     /** Writes [text] to [file] through a temporary file beside it and a rename. */
     private fun replace(
@@ -271,35 +206,6 @@ class ClaudeAgentHome(
     }
 
     override fun toString(): String = "ClaudeAgentHome($root)"
-
-    /** Runs `/usr/bin/security` with arguments and gives its exit code and output, for [ClaudeAgentHome]'s keychain steps. */
-    fun interface SecurityCommand {
-        fun run(args: List<String>): Outcome
-
-        /** Runs [args] and fails naming the subcommand when it exits non zero. */
-        fun require(args: List<String>) {
-            val result = run(args)
-            if (result.exitCode !=
-                0
-            ) {
-                throw IllegalStateException("security ${args.first()} failed, exit ${result.exitCode}: ${result.firstLine()}")
-            }
-        }
-    }
-
-    /** What a `security` run gave: its [exitCode] and its [output], stdout and stderr together. */
-    data class Outcome(
-        val exitCode: Int,
-        val output: String,
-    ) {
-        fun firstLine(): String =
-            output
-                .lineSequence()
-                .firstOrNull { it.isNotBlank() }
-                .orEmpty()
-                .trim()
-                .take(LINE_MAX)
-    }
 
     companion object {
         /**
@@ -321,23 +227,8 @@ class ClaudeAgentHome(
         /** The environment variable that alone names the login item in Claude Code 2.1.330, see [environment]. */
         const val SECURE_STORAGE_ENV = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 
-        /**
-         * The mach services Claude Code and its tool calls look up: the keychain (`security` reads the login through
-         * `com.apple.SecurityServer`), the user and group lookups, the per user folders, notifications, the log, the
-         * certificate trust and file events. Every other lookup is denied.
-         */
-        val MACH_SERVICES: List<String> =
-            listOf(
-                "com.apple.SecurityServer",
-                "com.apple.system.opendirectoryd.libinfo",
-                "com.apple.system.opendirectoryd.membership",
-                "com.apple.bsd.dirhelper",
-                "com.apple.system.notification_center",
-                "com.apple.logd",
-                "com.apple.trustd",
-                "com.apple.trustd.agent",
-                "com.apple.FSEvents",
-            )
+        /** The mach services Claude Code and its tool calls look up, see [AgentKeychain.MACH_SERVICES]. */
+        val MACH_SERVICES: List<String> = AgentKeychain.MACH_SERVICES
 
         /** The agent home of `LOOP_HOME` [loopHome]. */
         fun of(loopHome: Path): ClaudeAgentHome = ClaudeAgentHome(loopHome.resolve(FOLDER))
@@ -346,16 +237,7 @@ class ClaudeAgentHome(
         private const val GLOBAL_CONFIG = ".claude.json"
         private const val SETTINGS = "settings.json"
         private const val CLAUDE_MD = "CLAUDE.md"
-        private const val KEYCHAINS = "Library/Keychains"
-        private const val KEYCHAIN = "agent.keychain-db"
-        private const val PREFERENCES = "Library/Preferences"
-        private const val FOLDER_MODE = "rwx------"
-        private const val FILE_MODE = "rw-------"
         private const val HASH_DIGITS = 8
-        private const val NOT_FOUND = 44
-        private const val LINE_MAX = 300
-        private const val TMUTIL = "/usr/bin/tmutil"
-        private const val TMUTIL_SECONDS = 30L
 
         /** Loop's user settings: none, the attempt's own come with `--settings`. */
         private const val SETTINGS_JSON = "{}\n"

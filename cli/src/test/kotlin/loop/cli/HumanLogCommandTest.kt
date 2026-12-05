@@ -40,6 +40,8 @@ class HumanLogCommandTest {
                 "HH:MM:SS  t-1  ran loop tool move review (exit 0)",
                 "HH:MM:SS  t-1  turn 1 finished, 1.3K tokens, \$0.01",
                 "HH:MM:SS  t-1  moved to review by the agent's request",
+                // m5-27: an attempt that ends with no verdict of Loop's own is audited on its own.
+                "HH:MM:SS  t-1  the audit found no violation and 0 findings for the evidence, refs, protected_files, sandbox_denials, network not audited",
                 "HH:MM:SS  t-1  attempt succeeded, the issue is in review",
                 "HH:MM:SS  run ended",
             ),
