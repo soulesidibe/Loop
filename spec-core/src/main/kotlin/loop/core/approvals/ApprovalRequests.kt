@@ -16,11 +16,16 @@ import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
 import loop.core.events.ApprovalRequestedMidRun
+import loop.core.events.ApprovedCommandRan
 import loop.core.events.PolicyDenied
 import loop.core.events.PrintableText
+import loop.core.verify.CheckRunner
+import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.HexFormat
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Which deny list entry an action matches (m5-30), its id, null when it matches none. `loop run` gives the runners'
@@ -35,7 +40,10 @@ fun interface DeniedAction {
 
 /**
  * The attempt that asks (m5-30), as the broker's grant knows it: its ids, its [runner] kind, which a `policy_denied`
- * names, and from the workflow it started with the [commands] of `approvals.commands` and the [deny] list.
+ * names, and from the workflow it started with the [commands] of `approvals.commands` and the [deny] list. Since m5-31
+ * the [timeout] of `approvals.timeout_minutes`, after which a request nobody answered is denied, its [workspace],
+ * where an approved command runs, null before it exists, and its [checks], the check runner an approved command runs
+ * through, null for none.
  */
 data class ApprovalAttempt(
     val projectId: ProjectId,
@@ -44,8 +52,11 @@ data class ApprovalAttempt(
     val identifier: String,
     val attemptId: AttemptId,
     val runner: String,
-    val commands: List<String>,
+    val commands: List<ApprovalCommand>,
     val deny: List<DenyEntry>,
+    val timeout: Duration = ApprovalRequest.DEFAULT_TIMEOUT,
+    val workspace: Path? = null,
+    val checks: () -> CheckRunner? = { null },
 )
 
 /** One answer to `request_approval`: its JSON text, the one the agent reads, and the error code of a structured failure. */
@@ -82,8 +93,11 @@ data class ApprovalReply(
  * for it. A request whose own store write outlasts [AttemptGate.CLOSE_WAIT] at the attempt's end can still land after
  * the close and stay pending for an attempt that can no longer poll it, until a human answers it.
  *
- * An approved host or command is not acted on yet: the proxy adds hosts (m5-33) and Loop runs commands (m5-31), and the
- * answer says so.
+ * Since m5-31 a request nobody answered is denied at its deadline, [ApprovalAttempt.timeout] after it was asked on
+ * [clock], recorded with it so a restart keeps it: the agent is told `denied: no answer in <n> minutes`, and the request
+ * stays listed until an operator answers it late, see [RequestAnswers]. An approved command is run by Loop through
+ * [runs], started by the first poll that finds it approved, and the polls after it end get its output; without [runs]
+ * it is not run. An approved host is not acted on yet: the proxy adds hosts (m5-33), and the answer says so.
  */
 class ApprovalRequests(
     private val history: suspend (ProjectId) -> Result<List<RecordedEvent>>,
@@ -96,6 +110,8 @@ class ApprovalRequests(
     private val newId: () -> String = ::randomId,
     /** Where each notice runs once its request answered; null tells the human before the answer, as the tests read it. */
     private val notices: CoroutineScope? = null,
+    /** The runs of approved commands (m5-31); null runs none. */
+    private val runs: ApprovedRuns? = null,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
@@ -133,10 +149,11 @@ class ApprovalRequests(
                 gate.write {
                     val events = history(attempt.projectId).getOrElse { return@write storeFailure(it) }
                     val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
-                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@write answerOf(it) }
+                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@write answerOf(it, attempt, gate) }
                     if (mine.size >= MAX_PER_ATTEMPT) return@write tooMany()
                     val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
                     val id = generateSequence { newId() }.first { it !in ids }
+                    val at = clock.now()
                     val request =
                         ApprovalRequest(
                             id = id,
@@ -148,15 +165,21 @@ class ApprovalRequests(
                             kind = kind,
                             action = wanted,
                             reason = why,
-                            at = clock.now(),
+                            at = at,
+                            deadline = at + attempt.timeout,
                         )
                     record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
-                    answerOf(request)
+                    answerOf(request, attempt, gate)
                 }
             } ?: return ended()
         recorded?.let { request -> notices?.launch { tell(request) } ?: tell(request) }
         return reply
+    }
+
+    /** Stops the approved commands of [attemptId] still running and drops their outputs: its attempt ended (m5-31). */
+    fun forget(attemptId: AttemptId) {
+        runs?.forget(attemptId)
     }
 
     /** Tells the human about [request] through [notify]. The request stands and `loop status` lists it whatever happens. */
@@ -189,7 +212,7 @@ class ApprovalRequests(
         attempt: ApprovalAttempt,
         action: String,
     ): Askable {
-        if (action in attempt.commands) return Askable.Yes(ApprovalKind.Command, action)
+        if (attempt.commands.any { it.run == action }) return Askable.Yes(ApprovalKind.Command, action)
         return when (val host = ApprovalHosts.parse(action)) {
             is HostCheck.Askable -> Askable.Yes(ApprovalKind.Host, host.host)
             is HostCheck.Local -> Askable.Local(host.why)
@@ -230,7 +253,7 @@ class ApprovalRequests(
             if (attempt.commands.isEmpty()) {
                 "The workflow lists no command under approvals.commands, so only a host can be asked for."
             } else {
-                "The commands that can be asked for, each exactly as written, are: ${attempt.commands.joinToString("; ")}."
+                "The commands that can be asked for, each exactly as written, are: ${attempt.commands.joinToString("; ") { it.run }}."
             }
         return failure(
             "not_askable",
@@ -267,39 +290,128 @@ class ApprovalRequests(
     private fun storeFailure(error: Throwable): ApprovalReply =
         failure(STORE_ERROR, "The store could not keep the request: ${describe(error)}. Nothing was asked; call again.")
 
-    /** The answer the agent gets for [request] as it stands: pending, approved or denied. */
-    private fun answerOf(request: ApprovalRequest): ApprovalReply {
+    /**
+     * The answer the agent gets for [request] of [attempt] as it stands: pending, approved, denied, or denied for want of
+     * an answer once its deadline passed (m5-31). An approved command is run through [runs], its run's records through
+     * [gate].
+     */
+    private suspend fun answerOf(
+        request: ApprovalRequest,
+        attempt: ApprovalAttempt,
+        gate: AttemptGate,
+    ): ApprovalReply {
         val what = "${request.kind.wire} ${request.action}"
         val answer = request.answer
+        val ids = arrayOf("request" to request.id, "kind" to request.kind.wire, "action" to request.action)
         // The agent is told a human answered, never who: the operator's user name is not the agent's to know.
-        val (status, message) =
-            when {
-                answer == null ->
-                    STATUS_PENDING to
-                        "A human was asked to approve $what, request ${request.id}. Nothing is done until they answer. " +
-                        "Go on with the rest of your work, then call request_approval again later with the same action to " +
-                        "get the answer."
-                answer.approved ->
-                    STATUS_APPROVED to "A human approved $what, request ${request.id}. ${notActedOn(request.kind)}"
-                else -> {
-                    val reason = answer.reason?.let { ": $it" }.orEmpty()
-                    STATUS_DENIED to
-                        "A human denied $what, request ${request.id}$reason. Do not try it another way: go on without it, " +
-                        "or end with needs_info if your issue cannot be done without it."
-                }
+        return when {
+            answer == null && request.timedOut(clock.now()) -> {
+                val minutes = request.timeoutMinutes
+                ApprovalReply(
+                    json(
+                        STATUS_DENIED,
+                        "denied: no answer in $minutes minutes. Nobody answered the request for $what, request ${request.id}, " +
+                            "within $minutes minutes, so Loop denied it. $GO_ON",
+                        *ids,
+                        TIMED_OUT to "true",
+                    ),
+                )
             }
-        return ApprovalReply(
-            json(
-                status,
-                message,
-                "request" to request.id,
-                "kind" to request.kind.wire,
-                "action" to request.action,
-            ),
-        )
+            answer == null ->
+                ApprovalReply(
+                    json(
+                        STATUS_PENDING,
+                        "A human was asked to approve $what, request ${request.id}. Nothing is done until they answer. " +
+                            "Go on with the rest of your work, then call request_approval again later with the same action to " +
+                            "get the answer.",
+                        *ids,
+                    ),
+                )
+            !answer.approved -> {
+                val reason = answer.reason?.let { ": $it" }.orEmpty()
+                ApprovalReply(json(STATUS_DENIED, "A human denied $what, request ${request.id}$reason. $GO_ON", *ids))
+            }
+            request.kind == ApprovalKind.Command && runs != null -> commandAnswer(request, attempt, gate, ids)
+            else -> ApprovalReply(json(STATUS_APPROVED, "A human approved $what, request ${request.id}. ${notActedOn(request.kind)}", *ids))
+        }
     }
 
-    /** What Loop does with an approval of [kind] in this version: nothing yet, said plainly. */
+    /**
+     * The answer for an approved command (m5-31): its run starts at the first poll that finds it approved, unless the
+     * store says Loop ran it already, and its end is recorded as `approved_command_ran` through [gate]. Then the agent
+     * is told it runs, or what it gave once it ended.
+     */
+    private suspend fun commandAnswer(
+        request: ApprovalRequest,
+        attempt: ApprovalAttempt,
+        gate: AttemptGate,
+        ids: Array<Pair<String, String>>,
+    ): ApprovalReply {
+        val approved = "A human approved command ${request.action}, request ${request.id}"
+        val run =
+            runs?.of(attempt, request, start = request.ran == null) { outcome -> gate.write { record(ran(request, outcome)) } }
+        if (run == null) {
+            val ran = request.ran
+            val end = if (ran?.timedOut == true) "Loop stopped it at its timeout" else "it exited with code ${ran?.exitCode}"
+            return ApprovalReply(
+                json(
+                    STATUS_APPROVED,
+                    "$approved. Loop ran it already, and $end, but no longer keeps its output since loop run restarted. " +
+                        "Loop runs an approved command once.",
+                    *ids,
+                    RUN to RUN_FINISHED,
+                ),
+            )
+        }
+        if (!run.isCompleted) {
+            val timeout = attempt.commands.firstOrNull { it.run == request.action }?.timeoutMs?.milliseconds
+            val stop = timeout?.let { ", and stops it after $it" }.orEmpty()
+            return ApprovalReply(
+                json(
+                    STATUS_APPROVED,
+                    "$approved. Loop is running it in your workspace, as it runs a check$stop. Go on with the rest of " +
+                        "your work, then call request_approval again later with the same action to get its output.",
+                    *ids,
+                    RUN to RUN_RUNNING,
+                ),
+            )
+        }
+        return when (val outcome = run.await()) {
+            is ApprovedOutcome.Refused ->
+                ApprovalReply(
+                    json(
+                        STATUS_APPROVED,
+                        "$approved, but Loop did not run it: ${outcome.reason}. Do not run it yourself. $WITHOUT_IT",
+                        *ids,
+                        RUN to RUN_FAILED,
+                    ),
+                )
+            is ApprovedOutcome.Ran -> {
+                val end =
+                    when {
+                        outcome.startError != null -> "Loop could not start it in your workspace: ${outcome.startError}"
+                        outcome.timedOut ->
+                            "Loop ran it in your workspace, as it runs a check, and stopped it at its timeout, after " +
+                                "${outcome.durationMs.milliseconds}"
+                        else -> "Loop ran it in your workspace, as it runs a check, and it exited with code ${outcome.exitCode}"
+                    }
+                val cut = if (outcome.outputCut) " Only its last ${ApprovedCommand.OUTPUT_MAX} characters are kept." else ""
+                ApprovalReply(
+                    json(
+                        STATUS_APPROVED,
+                        "$approved. $end. What it printed is in output.$cut Loop runs an approved command once.",
+                        *ids,
+                        RUN to if (outcome.startError != null) RUN_FAILED else RUN_FINISHED,
+                        EXIT_CODE to outcome.exitCode?.toString().orEmpty(),
+                        TIMED_OUT to outcome.timedOut.toString(),
+                        OUTPUT to outcome.output,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** What Loop does with an approval of [kind] in this version, said plainly: a host is not opened yet. */
     private fun notActedOn(kind: ApprovalKind): String =
         when (kind) {
             ApprovalKind.Host ->
@@ -309,6 +421,27 @@ class ApprovalRequests(
                 "Loop does not act on an approval yet: it does not run the command for you, and your own process may not " +
                     "be allowed to. Go on without it if it is refused."
         }
+
+    private fun ran(
+        request: ApprovalRequest,
+        outcome: ApprovedOutcome,
+    ): RecordedEvent {
+        val data =
+            buildMap {
+                put(ApprovedCommandRan.REQUEST, request.id)
+                put(ApprovedCommandRan.COMMAND, request.action)
+                when (outcome) {
+                    is ApprovedOutcome.Refused -> put(ApprovedCommandRan.ERROR, outcome.reason)
+                    is ApprovedOutcome.Ran -> {
+                        outcome.exitCode?.let { put(ApprovedCommandRan.EXIT_CODE, it.toString()) }
+                        put(ApprovedCommandRan.TIMED_OUT, outcome.timedOut.toString())
+                        put(ApprovedCommandRan.DURATION_MS, outcome.durationMs.toString())
+                        outcome.startError?.let { put(ApprovedCommandRan.ERROR, it) }
+                    }
+                }
+            }
+        return ApprovedCommandRan.event(ts = clock.now(), projectId = request.projectId, data = data).of(request)
+    }
 
     private fun failure(
         code: String,
@@ -336,6 +469,7 @@ class ApprovalRequests(
                         ApprovalRequestedMidRun.ACTION_KIND to request.kind.wire,
                         ApprovalRequestedMidRun.ACTION to request.action,
                         ApprovalRequestedMidRun.REASON to request.reason,
+                        ApprovalRequestedMidRun.DEADLINE to request.deadline.toString(),
                     ),
             ).of(request)
 
@@ -359,6 +493,24 @@ class ApprovalRequests(
         const val STATUS_APPROVED = "approved"
         const val STATUS_DENIED = "denied"
         const val STATUS_ERROR = "error"
+
+        /** The fields of a timed out denial and of an approved command's run (m5-31). */
+        const val TIMED_OUT = "timed_out"
+        const val RUN = "run"
+        const val EXIT_CODE = "exit_code"
+        const val OUTPUT = "output"
+
+        /** The values of [RUN]: the command runs, it ended, or Loop could not run it. */
+        const val RUN_RUNNING = "running"
+        const val RUN_FINISHED = "finished"
+        const val RUN_FAILED = "failed"
+
+        /** What an agent does next without the action. */
+        private const val WITHOUT_IT = "Go on without it, or end with needs_info if your issue cannot be done without it."
+
+        /** What a denied agent does next. */
+        private const val GO_ON =
+            "Do not try it another way: go on without it, or end with needs_info if your issue cannot be done without it."
 
         /**
          * The error code of a store failure, the broker's own (Loop-179): the broker keeps no reply of it for its request

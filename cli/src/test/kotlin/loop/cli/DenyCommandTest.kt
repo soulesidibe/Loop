@@ -2,6 +2,7 @@ package loop.cli
 
 import loop.api.DenyClass
 import loop.api.DenyEntry
+import loop.core.approvals.ApprovalCommand
 import loop.core.approvals.ApprovalsConfig
 import loop.core.approvals.DeniedAction
 import loop.core.sandbox.DenyList
@@ -15,6 +16,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * m5-30: `loop deny <issue> --request <id> [reason]` denies an agent's mid run approval request, records the answer
@@ -63,6 +67,31 @@ class DenyCommandTest {
         assertEquals(4, again.exitCode, again.toString())
         assertEquals("loop deny: approval request 3f9a1c2e of t-1 was already denied by soule. Nothing changed.", again.stderr.trim())
         assertEquals(1, events("approval_request_answered").size)
+    }
+
+    @Test
+    fun `m5-31 loop deny --request after the timeout clears the notice and the status entry, and the request stays denied`() {
+        fixture.issue("t-1")
+        val late = Clock.System.now() - 1.minutes
+        val requested = fixture.approvalRequested("3f9a1c2e", "attempt-1", "t-1", deadline = late).copy(ts = late - 30.minutes)
+        fixture.seed(fixture.attemptStarted("attempt-1", "t-1"), requested)
+        assertContains(fixture.inProcess("status", fixture.workflow.toString()).stdout, "Approval request 3f9a1c2e")
+
+        val denied = deny("t-1", "--request", "3f9a1c2e", "too late anyway")
+
+        assertEquals(0, denied.exitCode, denied.toString())
+        assertEquals(
+            "Approval request 3f9a1c2e of t-1 had no answer in 30 minutes, so it was denied and stays denied: no host is added. " +
+                "Its notice and its loop status entry are cleared.",
+            denied.stdout.trim(),
+        )
+        assertEquals(
+            """{"request":"3f9a1c2e","answer":"denied","by":"soule","reason":"too late anyway","dismissed":"true"}""",
+            events("approval_request_answered").single()["data"],
+        )
+        assertEquals(emptyList(), events("human_touch"), "a dismissal changes nothing for the issue")
+        assertEquals(emptyList(), events("approved_command_ran"), "nothing runs")
+        assertFalse("Approval request" in fixture.inProcess("status", fixture.workflow.toString()).stdout)
     }
 
     @Test
@@ -158,8 +187,8 @@ class DenyCommandTest {
     fun `loop run warns on a reload about a listed command the reload puts on the deny list, once`() {
         val push = DenyEntry("push_base", DenyClass.Violation, listOf("git push"))
         val denied = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action) }
-        val started = WorkflowConfig(approvals = ApprovalsConfig(listOf("make deploy-staging")), deny = DenyList(listOf(push)))
-        val listed = started.copy(approvals = ApprovalsConfig(listOf("make deploy-staging", "git push origin main")))
+        val started = WorkflowConfig(approvals = ApprovalsConfig(listOf(ApprovalCommand("make deploy-staging"))), deny = DenyList(listOf(push)))
+        val listed = started.copy(approvals = ApprovalsConfig(listOf(ApprovalCommand("make deploy-staging"), ApprovalCommand("git push origin main"))))
         val publish = DenyEntry("publish", DenyClass.Violation, listOf("make deploy-staging"))
 
         assertEquals(

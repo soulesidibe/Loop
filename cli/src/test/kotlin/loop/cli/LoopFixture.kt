@@ -16,6 +16,7 @@ import loop.api.RunId
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequest
 import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.ApprovalsConfig
 import loop.core.broker.AttemptGrant
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerEnv
@@ -49,6 +50,8 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.fail
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
 
 /** What one launcher run printed and returned. */
 data class LoopResult(
@@ -324,10 +327,20 @@ class LoopFixture(
         issueId: String,
         action: String = "registry.npmjs.org",
         reason: String = "npm install needs the registry",
+        kind: String = "host",
+        /** m5-31: when nobody's answer denies it, 30 minutes from now unless a test gives an earlier one. */
+        deadline: Instant = Clock.System.now() + 30.minutes,
     ): RecordedEvent =
         attemptStarted(attemptId, issueId).copy(
             kind = "approval_requested_mid_run",
-            data = mapOf("request" to request, "action_kind" to "host", "action" to action, "reason" to reason),
+            data =
+                mapOf(
+                    "request" to request,
+                    "action_kind" to kind,
+                    "action" to action,
+                    "reason" to reason,
+                    "deadline" to deadline.toString(),
+                ),
         )
 
     /** The env Loop gives an agent process (plan D10), for the attempt [attemptId] of [issueId]. */
@@ -371,7 +384,7 @@ class LoopFixture(
                 states,
                 loaded.config.resources,
                 loaded.runner.kind,
-                loaded.config.approvals.commands,
+                loaded.config.approvals,
                 loaded.config.deny.entries,
             )
         return attemptEnv(attemptId, issueId, runId) +
@@ -392,7 +405,7 @@ class LoopFixture(
         val states: List<String>,
         val resources: List<ResourceDeclaration>,
         val runner: String,
-        val approvalCommands: List<String>,
+        val approvals: ApprovalsConfig,
         val deny: List<DenyEntry>,
     )
 
@@ -465,7 +478,7 @@ class LoopFixture(
             definedStates = attempt.states,
             resources = attempt.resources,
             runner = attempt.runner,
-            approvalCommands = attempt.approvalCommands,
+            approvals = attempt.approvals,
             deny = attempt.deny,
         )
     }
