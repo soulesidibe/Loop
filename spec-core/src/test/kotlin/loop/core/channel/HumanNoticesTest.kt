@@ -470,7 +470,7 @@ class HumanNoticesTest {
         runBlocking { notices().approvalRequested(request) }
 
         val notice = shown.single()
-        assertEquals("asks for host $host: ${"y".repeat(TerminalChannel.REASON_MAX - 1)}...", notice.reason)
+        assertEquals("asks for host $host (ports 443 and 80): ${"y".repeat(TerminalChannel.REASON_MAX - 1)}...", notice.reason)
         assertTrue(host in TerminalChannel.line(notice), TerminalChannel.line(notice))
     }
 }

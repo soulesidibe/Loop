@@ -55,7 +55,7 @@ data class ApprovalRequest(
      */
     val shownAction: String
         get() =
-            if (kind == ApprovalKind.Host && HostPattern.normalize(action)?.second == null) {
+            if (kind == ApprovalKind.Host && HostPattern.normalize(action)?.let { it.second == null } == true) {
                 "$action (ports ${HostPattern.DEFAULT_PORTS.joinToString(" and ")})"
             } else {
                 action
