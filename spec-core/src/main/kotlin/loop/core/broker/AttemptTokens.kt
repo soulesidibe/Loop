@@ -5,7 +5,9 @@ import loop.api.DenyEntry
 import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.RunId
+import loop.core.approvals.ApprovalsConfig
 import loop.core.sandbox.DenyList
+import loop.core.verify.CheckRunner
 import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.HexFormat
@@ -17,7 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
  * requests are queued in, and [definedStates] the states of the issue's own tracker, which a `move` must name. Since
  * m5-16 [resources] are the `resources:` of the workflow the attempt started with, the ones its tool config snapshot
  * lists, which `request_resource` and `release_resource` may name. Since m5-30 [runner] is the attempt's runner kind,
- * [approvalCommands] the `approvals.commands` and [deny] the deny list of that workflow, which `request_approval` reads.
+ * [approvals] the `approvals:` and [deny] the deny list of that workflow, which `request_approval` reads. Since m5-31
+ * [workspace] gives the attempt's workspace once it exists, where an approved command runs, and [checks] the check
+ * runner of the attempt's workflow, which runs it.
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -29,8 +33,10 @@ data class AttemptGrant(
     val definedStates: List<String>,
     val resources: List<ResourceDeclaration> = emptyList(),
     val runner: String = "",
-    val approvalCommands: List<String> = emptyList(),
+    val approvals: ApprovalsConfig = ApprovalsConfig(),
     val deny: List<DenyEntry> = DenyList.BUILT_IN,
+    val workspace: () -> Path? = { null },
+    val checks: () -> CheckRunner? = { null },
 )
 
 /**

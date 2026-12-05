@@ -82,7 +82,11 @@ class ToolBroker(
      * Drops what the broker kept of [attemptId], once its token is revoked. Its writes are closed first, and this
      * returns once the ones in flight are done (Loop-160), so a later request queues nothing.
      */
-    fun forget(attemptId: AttemptId) = ledgers.forget(attemptId)
+    fun forget(attemptId: AttemptId) {
+        // m5-31: an approved command of the attempt still running is stopped first.
+        approvals?.forget(attemptId)
+        ledgers.forget(attemptId)
+    }
 
     /** Answers one protocol [line], always with one reply line. */
     suspend fun answer(line: String): String {
@@ -433,8 +437,11 @@ class ToolBroker(
                 identifier = grant.issueIdentifier,
                 attemptId = grant.attemptId,
                 runner = grant.runner,
-                commands = grant.approvalCommands,
+                commands = grant.approvals.commands,
                 deny = grant.deny,
+                timeout = grant.approvals.timeout,
+                workspace = grant.workspace(),
+                checks = grant.checks,
             )
         val answer =
             approvals.request(attempt, redactor.redact(action), redactor.redact(reason), ledger.gate) { entry ->

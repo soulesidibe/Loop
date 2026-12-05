@@ -252,6 +252,32 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `m5-31 a request with no answer past its timeout stays listed as denied, until an operator answers it late`() {
+        fixture.issue("t-1")
+        val asked = Instant.parse("2026-11-11T10:04:05Z")
+        val requested =
+            fixture.approvalRequested("3f9a1c2e", A2, "t-1", deadline = Instant.parse("2026-11-11T10:34:05Z")).copy(ts = asked)
+        fixture.seed(fixture.attemptStarted(A2, "t-1"), requested)
+
+        val timedOut = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, timedOut.exitCode, timedOut.toString())
+        val line = timedOut.stdout.lines().single { it.startsWith("Approval request ") }
+        assertEquals(
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=registry.npmjs.org since=2026-11-11T10:04:05Z " +
+                "denied=2026-11-11T10:34:05Z  no answer in 30 minutes, so it stays denied; clear it with " +
+                "loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  reason=\"npm install needs the registry\"",
+            line,
+        )
+        assertEquals(line, fixture.inProcess("status", fixture.workflow.toString()).stdout.lines().single { it.startsWith("Approval request ") })
+
+        assertEquals(0, fixture.inProcess("deny", "t-1", "--request", "3f9a1c2e", "--workflow", fixture.workflow.toString()).exitCode)
+        val dismissed = fixture.inProcess("status", fixture.workflow.toString())
+        assertEquals(0, dismissed.exitCode, dismissed.toString())
+        assertFalse("Approval request" in dismissed.stdout, dismissed.stdout)
+    }
+
+    @Test
     fun `m5-30 status shows what an agent supplied as one printable line, whatever the store holds`() {
         fixture.issue("t-1")
         // An event written before the reason was made printable: a forged line, a carriage return, a backspace, BEL, ESC

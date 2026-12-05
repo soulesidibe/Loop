@@ -2476,8 +2476,11 @@ class Orchestrator(
                         workflow.config.resources,
                         // m5-30: what request_approval reads, from the workflow the attempt started with.
                         runner = workflow.runner.kind,
-                        approvalCommands = workflow.config.approvals.commands,
+                        approvals = workflow.config.approvals,
                         deny = workflow.config.deny.entries,
+                        // m5-31: where an approved command runs, once the workspace exists, and the check runner it runs through.
+                        workspace = { workspace?.path },
+                        checks = { checkRunner },
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
