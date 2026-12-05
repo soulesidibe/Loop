@@ -138,6 +138,23 @@ class GitHubDelivery(
     override suspend fun pullRequestReviewComments(number: Long): Result<List<ReviewComment>> =
         github("Cannot read the review comments of pull request #$number on $repository") { pullRequests.reviewComments(number) }
 
+    /** GitHub reads the ancestry of a commit and a pull request by its number, so the merge check fails closed on them (m5-29). */
+    override val readsAncestry: Boolean = true
+
+    /** Reads through [GitHubPullRequests.reachable] (m5-29). */
+    override suspend fun reachable(
+        sha: String,
+        branch: String,
+    ): Result<Boolean> = github("Cannot read whether $sha is in $branch on $repository") { pullRequests.reachable(sha, branch) }
+
+    /** Lists through [GitHubPullRequests.releaseBranches] (m5-29). */
+    override suspend fun releaseBranches(): Result<List<String>> =
+        github("Cannot list the release branches of $repository") { pullRequests.releaseBranches() }
+
+    /** Reads through [GitHubPullRequests.pull] (m5-29). */
+    override suspend fun pullRequest(number: Long): Result<PullRequest> =
+        github("Cannot read pull request #$number on $repository") { pullRequests.pull(number) }
+
     /** The result of [call], a GitHub failure as a [DeliveryError] whose message starts with [context]. */
     private suspend fun <T> github(
         context: String,
