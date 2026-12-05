@@ -119,6 +119,7 @@ class InternalErrorTest {
                 "install",
                 "claude-code",
                 "codex",
+                "agy",
                 "init",
                 "set",
             ),

@@ -218,7 +218,7 @@ class AgyIsolationDirLifetimeTest {
 
         assertEquals(ProcessHandle.current().pid().toString(), found.path.resolve(".loop-pid").readText())
         val names = Files.list(found.path).use { stream -> stream.map { it.fileName.toString() }.toList() }.sorted()
-        assertEquals(listOf(".loop-pid", ".loop-session.json", "antigravity-cli"), names)
+        assertEquals(listOf(".loop-pid", ".loop-session.json", "antigravity-cli", "config"), names)
         assertEquals(dir.path, found.path)
     }
 
@@ -280,6 +280,75 @@ class AgyIsolationDirLifetimeTest {
         for (name in listOf("conversation_summaries.db", "installation_id", "jetbox_summaries_proto.pb", "jetski_state.pbtxt")) {
             cli.resolve(name).writeText("x")
         }
+    }
+
+    @Test
+    fun `a link in place of a file Loop writes is replaced, never written through, and a settings link is refused`() {
+        val ownerFolder = workspace.resolve("owner").createDirectories()
+        val ownerFile = ownerFolder.resolve("keep").also { it.writeText("keep") }
+        val dir = create("att-1")
+        Files.createSymbolicLink(dir.path.resolve(".loop-session.json"), ownerFile)
+        Files.delete(dir.path.resolve("antigravity-cli/settings.json"))
+        Files.createSymbolicLink(dir.path.resolve("antigravity-cli/settings.json"), ownerFile)
+
+        dir.recordSession(owner(), "sess-1")
+        val refusal = dir.checkBeforeLoad()
+
+        assertEquals("keep", ownerFile.readText())
+        assertFalse(Files.isSymbolicLink(dir.path.resolve(".loop-session.json")))
+        assertTrue(refusal.orEmpty().contains("settings.json as a symbolic link"), "$refusal")
+    }
+
+    @Test
+    fun `a record or pid file that is a link is never read`() {
+        val ownerFile = workspace.resolve("record.json")
+        val dir = kept("att-1", "sess-1")
+        Files.move(dir.path.resolve(".loop-session.json"), ownerFile)
+        Files.createSymbolicLink(dir.path.resolve(".loop-session.json"), ownerFile)
+
+        assertNull(find("sess-1"))
+    }
+
+    @Test
+    fun `every removal moves the folder aside first and never follows a link planted in it`() {
+        val ownerFolder = workspace.resolve("owner").createDirectories().also { it.resolve("keep").writeText("keep") }
+        val superseded = kept("att-1", "sess-a")
+        val stale = create("att-2", ownerPid = DEAD_PID)
+        val own = create("att-3")
+        listOf(superseded, stale, own).forEach { Files.createSymbolicLink(it.path.resolve("config/linked"), ownerFolder) }
+
+        assertTrue(AgyIsolationDir.removeKept(home, loopHome, "proj-1", "issue-1").isEmpty())
+        assertTrue(AgyIsolationDir.sweepStale(home, loopHome).isEmpty())
+        assertNull(own.delete())
+
+        listOf(superseded, stale, own).forEach { assertFalse(it.path.exists(), "${it.path}") }
+        assertEquals(listOf("keep"), Files.list(ownerFolder).use { s -> s.map { it.fileName.toString() }.toList() })
+        val left = Files.list(own.path.parent).use { s -> s.map { it.fileName.toString() }.toList() }
+        assertTrue(left.none { it.startsWith(".loop-removed-") }, "$left")
+    }
+
+    @Test
+    fun `a folder moved aside by a removal Loop could not finish is swept and never found`() {
+        val dir = kept("att-1", "sess-1")
+        val aside = dir.path.resolveSibling(".loop-removed-1234abcd")
+        Files.move(dir.path, aside)
+
+        assertNull(find("sess-1"))
+        assertTrue(AgyIsolationDir.sweepStale(home, loopHome) { true }.isEmpty())
+        assertFalse(aside.exists())
+    }
+
+    @Test
+    fun `with an agent home the folder is made in the agy root and named relative to the agent home`() {
+        val agentHome = loopHome.resolve("agy-home").createDirectories()
+
+        val dir = AgyIsolationDir.create(homeDir = home, loopHome = loopHome, attemptId = "att-1", agentHome = agentHome)
+
+        assertEquals(loopHome.toRealPath().resolve("agy"), dir.path.parent)
+        assertTrue(dir.relativePath.startsWith("../agy/att-1-"), dir.relativePath)
+        assertEquals(dir.path, agentHome.toRealPath().resolve(dir.relativePath).normalize())
+        assertEquals(listOf(dir.path, dir.path.resolve("antigravity-cli"), dir.path.resolve("config")), dir.nodes)
+        assertTrue(dir.path.resolve("config").exists())
     }
 
     private fun create(
