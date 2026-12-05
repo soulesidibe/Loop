@@ -17,9 +17,10 @@ data class AuditFinding(
 
 /**
  * What one audit of an attempt found (m5-27): its [findings], the parts it could not audit ([notAudited], `network` until
- * the proxy of m5-33, `refs` when the project's refs could not be read, `protected_files` with no `diff_policy` result)
- * and the inputs it read but knows to be incomplete ([incomplete], `sandbox_denials` when a sandbox did not hand back all
- * its denials). An incomplete input is never read as proof that nothing happened. [evidenceFile] is the evidence file of
+ * the proxy of m5-33, `refs` when the project's refs could not be read, `protected_files` with no `diff_policy` result,
+ * `remote` when GitHub could not be read, m5-29) and the inputs it read but knows to be incomplete ([incomplete],
+ * `sandbox_denials` when a sandbox did not hand back all its denials, `remote` when the workspace had more commits to
+ * read than the remote part reads). An incomplete input is never read as proof that nothing happened. [evidenceFile] is the evidence file of
  * the findings, null when none was kept.
  */
 data class AuditReport(

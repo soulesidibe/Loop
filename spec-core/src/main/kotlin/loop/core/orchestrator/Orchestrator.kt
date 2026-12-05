@@ -151,6 +151,7 @@ import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
 import loop.core.machine.Machine
 import loop.core.merge.AutoMergeGate
+import loop.core.merge.MergeAudit
 import loop.core.merge.Merges
 import loop.core.merge.Recheck
 import loop.core.merge.RecheckOutcome
@@ -536,6 +537,10 @@ class Orchestrator(
             onCiTimeout = { pauseQueue(it) },
             notices = notices,
             ciFailed = ciFailed,
+            audit =
+                MergeAudit { workflow, executor, issueId, key, head, number, record ->
+                    audits.beforeMerge(workflow, executor, issueId, key, head, number, scopedGit, redactor, record, io)
+                },
             sink = this.sink,
             sinkName = sinkName,
             log = log,
@@ -3427,7 +3432,7 @@ class Orchestrator(
             checkBudgets()
             if (breach != null) return budgetEnd(turns = 0)
             // m5-27: the audit of the attempt, the project's refs read before the agent's first turn.
-            audit = newAudit(key.value).also { it.snapshot() }
+            audit = newAudit(key.value, workspace.path).also { it.snapshot() }
             val resume = networkResume.choose(issue.id, workflow.runner.kind, workflow.config.context.softLimit)
             session = NetworkResume.open(runner, ctx, resume)
             val executed =
@@ -4145,8 +4150,11 @@ class Orchestrator(
             )
         }
 
-        /** The audit of this attempt in the workspace of [key] (m5-27). */
-        private fun newAudit(key: String): AttemptAudit =
+        /** The audit of this attempt in the workspace of [key] at [path] (m5-27), its remote part through the delivery (m5-29). */
+        private fun newAudit(
+            key: String,
+            path: Path,
+        ): AttemptAudit =
             audits.of(
                 attemptId,
                 workflow,
@@ -4159,6 +4167,10 @@ class Orchestrator(
                 saveEvidence = { text -> evidence.writeAudit(projectId, attemptId, text) },
                 io = io,
                 session = auditedSession,
+                // m5-29: only a kind that delivers a pull request has its base fetched and a branch of its own on GitHub.
+                executor = executorFor(workflow).takeIf { issueBase != null },
+                workspace = path,
+                issueId = issue.id,
             )
 
         /**
