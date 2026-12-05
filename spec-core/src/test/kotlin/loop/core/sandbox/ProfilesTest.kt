@@ -671,6 +671,54 @@ class ProfilesTest {
         assertFalse(readable(profile, home.resolve("Library/Keychains/login.keychain-db")), "the login keychain")
     }
 
+    /**
+     * The agent's, the reviewer's, the keychain's (`security` unlocking it) and the sign in's profiles of Claude Code's
+     * agent home, every one of which writes its keychain folder.
+     */
+    private fun keychainWriters(): Map<String, Result<SandboxProfile>> =
+        mapOf(
+            "agent" to Profiles.agent(sandbox, DenyList(), claudeNeeds, claudeAttempt, host),
+            "reviewer" to reviewer(claudeNeeds),
+            "keychain" to
+                Profiles.agentHome(
+                    sandbox,
+                    DenyList(),
+                    SandboxNeeds(home = agentHome, stateFolders = claudeNeeds.stateFolders),
+                    loopHome,
+                    null,
+                    host,
+                ),
+            "sign in" to signIn(),
+        )
+
+    @Test
+    fun `m5-22b the agent home's keychain folder is pinned in every profile that writes it, so no process swaps it for a link`() {
+        val keychains = agentHome.resolve("Library/Keychains").createDirectories()
+
+        keychainWriters().forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            assertTrue(literal(keychains) in profile.pinned, "the $name profile pins ${profile.pinned}")
+            assertTrue(writable(profile, keychains.resolve("agent.keychain-db")), "the $name profile writes the keychain")
+        }
+        assertTrue(setup().getOrThrow().pinned.isEmpty(), "the setup, which writes the agent home whole, pins nothing of it")
+    }
+
+    @Test
+    fun `m5-22b a keychain folder swapped for a link before the build opens nothing of its target, named by the home's real path`() {
+        val documents = home.resolve("Documents").createDirectories()
+        val keychains = agentHome.resolve("Library/Keychains")
+        keychains.parent.createDirectories()
+        Files.createSymbolicLink(keychains, documents)
+
+        keychainWriters().forEach { (name, built) ->
+            val profile = built.getOrThrow()
+            assertFalse(writable(profile, documents.resolve("x")), "the $name profile writes the link's target")
+            assertFalse(readable(profile, documents.resolve("x")), "the $name profile reads the link's target")
+            assertTrue(subpath(keychains) in profile.writable, "the $name profile names the folder as written: ${profile.writable}")
+            assertTrue(literal(keychains) in profile.pinned, "the $name profile pins ${profile.pinned}")
+        }
+    }
+
     @Test
     fun `an agent home profile without an agent home, or with one that holds a denied folder, is refused`() {
         assertTrue(Profiles.agentHome(sandbox, DenyList(), SandboxNeeds.NONE, loopHome, null, host).isFailure, "no agent home")

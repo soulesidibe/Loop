@@ -80,6 +80,15 @@ interface AgentHome {
 
     /** Excludes the agent home from Time Machine backups, see [AgentKeychain.excludeFromBackup]. */
     fun excludeFromBackup(): Result<Unit> = agentKeychain.excludeFromBackup()
+
+    /**
+     * Throws when a folder of the agent home that [needs] makes writable, the keychain folder among them, is a link, not
+     * a folder or not where its name says ([AgentKeychain.checkFolder]). Run after each profile built from [needs]: the
+     * core names such a folder by the agent home's real path and its name as written and makes its node unreplaceable,
+     * so the check holds for the rest of the start.
+     */
+    fun checkStateFolders(needs: SandboxNeeds) =
+        needs.stateFolders.filter { it != root && it.startsWith(root) }.forEach { AgentKeychain.checkFolder(it, root) }
 }
 
 /**
@@ -124,14 +133,26 @@ class AgentKeychain(
         }
 
     /**
-     * The keychain folder, made when missing, mode 0700. Every agent writes it, so it may be a link to the owner's
-     * files: its chmod never follows a link, and a link there fails the step, naming it, for the owner to look at
-     * (Loop-246).
+     * The keychain folder, made when missing, mode 0700. Every agent writes what it holds, so it may have been made a
+     * link to the owner's files before its node was unreplaceable: its chmod never follows a link, and a link there
+     * fails the step, naming it, for the owner to look at (Loop-246).
      */
     fun ownKeychains() {
-        keychains.createDirectories()
+        keychains.parent.createDirectories()
+        if (!Files.exists(keychains, LinkOption.NOFOLLOW_LINKS)) {
+            runCatching { Files.createDirectory(keychains) }.onFailure { if (!Files.exists(keychains, LinkOption.NOFOLLOW_LINKS)) throw it }
+        }
+        checkKeychains()
         chmod(keychains, FOLDER_MODE)
     }
+
+    /**
+     * Throws when the keychain folder is a link, not a folder, or anywhere but in the agent home's real path under its
+     * name as written. Run after each profile that writes it is built: the profile names the folder by the agent home's
+     * real path and the name as written, never the folder's real path, and every such profile makes its node
+     * unreplaceable, so a check after the build holds for the rest of the start (m5-22b, the review of PR #250).
+     */
+    fun checkKeychains() = checkFolder(keychains, root)
 
     /** Unlocks the agent keychain with its empty password, since a restart locks it. Fails naming why. */
     fun unlock(security: SecurityCommand): Result<Unit> =
@@ -211,6 +232,22 @@ class AgentKeychain(
         fun ownFolder(folder: Path) {
             folder.createDirectories()
             Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
+        }
+
+        /**
+         * Throws when [folder], a folder of the agent home [root] that a profile writes, is a link, not a folder, or not
+         * at the agent home's real path under its name as written: a link anywhere on the way would make Loop's next
+         * step by path act on another folder.
+         */
+        fun checkFolder(
+            folder: Path,
+            root: Path,
+        ) {
+            check(!Files.isSymbolicLink(folder)) { "the agent home's folder $folder is a link, which Loop never follows" }
+            check(Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) { "the agent home's folder $folder is not a folder" }
+            val expected = root.toRealPath().resolve(root.relativize(folder))
+            val real = folder.toRealPath()
+            check(real == expected) { "the agent home's folder $folder is $real, not $expected, which Loop never follows" }
         }
 
         /** Sets the mode of [path] itself, failing when it is a link (Loop-246). */
@@ -303,13 +340,17 @@ class AgentHomeSecurity(
          * The `security` of [home] that unlocks its keychain and looks its login item up, wrapped by the sandbox of
          * [runnerSandbox] inside the agent home's profile ([AgentHome.keychainNeeds]): an agent can write the keychain
          * folder, so `security` must never read that file with more reach than an agent. Throws when the profile cannot
-         * be built.
+         * be built, or when the keychain folder is not the agent home's own after the build ([AgentHome.checkStateFolders]).
          */
         fun sandboxed(
             home: AgentHome,
             hostEnv: Map<String, String>,
             runnerSandbox: RunnerSandbox,
-        ): AgentHomeSecurity = AgentHomeSecurity(home.root, hostEnv, runnerSandbox.sandbox, runnerSandbox.agentHome(home.keychainNeeds()))
+        ): AgentHomeSecurity {
+            val needs = home.keychainNeeds()
+            val profile = runnerSandbox.agentHome(needs).also { home.checkStateFolders(needs) }
+            return AgentHomeSecurity(home.root, hostEnv, runnerSandbox.sandbox, profile)
+        }
 
         private const val SECURITY = "/usr/bin/security"
         private const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"

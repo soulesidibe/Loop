@@ -1,0 +1,89 @@
+package loop.runner.process
+
+import loop.api.SandboxNeeds
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.writeText
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/**
+ * m5-22b, the review of PR #250: an agent writes what the agent home's keychain folder holds, so Loop never acts on that
+ * folder through a link, before or after a profile that writes it is built.
+ */
+class AgentKeychainTest {
+    private val base: Path = Files.createTempDirectory("agent-keychain").toRealPath()
+    private val root: Path = base.resolve("agent-home")
+    private val documents: Path = base.resolve("Documents").createDirectories().also { it.resolve("keep").writeText("keep") }
+    private val keychain = AgentKeychain(root)
+
+    @AfterTest
+    fun tearDown() {
+        SafeTree.deleteTree(base, "cleanup")
+    }
+
+    @Test
+    fun `the keychain folder is made when missing, mode 0700, and passes the check`() {
+        keychain.ownKeychains()
+
+        keychain.checkKeychains()
+        assertEquals(
+            "rwx------",
+            java.nio.file.attribute.PosixFilePermissions
+                .toString(Files.getPosixFilePermissions(keychain.keychains)),
+        )
+    }
+
+    @Test
+    fun `a keychain folder swapped for a link fails its making and the check after a build, its target untouched`() {
+        root.resolve("Library").createDirectories()
+        Files.createSymbolicLink(keychain.keychains, documents)
+
+        val made = assertFailsWith<IllegalStateException> { keychain.ownKeychains() }
+        val checked = assertFailsWith<IllegalStateException> { home().checkStateFolders(home().keychainNeeds()) }
+
+        assertTrue("is a link" in made.message.orEmpty(), made.message)
+        assertTrue("is a link" in checked.message.orEmpty(), checked.message)
+        assertEquals(listOf("keep"), documents.listDirectoryEntries().map { it.fileName.toString() })
+    }
+
+    @Test
+    fun `a keychain folder under a linked Library is refused, since its real path is not the agent home's`() {
+        root.createDirectories()
+        val elsewhere = base.resolve("elsewhere").createDirectories()
+        elsewhere.resolve("Keychains").createDirectories()
+        Files.createSymbolicLink(root.resolve("Library"), elsewhere)
+
+        val checked = assertFailsWith<IllegalStateException> { keychain.checkKeychains() }
+
+        assertTrue("which Loop never follows" in checked.message.orEmpty(), checked.message)
+    }
+
+    @Test
+    fun `the check after a build looks at the folders of the agent home it writes, never the agent home itself`() {
+        root.createDirectories()
+        val setup = SandboxNeeds(home = root, stateFolders = listOf(root))
+
+        home().checkStateFolders(setup)
+    }
+
+    private fun home(): AgentHome =
+        object : AgentHome {
+            override val root: Path = this@AgentKeychainTest.root
+            override val agentKeychain: AgentKeychain = keychain
+            override val config: List<Path> = emptyList()
+            override val runtime: String = "test"
+            override val signInCommand: String = "loop sign-in test"
+
+            override fun writeConfig() = Unit
+
+            override fun signInNeeds(): SandboxNeeds = keychainNeeds()
+
+            override fun hasLogin(security: SecurityCommand): Result<Boolean> = Result.success(false)
+        }
+}

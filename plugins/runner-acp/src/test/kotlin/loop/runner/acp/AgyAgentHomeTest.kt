@@ -99,6 +99,49 @@ class AgyAgentHomeTest {
     }
 
     @Test
+    fun `m5-22b the sign in's gemini dir is moved aside before it is emptied, a link in its place or in it never followed`() {
+        val owner = dir.resolve("owner").createDirectories().also { it.resolve("keep").writeText("keep") }
+        home.writeConfig()
+        home.signInDir
+            .createDirectories()
+            .resolve("inner")
+            .createDirectories()
+        Files.createSymbolicLink(home.signInDir.resolve("inner/linked"), owner)
+
+        home.writeSignInDir()
+        Files.delete(home.signInDir)
+        Files.createSymbolicLink(home.signInDir, owner)
+        home.writeSignInDir()
+
+        assertFalse(Files.isSymbolicLink(home.signInDir), "the sign in's gemini dir is a link")
+        assertEquals(emptyList(), home.signInDir.listDirectoryEntries())
+        assertEquals("rwx------", mode(home.signInDir))
+        assertEquals(listOf("keep"), owner.listDirectoryEntries().map { it.fileName.toString() })
+        assertEquals("keep", owner.resolve("keep").readText())
+        assertTrue(home.root.listDirectoryEntries().none { it.fileName.toString().startsWith(".loop-removed-") })
+    }
+
+    @Test
+    fun `m5-22b a keychain folder swapped for a link refuses the rewrite of the config and the launch, its target untouched`() {
+        val owner = dir.resolve("Documents").createDirectories().also { it.resolve("keep").writeText("keep") }
+        home.writeConfig()
+        Files.delete(home.agentKeychain.keychains)
+        Files.createSymbolicLink(home.agentKeychain.keychains, owner)
+        val box =
+            AgySandbox(FakeRunnerSandbox(loopHome), reviewer = false, tempRoot = dir.resolve("tmp").createDirectories(), unlock = {
+                Result.success(Unit)
+            })
+        val gemini = AgyIsolationDir.create(dir.resolve("user"), loopHome, "att-1", agentHome = home.root)
+
+        val refusal = box.prepare().orEmpty()
+        val launched = runCatching { box.launch(context(), box.process(gemini), gemini) }
+
+        assertTrue("is a link" in refusal, refusal)
+        assertTrue(launched.isFailure && "is a link" in launched.exceptionOrNull()?.message.orEmpty(), "$launched")
+        assertEquals(listOf("keep"), owner.listDirectoryEntries().map { it.fileName.toString() })
+    }
+
+    @Test
     fun `a sandboxed agy process runs with the agent home as HOME, its gemini dir as its folder, the dir's nodes read only`() {
         val sandbox = FakeRunnerSandbox(loopHome)
         val unlocked = mutableListOf<AgyAgentHome>()
