@@ -97,3 +97,9 @@ Recorded for m5-06 on 2026-12-02 from the playground, with `gh api -i` and git, 
 | `compare-reachable` | `GET /repos/owner/playground/compare/main...1f5043862e971cfad19bc8f96fa93c4bbeb4a619`, the head of pull request 14 after its merge: 200 `behind`, `behind_by` 1, no commits |
 | `compare-not-reachable` | `GET /repos/owner/playground/compare/main...056f58b6b63506cc8aa12b67375ea453f64be21d`, the tip of `loop/m5-06-ancestry`, never merged: 200 `diverged`, `ahead_by` 2, `behind_by` 2 |
 | `compare-release-reachable` | `GET /repos/owner/playground/compare/release/1.0...71ce435137427d24eb6d11e1044c692fb48ac01c`, the first commit of `loop/m5-06-ancestry`, whose second commit is `release/1.0`: 200 `behind`, `behind_by` 1 |
+
+Written by hand for the remote part of the audit (m5-29), after the shape GitHub documents in "REST API endpoints for Git references" for `GET /repos/<owner>/<repo>/git/matching-refs/<ref>`, because the playground holds one release branch only. `release/1.0` is at `056f58b6b635`, as `compare-release-reachable` shows it; `release/2.0` is made up:
+
+| Name | Response |
+|---|---|
+| `matching-refs-release` | `GET /repos/owner/playground/git/matching-refs/heads/release/?per_page=100`: 200 with two refs, `refs/heads/release/1.0` at `056f58b6b635` and `refs/heads/release/2.0` at `217a4245c9fe` |

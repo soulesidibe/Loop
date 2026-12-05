@@ -136,10 +136,70 @@ class GitHubPullRequests(
         return true
     }
 
+    /**
+     * Whether the commit [sha] is reachable from [branch] on GitHub now (m5-29), the `status` of
+     * `GET /repos/<owner>/<repo>/compare/<branch>...<sha>`: `behind` or `identical` when the branch holds the commit,
+     * `ahead` or `diverged` when it does not. A 404 is a commit GitHub does not know, not reachable: the other reads of
+     * the same audit prove the token reads the repository. A [sha] that is not a full commit id or a [branch] that is
+     * not a safe branch name fails with [TrackerError.Rejected] before any request; an answer with another status fails
+     * with [TrackerError.Malformed]; other failures are those of [GitHubClient.send].
+     */
+    suspend fun reachable(
+        sha: String,
+        branch: String,
+    ): Boolean {
+        if (!COMMIT_ID.matches(sha)) throw TrackerError.Rejected("\"$sha\" is not a full commit id. Nothing was sent")
+        if (!GitPush.isBaseName(branch)) throw TrackerError.Rejected("\"$branch\" is not a branch name Loop reads. Nothing was sent")
+        val url = URI("${client.apiUrl}/repos/$owner/$repo/compare/${path(branch)}...$sha")
+        val response = client.send("GET", url, absent = setOf(NOT_FOUND)) ?: return false
+        val item = GitHubClient.parse(response.body, url) as? JsonObject ?: throw TrackerError.Malformed(url.toString())
+        return when (item.string("status")) {
+            "behind", "identical" -> true
+            "ahead", "diverged" -> false
+            else -> throw TrackerError.Malformed(url.toString())
+        }
+    }
+
+    /**
+     * The branches under `release/` on GitHub now (m5-29), from `GET /repos/<owner>/<repo>/git/matching-refs/heads/release/`,
+     * every page up to [MAX_REVIEW_PAGES], in GitHub's order. An answer that is not a list of refs fails with
+     * [TrackerError.Malformed], a link that repeats or too many pages with [TrackerError.Pagination]; other failures are
+     * those of [GitHubClient.send].
+     */
+    suspend fun releaseBranches(): List<String> {
+        val branches = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        var url: URI? = URI("${client.apiUrl}/repos/$owner/$repo/git/matching-refs/heads/$RELEASE_PREFIX?per_page=$PER_PAGE")
+        while (url != null) {
+            if (seen.size == MAX_REVIEW_PAGES) throw TrackerError.Pagination("more than $MAX_REVIEW_PAGES pages of release branches")
+            if (!seen.add(url.toString())) throw TrackerError.Pagination("the next page link repeats $url")
+            val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for a refs read")
+            val items = GitHubClient.parse(response.body, url) as? JsonArray ?: throw TrackerError.Malformed(url.toString())
+            items.forEachIndexed { index, item ->
+                val ref = (item as? JsonObject)?.string("ref") ?: throw TrackerError.Malformed("$url, item $index")
+                val name = ref.removePrefix("refs/heads/")
+                if (name == ref || !name.startsWith(RELEASE_PREFIX)) throw TrackerError.Malformed("$url, item $index")
+                branches += name
+            }
+            url = GitHubClient.nextPage(response, url, client.apiUrl)
+        }
+        return branches
+    }
+
+    /**
+     * The pull request [number] (m5-29), `GET /repos/<owner>/<repo>/pulls/<number>`, with its state and head. An answer
+     * that is not a pull request fails with [TrackerError.Malformed]; other failures are those of [GitHubClient.send].
+     */
+    suspend fun pull(number: Long): PullRequest {
+        val url = URI("$pullsPath/$number")
+        val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for a pull request read")
+        return readResponse(response, url, created = false)
+    }
+
     /** The ref of [base] on the API, refused before any request when [base] is no branch name Loop reads. */
     private fun baseRefUrl(): URI {
         if (!GitPush.isBaseName(base)) throw TrackerError.Rejected("\"$base\" is not a branch name Loop reads. Nothing was sent")
-        return URI("${client.apiUrl}/repos/$owner/$repo/git/ref/heads/${base.split('/').joinToString("/") { encode(it) }}")
+        return URI("${client.apiUrl}/repos/$owner/$repo/git/ref/heads/${path(base)}")
     }
 
     /**
@@ -444,6 +504,12 @@ class GitHubPullRequests(
         private const val PER_PAGE = 100
 
         private fun encode(text: String): String = URLEncoder.encode(text, Charsets.UTF_8).replace("+", "%20")
+
+        /** A branch name in a URL path, each of its parts encoded. */
+        private fun path(branch: String): String = branch.split('/').joinToString("/") { encode(it) }
+
+        /** The prefix of the release branches the remote part of the audit reads (m5-29). */
+        private const val RELEASE_PREFIX = "release/"
 
         /** The `ref` of the [side] (`head` or `base`) of a pull request. */
         private fun JsonObject.ref(side: String): String? = (this[side] as? JsonObject)?.string("ref")
