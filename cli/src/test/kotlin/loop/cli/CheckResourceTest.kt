@@ -418,11 +418,18 @@ class CheckResourceTest {
 
     /** [pull] with the commit its head branch is at in the bare repository, as GitHub shows it. */
     private fun withHeadSha(pull: JsonObject): JsonObject {
-        val ref = pull.getValue("head").jsonObject.getValue("ref").jsonPrimitive.content
+        val ref =
+            pull
+                .getValue("head")
+                .jsonObject
+                .getValue("ref")
+                .jsonPrimitive
+                .content
         val sha = bareRev("refs/heads/$ref") ?: return pull
         return JsonObject(pull + ("head" to JsonObject(mapOf("ref" to JsonPrimitive(ref), "sha" to JsonPrimitive(sha)))))
     }
 
+    /** The commit of `main` on the bare remote, null when it has none. */
     private fun bareMain(): String? = bareRev("refs/heads/main")
 
     /** The commit [ref] is at in the bare repository, null when it has none. */

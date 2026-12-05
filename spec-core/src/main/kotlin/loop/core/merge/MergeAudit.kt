@@ -13,7 +13,7 @@ internal fun interface MergeAudit {
     /**
      * Audits the commits of [head], the merged head of the issue [issueId] in the workspace of [key], and its pull
      * request [number] through [executor], recording through [record]. Null when [executor] reads no ancestry, a failure
-     * when a read failed, else the report.
+     * when a read failed or could not judge everything, permanent unless a GitHub read may pass with time, else the report.
      */
     suspend fun run(
         workflow: WorkflowFile,
