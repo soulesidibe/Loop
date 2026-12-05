@@ -312,6 +312,17 @@ class HumanNoticesTest {
     }
 
     @Test
+    fun `an audit park notifies once as audit_violation, with the resume command`() {
+        runBlocking { notices().parked(park().copy(reason = ParkReason.Audit), "audit: 1 violation, the first policy_denied push_base") }
+
+        val notice = shown.single()
+        assertEquals(HumanEvent.AuditViolation, notice.event)
+        assertEquals("audit_violation", notice.event.wire)
+        assertEquals("audit: 1 violation, the first policy_denied push_base", notice.reason)
+        assertEquals("loop resume m4-30", notice.nextCommand)
+    }
+
+    @Test
     fun `the notice names the issue as Loop shows it, so the next command works with several trackers`() {
         val display = IssueIdDisplay("default", listOf("default", "gh"), namespaced = true)
 
