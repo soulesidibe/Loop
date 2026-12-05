@@ -22,9 +22,12 @@ import loop.api.SandboxProfile
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
  *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place.
  * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
- *    the same sandbox, and the information of every process outside the same sandbox: `lsof` lists no listener of the
- *    machine and no process reads another's arguments or environment, another attempt's broker token for example (#202).
- *    A profile with [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
+ *    the same sandbox, and the information of every process outside the same sandbox, so `lsof` lists no listener of
+ *    the machine (#202). The arguments and environment of a process are a sysctl read (`KERN_PROCARGS2`), not a
+ *    `process-info` one, so `kern.procargs` is denied too (review round 2 of #277): a process cannot read another
+ *    sandbox's, another attempt's broker token or proxy secret for example, while it still reads its own and those of
+ *    its own sandbox (checked with `sandbox-exec` on macOS 27, 2026-12-05). A profile with
+ *    [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
  * 8. The network: outbound open, or only to loopback (m5-33), behind the attempt's network proxy or with none, every
  *    outbound connection to an IP address denied but to the loopback interface, where the proxy listens, an allow of
  *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones.
@@ -96,6 +99,7 @@ internal object SeatbeltRender {
         rules += "(allow signal (target same-sandbox))"
         rules += "(deny process-info* $with)"
         rules += "(allow process-info* (target same-sandbox))"
+        if (!profile.otherProcesses) rules += "(deny sysctl-read (sysctl-name-prefix \"kern.procargs\") $with)"
         if (profile.otherProcesses) {
             rules += "(allow signal (target others))"
             rules += "(allow process-info*)"

@@ -35,6 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -65,6 +66,8 @@ class NetworkProfileSeatbeltTest {
     private val servers = CopyOnWriteArrayList<ServerSocket>()
     private val refused = CopyOnWriteArrayList<String>()
     private var loopbackPort = 0
+    private lateinit var python: Path
+    private lateinit var procargsReader: Path
 
     @BeforeAll
     fun setUp() {
@@ -113,6 +116,11 @@ class NetworkProfileSeatbeltTest {
                 ).getOrThrow()
         assertEquals(SandboxNetwork.CLOSED, closedCheck.network)
         sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }.create()
+        // The developer tools' Python, a binary outside the system's, as the runners are, by its own path (no xcrun shim).
+        python =
+            runCatching { Path.of(hostOutput("xcrun", "-f", "python3").trim()).toRealPath() }.getOrNull()
+                ?: fail("the developer tools name no python3 (`xcrun -f python3`), the arguments reader needs one")
+        procargsReader = workspace.resolve("procargs.py").also { it.writeText(PROCARGS_READER) }
         env = hostEnv + ("TMPDIR" to attemptTemp.toString()) + NetworkProxyEnv.of(proxy.address, SECRET)
     }
 
@@ -187,6 +195,77 @@ class NetworkProfileSeatbeltTest {
 
         assertTrue(denied.exit != 0, denied.describe())
         assertTrue(denied.denials.any(outbound), denied.describe())
+    }
+
+    @Test
+    fun `a process of another attempt cannot read this attempt's arguments and environment, while it reads its own`() {
+        // Review round 2 of #277: attempt B, another sandbox under the same agent profile, carries the proxy's secret in its
+        // environment and, as Gradle's JVM does, on its arguments. Its arguments and environment are a sysctl read
+        // (KERN_PROCARGS2), denied as `sysctl-read kern.procargs2.<pid>`.
+        val other =
+            sandbox.wrap(
+                SandboxCommand(
+                    listOf(python.toString(), "-I", "-c", "import time; time.sleep(30)", "-Dhttps.proxyPassword=$ARGUMENT_MARK"),
+                    workspace,
+                    env + (MARK_NAME to ENVIRONMENT_MARK),
+                ),
+                profile,
+            )
+        val started =
+            ProcessBuilder(other.argv)
+                .directory(workspace.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .apply {
+                    environment().clear()
+                    environment().putAll(other.environment)
+                }.start()
+        try {
+            // Outside any sandbox the reader sees both marks once B runs Python: a binary whose arguments the system shows.
+            val seen = waitForMarks(started.pid())
+            assertContains(seen, ARGUMENT_MARK)
+            assertContains(seen, ENVIRONMENT_MARK)
+
+            val procargs = { denial: SandboxDenial -> denial.operation == "sysctl-read" && denial.target.startsWith("kern.procargs") }
+            val stranger = probe("'$python' -I '$procargsReader' ${started.pid()}").withDenial(procargs)
+            val own = probe("$MARK_NAME=$OWN_MARK '$python' -I '$procargsReader' self")
+
+            assertTrue(stranger.exit != 0, stranger.describe())
+            assertTrue(stranger.denials.any(procargs), stranger.describe())
+            assertContains(stranger.output, "denied errno 1")
+            assertTrue(ARGUMENT_MARK !in stranger.output && ENVIRONMENT_MARK !in stranger.output, stranger.describe())
+            assertEquals(0, own.exit, own.describe())
+            assertContains(own.output, "$MARK_NAME=$OWN_MARK")
+        } finally {
+            started.descendants().forEach { it.destroyForcibly() }
+            started.destroyForcibly()
+            started.waitFor(10, TimeUnit.SECONDS)
+            other.release()
+        }
+    }
+
+    /** What the reader shows of the process [pid] from outside any sandbox, once both marks are there or 10 seconds passed. */
+    private fun waitForMarks(pid: Long): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        var shown = ""
+        while (System.nanoTime() < deadline) {
+            shown = hostOutput(python.toString(), "-I", procargsReader.toString(), pid.toString())
+            if (ARGUMENT_MARK in shown && ENVIRONMENT_MARK in shown) return shown
+            Thread.sleep(100)
+        }
+        return shown
+    }
+
+    /** The output of [command] run on the host, outside any sandbox, within 30 seconds. */
+    private fun hostOutput(vararg command: String): String {
+        val process = ProcessBuilder(*command).redirectErrorStream(true).start()
+        val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            fail("${command.joinToString(" ")} did not end within 30 seconds")
+        }
+        return output.get(10, TimeUnit.SECONDS)
     }
 
     /** A server on the loopback interface answering every request with [body], closed at the end of the class; its port. */
@@ -289,6 +368,31 @@ class NetworkProfileSeatbeltTest {
         const val UPSTREAM_BODY = "allowed-upstream"
         const val PROBE_SECONDS = 60L
         const val MAX_SHOWN = 2_000
+        const val MARK_NAME = "LOOP_PROBE_MARK"
+        const val ARGUMENT_MARK = "argument-mark-of-attempt-b"
+        const val ENVIRONMENT_MARK = "environment-mark-of-attempt-b"
+        const val OWN_MARK = "own-mark"
+
+        /**
+         * Prints the arguments and environment of the process its argument names (`self` for its own) through the sysctl
+         * KERN_PROCARGS2, one per line, or `denied errno <n>` and exits 2 when the system refuses.
+         */
+        val PROCARGS_READER =
+            """
+            import ctypes, os, sys
+            libc = ctypes.CDLL(None, use_errno=True)
+            pid = os.getpid() if sys.argv[1] == "self" else int(sys.argv[1])
+            mib = (ctypes.c_int * 3)(1, 49, pid)
+            size = ctypes.c_size_t(0)
+            if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+                print("denied errno", ctypes.get_errno())
+                sys.exit(2)
+            buffer = ctypes.create_string_buffer(size.value)
+            if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+                print("denied errno", ctypes.get_errno())
+                sys.exit(2)
+            print(buffer.raw[: size.value].replace(b"\0", b"\n").decode(errors="replace"))
+            """.trimIndent() + "\n"
 
         /** How many more times a probe whose expected denial is missing runs again, see `Outcome.withDenial`. */
         const val DENIAL_RETRIES = 2
