@@ -304,17 +304,25 @@ class BrokerSocketTest {
     @Test
     fun `a client that keeps its connection open after its reply does not keep the next one from being served`() {
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp, maxConnections = 1))
-        SocketChannel.open(UnixDomainSocketAddress.of(socket.path)).use { lingering ->
-            lingering.write(ByteBuffer.wrap((encodeRequest(request()) + "\n").toByteArray()))
-            // Its reply, then the end of the broker's output, while its own output stays open.
-            val out = ByteArrayOutputStream()
-            val buffer = ByteBuffer.allocate(1024)
-            while (lingering.read(buffer.clear()) >= 0) out.write(buffer.array(), 0, buffer.position())
-            assertEquals(true, decodeReply(out.toString(Charsets.UTF_8).trim())?.ok, out.toString(Charsets.UTF_8))
+        val lingering = mutableListOf<SocketChannel>()
+        try {
+            // Loop-271: each client calls as soon as the one before it saw the end of the broker's output, the moment a
+            // held connection must already make room. Many rounds, so a window between that end and the room shows.
+            repeat(HELD_ROUNDS) { round ->
+                val channel = SocketChannel.open(UnixDomainSocketAddress.of(socket.path)).also { lingering += it }
+                channel.write(ByteBuffer.wrap((encodeRequest(request()) + "\n").toByteArray()))
+                // Its reply, then the end of the broker's output, while its own output stays open.
+                val out = ByteArrayOutputStream()
+                val buffer = ByteBuffer.allocate(1024)
+                while (channel.read(buffer.clear()) >= 0) out.write(buffer.array(), 0, buffer.position())
+                assertEquals(true, decodeReply(out.toString(Charsets.UTF_8).trim())?.ok, "round $round: $out")
+            }
 
             val reply = runBlocking { BrokerClient(socket.path, 5.seconds).send(request()) }.getOrThrow()
 
             assertTrue(reply.ok, "$reply")
+        } finally {
+            lingering.forEach { runCatching { it.close() } }
         }
     }
 
@@ -552,5 +560,6 @@ class BrokerSocketTest {
         const val IDLE_CONNECTIONS = 100
         const val IO_JOBS = 80
         const val SETTLE_MS = 500L
+        const val HELD_ROUNDS = 200
     }
 }
