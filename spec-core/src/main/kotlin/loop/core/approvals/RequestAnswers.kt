@@ -31,6 +31,14 @@ sealed interface ApprovalAnswerOutcome {
         val request: ApprovalRequest,
     ) : ApprovalAnswerOutcome
 
+    /**
+     * The request had timed out with no answer (m5-31): the late answer cleared its notice and its `loop status` entry
+     * and changed nothing else. The request stays denied, no host is added and no command runs.
+     */
+    data class Dismissed(
+        val request: ApprovalRequest,
+    ) : ApprovalAnswerOutcome
+
     /** No request of that id for that issue: nothing changed. */
     data object Unknown : ApprovalAnswerOutcome
 }
@@ -41,6 +49,10 @@ sealed interface ApprovalAnswerOutcome {
  * `approve` or `deny`, both in one [transaction] with the check that the request is still pending, so of two answers at
  * once, an approval and a denial from two shells, exactly one is recorded and the other is told the request was
  * already answered. A request is not a human touch until it is answered.
+ *
+ * Since m5-31 an answer to a request whose deadline passed with no answer, read on [clock] inside the transaction, is a
+ * dismissal: it records `approval_request_answered` marked dismissed and no `human_touch`, since it changes nothing for
+ * the issue, and the request stays denied. It is the only way to clear a timed out request's notice.
  */
 class RequestAnswers(
     private val transaction: ApprovalTransaction,
@@ -59,20 +71,26 @@ class RequestAnswers(
         reason: String?,
         belongs: (ApprovalRequest) -> Boolean,
     ): Result<ApprovalAnswerOutcome> {
-        val now = clock.now()
         val said = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(ApprovalRequests.REASON_MAX)
         var outcome: ApprovalAnswerOutcome = ApprovalAnswerOutcome.Unknown
         transaction
             .run(projectId) { events ->
+                // m5-31: read inside the transaction, so no answer lands before a deadline it was given after.
+                val now = clock.now()
                 val request = ApprovalLog.requests(events).firstOrNull { it.id == requestId && belongs(it) }
+                val answer = ApprovalAnswer(approved, by, said, now)
                 outcome =
                     when {
                         request == null -> ApprovalAnswerOutcome.Unknown
                         !request.pending -> ApprovalAnswerOutcome.AlreadyAnswered(request)
-                        else -> ApprovalAnswerOutcome.Answered(request.copy(answer = ApprovalAnswer(approved, by, said, now)))
+                        request.timedOut(now) -> ApprovalAnswerOutcome.Dismissed(request.copy(dismissal = answer))
+                        else -> ApprovalAnswerOutcome.Answered(request.copy(answer = answer))
                     }
-                val answered = outcome as? ApprovalAnswerOutcome.Answered ?: return@run emptyList()
-                answerEvents(answered.request, projectId, approved, by, said)
+                when (val decided = outcome) {
+                    is ApprovalAnswerOutcome.Answered -> answerEvents(decided.request, projectId, answer, dismissed = false)
+                    is ApprovalAnswerOutcome.Dismissed -> answerEvents(decided.request, projectId, answer, dismissed = true)
+                    else -> emptyList()
+                }
             }.onFailure { return Result.failure(it) }
         return Result.success(outcome)
     }
@@ -80,22 +98,28 @@ class RequestAnswers(
     private fun answerEvents(
         request: ApprovalRequest,
         projectId: ProjectId,
-        approved: Boolean,
-        by: String,
-        said: String?,
+        answer: ApprovalAnswer,
+        dismissed: Boolean,
     ): List<RecordedEvent> {
-        val now = request.answer?.at ?: clock.now()
+        val now = answer.at
         val data =
             buildMap {
                 put(ApprovalRequestAnswered.REQUEST, request.id)
-                put(ApprovalRequestAnswered.ANSWER, if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED)
-                put(ApprovalRequestAnswered.BY, by)
-                said?.let { put(ApprovalRequestAnswered.REASON, it) }
+                put(
+                    ApprovalRequestAnswered.ANSWER,
+                    if (answer.approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED,
+                )
+                put(ApprovalRequestAnswered.BY, answer.by)
+                answer.reason?.let { put(ApprovalRequestAnswered.REASON, it) }
+                if (dismissed) put(ApprovalRequestAnswered.DISMISSED, "true")
             }
+        val answered = ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data)
+        // A dismissal changes nothing for the issue, so it is no human touch (m5-31).
+        if (dismissed) return listOf(answered.of(request))
         // An answer is a human touch, counted by the next ledger row of the issue (m2-19); the request was not.
-        val touch = if (approved) HumanTouch.APPROVE else HumanTouch.DENY
+        val touch = if (answer.approved) HumanTouch.APPROVE else HumanTouch.DENY
         return listOf(
-            ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data),
+            answered,
             HumanTouched.event(ts = now, projectId = projectId, data = mapOf(HumanTouched.TOUCH to touch)),
         ).map { it.of(request) }
     }

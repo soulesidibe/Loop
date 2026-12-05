@@ -1,5 +1,6 @@
 package loop.core.broker
 
+import kotlinx.coroutines.runBlocking
 import loop.api.AttemptId
 import loop.api.EventSink
 import loop.api.ProjectId
@@ -42,6 +43,7 @@ class NetworkProxyBrokerTest {
     private val recorded = CopyOnWriteArrayList<RecordedEvent>()
     private val history = CopyOnWriteArrayList<RecordedEvent>()
     private val revoked = CopyOnWriteArrayList<AttemptId>()
+    private val turns = CopyOnWriteArrayList<String>()
     private val attempt = AttemptId("attempt-1")
 
     init {
@@ -59,6 +61,14 @@ class NetworkProxyBrokerTest {
 
             override fun revoke(attemptId: AttemptId) {
                 revoked += attemptId
+            }
+
+            override fun turnStarting(attemptId: AttemptId) {
+                turns += "starting ${attemptId.value}"
+            }
+
+            override suspend fun turnEnded(attemptId: AttemptId) {
+                turns += "ended ${attemptId.value}"
             }
         }
 
@@ -129,6 +139,16 @@ class NetworkProxyBrokerTest {
         val env = broker.grant(grant(network = null))
         assertFalse(NetworkProxyEnv.PROXY in env)
         assertEquals(NetworkAudit.NOT_AUDITED, broker.networkAudit(attempt))
+    }
+
+    @Test
+    fun `a turn's start and end reach the broker it wraps, which stops the approved commands of an ended turn (m5-31)`() {
+        broker.grant(grant(NetworkConfig()))
+
+        broker.turnStarting(attempt)
+        runBlocking { broker.turnEnded(attempt) }
+
+        assertEquals(listOf("starting attempt-1", "ended attempt-1"), turns.toList())
     }
 
     @Test
