@@ -1,6 +1,7 @@
 package loop.core.sandbox
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import loop.core.approvals.ApprovalHosts
 import loop.core.events.EventDefinition
 import loop.core.events.NetworkRefused
@@ -19,7 +20,10 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
@@ -98,20 +102,23 @@ class ConnectionSlots(
 }
 
 /**
- * The limits of one network proxy (review rounds 1 and 2 of #277), so no process of the machine can use up Loop's file
+ * The limits of one network proxy (review rounds 1 to 4 of #277), so no process of the machine can use up Loop's file
  * descriptors, threads or store reads, nor keep an attempt's own client out:
  *
  * - A connection whose request head is not read yet holds no slot. At most [unauthenticated] such connections wait per
- *   proxy. A new one past them closes the oldest when that one waited [headGraceMs] or more, so strangers that trickle a
- *   head never keep the attempt's client, which sends its head at once, out; else the new one is answered `503` and
- *   closed (review round 3 of #277), so a flood of strangers never closes a client that waits a little before its head.
- *   Either way the record has a gap, since Loop cannot tell whose connection it closed. Each head must arrive whole within
- *   [headTimeoutMs] from the connection, however it trickles, or the connection is closed.
+ *   proxy. A new one past them closes the oldest when that one waited [headFloorMs] or more, so strangers that trickle a
+ *   head or hold their connections open never keep the attempt's client, which sends its head at once, out; else, all of
+ *   them younger than that, the new one is answered `503` and closed (review rounds 3 and 4 of #277), so a burst of
+ *   strangers never closes a client that waits a few milliseconds before its head. Either way the record has a gap,
+ *   since Loop cannot tell whose connection it closed. Each head must arrive whole within [headTimeoutMs] from the
+ *   connection, however it trickles, or the connection is closed.
  * - Only a request with the attempt's secret takes a slot: at most [connections] of them open at once, each taking a
  *   slot of the run's [slots] too, a request past either answered `503`.
  * - A tunnel or a plain request is closed once nothing passed either way for [idleTimeoutMs].
  * - The approvals are read at most [lookupsPerSecond] times a second, whatever the hosts, and at most [asked] hosts are
- *   kept, those with a read under way and those a read said no to, with the time it ended.
+ *   kept, those with a read under way and those a read said no to, with the time it ended. A read, and a request that
+ *   waits for one, ends after [lookupTimeoutMs] (review round 4 of #277): the request is answered `503` and the record
+ *   has a gap.
  */
 data class ProxyLimits(
     val connections: Int = 128,
@@ -121,7 +128,8 @@ data class ProxyLimits(
     val lookupsPerSecond: Int = 5,
     val asked: Int = 256,
     val unauthenticated: Int = 64,
-    val headGraceMs: Int = 1_000,
+    val headFloorMs: Int = 30,
+    val lookupTimeoutMs: Int = 5_000,
 )
 
 /**
@@ -261,6 +269,9 @@ class NetworkProxy(
     /** How many hosts the proxy keeps for its lookups, at most [ProxyLimits.asked]. */
     internal fun askedCount(): Int = synchronized(lookupLock) { asked.size + reading.size }
 
+    /** How many connections wait for their head, for the tests. */
+    internal fun unreadCount(): Int = synchronized(unread) { unread.size }
+
     override fun close() {
         runCatching { server.close() }
         connections.forEach { runCatching { it.close() } }
@@ -293,12 +304,12 @@ class NetworkProxy(
 
     /**
      * Hands [socket] to a thread of its own, which reads its head holding no slot. Past [ProxyLimits.unauthenticated]
-     * connections with no head read yet, the oldest is closed when it waited [ProxyLimits.headGraceMs] or more (review
-     * round 2 of #277), else [socket] is answered `503` and closed (review round 3).
+     * connections with no head read yet, the oldest is closed when it waited [ProxyLimits.headFloorMs] or more (review
+     * rounds 2 and 4 of #277), else [socket] is answered `503` and closed (review round 3).
      */
     private fun take(socket: Socket) {
         val now = nanoTime()
-        val grace = limits.headGraceMs * NANOS_PER_MS
+        val floor = limits.headFloorMs * NANOS_PER_MS
         var admitted = true
         val oldest =
             synchronized(unread) {
@@ -307,7 +318,7 @@ class NetworkProxy(
                         null
                     } else {
                         val (first, since) = unread.entries.first()
-                        first.takeIf { now - since >= grace }
+                        first.takeIf { now - since >= floor }
                     }
                 when {
                     oldest != null -> unread.remove(oldest)
@@ -548,7 +559,7 @@ class NetworkProxy(
                 Lookup.Recent -> false
                 Lookup.Limited -> return Admission.Later
                 // Review round 3 of #277: a request that comes while its host is read waits for that read's answer.
-                is Lookup.Wait -> lookup.answer.join()
+                is Lookup.Wait -> waitFor(key, lookup.answer)
                 is Lookup.Read -> readApprovals(host, port, key, lookup.answer)
             }
         return when (answer) {
@@ -559,9 +570,30 @@ class NetworkProxy(
     }
 
     /**
-     * Reads [approved] for [host] at [port], then hands its answer to the requests waiting on [answer]: true opens the
-     * host, false is kept with the time the read ended, and a read that fails gives null, a gap in the record (review
-     * round 3 of #277), and is answered `503` to try again.
+     * The answer of the read under way for [key], or null, a gap in the record answered `503`, when it did not come
+     * within [ProxyLimits.lookupTimeoutMs] (review round 4 of #277), so a hung read never holds its waiters' slots.
+     */
+    private fun waitFor(
+        key: String,
+        answer: CompletableFuture<Boolean?>,
+    ): Boolean? =
+        try {
+            answer.get(limits.lookupTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null.also { lookupFailed = true }
+        } catch (e: Exception) {
+            lookupFailed = true
+            runCatching { warn("the network proxy waited in vain for the approvals of $key: ${e.message ?: e::class.simpleName}") }
+            null
+        }
+
+    /**
+     * Reads [approved] for [host] at [port] on a thread of its own, for at most [ProxyLimits.lookupTimeoutMs], then hands
+     * its answer to the requests waiting on [answer]: true opens the host, false is kept with the time the read ended, and
+     * a read that fails, takes longer, or ends by a cancellation or an error gives null, a gap in the record (review
+     * rounds 3 and 4 of #277), and is answered `503` to try again. A read past its bound may still run on: its late
+     * answer is dropped, and the next request reads again.
      */
     private fun readApprovals(
         host: String,
@@ -570,14 +602,33 @@ class NetworkProxy(
         answer: CompletableFuture<Boolean?>,
     ): Boolean? {
         var yes: Boolean? = null
+        var failure = "it ended with no answer"
         try {
-            yes = runBlocking { approved(host, port) }
+            val read = CompletableFuture<Boolean>()
+            Thread.ofVirtual().name("loop-network-proxy-approvals").start {
+                try {
+                    read.complete(runBlocking { withTimeout(limits.lookupTimeoutMs.toLong()) { approved(host, port) } })
+                } catch (e: Throwable) {
+                    read.completeExceptionally(e)
+                }
+            }
+            yes = read.get(limits.lookupTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            failure = "it took more than ${limits.lookupTimeoutMs} ms"
+        } catch (e: ExecutionException) {
+            val cause = e.cause ?: e
+            failure = cause.message ?: cause::class.simpleName.orEmpty()
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            lookupFailed = true
-            warn("the network proxy could not read the approvals of $key: ${e.message ?: e}")
+            // CompletableFuture.get gives a read cancelled as it is, unwrapped.
+            failure = "it was cancelled: ${e.message ?: e}"
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            failure = "the request was interrupted"
         } finally {
+            if (yes == null) {
+                lookupFailed = true
+                runCatching { warn("the network proxy could not read the approvals of $key: $failure") }
+            }
             if (yes == true) opened += key
             synchronized(lookupLock) {
                 if (yes == false) asked[key] = nanoTime()
