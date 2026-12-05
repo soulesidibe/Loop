@@ -1,6 +1,8 @@
 package loop.core.workflow
 
 import kotlinx.coroutines.runBlocking
+import loop.core.sandbox.HostPattern
+import loop.core.sandbox.NetworkConfig
 import loop.core.sandbox.SandboxCheck
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainSecrets
@@ -88,6 +90,52 @@ class SandboxConfigTest {
             ),
             workflow.config.sandbox,
         )
+    }
+
+    @Test
+    fun `sandbox network takes an allow list of host patterns and an ask list of host maps or plain strings`() {
+        val workflow =
+            load(
+                """
+                |sandbox:
+                |  kind: seatbelt
+                |  network:
+                |    allow: [repo.maven.apache.org, "*.gradle.org", "registry.npmjs.org:443"]
+                |    ask:
+                |      - host: "*.githubusercontent.com"
+                |      - pypi.org
+                """.trimMargin(),
+            )
+
+        val network = workflow.config.sandbox?.network
+        assertEquals(
+            listOf(
+                HostPattern("repo.maven.apache.org"),
+                HostPattern("gradle.org", wildcard = true),
+                HostPattern("registry.npmjs.org", port = 443),
+            ),
+            network?.allow,
+        )
+        assertEquals(listOf(HostPattern("githubusercontent.com", wildcard = true), HostPattern("pypi.org")), network?.ask?.map { it.host })
+        assertEquals(NetworkConfig(), load("sandbox:\n  kind: seatbelt").config.sandbox?.network, "no network key, empty lists")
+    }
+
+    @Test
+    fun `a malformed sandbox network fails with invalid_config naming the key`() {
+        listOf(
+            "sandbox:\n  kind: seatbelt\n  network: [a.example.com]" to "sandbox.network must be a map",
+            "sandbox:\n  kind: seatbelt\n  network:\n    deny: [a.example.com]" to "sandbox.network.deny is not a key of sandbox.network",
+            "sandbox:\n  kind: seatbelt\n  network:\n    allow: a.example.com" to "sandbox.network.allow must be a list of hosts",
+            "sandbox:\n  kind: seatbelt\n  network:\n    allow: [localhost]" to "sandbox.network.allow holds localhost, which is not a host",
+            "sandbox:\n  kind: seatbelt\n  network:\n    allow: [\"*\"]" to "sandbox.network.allow holds *, which is not a host",
+            "sandbox:\n  kind: seatbelt\n  network:\n    ask:\n      - name: a.example.com" to "sandbox.network.ask.name is not a key",
+            "sandbox:\n  kind: seatbelt\n  network:\n    ask:\n      - {}" to "sandbox.network.ask entry needs a host",
+        ).forEach { (extra, message) ->
+            val result = preflight(extra)
+            assertIs<PreflightResult.Failed>(result, extra)
+            assertEquals("invalid_config", result.code, extra)
+            assertContains(result.message, message)
+        }
     }
 
     @Test
