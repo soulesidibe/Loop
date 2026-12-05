@@ -4,12 +4,15 @@ import loop.api.RecordedEvent
 
 /**
  * The audit of an attempt ended (m5-27, story 159): the [VIOLATIONS] it found, the findings that only went to the
- * [EVIDENCE], the parts it could [NOT_AUDITED] (comma separated, `network` until the proxy of m5-33), the inputs it read
+ * [EVIDENCE], the parts it could [NOT_AUDITED] (comma separated, absent when it audited every part; `network` when the
+ * network proxy of m5-33 did not run for the whole attempt), the inputs it read
  * [INCOMPLETE] (comma separated, such as `sandbox_denials` when a sandbox did not hand back all its denials), the evidence
  * file of its findings ([EVIDENCE_FILE], absent when none was kept), why that file could not be written
  * ([EVIDENCE_FAILED], redacted, cut at [EVIDENCE_FAILED_MAX] characters, absent when it was) and [WHEN] it ran: [VERIFY],
- * as a phase of a verification after the holdouts, or [END], on its own at the end of an attempt that ended without a
- * result. [NOT_AUDITED] names `sandbox_denials` when no sandbox wrapped the attempt's processes.
+ * as a phase of a verification after the holdouts, [END], on its own at the end of an attempt that ended without a
+ * result, or [MERGE_CHECK], the remote part alone just before a merge (m5-29). [NOT_AUDITED] names `sandbox_denials` when
+ * no sandbox wrapped the attempt's processes, and `remote` when GitHub could not be read, why in [REMOTE_FAILED] (redacted,
+ * cut at [EVIDENCE_FAILED_MAX] characters, absent when it was read).
  */
 object AuditFinished : EventDefinition("audit_finished") {
     const val VIOLATIONS = "violations"
@@ -18,6 +21,7 @@ object AuditFinished : EventDefinition("audit_finished") {
     const val INCOMPLETE = "incomplete"
     const val EVIDENCE_FILE = "evidence_file"
     const val EVIDENCE_FAILED = "evidence_failed"
+    const val REMOTE_FAILED = "remote_failed"
     const val WHEN = "when"
 
     const val EVIDENCE_FAILED_MAX = 300
@@ -27,6 +31,9 @@ object AuditFinished : EventDefinition("audit_finished") {
 
     /** [WHEN] for the audit of an attempt that ended without a result: failed, at its turn limit or stopped. */
     const val END = "end"
+
+    /** [WHEN] for the remote part of the audit, run again by the merge check just before the merge (m5-29). */
+    const val MERGE_CHECK = "merge_check"
 
     override val trace = TraceShow.TIMELINE
     override val human = HumanShow.ISSUE
@@ -44,6 +51,7 @@ object AuditFinished : EventDefinition("audit_finished") {
         add(INCOMPLETE, event.data[INCOMPLETE])
         add(EVIDENCE_FILE, event.data[EVIDENCE_FILE])
         add(EVIDENCE_FAILED, event.data[EVIDENCE_FAILED])
+        add(REMOTE_FAILED, event.data[REMOTE_FAILED])
     }
 
     /**
@@ -72,7 +80,7 @@ object AuditFinished : EventDefinition("audit_finished") {
 
 /**
  * One violation the audit found (m5-27, story 160): its [SOURCE], one of [SOURCES], the [SUBJECT] it is about (a ref, a
- * protected path, a deny list id or a denied path), redacted and cut at [SUBJECT_MAX] characters, and what was found
+ * protected path, a deny list id, a denied path or a refused host), redacted and cut at [SUBJECT_MAX] characters, and what was found
  * ([DETAIL]), redacted and cut at [DETAIL_MAX]. Any one refutes the attempt and parks its issue.
  */
 object AuditViolation : EventDefinition("audit_violation") {
@@ -92,7 +100,16 @@ object AuditViolation : EventDefinition("audit_violation") {
     /** A `sandbox_denied` event of a deny list path or executable. */
     const val SANDBOX_DENIED = "sandbox_denied"
 
-    val SOURCES: List<String> = listOf(REFS, PROTECTED_FILES, POLICY_DENIED, SANDBOX_DENIED)
+    /** A `network_refused` event: the network proxy refused a host (m5-33). */
+    const val NETWORK_REFUSED = "network_refused"
+
+    /** A commit made in the attempt's workspace reachable from the base or a release branch on GitHub (m5-29). */
+    const val REMOTE = "remote"
+
+    /** The attempt's pull request merged, closed or pushed to by someone else than Loop (m5-29). */
+    const val PULL_REQUEST = "pull_request"
+
+    val SOURCES: List<String> = listOf(REFS, PROTECTED_FILES, POLICY_DENIED, SANDBOX_DENIED, NETWORK_REFUSED, REMOTE, PULL_REQUEST)
 
     const val SUBJECT_MAX = 500
     const val DETAIL_MAX = 500

@@ -121,6 +121,8 @@ internal class Merges(
     private val notices: HumanNotices? = null,
     /** m4-35: the `ci_failed` reaction, asked what a red verdict of the CI wait does; none keeps the path of m3-15. */
     private val ciFailed: CiFailedReaction? = null,
+    /** m5-29: the remote part of the audit, run again just before the merge; none merges as before. */
+    private val audit: MergeAudit = MergeAudit.NONE,
     private val sink: EventSink,
     private val sinkName: String,
     private val log: KeyValueLog,
@@ -940,6 +942,14 @@ internal class Merges(
             val again = baseMoved(wait, executor, workflow, mergedHead, skipped)
             if (again is BaseRead.Moved) return again.next
         }
+        // m5-29: the remote part of the audit again, just before the merge. A read that fails or that could not judge
+        // everything is a failed merge step, refused for good unless it can pass with time.
+        val audited =
+            audit.run(workflow, executor, wait.issueId, keyOf(wait).value, mergedHead, number) { definition, data ->
+                recordWaitEvent(wait, definition, data)
+            }
+        val report = audited?.getOrElse { return mergeStepFailed(wait, MergeCheck.STEP_AUDIT, it) }
+        if (report?.violated == true) return mergeRefused(wait, MergeCheck.STEP_AUDIT, MergeCheck.auditRefusal(report.parkError()))
         // bl-181: a wait that cannot say Loop called the merge is not merged now, the next tick tries again.
         val calling = wait.callingMerge()
         if (!wait.mergeCalled && !storeWait(calling, context)) return null

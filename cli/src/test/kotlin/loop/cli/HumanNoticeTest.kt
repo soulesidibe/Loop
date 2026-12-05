@@ -174,8 +174,8 @@ class HumanNoticeTest {
         val id = requested.text("request").orEmpty()
         assertEquals(8, id.length, requested.toString())
         assertEquals(
-            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org: npm install needs the registry. " +
-                "Next: loop approve t-1 --request $id",
+            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org (ports 443 and 80): " +
+                "npm install needs the registry. Next: loop approve t-1 --request $id",
             terminalLines(run).single(),
         )
         val notice = hookRuns().single()
@@ -212,12 +212,15 @@ class HumanNoticeTest {
         val id = requested.text("request").orEmpty()
         val line = terminalLines(run).single()
         assertEquals(
-            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org: " +
+            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org (ports 443 and 80): " +
                 "$expected. Next: loop approve t-1 --request $id",
             line,
         )
-        assertEquals(expected, hookRuns().single().text("reason")?.substringAfter("registry.npmjs.org: "))
-        assertEquals(listOf("asks for host registry.npmjs.org: $expected"), envReasons.readText().lines().filter { it.isNotEmpty() })
+        assertEquals(expected, hookRuns().single().text("reason")?.substringAfter("registry.npmjs.org (ports 443 and 80): "))
+        assertEquals(
+            listOf("asks for host registry.npmjs.org (ports 443 and 80): $expected"),
+            envReasons.readText().lines().filter { it.isNotEmpty() },
+        )
         val status = fixture.inProcess("status", fixture.workflow.toString())
         assertEquals(0, status.exitCode, status.toString())
         val listed = status.stdout.lines().filter { it.startsWith("Approval request ") }

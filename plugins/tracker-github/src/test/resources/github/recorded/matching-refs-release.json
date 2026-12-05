@@ -1,0 +1,22 @@
+[
+  {
+    "ref": "refs/heads/release/1.0",
+    "node_id": "REF_kwDOAAAAAtoAFnJlZnMvaGVhZHMvcmVsZWFzZS8xLjA",
+    "url": "https://api.github.com/repos/owner/playground/git/refs/heads/release/1.0",
+    "object": {
+      "sha": "056f58b6b63506cc8aa12b67375ea453f64be21d",
+      "type": "commit",
+      "url": "https://api.github.com/repos/owner/playground/git/commits/056f58b6b63506cc8aa12b67375ea453f64be21d"
+    }
+  },
+  {
+    "ref": "refs/heads/release/2.0",
+    "node_id": "REF_kwDOAAAAAtoAFnJlZnMvaGVhZHMvcmVsZWFzZS8yLjA",
+    "url": "https://api.github.com/repos/owner/playground/git/refs/heads/release/2.0",
+    "object": {
+      "sha": "217a4245c9fe7e54c9a8ed3781ed4a22b4dfd9fe",
+      "type": "commit",
+      "url": "https://api.github.com/repos/owner/playground/git/commits/217a4245c9fe7e54c9a8ed3781ed4a22b4dfd9fe"
+    }
+  }
+]

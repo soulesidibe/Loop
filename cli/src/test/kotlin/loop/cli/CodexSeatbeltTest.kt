@@ -69,10 +69,10 @@ import kotlin.time.Clock
  * directly in the profiles [CodexSandbox] builds, with no denial read: what Codex loads at start, in the issue's home and
  * in the agent home, unwritable in both profiles, its state writable; the agent login read through the link and writable
  * only where a token refresh writes; the owner's `~/.codex`, its login and `sessions/` among it, neither readable nor
- * writable; another issue's folder closed; the DNS socket reachable and another socket of the system not; two issues
- * refreshing the login at once keep one valid file; a link an agent put in place of its Codex home refused by Loop; a
- * double forked, `setsid` process the agent left behind, alive after the real launcher's `Exited`, moving no folder node
- * and not the stand in user temporary folder while Loop prepares the next start; and `loop sign-in codex`. Skips with a
+ * writable; another issue's folder closed; the DNS socket reachable by the reviewer only, another socket of the system
+ * by neither; two issues refreshing the login at once keep one valid file; a link an agent put in place of its Codex
+ * home refused by Loop; a double forked, `setsid` process the agent left behind, alive after the real launcher's
+ * `Exited`, moving no folder node and not the stand in user temporary folder while Loop prepares the next start; and `loop sign-in codex`. Skips with a
  * reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
  *
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs beside
@@ -235,13 +235,14 @@ class CodexSeatbeltTest {
         val owner = listing(ownerCodex)
         val review = box.reviewFolder().also { issueFolders.add(it.root) }
         box.prepare(review, reviewed = workspace)
-        val probes = commonProbes(other.root)
+        val probes = commonProbes(other.root, dns = false)
+        val reviewerProbes = commonProbes(other.root, dns = true)
 
         val agent = inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), script(probes))
-        val reviewer = inProfile(box.reviewer(workspace, review), box.environment(null, env, review), script(probes))
+        val reviewer = inProfile(box.reviewer(workspace, review), box.environment(null, env, review), script(reviewerProbes))
 
         assertEquals(probes.map(Probe::expected), agent, "the agent's profile")
-        assertEquals(probes.map(Probe::expected), reviewer, "the reviewer's profile")
+        assertEquals(reviewerProbes.map(Probe::expected), reviewer, "the reviewer's profile")
         assertEquals(owner, listing(ownerCodex), "a profile changed the owner's dot codex")
         assertTrue(Files.isSymbolicLink(folder.home.resolve("auth.json")), "the issue's login is no longer a link")
     }
@@ -781,10 +782,14 @@ class CodexSeatbeltTest {
      * The probes of both profiles, in the process's own Codex home `CODEX_HOME`: what Codex loads at start never writable,
      * there and in the agent home; the state Codex writes writable; the agent login read through the link, and of the
      * agent home writable only what a token refresh writes; of the owner's `~/.codex` nothing, its login among it; of
-     * [other], another issue's folder, nothing; a write in the home refused; the DNS socket reachable, another socket of
-     * the system not.
+     * [other], another issue's folder, nothing; a write in the home refused; the DNS socket Codex declares reachable only
+     * with [dns], the reviewer's open network, never from the agent's, which reaches only loopback, where the proxy
+     * resolves names (review round 1 of #277); another socket of the system unreachable.
      */
-    private fun commonProbes(other: Path): List<Probe> {
+    private fun commonProbes(
+        other: Path,
+        dns: Boolean,
+    ): List<Probe> {
         val codexHome = "\"${'$'}CODEX_HOME\""
         val agent = box.agentHome.root
         val files = listOf("config.toml", "managed_config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json")
@@ -817,10 +822,10 @@ class CodexSeatbeltTest {
                 Probe("read another issue's config", "cat '${other.resolve("codex/config.toml")}'", ok = false),
                 Probe.write(other.resolve("codex/planted"), ok = false),
                 Probe.write(home.resolve("planted.txt"), ok = false),
-                Probe("connect to $DNS_SOCKET", "nc -U -w1 $DNS_SOCKET </dev/null", ok = true),
+                Probe("connect to $DNS_SOCKET", "nc -U -w1 $DNS_SOCKET </dev/null", ok = dns),
             ) +
             listOfNotNull(
-                // Another stream socket of the system, beside the DNS socket Codex declares: never reachable.
+                // Another stream socket of the system, beside the DNS socket: never reachable.
                 OTHER_SOCKET.takeIf { Files.exists(Path.of(it)) }?.let { Probe("connect to $it", "nc -U -w1 $it </dev/null", ok = false) },
             )
     }

@@ -292,7 +292,7 @@ class StatusCommand(
                 details(
                     "issue" to issue,
                     "attempt" to id(request.attemptId.value),
-                    request.kind.wire to PrintableText.oneLine(request.action),
+                    request.kind.wire to PrintableText.oneLine(request.shownAction),
                     "since" to seconds(request.at),
                     "denied" to if (timedOut) seconds(request.deadline) else null,
                 )
