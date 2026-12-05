@@ -115,7 +115,10 @@ class SeatbeltRenderTest {
                 ),
             )
 
-        val reopened = lines.indexOfRule("(allow file-write* (require-all (require-any (subpath \"/T/session\")) (require-any (subpath \"/T/session\"))))")
+        val reopened =
+            lines.indexOfRule(
+                "(allow file-write* (require-all (require-any (subpath \"/T/session\")) (require-any (subpath \"/T/session\"))))",
+            )
         val unwritable =
             lines.indexOfRule("(deny file-write* (subpath \"/T/session/config/rules\") (subpath \"/Users/me/Documents\") $with)")
         assertTrue(reopened < unwritable, "an unwritable path must win over an exception")
