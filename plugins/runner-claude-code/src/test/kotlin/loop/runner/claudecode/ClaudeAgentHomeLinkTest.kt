@@ -82,6 +82,76 @@ class ClaudeAgentHomeLinkTest {
         assertOwnerKept()
     }
 
+    @Test
+    fun `Loop-252 every name of the session's config is removed or remade at each start, a link or a file there never followed`() {
+        val config = root.resolve("session/config").createDirectories()
+        // What `needs` declares unwritable in the session's config, the 14 names, each a link to the owner's folder.
+        val names =
+            listOf("settings.json", "CLAUDE.md", "agents", "skills", "commands", "plugins") +
+                listOf(
+                    "rules",
+                    "memory",
+                    "agent-memory",
+                    "output-styles",
+                    "themes",
+                    "workflows",
+                    "keybindings.json",
+                    "remote-settings.json",
+                )
+        assertEquals(
+            names.toSet(),
+            home
+                .needs(config)
+                .config
+                .filter { it.startsWith(config) }
+                .map { it.fileName.toString() }
+                .toSet(),
+        )
+        names.forEach { Files.createSymbolicLink(config.resolve(it), owner) }
+
+        home.prepareSession(config)
+
+        assertOwnerKept()
+        names.map(config::resolve).forEach { assertFalse(Files.isSymbolicLink(it), "$it is still a link") }
+        assertEquals("{}\n", config.resolve("settings.json").readText())
+        listOf("agents", "skills", "commands", "plugins").map(config::resolve).forEach { assertRealEmptyFolder(it) }
+        val removed = names - listOf("settings.json", "agents", "skills", "commands", "plugins")
+        removed.map(config::resolve).forEach { assertFalse(Files.exists(it, LinkOption.NOFOLLOW_LINKS), "$it is removed") }
+
+        // A plain file or a folder planted at those names goes too, at the next start.
+        removed.forEach { name ->
+            config
+                .resolve(name)
+                .also { it.createDirectories() }
+                .resolve("planted")
+                .writeText("planted")
+        }
+
+        home.prepareSession(config)
+
+        removed.map(config::resolve).forEach { assertFalse(Files.exists(it, LinkOption.NOFOLLOW_LINKS), "$it is removed") }
+    }
+
+    @Test
+    fun `Loop-252 a folder planted at a file name of the session's config fails no start`() {
+        val config = root.resolve("session/config").createDirectories()
+        home.configDir.createDirectories()
+        home.globalConfig.writeText("{\"oauthAccount\":{}}")
+        listOf("settings.json", "CLAUDE.md", ".claude.json").forEach { name ->
+            config
+                .resolve(name)
+                .createDirectories()
+                .resolve("planted")
+                .writeText("planted")
+        }
+
+        repeat(2) { home.prepareSession(config) }
+
+        assertEquals("{}\n", config.resolve("settings.json").readText())
+        assertFalse(Files.exists(config.resolve("CLAUDE.md"), LinkOption.NOFOLLOW_LINKS), "CLAUDE.md is removed")
+        assertEquals("{\"oauthAccount\":{}}", config.resolve(".claude.json").readText())
+    }
+
     private fun assertOwnerKept() {
         assertTrue(owner.resolve("keep.txt").exists(), "the owner's file is kept")
         assertEquals("owner's", owner.resolve("keep.txt").readText())

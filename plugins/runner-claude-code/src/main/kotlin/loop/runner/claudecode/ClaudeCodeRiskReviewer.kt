@@ -21,12 +21,8 @@ import loop.runner.process.DeniedCommands
 import loop.runner.process.agentEnvironment
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
-import kotlin.io.path.deleteRecursively
 import kotlin.io.path.writeText
 
 /**
@@ -190,11 +186,16 @@ class ClaudeCodeRiskReviewer internal constructor(
 
     /**
      * Deletes the review's settings folder [dir] and what it holds, links deleted and never followed (Loop-244). A
-     * failure is ignored, so it never hides the review's result.
+     * process the reviewer left running still writes the session's path, so the session is first moved out of its reach
+     * ([ClaudeSandbox.discardReview], Loop-252), then deleted; the rest of [dir] no profile writes. A failure is ignored,
+     * so it never hides the review's result, and leaves [dir] in the temporary folder rather than delete it by a path a
+     * process may still swap.
      */
-    @OptIn(ExperimentalPathApi::class)
     private fun deleteSettings(dir: Path) {
-        runCatching { if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursively() }
+        runCatching {
+            sandbox?.discardReview(dir)
+            AgentFolders.deleteTree(dir)
+        }
     }
 
     /** The answer of the JSON line [stdout] holds: its `result`, usage and cost; an error result or no result fails. */
