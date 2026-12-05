@@ -40,7 +40,8 @@ class CheckSandbox(
 ) {
     /**
      * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp], holding a
-     * resource of the kind [resource], null for none. The folders the resource grants that get rules of their own
+     * resource of the kind [resource], null for none. With [networkProxy], the check runs behind its attempt's network
+     * proxy (m5-33) and reaches only the loopback interface. The folders the resource grants that get rules of their own
      * ([Profiles.grantedFolders]) are made once the profile is built, so it pins them. Throws when the profile cannot be
      * built or a folder cannot be made.
      */
@@ -49,6 +50,7 @@ class CheckSandbox(
         workspace: Path,
         temp: Path,
         resource: String? = null,
+        networkProxy: Boolean = false,
     ): SandboxProfile {
         val needs = resource?.let { resources.needs(it, host.home, workspace) } ?: ResourceSandboxNeeds.NONE
         val attempt =
@@ -58,6 +60,7 @@ class CheckSandbox(
                 temp = temp,
                 loopHome = loopHome,
                 sharedObjects = sharedObjects(workspace, projectObjects),
+                networkProxy = networkProxy,
             )
         val built =
             when (process) {

@@ -8,6 +8,7 @@ import loop.core.process.ShellResult
 import loop.core.process.ShellRun
 import loop.core.sandbox.CheckDenials
 import loop.core.sandbox.CheckSandbox
+import loop.core.sandbox.NetworkProxyEnv
 import loop.core.workflow.CheckConfig
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -208,7 +209,9 @@ class CoreCheckRunner(
         try {
             val wrapped: SandboxedCommand =
                 try {
-                    val profile = checks.profile(process, cwd, temp, check.resource)
+                    // m5-33: a check whose env names its attempt's network proxy reaches the network only through it.
+                    val proxied = NetworkProxyEnv.port(env) != null
+                    val profile = checks.profile(process, cwd, temp, check.resource, networkProxy = proxied)
                     checks.sandbox.wrap(SandboxCommand(listOf("sh", "-lc", check.run), cwd, checks.environment(env, cwd, temp)), profile)
                 } catch (e: CancellationException) {
                     throw e
