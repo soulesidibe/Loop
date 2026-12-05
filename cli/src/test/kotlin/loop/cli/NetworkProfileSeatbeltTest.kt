@@ -161,7 +161,15 @@ class NetworkProfileSeatbeltTest {
 
     @Test
     fun `a check with no proxy running, a merge check's after the attempt, is denied a direct connection`() {
-        val outcome = probe("curl -sS --noproxy '*' --connect-timeout 5 http://$OFF_LOOPBACK/", closedCheck, env.filterKeys { it !in proxyNames })
+        val outcome =
+            probe(
+                "curl -sS --noproxy '*' --connect-timeout 5 http://$OFF_LOOPBACK/",
+                closedCheck,
+                env.filterKeys {
+                    it !in
+                        proxyNames
+                },
+            )
         val outbound = { denial: SandboxDenial -> denial.operation == "network-outbound" && denial.target.endsWith(":80") }
         val denied = outcome.withDenial(outbound)
 

@@ -131,7 +131,7 @@ Before you switch to `seatbelt`, take gh's own token out of the login keychain, 
 
 #### The network allow list
 
-Under `kind: seatbelt`, since m5-33, an attempt reaches the network only through a proxy `loop run` starts for it on `127.0.0.1`. The agent's and the checks' profiles allow outbound connections only to the loopback interface, where the proxy listens and a build's own servers run. The proxy lets through the hosts of the runner's model API, declared by the runner, and the hosts of `sandbox.network.allow`; it refuses every other host with a `403` and records `network_refused`, which the audit of the attempt reads as a violation and parks the issue on. Under `kind: none` no proxy starts and the audit says network not audited.
+Under `kind: seatbelt`, since m5-33, an attempt reaches the network only through a proxy `loop run` starts for it on `127.0.0.1`. The agent's, the checks' and the hooks' profiles allow outbound connections only to the loopback interface, where the proxy listens and a build's own servers run. A check that runs with no proxy, one of a merge check after the attempt, reaches nothing off loopback: it builds on what the attempt's checks downloaded. The merge risk reviewer runs outside the attempt and keeps open outbound for its model API. The proxy lets through the hosts of the runner's model API, declared by the runner, and the hosts of `sandbox.network.allow`; it refuses every other host with a `403` and records `network_refused`, which the audit of the attempt reads as a violation and parks the issue on. Under `kind: none` no proxy starts and the audit says network not audited.
 
 List what the builds reach, the package registries first:
 
@@ -142,14 +142,18 @@ sandbox:
     allow:
       - repo.maven.apache.org:443  # a port keeps the host to that port
       - "*.gradle.org"              # every name under gradle.org, not gradle.org itself
+      - host: nexus.corp.example    # a registry of your own network,
+        local: true                 # reached at a private address too
     ask:
       - host: registry.npmjs.org
       - pypi.org                 # a plain string is the host alone
 ```
 
-A host is a DNS name of two labels or more, `*.` and a name, or an IP address, each with an optional port. `ask` lists the hosts an agent may ask you to open with `request_approval`; with none listed it may ask for any public host. `loop approve` opens an approved host to the attempt's proxy at once, for the rest of the attempt. A host of `allow` needs no request.
+A host is a DNS name of two labels or more, `*.` and a name, or an IP address, each with an optional port; without one it covers ports 443 and 80. The proxy connects a host only at a public address, unless its entry says `local: true`. `ask` lists the hosts an agent may ask you to open with `request_approval`; with none listed it may ask for any public host. `loop approve` opens an approved host to the attempt's proxy at once, for the rest of the attempt. A host of `allow` needs no request.
 
-The processes find the proxy through `HTTPS_PROXY`, `HTTP_PROXY` and their lower case pair, which curl, git, SwiftPM, `xcodebuild`, Claude Code, Codex and `agy` read. The JVM reads none of them, so Gradle gets the proxy as `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and their `http.` pair in `GRADLE_OPTS`, which reaches its daemon too. Loop never sets `JAVA_TOOL_OPTIONS`, which makes every JVM print a line on its standard error. A tool of your own that ignores the variables gets refused at the profile: its direct connection is a `sandbox_denied` of `network-outbound`, which the audit keeps as evidence. See [the network proxy](spec-decisions.md#the-network-proxy-and-the-allow-list-extension-m5-33) for the decisions.
+The processes find the proxy through `HTTPS_PROXY`, `HTTP_PROXY` and their lower case pair, which curl, git, SwiftPM, `xcodebuild`, Claude Code, Codex and `agy` read. The URL carries a secret of the attempt, which the proxy asks of every request, so another attempt's process cannot use it. The JVM reads none of the variables, so Gradle gets the proxy as `-Dhttps.proxyHost`, `-Dhttps.proxyPort`, `proxyUser`, `proxyPassword` and their `http.` set in `GRADLE_OPTS`, which reaches its daemon too. Loop never sets `JAVA_TOOL_OPTIONS`, which makes every JVM print a line on its standard error. A tool of your own that ignores the variables gets refused at the profile: its direct connection is a `sandbox_denied` of `network-outbound`, which the audit keeps as evidence. See [the network proxy](spec-decisions.md#the-network-proxy-and-the-allow-list-extension-m5-33) for the decisions.
+
+The proxy connects directly: it ignores a proxy of your own environment, so on a network that reaches the internet only through a corporate proxy an attempt reaches nothing. The loopback interface stays open to every profile, so a local forwarder you run there (`ssh -D` for example) is a way out; stop it while Loop runs. Codex resolves names through the proxy, and the DNS resolver's socket stays closed to its agent.
 
 After an upgrade that brings the proxy, watch one attempt for `network_refused` events in `loop trace <identifier>` and add the registries they name to `allow`.
 

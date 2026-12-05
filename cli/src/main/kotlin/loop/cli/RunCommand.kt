@@ -25,11 +25,11 @@ import loop.api.Redactor
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.api.SecretRedactor
-import loop.core.audit.NetworkAudit
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.DeniedAction
 import loop.core.audit.AttemptAudits
+import loop.core.audit.NetworkAudit
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket

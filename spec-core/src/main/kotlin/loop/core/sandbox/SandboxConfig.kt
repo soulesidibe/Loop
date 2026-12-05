@@ -183,7 +183,9 @@ data class NetworkConfig(
                         is Map<*, *> -> {
                             val entry = item.entries.associate { (name, value) -> name.toString() to value }
                             entry.keys.firstOrNull { it != HOST && it != LOCAL }?.let { unknown ->
-                                throw WorkflowError.InvalidConfig("$key.$ALLOW.$unknown is not a key of an entry, it takes $HOST and $LOCAL")
+                                throw WorkflowError.InvalidConfig(
+                                    "$key.$ALLOW.$unknown is not a key of an entry, it takes $HOST and $LOCAL",
+                                )
                             }
                             val local =
                                 when (val value = entry[LOCAL]?.toString()?.trim()?.lowercase()) {

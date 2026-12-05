@@ -378,7 +378,10 @@ class NetworkProxyTest {
             out.flush()
             val head = readHead(socket.getInputStream())
             // A proxy that answers before it read the request, a busy one, may reset the connection after its answer.
-            if (!head.startsWith("HTTP/1.1 200")) return head + runCatching { String(socket.getInputStream().readAllBytes()) }.getOrDefault("")
+            if (!head.startsWith("HTTP/1.1 200")) {
+                return head +
+                    runCatching { String(socket.getInputStream().readAllBytes()) }.getOrDefault("")
+            }
             out.write("GET / HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray())
             out.flush()
             head + String(socket.getInputStream().readAllBytes())
