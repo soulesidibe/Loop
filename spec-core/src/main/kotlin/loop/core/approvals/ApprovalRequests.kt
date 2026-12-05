@@ -18,6 +18,8 @@ import loop.core.broker.BrokerResources
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.PolicyDenied
 import loop.core.events.PrintableText
+import loop.core.sandbox.HostPattern
+import loop.core.sandbox.NetworkConfig
 import java.security.SecureRandom
 import java.util.HexFormat
 import kotlin.time.Clock
@@ -35,7 +37,8 @@ fun interface DeniedAction {
 
 /**
  * The attempt that asks (m5-30), as the broker's grant knows it: its ids, its [runner] kind, which a `policy_denied`
- * names, and from the workflow it started with the [commands] of `approvals.commands` and the [deny] list.
+ * names, and from the workflow it started with the [commands] of `approvals.commands` and the [deny] list. [network] is
+ * that workflow's `sandbox.network` when the attempt runs in the sandbox behind a network proxy (m5-33), null when not.
  */
 data class ApprovalAttempt(
     val projectId: ProjectId,
@@ -46,6 +49,7 @@ data class ApprovalAttempt(
     val runner: String,
     val commands: List<String>,
     val deny: List<DenyEntry>,
+    val network: NetworkConfig? = null,
 )
 
 /** One answer to `request_approval`: its JSON text, the one the agent reads, and the error code of a structured failure. */
@@ -66,7 +70,7 @@ data class ApprovalReply(
  *    `policy_denied` of the attempt's runner: no approval lifts it.
  * 2. The action, its ends trimmed, must be a command of `approvals.commands` exactly as written, or else a network host
  *    [ApprovalHosts] takes, asked for the rest of the attempt. A local, loopback, link local or private host and
- *    anything else are `not_askable`.
+ *    anything else are `not_askable`, and so is a host `sandbox.network.ask` does not list when it lists any (m5-33).
  * 3. The same action asked again in the same attempt is the same request, a poll: it answers `pending` until a human
  *    answered it, then `approved` or `denied`, and records nothing.
  * 4. A new one past [MAX_PER_ATTEMPT] in the attempt is `too_many_approvals`. Otherwise it is recorded as
@@ -82,8 +86,9 @@ data class ApprovalReply(
  * for it. A request whose own store write outlasts [AttemptGate.CLOSE_WAIT] at the attempt's end can still land after
  * the close and stay pending for an attempt that can no longer poll it, until a human answers it.
  *
- * An approved host or command is not acted on yet: the proxy adds hosts (m5-33) and Loop runs commands (m5-31), and the
- * answer says so.
+ * An approved host opens at once to the attempt's network proxy, for the rest of the attempt (m5-33, [NetworkProxyBroker
+ * reads the approvals][loop.core.broker.NetworkProxyBroker]). An approved command is not acted on yet: Loop runs
+ * commands from m5-31, and the answer says so.
  */
 class ApprovalRequests(
     private val history: suspend (ProjectId) -> Result<List<RecordedEvent>>,
@@ -124,6 +129,7 @@ class ApprovalRequests(
             when (val check = askable(attempt, asked)) {
                 is Askable.Yes -> check.kind to check.action
                 is Askable.Local -> return local(shown, check.why)
+                Askable.Unlisted -> return unlisted(attempt, shown)
                 Askable.No -> return notAskable(attempt, shown)
             }
         var recorded: ApprovalRequest? = null
@@ -133,7 +139,8 @@ class ApprovalRequests(
                 gate.write {
                     val events = history(attempt.projectId).getOrElse { return@write storeFailure(it) }
                     val mine = ApprovalLog.requests(events).filter { it.attemptId == attempt.attemptId }
-                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@write answerOf(it) }
+                    val proxied = attempt.network != null
+                    mine.firstOrNull { it.kind == kind && it.action == wanted }?.let { return@write answerOf(it, proxied) }
                     if (mine.size >= MAX_PER_ATTEMPT) return@write tooMany()
                     val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
                     val id = generateSequence { newId() }.first { it !in ids }
@@ -152,7 +159,7 @@ class ApprovalRequests(
                         )
                     record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
-                    answerOf(request)
+                    answerOf(request, proxied)
                 }
             } ?: return ended()
         recorded?.let { request -> notices?.launch { tell(request) } ?: tell(request) }
@@ -182,6 +189,40 @@ class ApprovalRequests(
         ) : Askable
 
         data object No : Askable
+
+        /** A host, but not one of `sandbox.network.ask`, which lists the only hosts an agent may ask for. */
+        data object Unlisted : Askable
+    }
+
+    /**
+     * Whether the attempt may ask for [host], as [ApprovalHosts] recorded it: always without a proxy or with an empty
+     * `sandbox.network.ask`; else when an entry covers it, a host asked without its port at both 443 and 80, the ports
+     * it then covers.
+     */
+    private fun listed(
+        attempt: ApprovalAttempt,
+        host: String,
+    ): Boolean {
+        val network = attempt.network ?: return true
+        val (name, port) = HostPattern.normalize(host) ?: return false
+        if (port != null) return network.askable(name, port)
+        return HostPattern.DEFAULT_PORTS.all { network.askable(name, it) }
+    }
+
+    private fun unlisted(
+        attempt: ApprovalAttempt,
+        action: String,
+    ): ApprovalReply {
+        val hosts =
+            attempt.network
+                ?.ask
+                .orEmpty()
+                .joinToString(", ") { it.host.toString() }
+        return failure(
+            "not_askable",
+            "$action is not a host the workflow lets an agent ask for. The hosts that can be asked for are under " +
+                "sandbox.network.ask: $hosts. Go on without it, or end with needs_info if your issue cannot be done without it.",
+        )
     }
 
     /** [action] as a request may ask it: a command of the attempt's list exactly as written first, else a host. */
@@ -191,7 +232,7 @@ class ApprovalRequests(
     ): Askable {
         if (action in attempt.commands) return Askable.Yes(ApprovalKind.Command, action)
         return when (val host = ApprovalHosts.parse(action)) {
-            is HostCheck.Askable -> Askable.Yes(ApprovalKind.Host, host.host)
+            is HostCheck.Askable -> if (listed(attempt, host.host)) Askable.Yes(ApprovalKind.Host, host.host) else Askable.Unlisted
             is HostCheck.Local -> Askable.Local(host.why)
             HostCheck.NotHost -> Askable.No
         }
@@ -268,8 +309,11 @@ class ApprovalRequests(
         failure(STORE_ERROR, "The store could not keep the request: ${describe(error)}. Nothing was asked; call again.")
 
     /** The answer the agent gets for [request] as it stands: pending, approved or denied. */
-    private fun answerOf(request: ApprovalRequest): ApprovalReply {
-        val what = "${request.kind.wire} ${request.action}"
+    private fun answerOf(
+        request: ApprovalRequest,
+        proxied: Boolean,
+    ): ApprovalReply {
+        val what = "${request.kind.wire} ${request.shownAction}"
         val answer = request.answer
         // The agent is told a human answered, never who: the operator's user name is not the agent's to know.
         val (status, message) =
@@ -280,7 +324,7 @@ class ApprovalRequests(
                         "Go on with the rest of your work, then call request_approval again later with the same action to " +
                         "get the answer."
                 answer.approved ->
-                    STATUS_APPROVED to "A human approved $what, request ${request.id}. ${notActedOn(request.kind)}"
+                    STATUS_APPROVED to "A human approved $what, request ${request.id}. ${actedOn(request.kind, proxied)}"
                 else -> {
                     val reason = answer.reason?.let { ": $it" }.orEmpty()
                     STATUS_DENIED to
@@ -299,12 +343,21 @@ class ApprovalRequests(
         )
     }
 
-    /** What Loop does with an approval of [kind] in this version: nothing yet, said plainly. */
-    private fun notActedOn(kind: ApprovalKind): String =
+    /**
+     * What Loop does with an approval of [kind] in this version, said plainly: a host opens to the attempt's network
+     * proxy when it has one ([proxied]), a command is not run yet.
+     */
+    private fun actedOn(
+        kind: ApprovalKind,
+        proxied: Boolean,
+    ): String =
         when (kind) {
             ApprovalKind.Host ->
-                "Loop does not act on an approval yet: it does not open the host to your attempt, so a call to it may still " +
-                    "fail. Go on without it if it does."
+                if (proxied) {
+                    "Loop's network proxy lets your attempt reach it from now on, until the attempt ends."
+                } else {
+                    "Your attempt runs with no network proxy, so Loop neither blocks nor opens a host for it."
+                }
             ApprovalKind.Command ->
                 "Loop does not act on an approval yet: it does not run the command for you, and your own process may not " +
                     "be allowed to. Go on without it if it is refused."

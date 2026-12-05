@@ -141,7 +141,7 @@ class HumanNotices(
         val why = PrintableText.oneLine(request.reason)
         val cut = PrintableText.cut(why, TerminalChannel.REASON_MAX)
         val shown = if (cut.length < why.length) cut.trimEnd() + "..." else why
-        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.action)}: $shown"
+        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}: $shown"
         tell(
             request.issueId,
             request.identifier,

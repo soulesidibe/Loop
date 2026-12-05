@@ -35,6 +35,8 @@ object EventDefinitions {
             SandboxDenied,
             // m5-18: the sandbox's denials of a process are not all known.
             SandboxDenialsIncomplete,
+            // m5-33: the network proxy of an attempt refused a host.
+            NetworkRefused,
             // m5-27: the audit after an attempt, and each violation it found.
             AuditFinished,
             AuditViolation,

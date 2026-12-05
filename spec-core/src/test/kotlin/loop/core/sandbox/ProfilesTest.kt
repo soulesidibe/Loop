@@ -408,11 +408,51 @@ class ProfilesTest {
     }
 
     @Test
-    fun `before the proxy, outbound connections are open, loopback allowed and the network not audited`() {
-        val network = profile().network
+    fun `with no network proxy running, the agent, a check, a holdout and a hook reach only loopback, never open outbound`() {
+        val project = root.resolve("project").createDirectories()
 
-        assertEquals(SandboxNetwork(SandboxNetwork.Outbound.Open, loopback = true), network)
-        assertFalse(network.audited)
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, attempt, host).getOrThrow(),
+                "check" to Profiles.check(sandbox, DenyList(), attempt, host).getOrThrow(),
+                "holdout" to Profiles.holdout(sandbox, DenyList(), attempt, host).getOrThrow(),
+                "hook" to Profiles.hook(sandbox, DenyList(), attempt, host, project).getOrThrow(),
+            )
+
+        profiles.forEach { (name, profile) ->
+            assertEquals(SandboxNetwork(SandboxNetwork.Outbound.Loopback, loopback = true), profile.network, name)
+            assertEquals(SandboxNetwork.CLOSED, profile.network, name)
+            assertTrue(profile.network.audited, name)
+        }
+    }
+
+    @Test
+    fun `before the proxy, outbound connections are open, loopback allowed and the network not audited`() {
+        // Since review round 1 of #277, the rule before the proxy is only that of the processes outside any attempt: the
+        // merge risk reviewer and the sign in of an agent home. A process of an attempt never gets it.
+        val reviewer = Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, attempt, host).getOrThrow()
+        val signIn = signIn().getOrThrow()
+
+        listOf(reviewer, signIn).forEach { profile ->
+            assertEquals(SandboxNetwork(SandboxNetwork.Outbound.Open, loopback = true), profile.network)
+            assertFalse(profile.network.audited)
+        }
+    }
+
+    @Test
+    fun `behind the attempt's network proxy, the agent and the checks reach only loopback, the reviewer stays open`() {
+        val proxied = attempt.copy(networkProxy = true)
+
+        val agent = Profiles.agent(sandbox, DenyList(), SandboxNeeds.NONE, proxied, host).getOrThrow()
+        val check = Profiles.check(sandbox, DenyList(), proxied, host).getOrThrow()
+        val holdout = Profiles.holdout(sandbox, DenyList(), proxied, host).getOrThrow()
+        val reviewer = Profiles.reviewer(sandbox, DenyList(), SandboxNeeds.NONE, proxied, host).getOrThrow()
+
+        listOf(agent, check, holdout).forEach { profile ->
+            assertEquals(SandboxNetwork.PROXY, profile.network)
+            assertTrue(profile.network.audited)
+        }
+        assertEquals(SandboxNetwork.BEFORE_PROXY, reviewer.network, "a reviewer runs after its attempt, with no proxy")
     }
 
     @Test
@@ -673,11 +713,26 @@ class ProfilesTest {
 
     @Test
     fun `a runner's declared system socket is reachable beside the broker's, by its real path, and the reviewer's too`() {
-        val agent = profile(needs = codexNeeds)
-        val review = reviewer(codexNeeds).getOrThrow()
+        // The DNS resolver's socket apart: a profile that reaches only loopback leaves it out (review round 1 of #277).
+        val other = root.resolve("var/run/other.socket")
+        val needs = codexNeeds.copy(unixSockets = listOf(dnsSocket, other))
+        val agent = profile(needs = needs)
+        val review = reviewer(needs).getOrThrow()
 
-        assertEquals(listOf(socket.toString(), dnsSocket.toString()), agent.unixSockets)
-        assertEquals(listOf(dnsSocket.toString()), review.unixSockets, "the reviewer reaches no broker, only the declared socket")
+        assertEquals(listOf(socket.toString(), other.toString()), agent.unixSockets, "the agent reaches only loopback, so no DNS")
+        assertEquals(listOf(dnsSocket.toString(), other.toString()), review.unixSockets, "the reviewer reaches no broker")
+    }
+
+    @Test
+    fun `behind the proxy or with none, the agent and a check never reach the DNS resolver's socket, a way out past the proxy`() {
+        val proxied = attempt.copy(networkProxy = true)
+        val agent = Profiles.agent(sandbox, DenyList(), codexNeeds, proxied, host).getOrThrow()
+        val closed = Profiles.agent(sandbox, DenyList(), codexNeeds, attempt, host).getOrThrow()
+        val check = Profiles.check(sandbox, DenyList(), proxied, host, ResourceSandboxNeeds(unixSockets = listOf(dnsSocket))).getOrThrow()
+
+        listOf(agent, closed, check).forEach { profile ->
+            assertFalse(profile.unixSockets.contains(dnsSocket.toString()), "the DNS socket in ${profile.unixSockets}")
+        }
     }
 
     @Test
@@ -914,6 +969,34 @@ class ProfilesTest {
         val none = mapOf("GRADLE_OPTS" to "-Xmx2g")
         assertEquals(none, Profiles.environment(SandboxConfig(SandboxConfig.NONE), none, workspace, attemptTemp))
         assertEquals(none, Profiles.environment(null, none, workspace, attemptTemp))
+    }
+
+    @Test
+    fun `Gradle's daemon, client and workers talk over the IPv6 loopback address, unless the workflow names another`() {
+        val merged = Profiles.environment(sandbox, mapOf("PATH" to "/usr/bin"), workspace, attemptTemp)
+        assertEquals("::1", merged["GRADLE_DAEMON_BIND_ADDRESS"])
+
+        val named = Profiles.environment(sandbox, mapOf("GRADLE_DAEMON_BIND_ADDRESS" to "127.0.0.1"), workspace, attemptTemp)
+        assertEquals("127.0.0.1", named["GRADLE_DAEMON_BIND_ADDRESS"])
+        assertFalse(
+            "GRADLE_DAEMON_BIND_ADDRESS" in Profiles.environment(SandboxConfig(SandboxConfig.NONE), emptyMap(), workspace, attemptTemp),
+        )
+    }
+
+    @Test
+    fun `with the attempt's network proxy in the env, Gradle gets its address and secret as system properties in GRADLE_OPTS`() {
+        val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
+        val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
+        val options =
+            "-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=41234 -Dhttps.proxyUser=loop -Dhttps.proxyPassword=s3cr3t " +
+                "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=41234 -Dhttp.proxyUser=loop -Dhttp.proxyPassword=s3cr3t"
+
+        val merged = Profiles.environment(sandbox, proxy + ("GRADLE_OPTS" to "-Xmx2g"), workspace, attemptTemp)
+
+        assertEquals("-Xmx2g $options $registry", merged["GRADLE_OPTS"])
+        assertEquals("http://loop:s3cr3t@127.0.0.1:41234", merged["HTTPS_PROXY"])
+        assertFalse("JAVA_TOOL_OPTIONS" in merged)
+        assertEquals(registry, Profiles.environment(sandbox, emptyMap(), workspace, attemptTemp)["GRADLE_OPTS"], "no proxy, no option")
     }
 
     /** m5-24: a project under the home folder, its workspaces inside it as in Loop's own workflow, and a hook's paths. */
@@ -1581,7 +1664,7 @@ class ProfilesTest {
         assertContains(profile.deniedExecutables, SandboxPath("$gitCore/git-credential-", Match.Prefix))
         assertEquals(Profiles.DENIED_OPERATIONS, profile.deniedOperations)
         assertEquals(emptyList(), profile.unixSockets)
-        assertEquals(SandboxNetwork.BEFORE_PROXY, profile.network)
+        assertEquals(SandboxNetwork.CLOSED, profile.network)
         assertEquals(Profiles.CHECK_MACH_SERVICES, profile.machServices)
         assertFalse("com.apple.SecurityServer" in profile.machServices, "a check never asks the keychain server")
         assertFalse(profile.pseudoTerminal)

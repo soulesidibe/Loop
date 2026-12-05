@@ -40,15 +40,17 @@ class CheckSandbox(
 ) {
     /**
      * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp], holding a
-     * resource of the kind [resource], null for none. The build makes each missing folder the resource grants that gets a
-     * rule of its own ([Profiles.grantedFolders]), never through a link, so the profile pins it. Throws when the profile
-     * cannot be built or a folder cannot be made.
+     * resource of the kind [resource], null for none. With [networkProxy], the check runs behind its attempt's network
+     * proxy (m5-33) and reaches only the loopback interface. The build makes each missing folder the resource grants that
+     * gets a rule of its own ([Profiles.grantedFolders]), never through a link, so the profile pins it. Throws when the
+     * profile cannot be built or a folder cannot be made.
      */
     fun profile(
         process: CheckProcess,
         workspace: Path,
         temp: Path,
         resource: String? = null,
+        networkProxy: Boolean = false,
     ): SandboxProfile {
         val needs = resource?.let { resources.needs(it, host.home, workspace) } ?: ResourceSandboxNeeds.NONE
         val attempt =
@@ -58,6 +60,7 @@ class CheckSandbox(
                 temp = temp,
                 loopHome = loopHome,
                 sharedObjects = sharedObjects(workspace, projectObjects),
+                networkProxy = networkProxy,
             )
         return when (process) {
             CheckProcess.CHECK -> Profiles.check(config, deny, attempt, host, needs)

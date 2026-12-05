@@ -1,6 +1,7 @@
 package loop.sandbox.seatbelt
 
 import loop.api.SandboxException
+import loop.api.SandboxNetwork
 import loop.api.SandboxPath
 import loop.api.SandboxPath.Match
 import loop.api.SandboxProfile
@@ -21,10 +22,15 @@ import loop.api.SandboxProfile
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
  *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place.
  * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
- *    the same sandbox, and the information of every process outside the same sandbox: `lsof` lists no listener of the
- *    machine and no process reads another's arguments or environment, another attempt's broker token for example (#202).
- *    A profile with [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
- * 8. The network: outbound open before the proxy (m5-33), loopback allowed, and of the Unix sockets only the listed ones.
+ *    the same sandbox, and the information of every process outside the same sandbox, so `lsof` lists no listener of
+ *    the machine (#202). The arguments and environment of a process are a sysctl read (`KERN_PROCARGS2`), not a
+ *    `process-info` one, so `kern.procargs` is denied too (review round 2 of #277): a process cannot read another
+ *    sandbox's, another attempt's broker token or proxy secret for example, while it still reads its own and those of
+ *    its own sandbox (checked with `sandbox-exec` on macOS 27, 2026-12-05). A profile with
+ *    [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
+ * 8. The network: outbound open, or only to loopback (m5-33), behind the attempt's network proxy or with none, every
+ *    outbound connection to an IP address denied but to the loopback interface, where the proxy listens, an allow of
+ *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones.
  *
  * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
  * so the provider finds the denials of one wrapped process among those of every other sandbox of the machine. A rule
@@ -93,12 +99,16 @@ internal object SeatbeltRender {
         rules += "(allow signal (target same-sandbox))"
         rules += "(deny process-info* $with)"
         rules += "(allow process-info* (target same-sandbox))"
+        if (!profile.otherProcesses) rules += "(deny sysctl-read (sysctl-name-prefix \"kern.procargs\") $with)"
         if (profile.otherProcesses) {
             rules += "(allow signal (target others))"
             rules += "(allow process-info*)"
         }
 
-        rules += "(allow network-outbound (remote ip))"
+        when (profile.network.outbound) {
+            SandboxNetwork.Outbound.Open -> rules += "(allow network-outbound (remote ip))"
+            SandboxNetwork.Outbound.Loopback -> rules += "(deny network-outbound (remote ip) $with)"
+        }
         if (profile.network.loopback) {
             rules += "(allow network* (remote ip $LOOPBACK))"
             rules += "(allow network* (local ip $LOOPBACK))"
@@ -107,6 +117,12 @@ internal object SeatbeltRender {
         }
         rules += "(deny network-outbound (remote unix-socket) $with)"
         allow("network-outbound", profile.unixSockets.joinToString(" ") { "(remote unix-socket (path-literal ${string(it)}))" })
+        if (profile.network.outbound == SandboxNetwork.Outbound.Loopback && profile.network.loopback) {
+            // Only to loopback, the loopback interface, where the proxy listens, needs an allow of network-outbound itself, last:
+            // with sandbox-exec on macOS 27, an allow of network* never lifts the deny of network-outbound above, and a
+            // later deny of network-outbound, the unix sockets' above, denies loopback again (checked 2026-12-05).
+            rules += "(allow network-outbound (remote ip $LOOPBACK))"
+        }
         return rules.joinToString("\n", postfix = "\n")
     }
 
