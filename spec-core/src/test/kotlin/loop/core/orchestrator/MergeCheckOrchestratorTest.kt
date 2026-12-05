@@ -20,10 +20,10 @@ import loop.api.ActionsRuns
 import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.FrozenCommands
 import loop.api.HumanChannel
 import loop.api.HumanEvent
 import loop.api.HumanNotice
-import loop.api.FrozenCommands
 import loop.api.Issue
 import loop.api.IssueTextTrust
 import loop.api.MergeMethod
@@ -666,7 +666,12 @@ class MergeCheckOrchestratorTest {
             val failed = sink.data("delivery_failed")
             assertEquals(MergeCheck.STEP_AUDIT, failed["step"])
             assertContains(failed["reason"].orEmpty(), "22 roots")
-            assertFalse(waiting.records.values.single().approved, "the result waits for a new approval")
+            assertFalse(
+                waiting.records.values
+                    .single()
+                    .approved,
+                "the result waits for a new approval",
+            )
             assertEquals(listOf(HumanEvent.DeliveryFailed), notices.sent.map { it.event })
         }
 
@@ -687,7 +692,13 @@ class MergeCheckOrchestratorTest {
             orchestrator.tick()
 
             assertEquals(emptyList(), remote.merges, "no merge on a read that failed")
-            assertEquals(WaitReason.Merge, waiting.records.values.single().reason, "the merge wait stays for the next tick")
+            assertEquals(
+                WaitReason.Merge,
+                waiting.records.values
+                    .single()
+                    .reason,
+                "the merge wait stays for the next tick",
+            )
             assertTrue(sink.events.none { it.kind == "delivery_failed" }, "a read that can pass with time is no refusal")
             val finished = sink.data(AuditFinished.name)
             assertEquals(AttemptAudit.REMOTE, finished[AuditFinished.NOT_AUDITED])
@@ -718,7 +729,12 @@ class MergeCheckOrchestratorTest {
             assertEquals(MergeCheck.STEP_AUDIT, failed["step"])
             assertContains(failed["reason"].orEmpty(), "refs/loop/base/main")
             assertEquals(AttemptAudit.REMOTE, sink.data(AuditFinished.name)[AuditFinished.NOT_AUDITED])
-            assertFalse(waiting.records.values.single().approved, "the result waits for a new approval")
+            assertFalse(
+                waiting.records.values
+                    .single()
+                    .approved,
+                "the result waits for a new approval",
+            )
             assertEquals(listOf(HumanEvent.DeliveryFailed), notices.sent.map { it.event })
         }
 

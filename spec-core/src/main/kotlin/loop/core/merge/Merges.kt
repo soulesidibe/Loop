@@ -942,7 +942,8 @@ internal class Merges(
             val again = baseMoved(wait, executor, workflow, mergedHead, skipped)
             if (again is BaseRead.Moved) return again.next
         }
-        // m5-29: the remote part of the audit again, just before the merge. A read that fails is a failed merge step.
+        // m5-29: the remote part of the audit again, just before the merge. A read that fails or that could not judge
+        // everything is a failed merge step, refused for good unless it can pass with time.
         val audited =
             audit.run(workflow, executor, wait.issueId, keyOf(wait).value, mergedHead, number) { definition, data ->
                 recordWaitEvent(wait, definition, data)

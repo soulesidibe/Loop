@@ -353,9 +353,9 @@ So no git process that reads the project's config, the user's or the system's ev
 
 **The reads of the audit.** Since m5-29 the remote part of the audit reads GitHub through the same delivery and client, with the same token, the worker token `keychain:` resolves (m5-13). `readsAncestry` is true, so the merge check fails closed on a read that fails:
 
-- `reachable`: `GET /repos/{owner}/{repo}/compare/{branch}...{sha}`, each part of the branch encoded. `behind` or `identical` means the branch holds the commit, `ahead` or `diverged` that it does not; any other status fails for good. A 404 is a commit GitHub does not know, so not reachable. A sha that is not a full commit id, or a branch Loop does not read, is refused before any request.
+- `reachable`: `GET /repos/{owner}/{repo}/compare/{branch}...{sha}`, each part of the branch encoded. `behind` or `identical` means the branch holds the commit, `ahead` or `diverged` that it does not; any other status fails for good. A 404 is a commit GitHub does not know, so not reachable; a 404 for a base that is gone is never read that way, since the audit reads the base tip (`baseTip`) before any compare. A sha that is not a full commit id, or a branch Loop does not read, is refused before any request.
 - `releaseBranches`: `GET /repos/{owner}/{repo}/git/matching-refs/heads/release/?per_page=100`, every page, the names under `refs/heads/release/`; none is an empty list.
-- `pullRequest`: `GET /repos/{owner}/{repo}/pulls/{number}`, its state and head.
+- `pullRequest`: `GET /repos/{owner}/{repo}/pulls/{number}`, its state and head. A `state` that is neither `open` nor `closed`, or missing, fails as malformed, never read as open.
 
 Their failures are those of `baseTip`. Tests: `GitHubAncestryTest.kt`, on the compare answers m5-06 recorded (`compare-reachable`, `compare-not-reachable`, `compare-release-reachable`), the matching refs answer written after GitHub's documented shape, and the pull request recordings.
 
