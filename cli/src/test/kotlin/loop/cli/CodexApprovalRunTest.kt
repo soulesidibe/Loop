@@ -74,7 +74,7 @@ class CodexApprovalRunTest {
         val second = Json.parseToJsonElement(answer.second).jsonObject
         assertEquals("approved", second.text("status"), answer.second)
         assertEquals(id, second.text("request"), answer.second)
-        assertContains(second.text("message").orEmpty(), "Loop does not act on an approval yet")
+        assertContains(second.text("message").orEmpty(), "Your attempt runs with no network proxy")
         // One request, the second call a poll, answered once by the operator; both answered inside the one turn.
         assertEquals(1, fixture.query("SELECT kind FROM events WHERE kind = 'approval_requested_mid_run'").size)
         assertContains(dataOf("approval_request_answered"), "\"answer\":\"approved\"")
