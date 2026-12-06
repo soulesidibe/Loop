@@ -11,7 +11,10 @@ import java.nio.file.Path
  * paths unreadable even inside an allowed folder. Each is absolute, `~/` resolved against the home folder and a relative
  * path against the workflow's folder; a variable (`$HOME`) or another user's home folder (`~alice`) is refused.
  * [network] is the attempt's network proxy's part (m5-33): the hosts every process of an attempt may reach, and those an
- * agent may ask a human for.
+ * agent may ask a human for. [env] holds the variables every sandboxed process of an attempt gets (m5-39), the agent of
+ * every runner, the checks, the holdout checks and the workspace hooks, through [Profiles.environment]: a tool's own
+ * variable that gives them a copy of a folder the operator's own tools run code from, `GRADLE_USER_HOME` for example. A
+ * value is kept as written but a `~/` one, resolved against the home folder; it makes no folder writable.
  *
  * A workflow without the block has none, null in `WorkflowConfig.sandbox`; m5-20 refuses it once the first runner runs
  * in the sandbox.
@@ -23,6 +26,7 @@ data class SandboxConfig(
     val readHome: List<Path> = emptyList(),
     val denyRead: List<Path> = emptyList(),
     val network: NetworkConfig = NetworkConfig(),
+    val env: Map<String, String> = emptyMap(),
 ) {
     /** True for `kind: none`: no process is wrapped. */
     val none: Boolean get() = kind == NONE
@@ -38,17 +42,35 @@ data class SandboxConfig(
         private const val READ_HOME = "read_home"
         private const val DENY_READ = "deny_read"
         private const val NETWORK = "network"
-        private val KEYS = listOf(KIND, WRITABLE, READ_ONLY, READ_HOME, DENY_READ, NETWORK)
+        private const val ENV = "env"
+        private val KEYS = listOf(KIND, WRITABLE, READ_ONLY, READ_HOME, DENY_READ, NETWORK, ENV)
+
+        /** A variable name, the names of `agent.env` too. */
+        private val ENV_NAME = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+
+        /**
+         * The names Loop sets itself for a sandboxed process, never taken from `sandbox.env`: its home and temporary
+         * folder, its `PATH` and the attempt's network proxy ([NetworkProxyEnv]), besides every `LOOP_*` name.
+         */
+        private val LOOP_SET_NAMES: Set<String> =
+            setOf("HOME", "TMPDIR", "PATH") + NetworkProxyEnv.PROXY_NAMES + NetworkProxyEnv.NO_PROXY_NAMES
+
+        /** The names Loop never passes to an agent, a check or a hook, as `agent.env_allow` refuses them. */
+        private val NEVER_PASSED: Set<String> = setOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
         /**
          * The block of the `sandbox:` value [sandbox] as written (strings, lists, maps or null), null when absent. A path
          * is turned absolute by [resolve]. [check] tells whether a provider serves the kind: a kind none serves, a missing
-         * kind, an unknown key and a malformed path list fail with [WorkflowError.InvalidConfig] naming the key.
+         * kind, an unknown key and a malformed path list fail with [WorkflowError.InvalidConfig] naming the key. An entry of
+         * `sandbox.env` fails the same way naming it when [env] refuses it: [agentEnv] holds the names `agent.env` sets and
+         * [referenced] those the workflow references as `$NAME`.
          */
         fun parse(
             sandbox: Any?,
             check: SandboxCheck,
             resolve: (String) -> Path,
+            agentEnv: Set<String> = emptySet(),
+            referenced: Set<String> = emptySet(),
         ): SandboxConfig? {
             val map =
                 when (sandbox) {
@@ -94,7 +116,51 @@ data class SandboxConfig(
                 paths(READ_HOME),
                 paths(DENY_READ),
                 NetworkConfig.parse(map[NETWORK], "$KEY.$NETWORK"),
+                env(map[ENV], resolve, agentEnv, referenced),
             )
+        }
+
+        /**
+         * The `sandbox.env` value [value] as written, empty when absent (m5-39). Each name must be a variable name that
+         * Loop does not set itself for a sandboxed process, that `agent.env` ([agentEnv]) does not set too, so which value
+         * the agent gets is never in doubt, that the workflow does not reference as `$NAME` ([referenced]), which may hold a
+         * secret, and that Loop never passes. Each value must be a string with no `$`: no variable is expanded, so no
+         * secret reaches a process through the key. A `~/` value is resolved against the home folder by [resolve].
+         */
+        private fun env(
+            value: Any?,
+            resolve: (String) -> Path,
+            agentEnv: Set<String>,
+            referenced: Set<String>,
+        ): Map<String, String> {
+            val key = "$KEY.$ENV"
+            val map =
+                when (value) {
+                    null -> return emptyMap()
+                    is Map<*, *> -> value.entries.associate { (name, text) -> name.toString() to text }
+                    else -> throw WorkflowError.InvalidConfig("$key must be a map of variable names to values")
+                }
+            return map.mapValues { (name, text) ->
+                val entry = "$key.$name"
+                when {
+                    !ENV_NAME.matches(name) ->
+                        throw WorkflowError.InvalidConfig("$key key \"$name\" must be an environment variable name")
+                    name in LOOP_SET_NAMES || name.startsWith("LOOP_") ->
+                        throw WorkflowError.InvalidConfig("$entry is set by Loop for every sandboxed process and cannot be set here")
+                    name in NEVER_PASSED -> throw WorkflowError.InvalidConfig("$entry is never passed to a sandboxed process")
+                    name in agentEnv ->
+                        throw WorkflowError.InvalidConfig("$entry is set in agent.env too; set it in one of them")
+                    name in referenced ->
+                        throw WorkflowError.InvalidConfig(
+                            "$entry names a variable the workflow references as \$$name, which may hold a secret",
+                        )
+                }
+                val string = text as? String ?: throw WorkflowError.InvalidConfig("$entry must be a string")
+                if ('$' in string) {
+                    throw WorkflowError.InvalidConfig("$entry holds a \$, and sandbox.env expands no variable; write the value itself")
+                }
+                if (string.startsWith("~/")) resolve(string).toString() else string
+            }
         }
 
         /**
