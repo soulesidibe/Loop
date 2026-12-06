@@ -30,7 +30,8 @@ import kotlin.io.path.listDirectoryEntries
  * [keychainFile] ([KeychainSecrets.file], #196), the `PATH` the agent gets ([agentPath]), the folders of git's helpers
  * ([gitExecPath], `git --exec-path`) and the Gradle user homes whose `daemon` folder every profile denies
  * ([gradleUserHomes]). The default holds `~/.gradle` only: a caller must pass every other Gradle user home a profile can
- * read, a `GRADLE_USER_HOME` set in the agent's or a check's environment, in the workflow or in the host's (m5-19, m5-23).
+ * read, a `GRADLE_USER_HOME` set in the agent's or a check's environment, in the workflow or in the host's (m5-19, m5-23),
+ * and the one of `sandbox.env` ([withSandbox], m5-39).
  */
 data class HostPaths(
     val home: Path,
@@ -41,8 +42,25 @@ data class HostPaths(
     val gitExecPath: List<Path> = emptyList(),
     val gradleUserHomes: List<Path> = listOf(home.resolve(".gradle")),
 ) {
+    /**
+     * These paths with the `GRADLE_USER_HOME` of the `sandbox.env` of [sandbox] among the [gradleUserHomes] (m5-39), so
+     * every profile denies its `daemon` folder as it denies `~/.gradle/daemon`. Unchanged without a block, under
+     * `kind: none`, or when the key names none or a relative one, which each process would resolve against its own
+     * working folder, inside the workspace.
+     */
+    fun withSandbox(sandbox: SandboxConfig?): HostPaths {
+        if (sandbox == null || sandbox.none) return this
+        val gradle =
+            sandbox.env[GRADLE_USER_HOME]
+                ?.let { Path.of(it) }
+                ?.takeIf { it.isAbsolute }
+                ?.normalize() ?: return this
+        return if (gradle in gradleUserHomes) this else copy(gradleUserHomes = gradleUserHomes + listOf(gradle))
+    }
+
     companion object {
         private const val READ_SECONDS = 10L
+        private const val GRADLE_USER_HOME = "GRADLE_USER_HOME"
 
         /**
          * The host paths of `loop run` from its environment [env] (m5-24): `HOME`, else the JVM's user home, the two
@@ -1028,8 +1046,11 @@ object Profiles {
      * names the attempt's network proxy ([NetworkProxyEnv.PROXY], m5-33), Gradle's proxy system properties
      * ([NetworkProxyEnv.gradleOptions]) go into
      * `GRADLE_OPTS` before the registry: the JVM reads no proxy variable, and Loop never sets `JAVA_TOOL_OPTIONS`.
+     * The variables of `sandbox.env` (m5-39) go over [env] first, so the workflow's copy of a folder wins over one the
+     * process would inherit, and Loop's own apply on top of them as on top of [env]: a `GRADLE_OPTS` of `sandbox.env`
+     * keeps the registry and the proxy options appended, a `GRADLE_DAEMON_BIND_ADDRESS` of it wins over `::1`.
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
-     * sandbox (m5-19), every check's in m5-23.
+     * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
      */
     fun environment(
         sandbox: SandboxConfig?,
@@ -1038,13 +1059,14 @@ object Profiles {
         temp: Path,
     ): Map<String, String> {
         if (sandbox == null || sandbox.none) return env
+        val given = env + sandbox.env
         val scratch = workspace.resolve(SCRATCH)
-        val proxy = NetworkProxyEnv.port(env)?.let { NetworkProxyEnv.gradleOptions(it, NetworkProxyEnv.secret(env)) }.orEmpty()
+        val proxy = NetworkProxyEnv.port(given)?.let { NetworkProxyEnv.gradleOptions(it, NetworkProxyEnv.secret(given)) }.orEmpty()
         val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
-        val gradleOpts = env[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
-        return env + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
-            (CLANG_MODULE_CACHE to (env[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
-            (GRADLE_BIND_ADDRESS to (env[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK))
+        val gradleOpts = given[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
+        return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
+            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
+            (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK))
     }
 
     /**
