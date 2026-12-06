@@ -506,12 +506,19 @@ class AndroidResourceProvider internal constructor(
             return handle.isAlive && (start == 0L || startOf(handle) == start)
         }
 
+        /**
+         * When [handle] started, in epoch milliseconds, 0 when unknown. Also 0 when the read is refused (m5-40): under a
+         * sandbox profile, the check profile for example, `ProcessHandle.info()` of an exited child throws `Operation not
+         * permitted`.
+         */
         fun startOf(handle: ProcessHandle): Long =
-            handle
-                .info()
-                .startInstant()
-                .map { it.toEpochMilli() }
-                .orElse(0)
+            runCatching {
+                handle
+                    .info()
+                    .startInstant()
+                    .map { it.toEpochMilli() }
+                    .orElse(0)
+            }.getOrDefault(0)
 
         fun portFree(port: Int): Boolean =
             try {

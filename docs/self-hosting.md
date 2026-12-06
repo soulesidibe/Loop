@@ -159,6 +159,10 @@ The proxy connects directly: it ignores a proxy of your own environment, so on a
 
 After an upgrade that brings the proxy, watch one attempt for `network_refused` events in `loop trace <identifier>` and add the registries they name to `allow`.
 
+#### The checks' temporary folder
+
+Under `kind: seatbelt` each check, holdout check and approved command gets a temporary folder of its own as `TMPDIR`, a `loop-check-` folder of `/private/tmp`, removed once it ended (m5-40, before it a folder of the user temporary folder). Every other profile denies it, the agent's, a hook's and another check's, since each denies the `loop` entries of `/tmp`. A check connects to any Unix socket under that folder, so the tests of your build can bind a socket in their `TMPDIR` and reach it; any other socket, in the workspace or in another check's folder, stays refused. A JVM ignores `TMPDIR` on macOS: Loop's own build passes it to its test JVMs as `java.io.tmpdir` (`build-logic`), and a build of yours that makes temporary files named `loop*` or binds sockets in the JVM's temporary folder needs the same, or the profile denies them. See [the check's temporary folder and its sockets](spec-decisions.md#the-checks-temporary-folder-and-its-unix-sockets-extension-m5-40).
+
 #### The sandbox environment
 
 Since m5-39 `sandbox.env` gives the same variables to every process Loop runs in the sandbox: the agent of every runner, the checks, the holdout checks, the commands of `approvals.commands` you approved, which run as checks, and the workspace hooks. Under `kind: none` it has no effect. The notice hooks, which always run on the host, and the merge risk reviewer do not get it. `agent.env` still reaches the agent alone.

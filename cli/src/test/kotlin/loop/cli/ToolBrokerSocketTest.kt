@@ -49,7 +49,7 @@ class ToolBrokerSocketTest {
     private val fixture by lazy { LoopFixture(root) }
 
     /** The `TMPDIR` of `loop run`: short, so the socket path stays far under the macOS cap whatever the host. */
-    private val tmp: Path = Files.createTempDirectory(Path.of("/tmp"), "lb").toRealPath()
+    private val tmp: Path = Files.createTempDirectory(ShortTemp.base, "lb").toRealPath()
 
     private val brokerFile by lazy { root.resolve("broker.env") }
     private val release by lazy { root.resolve("release") }

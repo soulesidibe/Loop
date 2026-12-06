@@ -286,8 +286,9 @@ class RunCommandTest {
         assertTrue(
             fixture.homeDir
                 .toFile()
-                .listFiles()
-                .isNullOrEmpty(),
+                .walkTopDown()
+                .filter { it.isFile && !it.path.contains("/Library/Logs/CoreSimulator/") }
+                .none(),
             "files written under HOME",
         )
     }

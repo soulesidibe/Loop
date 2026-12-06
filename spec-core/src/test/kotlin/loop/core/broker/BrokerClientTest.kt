@@ -23,7 +23,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * which the broker may have queued.
  */
 class BrokerClientTest {
-    private val folder: Path = Files.createTempDirectory(Path.of("/tmp"), "lbc")
+    private val folder: Path = Files.createTempDirectory(ShortTemp.base, "lbc")
     private val socket: Path = folder.resolve("b.sock")
 
     @AfterTest

@@ -44,7 +44,7 @@ import kotlin.time.TimeSource
  */
 class BrokerSocketTest {
     /** Short, so the socket path stays under the macOS cap whatever the host. */
-    private val tmp: Path = Files.createTempDirectory(Path.of("/tmp"), "lb").toRealPath()
+    private val tmp: Path = Files.createTempDirectory(ShortTemp.base, "lb").toRealPath()
 
     private val opened = mutableListOf<BrokerSocket>()
 
@@ -108,6 +108,8 @@ class BrokerSocketTest {
 
     @Test
     fun `a base whose socket path would be 103 bytes still opens, the JDK binding at most 102 on macOS`() {
+        // The default fallback, /tmp/loop-<user>, cannot be written inside an outer sandbox.
+        assumeTrue(ShortTemp.base == Path.of("/tmp"), "/tmp cannot be written here")
         // <base>/loop/<8 characters>.sock adds 19 bytes to the base.
         val base = Files.createDirectories(tmp.resolve("b".repeat(103 - 19 - tmp.toString().length - 1)))
         assertEquals(
@@ -154,7 +156,7 @@ class BrokerSocketTest {
     @Test
     fun `a shared folder that belongs to another user falls back to the user's own folder`() {
         val shared = Files.createDirectories(tmp.resolve("base/loop"))
-        val fallback = Files.createDirectories(tmp.resolve("fallback"))
+        val fallback = Files.createDirectories(tmp.resolve("f"))
         val options =
             BrokerSocket.Options(
                 fallbackBase = fallback,

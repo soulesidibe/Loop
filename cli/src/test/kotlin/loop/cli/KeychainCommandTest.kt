@@ -35,7 +35,10 @@ class KeychainCommandTest {
 
     private fun keychain(): KeychainSecrets = KeychainSecrets(env = mapOf("HOME" to fixture.homeDir.toString()), file = file)
 
-    private fun onMacOs() = assumeTrue(Files.isExecutable(KeychainSecrets.DEFAULT_SECURITY), "no /usr/bin/security, not macOS")
+    private fun onMacOs() {
+        assumeTrue(Files.isExecutable(KeychainSecrets.DEFAULT_SECURITY), "no /usr/bin/security, not macOS")
+        assumeTrue(!OuterSandbox.inside, "inside an outer sandbox, the keychain server is out of reach")
+    }
 
     @Test
     fun `loop keychain init makes the file with the empty password and no lock, then keeps it, touching no other keychain`() {
