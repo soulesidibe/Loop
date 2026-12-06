@@ -13,6 +13,7 @@ import loop.core.workflow.MergeConfig
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.PromptVariables
+import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.ClaudeCodeSettings
 import org.junit.jupiter.api.io.TempDir
@@ -45,7 +46,17 @@ class OwnWorkflowTest {
     private fun preflight(env: Map<String, String> = mapOf(TOKEN to FINE_GRAINED_TOKEN)): PreflightResult {
         // m5-01: the host's loader, with the classpath's tracker plugins, since the primary tracker is github.
         val loader = workflowLoader(env = env, home = home)
-        val check = Preflight(loader, workflowPath, TemplateEngine(), { trackerProblem(it) ?: tokenProblem(it, env) })
+        val check =
+            Preflight(
+                loader = loader,
+                path = workflowPath,
+                templates = TemplateEngine(),
+                promptModel = { null },
+                // m5-25: the workflow says kind: seatbelt, which preflight refuses off macOS, so the Linux build job
+                // checks it as the Mac that runs it would.
+                sandbox = SandboxPreflight(osName = MAC_OS),
+                trackerCheck = { trackerProblem(it) ?: tokenProblem(it, env) },
+            )
         return runBlocking { check.check() }
     }
 
@@ -56,6 +67,20 @@ class OwnWorkflowTest {
         val result = preflight()
 
         assertIs<PreflightResult.Ok>(result, result.toString())
+    }
+
+    @Test
+    fun `m5-25 the root WORKFLOW_md runs its workers in the Seatbelt sandbox with a Gradle home of their own`() {
+        val sandbox = loaded().config.sandbox ?: fail("the root WORKFLOW.md has no sandbox block")
+        val own = home.resolve(".gradle-loop")
+
+        assertEquals(SandboxPreflight.SEATBELT, sandbox.kind)
+        assertEquals(own.toString(), sandbox.env["GRADLE_USER_HOME"], sandbox.env.toString())
+        assertTrue(own in sandbox.writable, sandbox.writable.toString())
+        // m5-39: no sandboxed process writes the owner's Gradle home, whose caches and wrapper the owner's builds run.
+        assertTrue(sandbox.writable.none { it.startsWith(home.resolve(".gradle")) }, sandbox.writable.toString())
+        assertTrue(home.resolve(".gradle/init.d") in sandbox.readOnly, sandbox.readOnly.toString())
+        assertTrue(home.resolve(".gradle/gradle.properties") in sandbox.readOnly, sandbox.readOnly.toString())
     }
 
     @Test
@@ -372,6 +397,7 @@ class OwnWorkflowTest {
 
     private companion object {
         const val TOKEN = "LOOP_PR_TOKEN"
+        const val MAC_OS = "Mac OS X"
         const val FINE_GRAINED_TOKEN = "github_pat_test-token"
         const val EARLIER_WORK_HEADING = "Earlier work on this issue"
         const val EARLIER_WORK_SENTENCE =
