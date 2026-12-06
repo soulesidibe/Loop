@@ -70,13 +70,17 @@ class OwnWorkflowTest {
     }
 
     @Test
-    fun `m5-25 the root WORKFLOW_md runs its workers in the Seatbelt sandbox and keeps Gradle's init scripts unwritable`() {
+    fun `m5-25 the root WORKFLOW_md runs its workers in the Seatbelt sandbox with a Gradle home of their own`() {
         val sandbox = loaded().config.sandbox ?: fail("the root WORKFLOW.md has no sandbox block")
+        val own = home.resolve(".gradle-loop")
 
         assertEquals(SandboxPreflight.SEATBELT, sandbox.kind)
+        assertEquals(own.toString(), sandbox.env["GRADLE_USER_HOME"], sandbox.env.toString())
+        assertTrue(own in sandbox.writable, sandbox.writable.toString())
+        // m5-39: no sandboxed process writes the owner's Gradle home, whose caches and wrapper the owner's builds run.
+        assertTrue(sandbox.writable.none { it.startsWith(home.resolve(".gradle")) }, sandbox.writable.toString())
         assertTrue(home.resolve(".gradle/init.d") in sandbox.readOnly, sandbox.readOnly.toString())
         assertTrue(home.resolve(".gradle/gradle.properties") in sandbox.readOnly, sandbox.readOnly.toString())
-        assertFalse(home.resolve(".gradle") in sandbox.writable, "the whole Gradle user home must not be writable")
     }
 
     @Test

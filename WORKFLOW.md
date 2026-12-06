@@ -31,25 +31,23 @@ workspace:
 # run: write kind: none, then restart loop run, no reinstall (docs/self-hosting.md, the sandbox block).
 sandbox:
   kind: seatbelt
-  # The Gradle folders the build writes. A folder of the home folder not listed here or in read_home is unreadable.
+  # m5-39: the sandboxed processes get a Gradle user home of their own, so no agent writes ~/.gradle, whose caches and
+  # wrapper the owner's own builds run. It costs the disk twice. To share ~/.gradle instead, drop env and list its caches,
+  # wrapper and native folders under writable, knowing an agent could then plant code there.
+  env:
+    GRADLE_USER_HOME: ~/.gradle-loop
   writable:
-    - ~/.gradle/caches
-    - ~/.gradle/wrapper
-    - ~/.gradle/native
-    - ~/.gradle/notifications
-    - ~/.gradle/.tmp
-  # Never writable, so an agent cannot plant code that runs in the operator's own builds.
+    - ~/.gradle-loop
+  # Never writable, even if ~/.gradle is ever listed above, so an agent cannot plant code in the owner's own builds.
   read_only:
     - ~/.gradle/init.d
     - ~/.gradle/gradle.properties
-  # Read only: Gradle's user home (its gradle.properties names the JDK) and the JDK itself.
+  # The JDKs of the home folder, read only.
   read_home:
-    - ~/.gradle
     - ~/Library/Java/JavaVirtualMachines
   network:
     allow:
       - repo.maven.apache.org:443
-      - plugins.gradle.org:443
       - "*.gradle.org"
 hooks:
   after_create: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-after-create.sh"
