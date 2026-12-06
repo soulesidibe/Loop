@@ -13,6 +13,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
 4. [Running Loop on its own issues](#running-loop-on-its-own-issues)
    - [The sandbox block](#the-sandbox-block)
      - [The network allow list](#the-network-allow-list)
+     - [The sandbox environment](#the-sandbox-environment)
    - [Issue ids in commands](#issue-ids-in-commands)
    - [Drain before a stop](#drain-before-a-stop)
    - [Sleep while work runs](#sleep-while-work-runs)
@@ -157,6 +158,44 @@ The processes find the proxy through `HTTPS_PROXY`, `HTTP_PROXY` and their lower
 The proxy connects directly: it ignores a proxy of your own environment, so on a network that reaches the internet only through a corporate proxy an attempt reaches nothing. The loopback interface stays open to every profile, so a local forwarder you run there (`ssh -D` for example) is a way out; stop it while Loop runs. Codex resolves names through the proxy, and the DNS resolver's socket stays closed to its agent. A process under any profile but one that watches other processes (the iOS test check) cannot read another process's arguments and environment, so a JVM's `ProcessHandle.info()` throws `Operation not permitted` for a process outside the sandbox, its parent included; a tool of your build that reads it fails or must catch it. Gradle and its daemon work. Under a sandbox kind Loop sets `GRADLE_DAEMON_BIND_ADDRESS` to `::1`, so Gradle's client reaches its daemon on a macOS whose sandbox does not take `127.0.0.1` on a JVM socket as loopback (macOS 26); a test server of your build that a JVM reaches at `127.0.0.1` may need `::1` there. The audit says network incomplete when a refusal could not be recorded, the proxy turned a request away for lack of room or could not read the approvals, or a merge risk reviewer ran with open outbound in the workspace: the record then cannot vouch for every call.
 
 After an upgrade that brings the proxy, watch one attempt for `network_refused` events in `loop trace <identifier>` and add the registries they name to `allow`.
+
+#### The sandbox environment
+
+Since m5-39 `sandbox.env` gives the same variables to every process Loop runs in the sandbox: the agent of every runner, the checks, the holdout checks, the commands of `approvals.commands` you approved, which run as checks, and the workspace hooks. Under `kind: none` it has no effect. The notice hooks, which always run on the host, and the merge risk reviewer do not get it. `agent.env` still reaches the agent alone.
+
+```yaml
+sandbox:
+  kind: seatbelt
+  env:
+    GRADLE_USER_HOME: ~/.gradle-loop  # the sandboxed processes' own Gradle user home
+  writable:
+    - ~/.gradle-loop                  # sandbox.env makes no folder writable by itself
+```
+
+A value is a string, kept as written, but a value that starts with `~/` is resolved against your home folder, as the paths of the block are. No variable is expanded. Preflight refuses, with `invalid_config` naming the entry:
+
+- a name that is not a variable name (`[A-Za-z_][A-Za-z0-9_]*`), or a value that is not a string or holds a `$`, so no secret reaches a process through the key.
+- a name Loop sets itself for a sandboxed process: `HOME`, `TMPDIR`, `PATH`, any `LOOP_*` name and the proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`, `http_proxy`, `NO_PROXY`, `no_proxy`).
+- a name `agent.env` sets too, so which value the agent gets is never in doubt. Set it in one of them.
+- a name the workflow references as `$NAME` anywhere, a tracker token for example, and `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, which `agent.env_allow` refuses too.
+
+Loop's own variables still apply on top. A `GRADLE_OPTS` of `sandbox.env` keeps Loop's daemon registry and proxy options appended, and a `GRADLE_DAEMON_BIND_ADDRESS` of it wins over Loop's `::1`. The `daemon` folder of a `GRADLE_USER_HOME` of `sandbox.env` is denied in every profile, as `~/.gradle/daemon` is, so the sandboxed builds never meet a daemon of yours.
+
+`sandbox.env` makes no folder writable: list every folder it names in `sandbox.writable` too, or the processes cannot write there. An attempt reads the key from the workflow it starts with, like the rest of the block.
+
+The trade-off is yours. A folder of `sandbox.writable` is shared between the sandboxed processes and your own tools. Sharing saves disk, but when your own tools run code from that folder, as Gradle does from `~/.gradle/caches` and `~/.gradle/wrapper`, an agent could plant code there that your next build runs outside the sandbox. A separate copy for the sandboxed processes, through the tool's own variable in `sandbox.env`, is safe, and it takes the disk twice: the first attempts download again what your own copy already holds.
+
+Some variables, as examples only. Check each against the tool's own docs before you rely on it:
+
+| Tool | Variable | Example value |
+|------|----------|---------------|
+| Gradle | `GRADLE_USER_HOME` | `~/.gradle-loop` |
+| npm | `npm_config_cache` | `~/.npm-loop` |
+| pip | `PIP_CACHE_DIR` | `~/.cache/pip-loop` |
+| Cargo | `CARGO_HOME` | `~/.cargo-loop` |
+| Maven | `MAVEN_OPTS` | `-Dmaven.repo.local=/Users/you/.m2-loop/repository` |
+
+Only a value that starts with `~/` is resolved, so the Maven one needs the whole path. See [the decisions](spec-decisions.md#sandboxenv-one-environment-for-every-sandboxed-process-extension-m5-39).
 
 ### Issue ids in commands
 
