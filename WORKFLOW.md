@@ -27,9 +27,30 @@ workspace:
   root: ./workspaces
   # bl-28: each workspace is a clone of the project, so an agent cannot move the operator's refs. See docs/adr/0002.
   git: clone
-# m5-20: workers run unsandboxed until Loop's workflow switches to Seatbelt (m5-25). Without this block preflight refuses the workflow.
+# m5-25: every agent, check, holdout and hook runs in the macOS Seatbelt sandbox. The way back, if the sandbox blocks a
+# run: write kind: none, then restart loop run, no reinstall (docs/self-hosting.md, the sandbox block).
 sandbox:
-  kind: none
+  kind: seatbelt
+  # The Gradle folders the build writes. A folder of the home folder not listed here or in read_home is unreadable.
+  writable:
+    - ~/.gradle/caches
+    - ~/.gradle/wrapper
+    - ~/.gradle/native
+    - ~/.gradle/notifications
+    - ~/.gradle/.tmp
+  # Never writable, so an agent cannot plant code that runs in the operator's own builds.
+  read_only:
+    - ~/.gradle/init.d
+    - ~/.gradle/gradle.properties
+  # Read only: Gradle's user home (its gradle.properties names the JDK) and the JDK itself.
+  read_home:
+    - ~/.gradle
+    - ~/Library/Java/JavaVirtualMachines
+  network:
+    allow:
+      - repo.maven.apache.org:443
+      - plugins.gradle.org:443
+      - "*.gradle.org"
 hooks:
   after_create: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-after-create.sh"
   before_run: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-before-run.sh"
