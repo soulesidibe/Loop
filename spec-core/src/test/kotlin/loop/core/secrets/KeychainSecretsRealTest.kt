@@ -36,6 +36,7 @@ class KeychainSecretsRealTest {
     @BeforeEach
     fun onMacOs() {
         assumeTrue(Files.isExecutable(KeychainSecrets.DEFAULT_SECURITY), "no /usr/bin/security, not macOS")
+        assumeTrue(!OuterSandbox.inside, "inside an outer sandbox, the keychain server is out of reach")
     }
 
     private fun keychain(): KeychainSecrets = KeychainSecrets(env = mapOf("HOME" to home.toString()), file = file)

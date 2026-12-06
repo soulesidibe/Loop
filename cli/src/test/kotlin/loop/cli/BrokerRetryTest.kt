@@ -35,7 +35,7 @@ class BrokerRetryTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val folder: Path = Files.createTempDirectory(Path.of("/tmp"), "lbr")
+    private val folder: Path = Files.createTempDirectory(ShortTemp.base, "lbr")
     private val socket: Path = folder.resolve("b.sock")
 
     /** Every request line the fake broker read, in order. */

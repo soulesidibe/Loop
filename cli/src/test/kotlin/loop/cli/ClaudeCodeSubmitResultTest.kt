@@ -111,6 +111,7 @@ class ClaudeCodeSubmitResultTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

@@ -30,7 +30,8 @@ import loop.api.SandboxProfile
  *    [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
  * 8. The network: outbound open, or only to loopback (m5-33), behind the attempt's network proxy or with none, every
  *    outbound connection to an IP address denied but to the loopback interface, where the proxy listens, an allow of
- *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones.
+ *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones, and since m5-40 any socket
+ *    under a folder of [SandboxProfile.unixSocketFolders], one `(remote unix-socket (subpath ...))` rule each.
  *
  * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
  * so the provider finds the denials of one wrapped process among those of every other sandbox of the machine. A rule
@@ -117,6 +118,8 @@ internal object SeatbeltRender {
         }
         rules += "(deny network-outbound (remote unix-socket) $with)"
         allow("network-outbound", profile.unixSockets.joinToString(" ") { "(remote unix-socket (path-literal ${string(it)}))" })
+        // m5-40: the check's own temporary folder, where its tests bind their sockets. After the deny above, as every allow.
+        profile.unixSocketFolders.forEach { allow("network-outbound", "(remote unix-socket (subpath ${string(it)}))") }
         if (profile.network.outbound == SandboxNetwork.Outbound.Loopback && profile.network.loopback) {
             // Only to loopback, the loopback interface, where the proxy listens, needs an allow of network-outbound itself, last:
             // with sandbox-exec on macOS 27, an allow of network* never lifts the deny of network-outbound above, and a

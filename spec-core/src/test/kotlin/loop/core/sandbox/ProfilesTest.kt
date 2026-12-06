@@ -28,11 +28,13 @@ import kotlin.test.assertTrue
 /**
  * m5-18, story 151: the agent's profile, built in the core from the workflow's `sandbox:` block, the deny list, the
  * runner's declared needs and the attempt's paths. Every rule names a real path, so the test's folders are real paths
- * too, and it runs on Linux as on macOS. The root's name never starts with `loop`: on Linux it sits in `/tmp`, where
- * every profile denies Loop's entries `/tmp/loop*`, which would deny the whole test home.
+ * too, and it runs on Linux as on macOS. The root sits in the module's `build/tmp`, never in the JVM's temporary folder,
+ * and its name never starts with `loop`: on Linux, and inside Loop's own check profile, where the JVM's temporary folder
+ * is the check's `/private/tmp/loop-check-*` (m5-40), every profile denies Loop's entries `/tmp/loop*`, which would deny
+ * the whole test home.
  */
 class ProfilesTest {
-    private val root: Path = createTempDirectory("sandbox-profiles").toRealPath()
+    private val root: Path = createTempDirectory(Path.of("build/tmp").createDirectories(), "sandbox-profiles").toRealPath()
     private val home: Path = root.resolve("home").createDirectories()
     private val userTemp: Path = root.resolve("T").createDirectories()
     private val userCache: Path = root.resolve("C").createDirectories()
@@ -1862,5 +1864,65 @@ class ProfilesTest {
         assertFalse(readable(profile, documents.resolve("x")), "the check reads through a link")
         assertTrue(writable(profile, granted.resolve("x")), "the check writes its granted folder")
         assertEquals(listOf(literal(workspace), literal(gradle), literal(granted)), profile.pinned)
+    }
+
+    @Test
+    fun `m5-40 the check and holdout profiles reach the Unix sockets of the check's own temporary folder, no other profile any folder`() {
+        assertEquals(listOf(attemptTemp.toString()), check().unixSocketFolders)
+        assertEquals(listOf(attemptTemp.toString()), holdout().unixSocketFolders)
+        val others =
+            mapOf(
+                "agent" to profile(),
+                "reviewer" to reviewer(claudeNeeds).getOrThrow(),
+                "hook" to hookProfile(),
+                "sign in" to signIn().getOrThrow(),
+            )
+        others.forEach { (name, other) -> assertEquals(emptyList(), other.unixSocketFolders, "the $name profile") }
+    }
+
+    @Test
+    fun `m5-40 a check's temporary folder in TEMP_ROOT is denied to the agent, the reviewer and a hook, and its own in the check`() {
+        val tmp = Profiles.real(Path.of("/tmp"))
+        assertEquals(tmp, CheckSandbox.TEMP_ROOT)
+        if (System.getProperty("os.name").startsWith("Mac")) assertEquals(Path.of("/private/tmp"), CheckSandbox.TEMP_ROOT)
+        // Never made: inside Loop's own check profile, /private/tmp is writable only in the check's own folder.
+        val checkTemp = CheckSandbox.TEMP_ROOT.resolve(CheckSandbox.TEMP_PREFIX + "1234567890123456789")
+        val file = checkTemp.resolve("junit-1/loop/a1b2c3d4.sock")
+
+        val others =
+            mapOf(
+                "agent" to profile(),
+                "reviewer" to reviewer(claudeNeeds).getOrThrow(),
+                "hook" to hookProfile(),
+                "another check" to check(),
+            )
+        others.forEach { (name, other) ->
+            assertFalse(readable(other, file), "the $name profile reads a check's temporary folder")
+            assertFalse(writable(other, file), "the $name profile writes a check's temporary folder")
+        }
+        val own = Profiles.check(sandbox, DenyList(), attempt.copy(temp = checkTemp), host).getOrThrow()
+        assertTrue(readable(own, file), "the check reads its own temporary folder")
+        assertTrue(writable(own, file), "the check writes its own temporary folder")
+        assertEquals(listOf(checkTemp.toString()), own.unixSocketFolders)
+    }
+
+    @Test
+    fun `m5-40 a check's temporary folder that is a symbolic link, or reached through one root does not own, is refused`() {
+        // Where a link could lead: the folder of Loop's broker sockets.
+        val broker = userTemp.resolve("loop").createDirectories()
+        val link = root.resolve("check-temp").also { Files.createSymbolicLink(it, broker) }
+        val parent = root.resolve("linked-parent").also { Files.createSymbolicLink(it, userTemp) }
+
+        listOf(
+            "check" to Profiles.check(sandbox, DenyList(), attempt.copy(temp = link), host),
+            "holdout" to Profiles.holdout(sandbox, DenyList(), attempt.copy(temp = link), host),
+        ).forEach { (name, built) ->
+            val failure = built.exceptionOrNull()
+            assertIs<IllegalArgumentException>(failure, "the $name profile")
+            assertContains(failure.message.orEmpty(), "the symbolic link $link")
+        }
+        val through = Profiles.check(sandbox, DenyList(), attempt.copy(temp = parent.resolve("loop-check-1")), host).exceptionOrNull()
+        assertIs<IllegalArgumentException>(through)
+        assertContains(through.message.orEmpty(), "is reached through the symbolic link $parent")
     }
 }
