@@ -64,7 +64,18 @@ class SandboxConfigTest {
         extra: String,
         check: SandboxCheck = seatbelt,
         hostEnv: Map<String, String> = emptyMap(),
-    ): PreflightResult = runBlocking { Preflight(loader(check, hostEnv), write(extra), TemplateEngine()) { null }.check() }
+    ): PreflightResult =
+        runBlocking {
+            // A preflight on macOS whatever this JVM runs on, so a seatbelt workflow is never refused for its platform.
+            Preflight(
+                loader = loader(check, hostEnv),
+                path = write(extra),
+                templates = TemplateEngine(),
+                promptModel = { null },
+                sandbox = SandboxPreflight(osName = "Mac OS X"),
+                trackerCheck = { null },
+            ).check()
+        }
 
     @Test
     fun `the sandbox keys parse, a tilde path under the home folder and a relative one under the workflow's folder`() {
