@@ -178,7 +178,8 @@ class HookSandbox(
                 project = workflow.path.toAbsolutePath().parent,
                 workspaceRoot = workflow.workspaceRoot,
                 loopHome = loopHome,
-                host = host,
+                // m5-39: the Gradle user home of sandbox.env is denied its daemon folder in the hook profile too.
+                host = { host().map { it.withSandbox(config) } },
             )
         }
     }

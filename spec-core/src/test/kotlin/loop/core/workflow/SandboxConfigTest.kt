@@ -209,6 +209,109 @@ class SandboxConfigTest {
     }
 
     @Test
+    fun `sandbox env keeps each value as written, a tilde value resolved against the home folder, and is empty by default`() {
+        val workflow =
+            load(
+                """
+                |sandbox:
+                |  kind: seatbelt
+                |  env:
+                |    GRADLE_USER_HOME: ~/.gradle-loop
+                |    npm_config_cache: /opt/caches/npm
+                |    PIP_CACHE_DIR: build/pip
+                |    MAVEN_OPTS: -Dmaven.repo.local=/opt/m2 -Xmx1g
+                |    EMPTY: ""
+                |  writable: [~/.gradle-loop]
+                """.trimMargin(),
+            )
+
+        assertEquals(
+            mapOf(
+                "GRADLE_USER_HOME" to home.resolve(".gradle-loop").toString(),
+                "npm_config_cache" to "/opt/caches/npm",
+                "PIP_CACHE_DIR" to "build/pip",
+                "MAVEN_OPTS" to "-Dmaven.repo.local=/opt/m2 -Xmx1g",
+                "EMPTY" to "",
+            ),
+            workflow.config.sandbox?.env,
+        )
+        assertEquals(listOf(home.resolve(".gradle-loop")), workflow.config.sandbox?.writable, "env makes no folder writable")
+        assertEquals(emptyMap(), load("sandbox:\n  kind: seatbelt").config.sandbox?.env, "no env key, no variable")
+        assertEquals(
+            mapOf("GRADLE_USER_HOME" to home.resolve(".gradle-loop").toString()),
+            load("sandbox:\n  kind: none\n  env:\n    GRADLE_USER_HOME: ~/.gradle-loop", check = SandboxCheck.NONE).config.sandbox?.env,
+            "kind none reads the key too, and Profiles.environment ignores it",
+        )
+    }
+
+    @Test
+    fun `a malformed sandbox env fails preflight with invalid_config naming the key or the entry`() {
+        listOf(
+            "sandbox:\n  kind: seatbelt\n  env: [GRADLE_USER_HOME]" to "sandbox.env must be a map of variable names to values",
+            "sandbox:\n  kind: seatbelt\n  env: ~/.gradle-loop" to "sandbox.env must be a map of variable names to values",
+            "sandbox:\n  kind: seatbelt\n  env:\n    my-var: x" to "sandbox.env key \"my-var\" must be an environment variable name",
+            "sandbox:\n  kind: seatbelt\n  env:\n    1ST: x" to "sandbox.env key \"1ST\" must be an environment variable name",
+            "sandbox:\n  kind: seatbelt\n  env:\n    CACHE: [a, b]" to "sandbox.env.CACHE must be a string",
+            "sandbox:\n  kind: seatbelt\n  env:\n    CACHE: { dir: a }" to "sandbox.env.CACHE must be a string",
+            "sandbox:\n  kind: seatbelt\n  env:\n    CACHE:" to "sandbox.env.CACHE must be a string",
+            "sandbox:\n  kind: seatbelt\n  env:\n    CACHE: \$HOME/.cache" to "sandbox.env.CACHE holds a \$",
+            "sandbox:\n  kind: seatbelt\n  env:\n    TOKEN: \$GITHUB_TOKEN" to "sandbox.env.TOKEN holds a \$",
+            "sandbox:\n  kind: seatbelt\n  env:\n    CACHE: \"\${HOME}/c\"" to "sandbox.env.CACHE holds a \$",
+        ).forEach { (extra, message) ->
+            val result = preflight(extra)
+            assertIs<PreflightResult.Failed>(result, extra)
+            assertEquals("invalid_config", result.code, extra)
+            assertContains(result.message, message)
+        }
+    }
+
+    @Test
+    fun `a sandbox env name Loop sets for a sandboxed process fails preflight with invalid_config naming the entry`() {
+        val loops =
+            listOf("HOME", "TMPDIR", "PATH", "LOOP_HOME", "LOOP_NETWORK_PROXY", "LOOP_ANYTHING") +
+                listOf("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy")
+        loops.forEach { name ->
+            val result = preflight("sandbox:\n  kind: seatbelt\n  env:\n    $name: /opt/x")
+            assertIs<PreflightResult.Failed>(result, name)
+            assertEquals("invalid_config", result.code, name)
+            assertContains(result.message, "sandbox.env.$name is set by Loop for every sandboxed process")
+        }
+    }
+
+    @Test
+    fun `a sandbox env name agent env sets, a referenced name or an Anthropic key fails preflight with invalid_config`() {
+        val bothEnvs = "agent:\n  env:\n    GRADLE_USER_HOME: /opt/a\nsandbox:\n  kind: seatbelt\n  env:\n    GRADLE_USER_HOME: /opt/b"
+        val both = preflight(bothEnvs)
+        assertIs<PreflightResult.Failed>(both, both.toString())
+        assertEquals("invalid_config", both.code)
+        assertContains(both.message, "sandbox.env.GRADLE_USER_HOME is set in agent.env too")
+
+        // A name the workflow references as $NAME may hold a secret, a tracker token for example.
+        val hostEnv = mapOf("WS_ROOT" to folder.resolve("ws").toString())
+        val referenced =
+            preflight(
+                "workspace:\n  root: \$WS_ROOT\n  git: clone\nsandbox:\n  kind: seatbelt\n  env:\n    WS_ROOT: /opt/ws",
+                hostEnv = hostEnv,
+            )
+        assertIs<PreflightResult.Failed>(referenced, referenced.toString())
+        assertEquals("invalid_config", referenced.code)
+        assertContains(referenced.message, "sandbox.env.WS_ROOT names a variable the workflow references as \$WS_ROOT")
+        val other =
+            preflight(
+                "workspace:\n  root: \$WS_ROOT\n  git: clone\nsandbox:\n  kind: seatbelt\n  env:\n    OTHER: /opt/ws",
+                hostEnv = hostEnv,
+            )
+        assertIs<PreflightResult.Ok>(other, other.toString())
+
+        listOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN").forEach { name ->
+            val result = preflight("sandbox:\n  kind: seatbelt\n  env:\n    $name: x")
+            assertIs<PreflightResult.Failed>(result, name)
+            assertEquals("invalid_config", result.code, name)
+            assertContains(result.message, "sandbox.env.$name is never passed to a sandboxed process")
+        }
+    }
+
+    @Test
     fun `a relative LOOP_KEYCHAIN fails preflight under a sandbox, whose profile denies one stable path`() {
         val relative = mapOf(KeychainSecrets.FILE_ENV to "keys/loop.keychain-db")
 

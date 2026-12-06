@@ -984,6 +984,61 @@ class ProfilesTest {
     }
 
     @Test
+    fun `sandbox env reaches a sandboxed process over the env it would get, and never under kind none or without a block`() {
+        val gradleHome = home.resolve(".gradle-loop").toString()
+        val config = sandbox.copy(env = mapOf("GRADLE_USER_HOME" to gradleHome, "npm_config_cache" to "/opt/npm"))
+        val inherited = mapOf("PATH" to "/usr/bin", "GRADLE_USER_HOME" to home.resolve(".gradle").toString())
+
+        val merged = Profiles.environment(config, inherited, workspace, attemptTemp)
+
+        assertEquals(gradleHome, merged["GRADLE_USER_HOME"], "the workflow's copy wins over an inherited one")
+        assertEquals("/opt/npm", merged["npm_config_cache"])
+        assertEquals("/usr/bin", merged["PATH"])
+        assertEquals(attemptTemp.toString(), merged["TMPDIR"], "Loop's own variables still apply")
+        val none = config.copy(kind = SandboxConfig.NONE)
+        assertEquals(inherited, Profiles.environment(none, inherited, workspace, attemptTemp), "kind none changes nothing")
+        assertEquals(inherited, Profiles.environment(null, inherited, workspace, attemptTemp), "no block changes nothing")
+    }
+
+    @Test
+    fun `Loop's GRADLE_OPTS options are appended to a GRADLE_OPTS of sandbox env, whose bind address wins over Loop's`() {
+        val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
+        val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
+        val config = sandbox.copy(env = mapOf("GRADLE_OPTS" to "-Xmx2g", "GRADLE_DAEMON_BIND_ADDRESS" to "127.0.0.1"))
+
+        val plain = Profiles.environment(config, mapOf("PATH" to "/usr/bin"), workspace, attemptTemp)
+        val proxied = Profiles.environment(config, proxy, workspace, attemptTemp)
+
+        assertEquals("-Xmx2g $registry", plain["GRADLE_OPTS"])
+        assertEquals("127.0.0.1", plain["GRADLE_DAEMON_BIND_ADDRESS"])
+        val options = proxied.getValue("GRADLE_OPTS").split(' ')
+        assertEquals("-Xmx2g", options.first())
+        assertEquals(registry, options.last())
+        assertTrue("-Dhttps.proxyHost=127.0.0.1" in options && "-Dhttps.proxyPort=41234" in options, "$options")
+    }
+
+    @Test
+    fun `a GRADLE_USER_HOME of sandbox env joins the Gradle user homes, its daemon folder denied in the agent's and the check's profile`() {
+        val copy = home.resolve(".gradle-loop")
+        val config = sandbox.copy(env = mapOf("GRADLE_USER_HOME" to copy.toString()), writable = listOf(copy))
+
+        val paths = host.withSandbox(config)
+
+        assertEquals(listOf(home.resolve(".gradle"), copy), paths.gradleUserHomes)
+        assertEquals(paths, paths.withSandbox(config), "added once")
+        assertEquals(host, host.withSandbox(config.copy(kind = SandboxConfig.NONE)), "kind none adds nothing")
+        assertEquals(host, host.withSandbox(null), "no block adds nothing")
+        assertEquals(host, host.withSandbox(sandbox), "no GRADLE_USER_HOME adds nothing")
+        val agent = Profiles.agent(config, DenyList(), SandboxNeeds.NONE, attempt, paths).getOrThrow()
+        val check = Profiles.check(config, DenyList(), attempt, paths).getOrThrow()
+        listOf("agent" to agent, "check" to check).forEach { (name, profile) ->
+            assertContains(profile.denied, subpath(copy.resolve("daemon")), name)
+            assertContains(profile.denied, subpath(home.resolve(".gradle/daemon")), name)
+            assertTrue(covers(profile.writable, copy.resolve("caches")), "$name: the writable copy stays writable")
+        }
+    }
+
+    @Test
     fun `with the attempt's network proxy in the env, Gradle gets its address and secret as system properties in GRADLE_OPTS`() {
         val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
         val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"

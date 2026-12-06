@@ -311,7 +311,15 @@ class WorkflowLoader(
         val reactions = ReactionsParser.parse(config.node("reactions")?.toPlain())
         val deny = DenyList.parse(config.node("deny")?.toPlain())
         val approvals = ApprovalsConfig.parse(config.node("approvals")?.toPlain())
-        val sandbox = SandboxConfig.parse(config.node("sandbox")?.toPlain(), sandboxCheck) { resolve(folder, it) }
+        // m5-39: sandbox.env never sets a name agent.env sets too, nor one the workflow references as $NAME.
+        val sandbox =
+            SandboxConfig.parse(
+                config.node("sandbox")?.toPlain(),
+                sandboxCheck,
+                resolve = { resolve(folder, it) },
+                agentEnv = agent.env.keys,
+                referenced = config?.referencedEnvNames().orEmpty(),
+            )
         val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred, keychainRefs)
 
         val workspaceRoot =
