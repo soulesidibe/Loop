@@ -383,6 +383,7 @@ class HookRunnerTest {
     private fun hookSandbox(
         sandbox: Sandbox,
         tempRoot: Path? = root.resolve("tmp").createDirectories(),
+        config: SandboxConfig = SandboxConfig(FakeSandboxProvider.KIND),
     ): HookSandbox {
         // Outside the project, which the hook profile reads, as Loop's keychain file must be.
         val hostHome = createTempDirectory("loop-hooks-home").toRealPath()
@@ -396,7 +397,7 @@ class HookRunnerTest {
             )
         return HookSandbox(
             sandbox = sandbox,
-            config = SandboxConfig(FakeSandboxProvider.KIND),
+            config = config,
             deny = DenyList(),
             project = root.resolve("project").createDirectories(),
             workspaceRoot = workspace.parent,
@@ -776,6 +777,20 @@ class HookRunnerTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `m5-39 a sandboxed hook gets the variables of sandbox env`() {
+        val sandbox = RecordingSandbox()
+        val config = SandboxConfig(FakeSandboxProvider.KIND, env = mapOf("GRADLE_USER_HOME" to "/opt/gradle-loop"))
+        val runner = ShellHookRunner(sandbox = hookSandbox(sandbox, config = config))
+
+        val result =
+            runBlocking { runner.run(HookName.AFTER_CREATE, "echo \"${'$'}GRADLE_USER_HOME\" > gradle.txt", workspace, env, 10_000) }
+
+        assertTrue(result.ok, result.toString())
+        assertEquals("/opt/gradle-loop", sandbox.environments.single()["GRADLE_USER_HOME"])
+        assertEquals(listOf("/opt/gradle-loop"), workspace.resolve("gradle.txt").readLines())
     }
 
     @Test
