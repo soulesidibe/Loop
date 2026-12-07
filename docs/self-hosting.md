@@ -131,7 +131,13 @@ Since m5-25 Loop's own `WORKFLOW.md` says `kind: seatbelt`: its agents, checks, 
 
 Loop's own block gives the sandboxed processes a Gradle user home of their own, `GRADLE_USER_HOME: ~/.gradle-loop` in `sandbox.env` and the same folder in `writable` (see [the sandbox environment](#the-sandbox-environment)), so no agent writes `~/.gradle`, whose caches and wrapper your own builds run. Its `gradle.properties` is a copy of yours, made once by hand, so the sandboxed builds use the same JDK. The block also lists `~/.gradle/init.d` and `~/.gradle/gradle.properties` under `read_only`, which keeps them unwritable even if `~/.gradle` is ever made writable, lets the profiles read the JDKs of `~/Library/Java/JavaVirtualMachines`, and opens Maven Central and the Gradle hosts to the proxy. A build that needs another folder of your home folder shows a `sandbox_denied` on it in `loop show`: add the folder to `writable` or `read_home`.
 
-**Switching on.** Loop reloads `WORKFLOW.md` while it runs, and a reload does not run the startup checks that refuse a runner that is not signed in to its agent home. So switch a running project with `loop drain`, then the edit (or the pull of a `main` that holds it), then `loop run`: the refusals then run at start, and no attempt runs under the old kind.
+**Switching on.** Loop reloads `WORKFLOW.md` while it runs, and a reload does not run the startup checks that refuse a runner that is not signed in to its agent home. So switch a running project in this order:
+
+1. `loop drain`, and wait for the run to stop.
+2. Reinstall (`installLoop`) from a `main` that holds m5-39 (`sandbox.env`) and m5-40 (the check profile Loop's own build passes in). An older installed build ignores the `env` key with a warning, so the sandboxed builds would use `~/.gradle`, which they cannot write, and Loop's own checks would fail in the sandbox.
+3. Seed the separate Gradle home once, so the first sandboxed build does not download everything again: `cp -cR ~/.gradle/wrapper/dists ~/.gradle-loop/wrapper/` and `cp -cR ~/.gradle/caches/modules-2 ~/.gradle-loop/caches/` (on APFS, `-c` makes clones that take no extra space until they change), and copy `~/.gradle/gradle.properties` to `~/.gradle-loop/`.
+4. The edit, or the pull of a `main` that holds it.
+5. `loop run`. The refusals then run at start, no attempt runs under the old kind, and the `Sandbox` line of `loop status` shows `kind=seatbelt`.
 
 **The way back.** If the sandbox blocks a run, write `kind: none` in the block (the other keys can stay) and restart `loop run`: `loop drain`, or `loop stop` when an attempt is stuck, then `loop run`, so no attempt started under the old kind goes on. No reinstall is needed: the kind is a key of `WORKFLOW.md`, not of the build. The `Sandbox` line of `loop status` then shows `kind=none` with its warning. Switch back to `seatbelt` the same way once the lists are fixed.
 
