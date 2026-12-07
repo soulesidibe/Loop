@@ -71,6 +71,44 @@ class ClaudeAgentHomeLinkTest {
         home.storageLock.createDirectories()
         assertEquals(emptyList(), home.removePlantedLocks())
         assertTrue(Files.isDirectory(home.storageLock, LinkOption.NOFOLLOW_LINKS))
+        assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+    }
+
+    @Test
+    fun `Loop-300 a full folder at a lock's name is moved aside and deleted, a link in it never followed, an immutable one freed`() {
+        home.configDir.createDirectories()
+        // A folder an agent filled in its own folder, a link to the owner's folder and a locked folder in it, renamed onto
+        // the storage lock.
+        val full = root.resolve("planted").createDirectories()
+        full.resolve("file").writeText("planted")
+        Files.createSymbolicLink(full.resolve("owner"), owner)
+        full
+            .resolve("locked")
+            .createDirectories()
+            .resolve("inner")
+            .writeText("planted")
+        Files.setPosixFilePermissions(full.resolve("locked"), PosixFilePermissions.fromString("---------"))
+        Files.move(full, home.storageLock)
+        // An empty folder made immutable at the refresh lock, which neither Claude Code's rmdir nor a rename can remove.
+        home.refreshLock.createDirectories()
+        flags("uchg", home.refreshLock)
+
+        val removed = home.removePlantedLocks()
+
+        assertEquals(listOf(home.storageLock), removed)
+        assertOwnerKept()
+        assertFalse(Files.exists(home.storageLock, LinkOption.NOFOLLOW_LINKS), "the full folder at the storage lock stays")
+        assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+        // The empty folder may be a held lock, so it stays, but no longer immutable: Claude Code's rmdir removes it.
+        Files.delete(home.refreshLock)
+    }
+
+    private fun flags(
+        flag: String,
+        path: Path,
+    ) {
+        val process = ProcessBuilder("/usr/bin/chflags", flag, path.toString()).inheritIO().start()
+        assertEquals(0, process.waitFor(), "chflags $flag $path")
     }
 
     @Test

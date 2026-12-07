@@ -8,6 +8,7 @@ import loop.runner.process.SecurityCommand
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.time.Instant
 
 /**
  * agy's agent home (m5-22b, the spec's open question 12, decided 2026-12-03): `<LOOP_HOME>/agy-home`, outside every
@@ -102,6 +103,9 @@ class AgyAgentHome(
      * attributes, never its value, see [AgentKeychain.hasItem].
      */
     override fun hasLogin(security: SecurityCommand): Result<Boolean> = agentKeychain.hasItem(security, SERVICE, ACCOUNT)
+
+    /** When `agy` last saved its login item, from its attributes, see [AgentKeychain.itemSavedAt]. */
+    override fun loginSavedAt(security: SecurityCommand): Result<Instant?> = agentKeychain.itemSavedAt(security, SERVICE, ACCOUNT)
 
     /** The argv of `agy`'s own login at the real path [agy]: `acp --login` with the sign in's gemini dir. */
     fun signInArgv(agy: Path): List<String> = listOf(agy.toString(), "acp", "--login", "--gemini-dir", SIGN_IN_DIR)

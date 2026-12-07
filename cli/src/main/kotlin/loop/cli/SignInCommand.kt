@@ -27,7 +27,10 @@ import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.SafeTree
 import loop.runner.process.SecurityCommand
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.io.path.createDirectories
 
 /**
@@ -66,25 +69,48 @@ fun setUpAgentHome(
 private const val SEATBELT = "seatbelt"
 
 /**
- * Why the sign in of [home] failed though its [login] exited 0 (Loop-300): the agent keychain holds no login item of the
- * runtime, looked up by its attributes, never its value ([AgentHome.hasLogin]), through [security], which runs inside
- * the agent home's profile. Claude Code 2.1.330 says "Login successful" and exits 0 when the save of its login fails.
- * Null when the item is there.
+ * Why the sign in of [home] failed though its [login], started at [startedAt], exited 0 (Loop-300): the agent keychain
+ * holds no login item of the runtime saved since [startedAt], none at all or only an older one, an earlier login or one
+ * an agent put there. Claude Code 2.1.330 says "Login successful" and exits 0 when the save of its login fails. Through
+ * [security], which runs inside the agent home's profile, the keychain is unlocked with its empty password first, as the
+ * start refusal does, then the item's modification date read from its attributes, never its value
+ * ([AgentHome.loginSavedAt]); the date is to the second, so [startedAt] is taken to its second. The sentence names the
+ * locks the runtime takes before it saves ([AgentHome.loginLocks]) and whether each is there, since one an agent left
+ * would keep the save from happening. Null when this sign in saved the item.
  */
 internal fun signInLoginFailure(
     home: AgentHome,
     security: SecurityCommand,
     login: String,
+    startedAt: Instant,
 ): String? {
     val keychain = home.agentKeychain.keychain
-    val again = "look at the sandbox's denials above and run `${home.signInCommand}` again"
-    return home.hasLogin(security).fold(
-        onSuccess = { found ->
-            if (found) {
-                null
-            } else {
-                "$login ended, but the agent keychain $keychain holds no login item ${home.loginItem}, " +
-                    "so ${home.runtime} is not signed in: $again"
+    val locks =
+        home.loginLocks.joinToString("; ") { lock ->
+            "$lock ${if (Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) "is there now" else "is not there now"}"
+        }
+    val stuck =
+        if (locks.isEmpty()) {
+            ""
+        } else {
+            " A lock ${home.runtime} could not take is another cause: $locks. Loop removes one that is not an empty folder " +
+                "before the next sign in."
+        }
+    val again = "look at the sandbox's denials above and run `${home.signInCommand}` again.$stuck"
+    home.unlock(security).exceptionOrNull()?.let {
+        return "$login ended, but the agent keychain $keychain cannot be unlocked (${it.sentence()}): $again"
+    }
+    val since = startedAt.truncatedTo(ChronoUnit.SECONDS)
+    return home.loginSavedAt(security).fold(
+        onSuccess = { saved ->
+            when {
+                saved == null ->
+                    "$login ended, but the agent keychain $keychain holds no login item ${home.loginItem}, " +
+                        "so ${home.runtime} is not signed in: $again"
+                saved < since ->
+                    "$login ended, but the agent keychain $keychain holds only an older login item ${home.loginItem}, " +
+                        "saved at $saved, before this sign in started at $since, so this sign in saved nothing: $again"
+                else -> null
             }
         },
         onFailure = { "$login ended, but the agent keychain $keychain cannot be read (${it.sentence()}): $again" },
@@ -154,8 +180,8 @@ class SignInCommand(
  * `~/Library/Keychains` denied, `lsopen`, `appleevent-send` and `job-creation` refused, so the owner opens the printed
  * address by hand. The keychain is made inside a profile that writes only the agent home, so `security` never changes the
  * owner's search list or default keychain. The browser sign in is the owner's: Loop reads no value of the login. Once
- * the login exits 0, Loop looks its item up in the agent keychain by its attributes and fails when it is missing
- * ([signInLoginFailure], Loop-300). It refuses to run without the Seatbelt sandbox, off macOS for example, and exits
+ * the login exits 0, Loop unlocks the agent keychain, reads its item's modification date from its attributes and fails
+ * when no item was saved since the login started ([signInLoginFailure], Loop-300). It refuses to run without the Seatbelt sandbox, off macOS for example, and exits
  * with the code of the login.
  */
 abstract class AgentSignInCommand(
@@ -217,6 +243,7 @@ abstract class AgentSignInCommand(
             checkStateFolders(home, home.signInNeeds())
             echo("Signing ${home.runtime} in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
             val argv = loginArgv(home, real)
+            val startedAt = Instant.now()
             val code =
                 runOnTerminal(
                     sandbox.wrap(SandboxCommand(argv, home.root, environment(home, temp)), profile),
@@ -229,7 +256,7 @@ abstract class AgentSignInCommand(
                 throw ProgramResult(code)
             }
             // Loop-300: the login may end well and its save fail, so the item is looked up, as the start refusal does.
-            signInLoginFailure(home, keychainSecurity(home, sandbox, paths), login)?.let { fail(it) }
+            signInLoginFailure(home, keychainSecurity(home, sandbox, paths), login, startedAt)?.let { fail(it) }
             echo("${home.runtime} is signed in in ${home.agentKeychain.keychain}.")
         } finally {
             removeSignInTemp(temp)
@@ -431,6 +458,7 @@ class SignInCodexCommand(
                 runCatching { codexSignIn(home, codex, deviceAuth, paths, host.loopHome, temp, host.rawEnv) }
                     .getOrElse { fail(it.message.orEmpty()) }
             echo("Signing Codex in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            val startedAt = Instant.now()
             val code =
                 runOnTerminal(provider.create().wrap(signIn, profile), home.root, CODEX_SIGN_IN_PREFIX) { echo(redact(it), err = true) }
             if (code != 0) {
