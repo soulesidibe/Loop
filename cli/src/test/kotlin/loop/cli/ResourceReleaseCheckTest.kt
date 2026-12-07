@@ -145,6 +145,7 @@ class ResourceReleaseCheckTest {
 
     @Test
     fun `an attempt whose restore fixes the resource leaves it clean`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         workflow(readOnlyCheck = failingCheck, restore = "rm -f $changed")
         ResourceAgent.write(
