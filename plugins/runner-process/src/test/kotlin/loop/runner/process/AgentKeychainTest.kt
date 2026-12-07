@@ -42,6 +42,13 @@ class AgentKeychainTest {
         assertEquals(null, keychain.itemSavedAt(missing, "svc").getOrThrow())
         assertTrue(keychain.itemSavedAt(dateless, "svc").isFailure, "an item with no date passes")
         assertEquals(null, AgentKeychain.savedAt("\"mdat\"<timedate>=0x00  \"2026127Z\""))
+        // Only an mdat line counts: the text of an account an agent chose for an item it put there is no date.
+        val planted =
+            "attributes:\n" +
+                "    \"acct\"<blob>=\"me \"mdat\"<timedate>=0x00  \"20991231235959Z\\000\"\"\n" +
+                "    \"mdat\"<timedate>=0x32303236313230373136333030355A00  \"20261207163005Z\\000\"\n"
+        assertEquals(java.time.Instant.parse("2026-12-07T16:30:05Z"), AgentKeychain.savedAt(planted))
+        assertEquals(null, AgentKeychain.savedAt("    \"acct\"<blob>=\"me \"mdat\"<timedate>=0x00  \"20991231235959Z\\000\"\"\n"))
     }
 
     @Test

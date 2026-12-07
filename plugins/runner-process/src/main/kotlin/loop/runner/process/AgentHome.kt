@@ -51,6 +51,13 @@ interface AgentHome {
     /** Makes the agent home's folders, mode 0700, and rewrites what the runtime loads as config there. */
     fun writeConfig()
 
+    /**
+     * What the last [writeConfig] could not clean up but did not stop for, a sentence each, which the start and the sign
+     * in report (Loop-300): Claude Code's lock entries an agent put there and Loop moved aside but could not delete, for
+     * example. None by default.
+     */
+    val configNotes: List<String> get() = emptyList()
+
     /** What the runtime's sign in needs: the agent home readable, its login's state writable, its config never. */
     fun signInNeeds(): SandboxNeeds
 
@@ -68,6 +75,13 @@ interface AgentHome {
      * saved (Loop-300); none by default.
      */
     val loginLocks: List<Path> get() = emptyList()
+
+    /**
+     * Whether the runtime's login may end well and keep a login that still works without saving it again (Loop-300), as
+     * `agy` may: its binary holds "Already authenticated.", unconfirmed for `agy acp --login`. The sign in then takes an
+     * item it found before the login, unchanged, as the login, and says so. False by default: the login must save.
+     */
+    val loginMayBeKept: Boolean get() = false
 
     /**
      * What `security` needs to unlock the agent keychain and look its login item up ([unlock], [hasLogin]), which Loop
@@ -265,14 +279,15 @@ class AgentKeychain(
 
         /**
          * The modification date of the item `security find-generic-password` printed in [attributes], its `mdat` line,
-         * `"mdat"<timedate>=0x... "20261207163000Z\000"`; null when there is none.
+         * `"mdat"<timedate>=0x... "20261207163000Z\000"`; null when there is none. Only at the start of a line, so the text
+         * of another attribute, the account an agent chose for an item it put there for example, is never taken for it.
          */
         fun savedAt(attributes: String): Instant? =
             MDAT.find(attributes)?.groupValues?.get(1)?.let {
                 runCatching { LocalDateTime.parse(it, KEYCHAIN_DATE).toInstant(ZoneOffset.UTC) }.getOrNull()
             }
 
-        private val MDAT = Regex(""""mdat"<timedate>=(?:0x[0-9A-Fa-f]+)?\s*"(\d{14})Z""")
+        private val MDAT = Regex("""(?m)^\s*"mdat"<timedate>=(?:0x[0-9A-Fa-f]+)?\s*"(\d{14})Z""")
         private val KEYCHAIN_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
 
         /** The mode of every folder of an agent home. */

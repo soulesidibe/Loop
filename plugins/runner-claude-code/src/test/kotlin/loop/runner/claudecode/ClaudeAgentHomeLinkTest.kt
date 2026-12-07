@@ -4,7 +4,9 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
+import java.time.Instant
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -73,6 +75,53 @@ class ClaudeAgentHomeLinkTest {
         assertEquals(emptyList(), home.removePlantedLocks())
         assertTrue(Files.isDirectory(home.storageLock, LinkOption.NOFOLLOW_LINKS))
         assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+        assertEquals(emptyList(), home.configNotes)
+    }
+
+    @Test
+    fun `Loop-300 an empty folder at a lock's name is kept only while Claude Code may hold it, by its date`() {
+        home.configDir.createDirectories()
+        val now = Instant.parse("2026-12-07T16:30:00Z")
+        val dated = { lock: Path, at: Instant ->
+            Files.deleteIfExists(lock)
+            Files.setLastModifiedTime(lock.createDirectories(), FileTime.from(at))
+        }
+
+        // Held: dated within the lock's stale time, 15 seconds for the storage lock and 60 for the refresh lock, and up
+        // to two seconds ahead, as the lock library dates a lock it takes.
+        dated(home.storageLock, now.minusSeconds(15))
+        dated(home.refreshLock, now.plusSeconds(2))
+        assertEquals(emptyList(), home.removePlantedLocks(now))
+        dated(home.refreshLock, now.minusSeconds(60))
+        assertEquals(emptyList(), home.removePlantedLocks(now))
+
+        // Stale, which Claude Code would remove itself.
+        dated(home.storageLock, now.minusSeconds(16))
+        dated(home.refreshLock, now.minusSeconds(61))
+        assertEquals(listOf(home.storageLock, home.refreshLock), home.removePlantedLocks(now))
+
+        // Dated in the future, which Claude Code never takes for stale: an agent can set a lock's dates.
+        dated(home.storageLock, now.plusSeconds(3))
+        dated(home.refreshLock, now.plusSeconds(86_400))
+        assertEquals(listOf(home.storageLock, home.refreshLock), home.removePlantedLocks(now))
+
+        listOf(home.storageLock, home.refreshLock).forEach { assertFalse(Files.exists(it, LinkOption.NOFOLLOW_LINKS), "$it stays") }
+        assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+    }
+
+    @Test
+    fun `Loop-300 a moved lock an earlier start could not delete is deleted at the next, a link in it never followed`() {
+        home.configDir.createDirectories()
+        val left = home.configDir.resolve(".loop-gone-lock-1234abcd").createDirectories()
+        left.resolve("file").writeText("planted")
+        Files.createSymbolicLink(left.resolve("owner"), owner)
+        Files.createSymbolicLink(home.configDir.resolve(".loop-gone-lock-5678abcd"), owner)
+
+        assertEquals(emptyList(), home.removePlantedLocks())
+
+        assertOwnerKept()
+        assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+        assertEquals(emptyList(), home.configNotes)
     }
 
     @Test
@@ -113,12 +162,43 @@ class ClaudeAgentHomeLinkTest {
         Files.delete(home.refreshLock)
     }
 
+    @Test
+    fun `Loop-300 an entry that denies its own deletion in its ACL at a lock's name is freed, a tree of them deleted`() {
+        assumeTrue(Files.isExecutable(CHFLAGS), "$CHFLAGS is missing: the ACLs of chmod +a exist on macOS only")
+        home.configDir.createDirectories()
+        val deny = "everyone deny delete,list,search,add_file,add_subdirectory,delete_child"
+        // An empty folder that denies its own deletion at the refresh lock: neither an rmdir nor a rename removes it.
+        acl("everyone deny delete", home.refreshLock.createDirectories())
+        // A full folder at the storage lock, a folder and a file in it denying theirs, the folder its listing too.
+        val inner = home.storageLock.resolve("inner").createDirectories()
+        inner.resolve("file").writeText("planted")
+        Files.createSymbolicLink(inner.resolve("owner"), owner)
+        acl("everyone deny delete", inner.resolve("file"))
+        acl(deny, inner)
+
+        assertEquals(listOf(home.storageLock), home.removePlantedLocks())
+
+        assertOwnerKept()
+        assertFalse(Files.exists(home.storageLock, LinkOption.NOFOLLOW_LINKS), "the full folder at the storage lock stays")
+        assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+        assertEquals(emptyList(), home.configNotes)
+        // The empty folder may be a held lock, so it stays, but its ACL is gone: Claude Code's rmdir removes it.
+        Files.delete(home.refreshLock)
+    }
+
     private fun flags(
         flag: String,
         path: Path,
-    ) {
-        val process = ProcessBuilder(CHFLAGS.toString(), flag, path.toString()).inheritIO().start()
-        assertEquals(0, process.waitFor(), "chflags $flag $path")
+    ) = run(CHFLAGS.toString(), flag, path.toString())
+
+    private fun acl(
+        entry: String,
+        path: Path,
+    ) = run("/bin/chmod", "+a", entry, path.toString())
+
+    private fun run(vararg command: String) {
+        val process = ProcessBuilder(*command).inheritIO().start()
+        assertEquals(0, process.waitFor(), command.joinToString(" "))
     }
 
     @Test

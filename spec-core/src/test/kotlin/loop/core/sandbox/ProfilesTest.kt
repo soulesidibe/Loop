@@ -282,14 +282,16 @@ class ProfilesTest {
         for ((name, profile) in profiles) {
             locks.forEach {
                 assertContains(profile.writable, literal(it), "the $name profile names the lock $it as written")
+                assertContains(profile.locks, literal(it), "the $name profile leaves the lock $it its mode, flags and ACL")
                 assertTrue(writable(profile, it), "the $name profile cannot make the lock $it")
                 assertFalse(writable(profile, it.resolve("x")), "the $name profile writes in the lock $it")
                 assertFalse(writable(profile, Path.of("$it.x")), "the $name profile writes a name beside the lock $it")
             }
             assertFalse(writable(profile, claude.resolve("x")), "the $name profile writes the agent home's .claude")
             unwritableInHome.forEach { assertFalse(writable(profile, it), "the $name profile writes $it") }
-            val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions + profile.pinned
+            val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions + profile.pinned + profile.locks
             assertEquals(emptyList(), rules.filter { it.path.startsWith(documents.toString()) }, "the $name profile names a link's target")
+            assertEquals(locks.map(::literal), profile.locks, "the $name profile's locks")
             assertFalse(writable(profile, documents.resolve("x")), "the $name profile writes the link's target")
         }
     }
