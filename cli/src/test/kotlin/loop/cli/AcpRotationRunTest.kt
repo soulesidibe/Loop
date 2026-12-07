@@ -42,6 +42,7 @@ class AcpRotationRunTest {
 
     @Test
     fun `an ACP agy session over the soft limit rotates at turn end onto a fresh process with the session brief`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("acp-calls-soft")
         fixture.workflow.writeText(workflow(rotatingAgy(calls, hardLimit = false)))
         fixture.issue("t-1")
@@ -83,6 +84,7 @@ class AcpRotationRunTest {
 
     @Test
     fun `an ACP agy session over the hard limit interrupts with session cancel, preserves usage, and rotates`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("acp-calls-hard")
         fixture.workflow.writeText(workflow(rotatingAgy(calls, hardLimit = true)))
         fixture.issue("t-1")

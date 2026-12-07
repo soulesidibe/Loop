@@ -56,6 +56,7 @@ class BrokerSocketTest {
 
     @Test
     fun `sockets opened at the same time in one folder all stay and answer`() {
+        UnixSockets.assumeConnect()
         val count = 24
         val rounds = 5
         val pool = Executors.newFixedThreadPool(count + SWEEPERS)
@@ -135,6 +136,7 @@ class BrokerSocketTest {
 
     @Test
     fun `more idle connections than the cap neither stall Dispatchers IO nor keep another call from its answer`() {
+        UnixSockets.assumeConnect()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp))
         // Each one connects and sends nothing, as a hostile process of the same user could, with no token needed.
         val idle = (1..IDLE_CONNECTIONS).map { SocketChannel.open(UnixDomainSocketAddress.of(socket.path)) }
@@ -155,6 +157,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a shared folder that belongs to another user falls back to the user's own folder`() {
+        UnixSockets.assumeConnect()
         val shared = Files.createDirectories(tmp.resolve("base/loop"))
         val fallback = Files.createDirectories(tmp.resolve("f"))
         val options =
@@ -182,6 +185,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a request line over 4 MiB is refused as too large, and the request is never served`() {
+        UnixSockets.assumeConnect()
         val served = AtomicInteger()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp)) { served.incrementAndGet() }
         val head = "{\"token\":\"t\",\"tool\":\"submit_result\",\"result\":\""
@@ -196,6 +200,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a request over 256 KiB of a small tool is refused before it is read in full or parsed`() {
+        UnixSockets.assumeConnect()
         val served = AtomicInteger()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp)) { served.incrementAndGet() }
         val head = "{\"token\":\"t\",\"tool\":\"comment\",\"text\":\""
@@ -217,6 +222,7 @@ class BrokerSocketTest {
     // The read timeout is 30 s in loop run; this test shortens it through the option, so it does not wait 30 s.
     @Test
     fun `a client that sends nothing is dropped once the read timeout passes`() {
+        UnixSockets.assumeConnect()
         val served = AtomicInteger()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp, readTimeout = 300.milliseconds)) { served.incrementAndGet() }
         val started = TimeSource.Monotonic.markNow()
@@ -231,6 +237,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a request still served after the serve timeout is answered that it may have been queued`() {
+        UnixSockets.assumeConnect()
         val socket =
             open(tmp, BrokerSocket.Options(fallbackBase = tmp, serveTimeout = 300.milliseconds)) {
                 delay(10.seconds)
@@ -248,6 +255,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a peer that runs as another user is refused`() {
+        UnixSockets.assumeConnect()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp, peerUser = "someone-else"))
         SocketChannel.open(UnixDomainSocketAddress.of(socket.path)).use { channel ->
             assumeTrue(ExtendedSocketOptions.SO_PEERCRED in channel.supportedOptions(), "the platform cannot name the peer")
@@ -261,6 +269,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a request line over 4 MiB sent by the client gets the too large refusal, not a lost reply`() {
+        UnixSockets.assumeConnect()
         val served = AtomicInteger()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp)) { served.incrementAndGet() }
         val result = "a".repeat(BrokerSocket.MAX_REQUEST_BYTES)
@@ -276,6 +285,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a client past the connection cap, every connection served, is told the broker is busy`() {
+        UnixSockets.assumeConnect()
         val entered = CountDownLatch(1)
         val release = CompletableDeferred<Unit>()
         val socket =
@@ -305,6 +315,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a client that keeps its connection open after its reply does not keep the next one from being served`() {
+        UnixSockets.assumeConnect()
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp, maxConnections = 1))
         val lingering = mutableListOf<SocketChannel>()
         try {
@@ -330,6 +341,7 @@ class BrokerSocketTest {
 
     @Test
     fun `one attempt holds at most its share of the connections, and another attempt is still served`() {
+        UnixSockets.assumeConnect()
         val entered = CountDownLatch(BrokerSocket.MAX_CONNECTIONS_PER_ATTEMPT)
         val release = CompletableDeferred<Unit>()
         val socket =
@@ -369,6 +381,7 @@ class BrokerSocketTest {
 
     @Test
     fun `decoy token keys at the head of a line get no extra share, the token the broker reads counts`() {
+        UnixSockets.assumeConnect()
         val share = BrokerSocket.MAX_CONNECTIONS_PER_ATTEMPT
         val entered = CountDownLatch(share)
         val release = CompletableDeferred<Unit>()
@@ -402,6 +415,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a connection whose request line is read in full is never closed for a new one`() {
+        UnixSockets.assumeConnect()
         val read = CountDownLatch(1)
         val next = CompletableDeferred<Unit>()
         val first = AtomicBoolean(true)
@@ -449,6 +463,7 @@ class BrokerSocketTest {
 
     @Test
     fun `a busy refusal past the cap of waiting refusals is still answered, not closed with no reply`() {
+        UnixSockets.assumeConnect()
         val entered = CountDownLatch(1)
         val release = CompletableDeferred<Unit>()
         val socket =

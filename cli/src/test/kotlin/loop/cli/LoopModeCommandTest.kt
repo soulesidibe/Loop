@@ -41,6 +41,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a passing check in the workspace moves the issue to review and loop trace shows it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         // The agent wrote hello.txt in its workspace: the check passes only when it runs there.
         loopMode("test -f hello.txt && echo \$LOOP_ISSUE_IDENTIFIER > checked.txt")
@@ -73,6 +74,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a failing check leaves the issue in todo while a queued comment still applies`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         fixture.agentScript.toFile().writeText(
             """
@@ -126,6 +128,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a refuted move on turn 1 is followed by turn 2 whose guidance names the check, its exit code and its last lines (m2-06)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         recordingAgent(fixOn = 2)
         loopMode(fixedCheck, maxTurns = 3)
@@ -150,6 +153,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `refutations count against max_turns and max_attempts, so an agent that never passes parks (m2-06)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         recordingAgent()
         loopMode(fixedCheck, extra = "retries:\n  max_attempts: 1", maxTurns = 2)
@@ -170,6 +174,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `an attempt that edits a protected path is refuted with the path named in the findings (m2-12)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.projectDir
             .resolve("guarded")
@@ -266,6 +271,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a kind with an empty check list gives unverified and parks the issue (m2-08)`() {
+        UnixSockets.assumeConnect()
         loopModeChecks("[]")
         assertParkedUnverified("the kind has no check")
         assertEquals(0, fixture.query("SELECT 1 FROM events WHERE kind = 'check_started'").size)
@@ -273,6 +279,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a check whose command is not found gives unverified and parks the issue (m2-08)`() {
+        UnixSockets.assumeConnect()
         loopMode("no-such-command-m2-08")
         assertParkedUnverified("check 0 could not run: command not found, exit code 127")
         assertEquals(1, fixture.query("SELECT 1 FROM events WHERE kind = 'check_started'").size, "not rerun")
@@ -280,6 +287,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a check over its timeout gives unverified and parks the issue (m2-08)`() {
+        UnixSockets.assumeConnect()
         loopModeChecks("[{ type: command, run: \"sleep 30\", timeout_ms: 300 }]")
         assertParkedUnverified("check 0 could not run: timed out after")
         assertEquals(1, fixture.query("SELECT 1 FROM events WHERE kind = 'check_started'").size, "not rerun")
@@ -287,6 +295,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a diff_policy that could not run gives unverified and parks the issue, never rerun (m2-12)`() {
+        UnixSockets.assumeConnect()
         // Without the worktree hooks the workspace is a plain folder, not the top of a git work tree.
         loopModeChecks("[{ type: diff_policy }]\n      guards:\n        protect: [WORKFLOW.md]")
         assertParkedUnverified("check 0 could not run: the workspace is not the top of a git work tree")
@@ -295,6 +304,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a check that fails then passes on its rerun gives verified and keeps both runs as evidence (m2-08)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         // Fails on its first run only: the first run leaves a marker outside the workspace.
         val marker = root.resolve("ran-once")
@@ -323,6 +333,7 @@ class LoopModeCommandTest {
 
     @Test
     fun `a check that fails twice gives refuted (m2-08)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode("echo always; exit 5")
 

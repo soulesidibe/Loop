@@ -57,6 +57,7 @@ class AgentEnvAllowListTest {
 
     @Test
     fun `no unnamed host secret reaches the agent, a visible check or a holdout check, and LOOP_HOLDOUT reaches the holdout`() {
+        UnixSockets.assumeConnect()
         val agentDump = root.resolve("agent-env.txt")
         val checkDump = root.resolve("check-env.txt")
         val holdoutDump = root.resolve("holdout-env.txt")

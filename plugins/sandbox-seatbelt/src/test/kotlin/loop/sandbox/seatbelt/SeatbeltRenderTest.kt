@@ -234,39 +234,6 @@ class SeatbeltRenderTest {
     }
 
     @Test
-    fun `m5-40 a socket folder lets any unix socket under it connect, one rule each, after the socket deny and before loopback`() {
-        val lines =
-            render(
-                SandboxProfile(
-                    network = SandboxNetwork.PROXY,
-                    unixSockets = listOf("/T/loop/a1b2.sock"),
-                    unixSocketFolders = listOf("/private/tmp/loop-check-1", "/private/tmp/loop-check-2"),
-                ),
-            )
-
-        val denySockets = lines.indexOfRule("(deny network-outbound (remote unix-socket) $with)")
-        val first = lines.indexOfRule("(allow network-outbound (remote unix-socket (subpath \"/private/tmp/loop-check-1\")))")
-        val second = lines.indexOfRule("(allow network-outbound (remote unix-socket (subpath \"/private/tmp/loop-check-2\")))")
-        val loopback = lines.indexOfRule("(allow network-outbound (remote ip \"localhost:*\"))")
-        assertTrue(denySockets < first && first < second && second < loopback, "the folder allows must follow the socket deny")
-    }
-
-    @Test
-    fun `m5-40 no socket folder renders no subpath socket rule, so only the listed sockets connect`() {
-        val lines = render(SandboxProfile(network = SandboxNetwork.PROXY, unixSockets = listOf("/T/loop/a1b2.sock")))
-
-        assertTrue(lines.none { "(remote unix-socket (subpath" in it }, lines.joinToString("\n"))
-    }
-
-    @Test
-    fun `m5-40 a quote or a backslash in a socket folder is escaped, a control character fails the render`() {
-        val lines = render(SandboxProfile(unixSocketFolders = listOf("/t/a \"b\" \\c")))
-
-        lines.indexOfRule("(allow network-outbound (remote unix-socket (subpath \"/t/a \\\"b\\\" \\\\c\")))")
-        assertFailsWith<SandboxException> { SeatbeltRender.render(SandboxProfile(unixSocketFolders = listOf("/t/a\nb")), tag) }
-    }
-
-    @Test
     fun `loopback off is denied`() {
         val lines = render(SandboxProfile(network = SandboxNetwork(SandboxNetwork.Outbound.Open, loopback = false)))
 

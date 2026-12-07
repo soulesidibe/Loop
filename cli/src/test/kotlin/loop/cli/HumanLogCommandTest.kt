@@ -25,6 +25,7 @@ class HumanLogCommandTest {
 
     @Test
     fun `a fake claude run writes run, attempt, turn, move and end lines in order`() {
+        UnixSockets.assumeConnect()
         fixture.workflow.writeText(claudeWorkflow(fakeClaude()))
         fixture.issue("t-1")
 
@@ -51,6 +52,7 @@ class HumanLogCommandTest {
 
     @Test
     fun `the log is owner only, appended across runs, and stderr keeps its key value lines only`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         // Keeps the bl-06 startup warning, which is not a log line, off stderr.
         val prompt = fixture.workflow.readText()
@@ -77,6 +79,7 @@ class HumanLogCommandTest {
 
     @Test
     fun `an unwritable log folder leaves the run going and warns once on stderr`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         // A file where the logs folder should be: no line can be written.

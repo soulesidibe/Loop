@@ -515,10 +515,10 @@ object Profiles {
      * ([grantedFolders]). Fails like [agent], also when Loop's keychain file sits inside a granted folder or a granted
      * path is relative.
      *
-     * m5-40: the check connects to any Unix socket under its own temporary folder, by that folder's real path
-     * ([SandboxProfile.unixSocketFolders]), so the tests of a build reach the sockets they bind in their `TMPDIR`. Only that
-     * check's processes write there, every other profile denying Loop's entries, so no socket of Loop's, of the agent or
-     * of another check is reached. Fails when the folder is a symbolic link, or is reached through one Loop cannot trust.
+     * m5-40: the check's own temporary folder is pinned like the workspace, so no check moves it away and puts another
+     * folder at its name. A check connects to no Unix socket but the literal ones a resource grants, none in its own
+     * folder either: Seatbelt matches a socket by its path at connect time, and a check could move a socket of an outside
+     * listener, or a folder holding one, from any folder it writes to an allowed path.
      */
     fun check(
         sandbox: SandboxConfig,
@@ -531,8 +531,8 @@ object Profiles {
     /**
      * The profile of a holdout check (m5-23): the [check] profile, but the holdout folder ([AttemptPaths.holdouts]) is
      * readable, and never writable. The only profile that reads it. A holdout that holds a resource gets its [resource]
-     * needs as a check does, and with an iOS simulator the cost of the iOS check profile (m5-26). It reaches the Unix
-     * sockets of its own temporary folder as a check does (m5-40). Fails like [check].
+     * needs as a check does, and with an iOS simulator the cost of the iOS check profile (m5-26). Its temporary folder is
+     * pinned as a check's is (m5-40). Fails like [check].
      */
     fun holdout(
         sandbox: SandboxConfig,
@@ -579,35 +579,8 @@ object Profiles {
                 pseudoTerminal = resource.pseudoTerminal,
             )
         val paths = checkPaths(attempt)
-        val socketFolder =
-            socketFolder(attempt.temp, listOf(attempt.workspace, host.userTemp, host.userCache))
-                .getOrElse { return Result.failure(it) }
         return build(process, sandbox, deny, needs, paths, host, grantedFolders(sandbox, paths, host, resource.writable))
-            .map { it.copy(otherProcesses = resource.otherProcesses, unixSocketFolders = listOf(socketFolder.toString())) }
-    }
-
-    /**
-     * The real path of a check's own temporary folder [temp], whose Unix sockets the check reaches (m5-40), or a failure
-     * when it is a symbolic link, or is reached through a link Loop cannot trust ([resolvedPaths]): a process could have
-     * left the link in place of the folder, and the rule would then reach the sockets where it leads, Loop's broker for
-     * example. The [everyWritten] folders are the others a check writes.
-     */
-    private fun socketFolder(
-        temp: Path,
-        everyWritten: List<Path>,
-    ): Result<Path> {
-        val absolute = temp.toAbsolutePath().normalize()
-        if (Files.isSymbolicLink(absolute)) {
-            return Result.failure(
-                IllegalArgumentException(
-                    "the symbolic link $absolute, to ${linkTarget(absolute)}, stands where a check's temporary folder, whose " +
-                        "Unix sockets the check reaches, should be: a profile never follows a link a process may have left " +
-                        "in place of such a folder",
-                ),
-            )
-        }
-        return resolvedPaths(listOf("the check's temporary folder" to listOf(absolute)), listOf(absolute) + everyWritten)
-            .map { it.single().single() }
+            .map { it.copy(otherProcesses = resource.otherProcesses) }
     }
 
     /** What a check needs beyond the attempt's paths: the mach services of a build tool, nothing else. */
@@ -685,7 +658,10 @@ object Profiles {
         if (writes) {
             (ownWritable + ownGranted).firstNotNullOfOrNull(::makeFolder)?.let { return Result.failure(IllegalArgumentException(it)) }
         }
-        val pinned = listOf(workspace) + ownWritable + ownGranted + ownState
+        // m5-40: a check's own temporary folder too, by the real path its rule names, so no check moves it away and puts
+        // another folder at its name.
+        val ownTemp = if (process == Process.CHECK || process == Process.HOLDOUT) listOf(real(attempt.temp)) else emptyList()
+        val pinned = listOf(workspace) + ownWritable + ownGranted + ownState + ownTemp
 
         val home = host.home
         // The workspace's subpath covers a real `.scratch/` in it. Never a rule of its own: a `.scratch` the agent or a
@@ -765,7 +741,8 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26, review round 5 of #220 and Loop-252: the workspace and each folder written by a rule of its own, a
                 // sandbox.writable or granted folder and the runner's state folders, are pinned by the real path their rules
-                // name, so no process moves one away and leaves a link for the next profile.
+                // name, so no process moves one away and leaves a link for the next profile; a check's own temporary folder
+                // too (m5-40).
                 pinned = pinned.map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
             ),
         )

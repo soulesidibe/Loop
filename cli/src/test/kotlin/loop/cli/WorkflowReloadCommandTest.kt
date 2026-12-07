@@ -89,6 +89,7 @@ class WorkflowReloadCommandTest {
 
     @Test
     fun `an edit of max_turns while loop run runs reaches the next attempt and loop trace shows each config version`() {
+        UnixSockets.assumeConnect()
         useTwoCallAgent()
         maxTurns("1")
         val first = hash(fixture.workflow.readText())
@@ -132,6 +133,7 @@ class WorkflowReloadCommandTest {
 
     @Test
     fun `an invalid edit is rejected the last good config stays active and the error is recorded`() {
+        UnixSockets.assumeConnect()
         useTwoCallAgent()
         maxTurns("1")
         val good = hash(fixture.workflow.readText())

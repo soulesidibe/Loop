@@ -92,6 +92,9 @@ class ProfilesTest {
 
     private fun literal(path: Path) = SandboxPath(path.toString(), Match.Literal)
 
+    /** The pin of the attempt's temporary folder, which only the check and holdout profiles carry (m5-40). */
+    private fun checkTempPin(name: String) = if (name == "check" || name == "holdout") listOf(literal(attemptTemp)) else emptyList()
+
     /** Whether [rules] cover [path] as a sandbox would match it. */
     private fun covers(
         rules: List<SandboxPath>,
@@ -574,7 +577,7 @@ class ProfilesTest {
     @Test
     fun `the workspace itself is pinned in the four profiles, so no process moves it away and leaves a link in its place`() {
         fourProfiles(attempt).forEach { (name, built) ->
-            assertEquals(listOf(literal(workspace), literal(gradle)), built.getOrThrow().pinned, "the $name profile")
+            assertEquals(listOf(literal(workspace), literal(gradle)) + checkTempPin(name), built.getOrThrow().pinned, "the $name profile")
         }
     }
 
@@ -589,7 +592,7 @@ class ProfilesTest {
             val named = rules.filter { it.path == workspace.toString() || it.path.startsWith("$linkedRoot") }
             assertTrue(named.isNotEmpty(), "the $name profile names its workspace")
             assertTrue(named.all { it.path == workspace.toString() }, "the $name profile names the workspace by another path: $named")
-            assertEquals(listOf(literal(workspace), literal(gradle)), profile.pinned, "the $name profile")
+            assertEquals(listOf(literal(workspace), literal(gradle)) + checkTempPin(name), profile.pinned, "the $name profile")
         }
     }
 
@@ -1810,7 +1813,7 @@ class ProfilesTest {
             assertFalse(writable(profile, granted.resolveSibling("Other/x")), "the iOS $name writes another DerivedData folder")
             assertFalse(readable(profile, home.resolve(".ssh/id_ed25519")), "the iOS $name reads a secret")
             assertEquals(
-                listOf(literal(workspace), literal(gradle), literal(granted), literal(swiftpmCache)),
+                listOf(literal(workspace), literal(gradle), literal(granted), literal(swiftpmCache), literal(attemptTemp)),
                 profile.pinned,
                 "the pins of the iOS $name",
             )
@@ -1827,7 +1830,7 @@ class ProfilesTest {
             }
             // The agent's state folder is pinned too (Loop-252), and sandbox.writable's folder (review round 5 of #220).
             val runner = if (name == "agent") listOf(literal(state)) else emptyList()
-            assertEquals(listOf(literal(workspace), literal(gradle)) + runner, profile.pinned, "the pins of the $name")
+            assertEquals(listOf(literal(workspace), literal(gradle)) + runner + checkTempPin(name), profile.pinned, "the pins of the $name")
             assertFalse(profile.unixSockets.any { "testmanagerd" in it }, "the $name reaches the test runner's socket")
             assertFalse(profile.otherProcesses, "the $name watches processes outside its sandbox")
         }
@@ -1863,13 +1866,15 @@ class ProfilesTest {
         assertFalse(writable(profile, documents.resolve("x")), "the check writes through a link")
         assertFalse(readable(profile, documents.resolve("x")), "the check reads through a link")
         assertTrue(writable(profile, granted.resolve("x")), "the check writes its granted folder")
-        assertEquals(listOf(literal(workspace), literal(gradle), literal(granted)), profile.pinned)
+        assertEquals(listOf(literal(workspace), literal(gradle), literal(granted), literal(attemptTemp)), profile.pinned)
     }
 
     @Test
-    fun `m5-40 the check and holdout profiles reach the Unix sockets of the check's own temporary folder, no other profile any folder`() {
-        assertEquals(listOf(attemptTemp.toString()), check().unixSocketFolders)
-        assertEquals(listOf(attemptTemp.toString()), holdout().unixSocketFolders)
+    fun `m5-40 the check and holdout profiles pin the check's own temporary folder and connect to no Unix socket`() {
+        listOf("check" to check(), "holdout" to holdout()).forEach { (name, profile) ->
+            assertContains(profile.pinned, literal(attemptTemp), "the $name profile")
+            assertEquals(emptyList(), profile.unixSockets, "the $name profile")
+        }
         val others =
             mapOf(
                 "agent" to profile(),
@@ -1877,7 +1882,7 @@ class ProfilesTest {
                 "hook" to hookProfile(),
                 "sign in" to signIn().getOrThrow(),
             )
-        others.forEach { (name, other) -> assertEquals(emptyList(), other.unixSocketFolders, "the $name profile") }
+        others.forEach { (name, other) -> assertFalse(literal(attemptTemp) in other.pinned, "the $name profile pins ${other.pinned}") }
     }
 
     @Test
@@ -1903,26 +1908,6 @@ class ProfilesTest {
         val own = Profiles.check(sandbox, DenyList(), attempt.copy(temp = checkTemp), host).getOrThrow()
         assertTrue(readable(own, file), "the check reads its own temporary folder")
         assertTrue(writable(own, file), "the check writes its own temporary folder")
-        assertEquals(listOf(checkTemp.toString()), own.unixSocketFolders)
-    }
-
-    @Test
-    fun `m5-40 a check's temporary folder that is a symbolic link, or reached through one root does not own, is refused`() {
-        // Where a link could lead: the folder of Loop's broker sockets.
-        val broker = userTemp.resolve("loop").createDirectories()
-        val link = root.resolve("check-temp").also { Files.createSymbolicLink(it, broker) }
-        val parent = root.resolve("linked-parent").also { Files.createSymbolicLink(it, userTemp) }
-
-        listOf(
-            "check" to Profiles.check(sandbox, DenyList(), attempt.copy(temp = link), host),
-            "holdout" to Profiles.holdout(sandbox, DenyList(), attempt.copy(temp = link), host),
-        ).forEach { (name, built) ->
-            val failure = built.exceptionOrNull()
-            assertIs<IllegalArgumentException>(failure, "the $name profile")
-            assertContains(failure.message.orEmpty(), "the symbolic link $link")
-        }
-        val through = Profiles.check(sandbox, DenyList(), attempt.copy(temp = parent.resolve("loop-check-1")), host).exceptionOrNull()
-        assertIs<IllegalArgumentException>(through)
-        assertContains(through.message.orEmpty(), "is reached through the symbolic link $parent")
+        assertContains(own.pinned, literal(checkTemp), "the check pins its own temporary folder")
     }
 }

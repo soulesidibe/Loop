@@ -80,6 +80,7 @@ class AttachDeliveryRunTest {
 
     @Test
     fun `on the files tracker the deliverable is one comment, the issue waits for approval, and approve moves it to on_delivered`() {
+        UnixSockets.assumeConnect()
         fixture.issue("c-1", labels = listOf("ready-for-agent", "content"))
         agent(big = true)
         fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\n" + contentKind("{ label: content }"))
@@ -130,6 +131,7 @@ class AttachDeliveryRunTest {
 
     @Test
     fun `on the GitHub tracker on recorded responses the same comment is posted through addComment`() {
+        UnixSockets.assumeConnect()
         RecordedGitHubIssue().use { github ->
             agent(big = false)
             fixture.workflow.writeText(
