@@ -49,6 +49,7 @@ class EvidenceCommandTest {
 
     @Test
     fun `a verified result saves redacted evidence beside the attempt file and loop trace shows the verdict`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         // The token is built at run time, so only the output holds it, never the command.
         loopMode("echo checked; echo to stderr >&2; echo ghp_\$(echo abcdefghijklmnopqrstuvwxyz0123456789); test -f hello.txt")
@@ -83,6 +84,7 @@ class EvidenceCommandTest {
 
     @Test
     fun `loop show --evidence prints the last check's evidence, --check picks one`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode("echo first output", "echo second output; exit 4")
 

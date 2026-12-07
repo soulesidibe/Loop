@@ -34,6 +34,7 @@ class ClaudeCodeSubmitResultTest {
 
     @Test
     fun `a replayed transcript that calls submit_result is verified and moved like a done result file`() {
+        UnixSockets.assumeConnect()
         val record = root.resolve("claude-record").createDirectories()
         val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), transcript, record)
         fixture.workflow.writeText(
@@ -111,6 +112,7 @@ class ClaudeCodeSubmitResultTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

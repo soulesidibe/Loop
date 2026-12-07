@@ -74,6 +74,7 @@ class WaitingCommandTest {
 
     @Test
     fun `while a slow check runs the issue waits for verify, loop status shows it and later polls do not dispatch it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         slowCheckWorkflow()
         val run = fixture.start("run", fixture.workflow.toString())
@@ -119,6 +120,7 @@ class WaitingCommandTest {
 
     @Test
     fun `a check interrupted by kill -9 still waits after the restart and runs again at startup, never dispatched meanwhile`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         slowCheckWorkflow()
         val dead = fixture.start("run", fixture.workflow.toString())

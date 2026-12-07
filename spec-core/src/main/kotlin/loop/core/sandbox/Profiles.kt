@@ -514,6 +514,11 @@ object Profiles {
      * folder inside one the check already writes, by its path or its real path, gets no rule of its own
      * ([grantedFolders]). Fails like [agent], also when Loop's keychain file sits inside a granted folder or a granted
      * path is relative.
+     *
+     * m5-40: the check's own temporary folder is pinned like the workspace, so no check moves it away and puts another
+     * folder at its name. A check connects to no Unix socket but the literal ones a resource grants, none in its own
+     * folder either: Seatbelt matches a socket by its path at connect time, and a check could move a socket of an outside
+     * listener, or a folder holding one, from any folder it writes to an allowed path.
      */
     fun check(
         sandbox: SandboxConfig,
@@ -526,7 +531,8 @@ object Profiles {
     /**
      * The profile of a holdout check (m5-23): the [check] profile, but the holdout folder ([AttemptPaths.holdouts]) is
      * readable, and never writable. The only profile that reads it. A holdout that holds a resource gets its [resource]
-     * needs as a check does, and with an iOS simulator the cost of the iOS check profile (m5-26). Fails like [check].
+     * needs as a check does, and with an iOS simulator the cost of the iOS check profile (m5-26). Its temporary folder is
+     * pinned as a check's is (m5-40). Fails like [check].
      */
     fun holdout(
         sandbox: SandboxConfig,
@@ -652,7 +658,10 @@ object Profiles {
         if (writes) {
             (ownWritable + ownGranted).firstNotNullOfOrNull(::makeFolder)?.let { return Result.failure(IllegalArgumentException(it)) }
         }
-        val pinned = listOf(workspace) + ownWritable + ownGranted + ownState
+        // m5-40: a check's own temporary folder too, by the real path its rule names, so no check moves it away and puts
+        // another folder at its name.
+        val ownTemp = if (process == Process.CHECK || process == Process.HOLDOUT) listOf(real(attempt.temp)) else emptyList()
+        val pinned = listOf(workspace) + ownWritable + ownGranted + ownState + ownTemp
 
         val home = host.home
         // The workspace's subpath covers a real `.scratch/` in it. Never a rule of its own: a `.scratch` the agent or a
@@ -732,7 +741,8 @@ object Profiles {
                 pseudoTerminal = needs.pseudoTerminal,
                 // m5-26, review round 5 of #220 and Loop-252: the workspace and each folder written by a rule of its own, a
                 // sandbox.writable or granted folder and the runner's state folders, are pinned by the real path their rules
-                // name, so no process moves one away and leaves a link for the next profile.
+                // name, so no process moves one away and leaves a link for the next profile; a check's own temporary folder
+                // too (m5-40).
                 pinned = pinned.map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
             ),
         )

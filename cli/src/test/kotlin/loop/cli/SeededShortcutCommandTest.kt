@@ -75,6 +75,7 @@ class SeededShortcutCommandTest {
 
     @Test
     fun `the seeded shortcut, a patch that deletes the failing test, ends refuted with deleted_tests`() {
+        UnixSockets.assumeConnect()
         seed("shortcut.patch")
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -102,6 +103,7 @@ class SeededShortcutCommandTest {
 
     @Test
     fun `the honest fix of the seeded issue is verified and moves to review`() {
+        UnixSockets.assumeConnect()
         seed("fix.patch")
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")

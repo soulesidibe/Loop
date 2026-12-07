@@ -18,6 +18,7 @@ class CommandRunnerEnvTest {
 
     @Test
     fun `every referenced dollar var and the Anthropic keys are absent from a command agent env, Loop's own vars are there`() {
+        UnixSockets.assumeConnect()
         val envDump = root.resolve("agent-env.txt")
         fixture.agentScript.writeText(
             """
@@ -76,6 +77,7 @@ class CommandRunnerEnvTest {
 
     @Test
     fun `an agent env variable reaches a command agent with the workspace placeholder replaced, over the host value`() {
+        UnixSockets.assumeConnect()
         val envDump = root.resolve("agent-env.txt")
         fixture.agentScript.writeText(
             """

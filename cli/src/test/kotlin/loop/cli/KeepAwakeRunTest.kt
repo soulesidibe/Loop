@@ -26,6 +26,7 @@ class KeepAwakeRunTest {
 
     @Test
     fun `loop run starts caffeinate with -i -w and its own pid for the attempt, then stops it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val launcher = RecordingLauncher()
 
@@ -54,6 +55,7 @@ class KeepAwakeRunTest {
 
     @Test
     fun `without caffeinate loop run logs one line and works the issues as before`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         val missing = AwakeLauncher { Result.failure(IOException("Cannot run program \"caffeinate\": error=2, No such file or directory")) }
@@ -70,6 +72,7 @@ class KeepAwakeRunTest {
 
     @Test
     fun `on another system loop run logs one line and works the issue as before`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
 
         val result = LoopCommand(host(null)).test(listOf("run", fixture.workflow.toString(), "--once"))
@@ -131,6 +134,7 @@ class KeepAwakeRunTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

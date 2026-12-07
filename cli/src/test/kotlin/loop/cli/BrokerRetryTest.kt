@@ -35,7 +35,7 @@ class BrokerRetryTest {
 
     private val fixture by lazy { LoopFixture(root) }
 
-    private val folder: Path = Files.createTempDirectory(Path.of("/tmp"), "lbr")
+    private val folder: Path = Files.createTempDirectory(ShortTemp.base, "lbr")
     private val socket: Path = folder.resolve("b.sock")
 
     /** Every request line the fake broker read, in order. */
@@ -98,6 +98,7 @@ class BrokerRetryTest {
 
     @Test
     fun `a reply lost after the request was sent is asked again with the same request id`() {
+        UnixSockets.assumeConnect()
         broker(drops = 1).use {
             val result = comment()
 
@@ -109,6 +110,7 @@ class BrokerRetryTest {
 
     @Test
     fun `a reply lost twice says the request may be queued, never that nothing was`() {
+        UnixSockets.assumeConnect()
         broker(drops = 2).use {
             val result = comment()
 

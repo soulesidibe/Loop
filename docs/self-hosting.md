@@ -159,6 +159,12 @@ The proxy connects directly: it ignores a proxy of your own environment, so on a
 
 After an upgrade that brings the proxy, watch one attempt for `network_refused` events in `loop trace <identifier>` and add the registries they name to `allow`.
 
+#### The checks' temporary folder
+
+Under `kind: seatbelt` each check, holdout check and approved command gets a temporary folder of its own as `TMPDIR`, a `loop-check-` folder of `/private/tmp`, removed once it ended (m5-40, before it a folder of the user temporary folder). Every other profile denies it, the agent's, a hook's and another check's, since each denies the `loop` entries of `/tmp`. The folder is pinned: the check cannot move it away or put another folder at its name. A JVM ignores `TMPDIR` on macOS: Loop's own build passes it to its test JVMs as `java.io.tmpdir` (`build-logic`), and a build of yours that makes temporary files named `loop*` in the JVM's temporary folder needs the same, or the profile denies them.
+
+A check connects to no Unix socket, not even one it bound in its own `TMPDIR`; only the literal sockets a resource grants, the iOS test runner's, are reached. Seatbelt matches a socket by its path at connect time, and a rename keeps the listener, so any folder of sockets a check may reach would let it move an outside listener's socket there and connect. So the tests of your project that need to connect to a Unix socket, a database on a socket, a Python `multiprocessing` manager or a client of the Docker socket for example, cannot pass a check under `kind: seatbelt`: skip them inside a sandbox, or keep that project on `kind: none`. Loop's own tests do the first: the 236 tests that connect to a Unix socket, the `loop run` tests whose fake agent calls `loop tool` and the broker socket tests, skip in a check when a probe socket cannot connect. CI runs them on Linux, and since it sets `CI`, a probe that fails there fails the test rather than skip it. See [the check's temporary folder and its Unix sockets](spec-decisions.md#the-checks-temporary-folder-and-its-unix-sockets-extension-m5-40).
+
 #### The sandbox environment
 
 Since m5-39 `sandbox.env` gives the same variables to every process Loop runs in the sandbox: the agent of every runner, the checks, the holdout checks, the commands of `approvals.commands` you approved, which run as checks, and the workspace hooks. Under `kind: none` it has no effect. The notice hooks, which always run on the host, and the merge risk reviewer do not get it. `agent.env` still reaches the agent alone.
