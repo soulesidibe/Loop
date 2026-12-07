@@ -10,6 +10,10 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
@@ -41,14 +45,43 @@ interface AgentHome {
     /** The command that makes the agent home and its keychain and signs the runtime in there, `loop sign-in <runtime>`. */
     val signInCommand: String
 
+    /** The runtime's login item in a sentence, the service it is stored under in the agent keychain (Loop-300). */
+    val loginItem: String
+
     /** Makes the agent home's folders, mode 0700, and rewrites what the runtime loads as config there. */
     fun writeConfig()
+
+    /**
+     * What the last [writeConfig] could not clean up but did not stop for, a sentence each, which the start and the sign
+     * in report (Loop-300): Claude Code's lock entries an agent put there and Loop moved aside but could not delete, for
+     * example. None by default.
+     */
+    val configNotes: List<String> get() = emptyList()
 
     /** What the runtime's sign in needs: the agent home readable, its login's state writable, its config never. */
     fun signInNeeds(): SandboxNeeds
 
     /** Whether the agent keychain holds the runtime's login item, read by the item's attributes, never its value. */
     fun hasLogin(security: SecurityCommand): Result<Boolean>
+
+    /**
+     * When the runtime's login item was last saved, read from the item's attributes, never its value, null when the agent
+     * keychain holds none (Loop-300): the sign in requires a save that is not older than its login.
+     */
+    fun loginSavedAt(security: SecurityCommand): Result<Instant?>
+
+    /**
+     * The locks the runtime takes in the agent home before it saves its login, named when the sign in finds no login it
+     * saved (Loop-300); none by default.
+     */
+    val loginLocks: List<Path> get() = emptyList()
+
+    /**
+     * Whether the runtime's login may end well and keep a login that still works without saving it again (Loop-300), as
+     * `agy` may: its binary holds "Already authenticated.", unconfirmed for `agy acp --login`. The sign in then takes an
+     * item it found before the login, unchanged, as the login, and says so. False by default: the login must save.
+     */
+    val loginMayBeKept: Boolean get() = false
 
     /**
      * What `security` needs to unlock the agent keychain and look its login item up ([unlock], [hasLogin]), which Loop
@@ -183,6 +216,28 @@ class AgentKeychain(
         }
 
     /**
+     * When the generic password item of [service], and of [account] when given, was last saved, read from its
+     * modification date (`mdat`) with `security find-generic-password` without `-g` or `-w`, so its value is never read;
+     * null when the agent keychain holds no such item (Loop-300). The date is to the second, in UTC. Fails when the
+     * keychain is missing, `security` fails otherwise than finding no item, or the attributes carry no date.
+     */
+    fun itemSavedAt(
+        security: SecurityCommand,
+        service: String,
+        account: String? = null,
+    ): Result<Instant?> =
+        runCatching {
+            if (!keychain.exists()) throw IllegalStateException("the agent keychain $keychain does not exist")
+            val accountArgs = account?.let { listOf("-a", it) }.orEmpty()
+            val result = security.run(listOf("find-generic-password", "-s", service) + accountArgs + listOf(keychain.toString()))
+            when (result.exitCode) {
+                0 -> savedAt(result.output) ?: throw IllegalStateException("the item $service carries no modification date")
+                NOT_FOUND -> null
+                else -> throw IllegalStateException("security find-generic-password failed, exit ${result.exitCode}: ${result.firstLine()}")
+            }
+        }
+
+    /**
      * Excludes the agent home from Time Machine backups with `tmutil addexclusion`, a sticky exclusion kept by the folder
      * itself, so the agent keychain and the session state never land in a backup. Fails naming why.
      */
@@ -221,6 +276,19 @@ class AgentKeychain(
                 "com.apple.trustd.agent",
                 "com.apple.FSEvents",
             )
+
+        /**
+         * The modification date of the item `security find-generic-password` printed in [attributes], its `mdat` line,
+         * `"mdat"<timedate>=0x... "20261207163000Z\000"`; null when there is none. Only at the start of a line, so the text
+         * of another attribute, the account an agent chose for an item it put there for example, is never taken for it.
+         */
+        fun savedAt(attributes: String): Instant? =
+            MDAT.find(attributes)?.groupValues?.get(1)?.let {
+                runCatching { LocalDateTime.parse(it, KEYCHAIN_DATE).toInstant(ZoneOffset.UTC) }.getOrNull()
+            }
+
+        private val MDAT = Regex("""(?m)^\s*"mdat"<timedate>=(?:0x[0-9A-Fa-f]+)?\s*"(\d{14})Z""")
+        private val KEYCHAIN_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
 
         /** The mode of every folder of an agent home. */
         const val FOLDER_MODE = "rwx------"

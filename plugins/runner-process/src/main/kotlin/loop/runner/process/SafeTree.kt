@@ -32,8 +32,9 @@ object SafeTree {
      * write goes through here: a profile names a folder by its path, so once moved no process, one the agent left
      * running included, can write the tree or swap a folder in it for a link. The [movedPrefix] must be a name no profile
      * opens in [quarantine]: in the host's temporary folder one under the `loop` prefix, which every profile denies. A
-     * link in place of [dir] is moved and removed alone. [afterMove] runs between the two steps, for a test only. Null
-     * when done, else why not, after [prefix].
+     * link in place of [dir] is moved and removed alone. [afterMove] runs between the two steps, on the moved tree: for a
+     * test, or to open what an agent locked in it before the deletion (Loop-300). Null when done, else why not, after
+     * [prefix].
      */
     fun remove(
         dir: Path,

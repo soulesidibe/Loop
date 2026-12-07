@@ -172,6 +172,7 @@ class ClaudeSandboxTest {
         val needs = sandbox.processes.first().needs
         assertEquals(listOf(home.keychains), needs.stateFolders, "of the shared agent home only the keychain folder is writable")
         assertTrue(needs.stateFiles.isEmpty(), "${needs.stateFiles}")
+        assertEquals(listOf(home.storageLock, home.refreshLock), needs.stateLocks, "the locks of its secure storage (Loop-300)")
         for (config in listOf("settings.json", "CLAUDE.md", "agents", "skills", "commands", "plugins")) {
             assertTrue(first.resolve("config/$config") in needs.config, "the issue's $config is never writable")
             assertTrue(home.configDir.resolve(config) in needs.config, "the agent home's $config is never writable")
@@ -483,6 +484,21 @@ class ClaudeSandboxTest {
         for (needs in listOf(home.needs(Path.of("/tmp/loop-claude-issue-1/config")), home.signInNeeds())) {
             assertEquals(listOf("api.anthropic.com", "platform.claude.com"), needs.hosts)
         }
+    }
+
+    @Test
+    fun `Loop-300 the sign in writes the storage lock, the agent and the reviewer the refresh lock too, in the agent home's config`() {
+        val home = ClaudeAgentHome(Path.of("/Users/me/.loop/claude-code-home"))
+        val claude = Path.of("/Users/me/.loop/claude-code-home/.claude")
+        assertEquals(claude.resolve(".storage-write.lock"), home.storageLock)
+        assertEquals(claude.resolve(".oauth_refresh.lock"), home.refreshLock)
+        assertEquals(listOf(home.storageLock), home.signInNeeds().stateLocks)
+        assertEquals(listOf(home.storageLock, home.refreshLock), home.needs(Path.of("/tmp/loop-claude-issue-1/config")).stateLocks)
+        for (needs in listOf(home.needs(Path.of("/tmp/loop-claude-issue-1/config")), home.signInNeeds())) {
+            assertFalse(claude in needs.stateFolders, "the agent home's config folder is never writable whole")
+            assertTrue(needs.stateLocks.none { it in needs.config }, "a lock is no config")
+        }
+        assertEquals(home.service, home.loginItem)
     }
 
     @Test

@@ -883,7 +883,8 @@ class AgySeatbeltTest {
      * A fake `agy` for the sign in: it notes in its gemini dir `sign-in` what it was run with and what it can read and
      * write: its own path, its arguments, `HOME`, its folder, the settings Loop wrote in the agent home, whether what an
      * agent planted there is gone, the owner's [ownerSecret], a stand in `~/.gemini` login [ownerGemini], the owner's
-     * [home] and the agent home, and a write of the agent home's config.
+     * [home] and the agent home, and a write of the agent home's config. Then it stores a stand in login item in the agent
+     * keychain, as agy does, which the sign in looks up once the login ends (Loop-300).
      */
     private fun signInAgy(
         home: Path,
@@ -906,6 +907,8 @@ class AgySeatbeltTest {
         |  if ls "${'$'}HOME" > /dev/null 2>&1; then echo AGENT_HOME=listed; else echo AGENT_HOME=denied; fi
         |  if ( : >> "${'$'}HOME/.gemini/antigravity-cli/settings.json" ) 2>/dev/null; then echo CONFIG_WRITE=written; else echo CONFIG_WRITE=denied; fi
         |} > "${'$'}HOME/sign-in/record.txt"
+        |/usr/bin/security add-generic-password -a '${AgyAgentHome.ACCOUNT}' -s '${AgyAgentHome.SERVICE}' -w '$STAND_IN_LOGIN' \
+        |  "${'$'}HOME/Library/Keychains/agent.keychain-db"
         |
         """.trimMargin()
 
