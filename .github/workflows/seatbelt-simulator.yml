@@ -40,20 +40,6 @@ jobs:
       - name: sandbox-exec applies a profile
         run: sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
 
-      # Xcode's simctl wrapper runs xcodebuild -runFirstLaunch on every call when first launch setup is incomplete or
-      # CoreSimulator.framework is older than EXPECTED_VERSION. Inside the Seatbelt sandbox that stalls past the probe
-      # timeout on denied Mach services, so finish first launch setup once as root before the test runs.
-      - name: finish Xcode first launch setup for simctl
-        run: |
-          simctl_wrapper="$(xcrun -f simctl)"
-          echo "simctl wrapper: $simctl_wrapper"
-          cat "$simctl_wrapper"
-          if ! xcodebuild -checkFirstLaunchStatus; then
-            echo "xcodebuild -checkFirstLaunchStatus failed; running sudo xcodebuild -runFirstLaunch"
-            sudo xcodebuild -runFirstLaunch
-            xcodebuild -checkFirstLaunchStatus
-          fi
-
       # Omit -PseatbeltTests so isFailOnNoMatchingTests stays true and a renamed method fails instead of passing with 0 tests.
       - run: ./gradlew :cli:test --tests 'loop.cli.AgentProfileSeatbeltTest.simctl*' -x :cli:installDist -x :cli:generateTestCdsArchive
 
