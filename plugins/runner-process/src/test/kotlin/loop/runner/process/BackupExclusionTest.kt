@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -128,6 +129,15 @@ class BackupExclusionTest {
         val failure = BackupExclusion.exclude(link, BackupExclusion.CommandRunner { _, _ -> error("should not run") }).exceptionOrNull()
 
         assertContains(failure?.message.orEmpty(), "is a link")
+    }
+
+    @Test
+    fun `refuses to exclude a regular file`() {
+        val file = base.resolve("plain.txt").also { it.writeText("x") }
+
+        val failure = BackupExclusion.exclude(file, BackupExclusion.CommandRunner { _, _ -> error("should not run") }).exceptionOrNull()
+
+        assertContains(failure?.message.orEmpty(), "is not a folder")
     }
 
     @Test

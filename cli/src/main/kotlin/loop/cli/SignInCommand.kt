@@ -40,8 +40,9 @@ import kotlin.io.path.createDirectories
  * user keychain of that `HOME`, by `security` wrapped by [sandbox] inside the setup profile, which writes the agent home
  * whole, the search list in its preferences included, and nothing else: a mistake can never change the owner's search
  * list or default keychain ([paths] are this machine's, [hostEnv] gives `USER`). [excludeFromBackup] is
- * [AgentHome.excludeFromBackup], `tmutil addexclusion`, which takes about 11 seconds on macOS 27 with no backup
- * destination: tests that do not check the exclusion pass their own. Fails with a sentence naming the step.
+ * [AgentHome.excludeFromBackup], which writes the sticky Time Machine exclusion xattr and confirms it via
+ * `tmutil isexcluded`, falling back to `tmutil addexclusion`: tests that do not check the exclusion pass their own.
+ * Fails with a sentence naming the step.
  */
 fun setUpAgentHome(
     home: AgentHome,
@@ -259,8 +260,11 @@ class SignInCommand(
  * address by hand. The keychain is made inside a profile that writes only the agent home, so `security` never changes the
  * owner's search list or default keychain. The browser sign in is the owner's: Loop reads no value of the login. Once
  * the login exits 0, Loop unlocks the agent keychain, reads its item's modification date from its attributes and fails
- * when no item was saved since the login started ([checkSignInLogin], Loop-300). It refuses to run without the Seatbelt sandbox, off macOS for example, and exits
- * with the code of the login.
+ * when no item was saved since the login started ([checkSignInLogin], Loop-300). Denials are read and printed on a
+ * non-zero exit, a failed or kept login check, a post-login keychain setup failure, or when `--show-denials` is passed;
+ * a clean saved sign in skips reading them and prints a hint. `--status` checks whether a login item is present without
+ * launching sign in (presence only, ignoring other options). It refuses to run without the Seatbelt sandbox, off macOS
+ * for example, and exits with the code of the login.
  */
 abstract class AgentSignInCommand(
     name: String,
@@ -279,7 +283,7 @@ abstract class AgentSignInCommand(
 
     private val status by option(
         "--status",
-        help = "Check whether this runtime is signed in without starting sign in",
+        help = "Check whether a login item is present without starting sign in (presence only, without date checks; ignores other options)",
     ).flag()
 
     /** The agent home of `LOOP_HOME` [loopHome]. */
@@ -354,8 +358,15 @@ abstract class AgentSignInCommand(
                     throw ProgramResult(code)
                 }
                 // Loop-300: the login may end well and its save fail, so the item is looked up, as the start refusal does.
-                val found = checkSignInLogin(home, keychainSecurity(home, sandbox, paths), login, startedAt, before)
-                if (showDenials || found is SignInLogin.Failed) {
+                val postLoginSecurity =
+                    try {
+                        keychainSecurity(home, sandbox, paths)
+                    } catch (e: Throwable) {
+                        reportSignInDenials(wrapped, home.signInCommand) { echo(redact(it), err = true) }
+                        throw e
+                    }
+                val found = checkSignInLogin(home, postLoginSecurity, login, startedAt, before)
+                if (showDenials || found !is SignInLogin.Saved) {
                     reportSignInDenials(wrapped, home.signInCommand) { echo(redact(it), err = true) }
                 }
                 when (found) {
@@ -364,6 +375,9 @@ abstract class AgentSignInCommand(
                     SignInLogin.Saved -> Unit
                 }
                 echo("${home.runtime} is signed in in ${home.agentKeychain.keychain}.")
+                if (!showDenials && found is SignInLogin.Saved) {
+                    echo("Sandbox denials were not read; run with --show-denials to list them.")
+                }
             } finally {
                 wrapped.release()
             }
@@ -573,7 +587,7 @@ class SignInCodexCommand(
 
     private val status by option(
         "--status",
-        help = "Check whether Codex is signed in without starting sign in",
+        help = "Check whether a login file is present without starting sign in (presence only; ignores other options)",
     ).flag()
 
     override fun help(context: Context): String = "Sign Codex into its agent home, a login of its own for its runs in the sandbox"
@@ -630,6 +644,9 @@ class SignInCodexCommand(
                 }
                 if (!hasLogin) fail("codex login ended, but the agent home ${home.root} holds no login file at ${home.login}")
                 echo("Codex is signed in in ${home.login}.")
+                if (!showDenials) {
+                    echo("Sandbox denials were not read; run with --show-denials to list them.")
+                }
             } finally {
                 wrapped.release()
             }

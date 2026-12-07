@@ -2,6 +2,7 @@ package loop.runner.process
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -36,6 +37,7 @@ object BackupExclusion {
     ): Result<Unit> =
         runCatching {
             check(!Files.isSymbolicLink(path)) { "cannot exclude $path from Time Machine: it is a link" }
+            check(Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) { "cannot exclude $path from Time Machine: it is not a folder" }
             val target = path.toString()
             val xattrOk =
                 runCatching {

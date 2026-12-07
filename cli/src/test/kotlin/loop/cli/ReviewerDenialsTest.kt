@@ -17,14 +17,18 @@ import loop.api.RiskReviewer
 import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
@@ -89,6 +93,43 @@ class ReviewerDenialsTest {
         }
 
         assertEquals(emptyList(), incomplete())
+    }
+
+    @Test
+    fun `RecordingRunnerSandbox forwards recordDenials false to its delegate`() {
+        val seen = mutableListOf<Boolean>()
+        val delegate =
+            object : RunnerSandbox by NoSandbox {
+                override val sandbox: Sandbox =
+                    object : Sandbox {
+                        override val kind: String = "seatbelt"
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                        ): SandboxedCommand = error("expected 3-arg wrap")
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                            recordDenials: Boolean,
+                        ): SandboxedCommand {
+                            seen += recordDenials
+                            return object : SandboxedCommand {
+                                override val argv: List<String> = command.argv
+                                override val environment: Map<String, String> = command.environment
+
+                                override fun denials(): List<SandboxDenial> = emptyList()
+                            }
+                        }
+                    }
+            }
+        val recording = RecordingRunnerSandbox(delegate)
+
+        recording.sandbox.wrap(SandboxCommand(listOf("security"), Path.of("/tmp"), emptyMap()), SandboxProfile(), recordDenials = false)
+
+        assertEquals(listOf(false), seen)
+        assertFalse(seen.single())
     }
 
     /** A sandbox never used: the reviewers of these cases start no process. */
