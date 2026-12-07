@@ -8,9 +8,11 @@ import loop.api.SandboxProfile
 import loop.api.SandboxProvider
 import loop.api.SandboxedCommand
 import loop.core.sandbox.HostPaths
+import loop.runner.acp.AgyAgentHome
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.codex.CodexAgentHome
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.time.ZoneOffset
@@ -150,6 +152,7 @@ class SignInUxTest {
         assertEquals(1, sandbox.releases.get(), "should release wrapped command")
         assertContains(quiet.output, "Preparing Codex agent home...")
         assertContains(quiet.output, "Signing Codex into its agent home")
+        assertContains(quiet.output, "Sandbox denials were not read; run with --show-denials to list them.")
         assertFalse("the sandbox denied" in quiet.stderr, quiet.stderr)
 
         val verbose = LoopCommand(host).test(listOf("sign-in", "codex", "--show-denials", "--command", codex.toString()))
@@ -157,6 +160,7 @@ class SignInUxTest {
         assertEquals(0, verbose.statusCode, verbose.output + verbose.stderr)
         assertEquals(1, sandbox.denialsReads.get(), "should read denials when --show-denials is set")
         assertContains(verbose.output, "Codex is already signed in; signing in again.")
+        assertFalse("Sandbox denials were not read" in verbose.output, verbose.output)
         assertContains(verbose.stderr, "the sandbox denied file-write-data on /dev/tty.")
         assertContains(verbose.stderr, "the sandbox denied file-read-data on /Users/me/.CFUserTextEncoding (2 times).")
     }
@@ -306,6 +310,69 @@ class SignInUxTest {
         assertNotEquals(0, failedCheck.statusCode)
         assertEquals(3, sandbox.denialsReads.get(), "failed login check should read denials")
         assertContains(failedCheck.stderr, "the sandbox denied file-write-create on /tmp/claude-denied.")
+    }
+
+    @Test
+    fun `agy kept login reads and prints denials even without --show-denials`() {
+        val root = base.toRealPath()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val tmp = root.resolve("tmp").createDirectories()
+        val stateFile = root.resolve("agy-mdat.txt")
+        val fakeSecurity = fakeSecurityScript(root.resolve("bin/security"), stateFile)
+        val denials = listOf(SandboxDenial("file-write-create", "/tmp/agy-kept-denied"))
+        val sandbox = RecordingSandbox(denials, securityStandIn = fakeSecurity)
+        val host = hostWith(home, loopHome, tmp, sandbox)
+
+        val agyHome = AgyAgentHome.of(loopHome)
+        agyHome.writeConfig()
+        agyHome.agentKeychain.keychain.writeText("fake-keychain")
+        val older = DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneOffset.UTC).format(Instant.now().minusSeconds(60))
+        stateFile.writeText(older)
+        val noSaveAgy = script(root.resolve("bin/agy"), "#!/bin/sh\nexit 0\n")
+
+        val result = LoopCommand(host).test(listOf("sign-in", "agy", "--command", noSaveAgy.toString()))
+
+        assertEquals(0, result.statusCode, result.output + result.stderr)
+        assertEquals(1, sandbox.denialsReads.get(), "kept login should read and print denials")
+        assertContains(result.stderr, "the sandbox denied file-write-create on /tmp/agy-kept-denied.")
+        assertContains(result.stderr, "saved no login item")
+        assertFalse("Sandbox denials were not read" in result.output, result.output)
+    }
+
+    @Test
+    fun `claude-code sign in still prints denials when post-login keychain setup fails`() {
+        val root = base.toRealPath()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val tmp = root.resolve("tmp").createDirectories()
+        val stateFile = root.resolve("keychain-mdat.txt")
+        val fakeSecurity = fakeSecurityScript(root.resolve("bin/security"), stateFile)
+        val denials = listOf(SandboxDenial("file-write-create", "/tmp/claude-post-fail"))
+        val sandbox = RecordingSandbox(denials, securityStandIn = fakeSecurity)
+        val host = hostWith(home, loopHome, tmp, sandbox)
+
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        val elsewhere = root.resolve("elsewhere").createDirectories()
+        // During login, replace the keychain folder with a symlink so post-login keychainSecurity fails.
+        val tamperingClaude =
+            script(
+                root.resolve("bin/claude-tamper"),
+                """
+                |#!/bin/sh
+                |rm -rf '${agentHome.keychains}'
+                |ln -s '$elsewhere' '${agentHome.keychains}'
+                |exit 0
+                |
+                """.trimMargin(),
+            )
+
+        val result = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", tamperingClaude.toString()))
+
+        assertNotEquals(0, result.statusCode)
+        assertEquals(1, sandbox.denialsReads.get(), "should read denials before failing on post-login keychain check")
+        assertContains(result.stderr, "the sandbox denied file-write-create on /tmp/claude-post-fail.")
+        assertTrue(Files.isSymbolicLink(agentHome.keychains))
     }
 
     private fun fakeSecurityScript(

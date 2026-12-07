@@ -88,8 +88,8 @@ class Host(
     /** m5-20: the `os.name` of this machine, which tells whether `sandbox.kind: seatbelt` can run; tests fake it. */
     val osName: String = System.getProperty("os.name").orEmpty(),
     /**
-     * m5-19: what excludes a runtime's agent home from Time Machine for `loop sign-in`, `tmutil addexclusion`, which
-     * took 11 seconds on an empty folder; tests fake it.
+     * m5-19: what excludes a runtime's agent home from Time Machine for `loop sign-in` ([loop.runner.process.BackupExclusion]);
+     * tests fake it so they do not invoke macOS backup tools.
      */
     val excludeFromBackup: (AgentHome) -> Result<Unit> = AgentHome::excludeFromBackup,
     /** m5-21: the same for Codex's agent home, for `loop sign-in codex`; tests fake it. */

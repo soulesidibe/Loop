@@ -94,6 +94,25 @@ public abstract class SandboxProviderContract {
         assertTrue(denials.containsAll(probe.denials), "the sandbox handed back $denials, not ${probe.denials}")
     }
 
+    @Test
+    public fun `wrapping with recordDenials false runs the command and releases cleanly`() {
+        val workspace = workspace()
+        val command =
+            SandboxCommand(
+                listOf("sh", "-c", "printf %s \"\$LOOP_CONTRACT_VALUE\" > out.txt"),
+                workspace,
+                mapOf("PATH" to "/usr/bin:/bin", "LOOP_CONTRACT_VALUE" to "quiet"),
+            )
+        val wrapped = provider().create().wrap(command, profile(workspace), recordDenials = false)
+        try {
+            val exit = run(wrapped, workspace)
+            assertEquals(0, exit, "the wrapped command failed")
+            assertEquals("quiet", Files.readString(workspace.resolve("out.txt")))
+        } finally {
+            wrapped.release()
+        }
+    }
+
     private fun workspace(): Path = Files.createTempDirectory("loop-sandbox-contract").toRealPath()
 
     /** Runs [wrapped] in [cwd] to its end, with exactly its environment, and returns its exit code. */

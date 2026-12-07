@@ -81,9 +81,9 @@ import kotlin.time.Clock
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
  * beside AgentProfileSeatbeltTest, and its cases run in parallel. The turn, the reviewer and the keychain cases share one
  * agent home, set up before the class takes the log, since its `security` runs read no denial. The test's own `security`
- * runs are sandboxed too, writing only the `HOME` they are given. No case runs the real `tmutil addexclusion`, about 11
- * seconds: the setup and the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner
- * checks the real one. Only the cases that check a denial wait for the stored log, and a case whose denial is missing
+ * runs are sandboxed too, writing only the `HOME` they are given. No case runs the real Time Machine exclusion: the
+ * setup and the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner checks the
+ * real one. Only the cases that check a denial wait for the stored log, and a case whose denial is missing
  * from it runs its denied operation again, at most [DENIAL_TRIES] times in all ([untilDenied]).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -1377,8 +1377,8 @@ class ClaudeCodeSeatbeltTest {
 
     /**
      * Claude Code's agent home under [loopHome], set up as the sign in command sets it up, its keychain holding a stand
-     * in login item. Not excluded from Time Machine: `tmutil addexclusion` takes about 11 seconds, and
-     * `ClaudeAgentHomeBackupTest` of the runner checks the real exclusion.
+     * in login item. Not excluded from Time Machine here: `ClaudeAgentHomeBackupTest` of the runner checks the real
+     * exclusion.
      */
     private fun signedIn(loopHome: Path): ClaudeAgentHome {
         val home = ClaudeAgentHome.of(loopHome)
