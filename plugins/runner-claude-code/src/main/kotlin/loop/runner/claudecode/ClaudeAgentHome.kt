@@ -88,8 +88,8 @@ class ClaudeAgentHome(
      * What a session whose config folder is [sessionConfig] needs in the agent's or the reviewer's profile, which also
      * writes the session's own folder, holding [sessionConfig], as its temporary folder: the agent home readable, of it
      * only the keychain folder writable (`security` makes a lock file there, and a token refresh stores the new token),
-     * what Claude Code loads as config of the agent home and of [sessionConfig] never writable, and the mach services of
-     * [MACH_SERVICES].
+     * what Claude Code loads as config of the agent home and of [sessionConfig] never writable, the mach services of
+     * [MACH_SERVICES], and the DNS resolver's socket of [UNIX_SOCKETS], which only the reviewer's profile keeps.
      */
     fun needs(sessionConfig: Path): SandboxNeeds =
         SandboxNeeds(
@@ -98,12 +98,14 @@ class ClaudeAgentHome(
             config = config + CONFIG.map(sessionConfig::resolve),
             machServices = MACH_SERVICES,
             hosts = HOSTS,
+            unixSockets = UNIX_SOCKETS.map { Path.of(it) },
         )
 
     /**
      * What the sign in needs, `claude auth login` with [configDir] as its `CLAUDE_CONFIG_DIR`: the agent home readable,
      * writable at the keychain folder, where the login lands, and at `.claude.json` (by prefix, since Claude Code writes it
-     * through a temporary file beside it), where the account's metadata lands, its config never writable.
+     * through a temporary file beside it), where the account's metadata lands, its config never writable, and the DNS
+     * resolver's socket of [UNIX_SOCKETS].
      */
     override fun signInNeeds(): SandboxNeeds =
         SandboxNeeds(
@@ -113,6 +115,7 @@ class ClaudeAgentHome(
             config = config,
             machServices = MACH_SERVICES,
             hosts = HOSTS,
+            unixSockets = UNIX_SOCKETS.map { Path.of(it) },
         )
 
     /**
@@ -213,6 +216,14 @@ class ClaudeAgentHome(
          * its login, which a token refresh calls (`https://platform.claude.com/v1/oauth/token`).
          */
         val HOSTS: List<String> = listOf("api.anthropic.com", "platform.claude.com")
+
+        /**
+         * The DNS resolver's socket, through which Claude Code resolves its hosts' names outside a proxy: the sign in of its
+         * agent home and the merge risk reviewer (Loop-296). A profile that reaches only loopback, the agent's, leaves it
+         * out (m5-33, review round 1 of #277): the proxy resolves the names, and a lookup of a name made of data would
+         * carry it out past the proxy.
+         */
+        val UNIX_SOCKETS: List<String> = listOf("/private/var/run/mDNSResponder")
 
         /** The folder of the agent home in `LOOP_HOME`. */
         const val FOLDER = "claude-code-home"

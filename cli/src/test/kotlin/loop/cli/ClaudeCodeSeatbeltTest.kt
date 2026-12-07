@@ -403,6 +403,59 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
+    fun `Loop-296 the sign in and the reviewer reach the DNS socket, the agent does not, another socket of the system none`() {
+        // The sign in and the reviewer resolve names outside a proxy; the agent reaches only loopback, where the proxy
+        // resolves them, so its profile leaves the DNS socket out (m5-33, review round 1 of #277).
+        val root = base.resolve("dns").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        // An agent home of its own, its config written as before each start; no keychain needed to build the profiles.
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val session = root.resolve("session").createDirectories()
+        val sessionConfig = session.resolve("config")
+        agentHome.prepareSession(sessionConfig)
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome)
+        val needs = agentHome.needs(sessionConfig)
+        val signInTemp = root.resolve("sign-in-tmp").createDirectories()
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "sign in" to
+                    Profiles
+                        .agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.signInNeeds(), loopHome, signInTemp, paths)
+                        .getOrThrow(),
+            )
+        // Another stream socket of the system, beside the DNS socket, when this Mac has it.
+        val sockets = listOf(DNS_SOCKET) + listOf(OTHER_SOCKET).filter { Files.exists(Path.of(it)) }
+        val script =
+            "for socket in ${sockets.joinToString(" ")}; do\n" +
+                "  if nc -U -w1 \"${'$'}socket\" < /dev/null > /dev/null 2>&1; then echo \"reached ${'$'}socket\"; " +
+                "else echo \"refused ${'$'}socket\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user)
+
+        // Only the exits are checked, so no case waits for the denials.
+        val reached =
+            profiles.mapValues { (name, profile) ->
+                val cwd = if (name == "sign in") agentHome.root else workspace
+                val temp = if (name == "sign in") signInTemp else session
+                val probe = probe(profile, cwd, env + ("TMPDIR" to temp.toString()), script, readDenials = false)
+                val lines = probe.output.lines().filter { it.startsWith("reached ") || it.startsWith("refused ") }
+                assertEquals(sockets.size, lines.size, "$name: $probe")
+                lines.filter { it.startsWith("reached ") }.map { it.removePrefix("reached ") }.toSet()
+            }
+
+        assertEquals(setOf(DNS_SOCKET), reached.getValue("sign in"), "the sign in reaches only the DNS socket")
+        assertEquals(setOf(DNS_SOCKET), reached.getValue("reviewer"), "the reviewer reaches only the DNS socket")
+        assertEquals(emptySet(), reached.getValue("agent"), "the agent reaches no socket of the system")
+    }
+
+    @Test
     fun `the agent home's setup makes its keychain the default and only one of its HOME, modes 0700 and 0600, unlocked before a run`() {
         val root = base.resolve("setup").createDirectories()
         val home = root.resolve("home").createDirectories()
@@ -1413,6 +1466,12 @@ class ClaudeCodeSeatbeltTest {
         const val SEATBELT = "seatbelt"
         const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
         const val PROBE_SECONDS = 60L
+
+        /** The DNS resolver's socket, which Claude Code declares. */
+        const val DNS_SOCKET = "/private/var/run/mDNSResponder"
+
+        /** A stream socket of the system Claude Code does not declare, in the same folder. */
+        const val OTHER_SOCKET = "/private/var/run/usbmuxd"
 
         /** How many starts of one issue race a watcher the start before left (Loop-246). */
         const val RACE_STARTS = 10
