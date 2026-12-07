@@ -117,7 +117,7 @@ class AndroidResourceProviderTest {
         assertEquals(mapOf("serial" to "emulator-5556"), prepared)
         assertEquals(listOf("emulator-5556"), android.emulatorsOf("pixel_api35"))
         val calls = android.calls()
-        assertTrue("emulator -avd pixel_api35 -no-snapshot-save -port 5556" in calls, "$calls")
+        assertTrue("emulator -avd pixel_api35 -no-snapshot-save -no-window -port 5556" in calls, "$calls")
         assertTrue("adb -s emulator-5556 wait-for-device" in calls, "$calls")
         assertTrue("adb -s emulator-5556 shell getprop sys.boot_completed" in calls, "$calls")
         val waited = calls.indexOf("adb -s emulator-5556 wait-for-device")
@@ -232,7 +232,7 @@ class AndroidResourceProviderTest {
         val failure = assertFailsWith<ResourceException> { android.provider().prepare(AVD, ATTEMPT) }
 
         assertEquals(
-            "avd pixel_api35: emulator -avd pixel_api35 -no-snapshot-save -port 5554 exited with code 1: " +
+            "avd pixel_api35: emulator -avd pixel_api35 -no-snapshot-save -no-window -port 5554 exited with code 1: " +
                 "PANIC: Unknown AVD name [pixel_api35]",
             failure.message,
         )
