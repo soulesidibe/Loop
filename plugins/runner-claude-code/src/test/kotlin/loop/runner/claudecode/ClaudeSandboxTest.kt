@@ -484,4 +484,13 @@ class ClaudeSandboxTest {
             assertEquals(listOf("api.anthropic.com", "platform.claude.com"), needs.hosts)
         }
     }
+
+    @Test
+    fun `Loop-296 the agent, the reviewer and the sign in declare the DNS resolver's socket`() {
+        // Profiles drops it from the agent's loopback only profile; the sign in and the reviewer resolve names through it.
+        val home = ClaudeAgentHome(Path.of("/Users/me/.loop/claude-code-home"))
+        for (needs in listOf(home.needs(Path.of("/tmp/loop-claude-issue-1/config")), home.signInNeeds())) {
+            assertEquals(listOf(Path.of("/private/var/run/mDNSResponder")), needs.unixSockets)
+        }
+    }
 }
