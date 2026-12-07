@@ -812,10 +812,20 @@ class ApprovalRequestsTest {
     @Test
     fun `m5-31 an approval older than the request's timeout starts nothing, is recorded refused, and can be asked again`() =
         runTest {
+            val release = CompletableDeferred<Unit>()
             val ran = CopyOnWriteArrayList<String>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
-            val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { noting(ran) })
+            val mine =
+                attempt.copy(
+                    workspace = Path.of("/workspace"),
+                    checks = {
+                        noting(ran) {
+                            release.await()
+                            CheckResult(0, timedOut = false, durationMs = 5, output = "done\n")
+                        }
+                    },
+                )
             running.request(mine, "make deploy-staging", "needed")
             now = asked + 1.minutes
             answer("new1", approved = true)
@@ -838,6 +848,7 @@ class ApprovalRequestsTest {
             assertEquals("new2", again.field("request"), "the same action asked again is a new request")
             answer("new2", approved = true)
             assertEquals("running", running.request(mine, "make deploy-staging", "needed").field("run"))
+            release.complete(Unit)
             until { recorded.any { it.kind == "approved_command_ran" } }
             assertEquals(listOf("make deploy-staging"), ran.toList(), "the new approval runs it")
             scope.cancel()
@@ -846,14 +857,20 @@ class ApprovalRequestsTest {
     @Test
     fun `m5-31 a command that could not start is recorded refused, not as run, and can be asked again`() =
         runTest {
+            val release = CompletableDeferred<Unit>()
             val ran = CopyOnWriteArrayList<String>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
-            val broken = noting(ran) { CheckResult(null, timedOut = false, durationMs = 0, startError = "no sh on PATH") }
+            val broken =
+                noting(ran) {
+                    release.await()
+                    CheckResult(null, timedOut = false, durationMs = 0, startError = "no sh on PATH")
+                }
             val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { broken })
             running.request(mine, "make deploy-staging", "needed")
             answer("new1", approved = true)
-            running.request(mine, "make deploy-staging", "needed")
+            assertEquals("running", running.request(mine, "make deploy-staging", "needed").field("run"))
+            release.complete(Unit)
             until { ran.isNotEmpty() }
 
             var failed = running.request(mine, "make deploy-staging", "needed")
@@ -911,10 +928,20 @@ class ApprovalRequestsTest {
     @Test
     fun `m5-31 attempt B cannot poll or run attempt A's approved request`() =
         runTest {
+            val release = CompletableDeferred<Unit>()
             val ran = CopyOnWriteArrayList<String>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
-            val a = attempt.copy(workspace = Path.of("/workspace/a"), checks = { noting(ran) })
+            val a =
+                attempt.copy(
+                    workspace = Path.of("/workspace/a"),
+                    checks = {
+                        noting(ran) {
+                            release.await()
+                            CheckResult(0, timedOut = false, durationMs = 5, output = "done\n")
+                        }
+                    },
+                )
             val b = a.copy(attemptId = AttemptId("attempt-2"), workspace = Path.of("/workspace/b"))
             running.request(a, "make deploy-staging", "needed")
             answer("new1", approved = true)
@@ -928,6 +955,7 @@ class ApprovalRequestsTest {
             assertEquals(emptyList(), ran.toList(), "nothing ran for B")
 
             assertEquals("running", running.request(a, "make deploy-staging", "needed").field("run"))
+            release.complete(Unit)
             until { recorded.any { it.kind == "approved_command_ran" } }
             val polled = running.request(b, "make deploy-staging", "needed")
             assertEquals("pending", polled.field("status"), polled.json)
