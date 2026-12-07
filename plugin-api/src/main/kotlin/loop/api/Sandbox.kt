@@ -200,6 +200,11 @@ public data class SandboxProfile(
  * and rename it. Its [config], what the runtime loads as config, instructions or code, is never writable, whatever
  * else allows it, since the home is shared by every attempt and the reviewer.
  *
+ * Its [stateLocks] are lock entries the runtime makes and removes beside its config (Loop-300): Claude Code takes a lock
+ * with `mkdir` of a folder, `.storage-write.lock` before it saves its login. Each is writable by its literal path only,
+ * the entry itself, never what it holds or a name beside it, and named by the real path of its folder and its own name
+ * as written, so a link a process put at that name is named itself, never followed to its target.
+ *
  * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, which the
  * attempt's network proxy allows for the runner's processes (m5-33). Each is a host name, or `*.` and a name for every
  * name under it.
@@ -218,6 +223,7 @@ public data class SandboxNeeds(
     public val config: List<Path> = emptyList(),
     public val hosts: List<String> = emptyList(),
     public val unixSockets: List<Path> = emptyList(),
+    public val stateLocks: List<Path> = emptyList(),
 ) {
     public companion object {
         /** A runtime that needs nothing beyond the attempt's own paths. */

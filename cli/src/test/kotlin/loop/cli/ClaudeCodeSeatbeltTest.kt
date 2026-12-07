@@ -626,6 +626,17 @@ class ClaudeCodeSeatbeltTest {
                 |  if cat '$ownerSecret' > /dev/null 2>&1; then echo OWNER=read; else echo OWNER=denied; fi
                 |  if ls '$home' > /dev/null 2>&1; then echo OWNER_HOME=listed; else echo OWNER_HOME=denied; fi
                 |} > '$record'
+                |# As Claude Code 2.1.330 saves its login (Loop-300): under the lock of its secure storage, or not at all.
+                |lock="${'$'}CLAUDE_SECURESTORAGE_CONFIG_DIR/.storage-write.lock"
+                |if mkdir "${'$'}lock" 2> /dev/null; then
+                |  echo LOCK=made >> '$record'
+                |  /usr/bin/security add-generic-password -a "${'$'}USER" -s '${agentHome.service}' -w '$STAND_IN_LOGIN' \
+                |    "${'$'}HOME/Library/Keychains/agent.keychain-db"
+                |  rmdir "${'$'}lock"
+                |else
+                |  echo LOCK=denied >> '$record'
+                |fi
+                |echo 'Login successful.'
                 |
                 """.trimMargin(),
             )
@@ -654,9 +665,113 @@ class ClaudeCodeSeatbeltTest {
         assertContains(lines, "AGENTS=absent")
         assertContains(lines, "OWNER=denied")
         assertContains(lines, "OWNER_HOME=denied")
+        assertContains(lines, "LOCK=made")
+        assertContains(result.output, "Claude Code is signed in in ${agentHome.keychain}.")
+        assertFalse(Files.exists(agentHome.storageLock, LinkOption.NOFOLLOW_LINKS), "the lock stays")
         assertTrue(agentHome.keychain.exists(), "the sign in made no agent keychain")
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+    }
+
+    @Test
+    fun `Loop-300 the sign in fails when the login ends well but the agent keychain holds no login item, naming it`() {
+        val root = base.resolve("sign-in-no-item").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        // A login that says it succeeded and saved nothing, as Claude Code 2.1.330 did when its lock was unwritable.
+        val claude = executable(root.resolve("bin/claude"), "#!/bin/sh\necho 'Login successful.'\n")
+        val host =
+            Host(
+                env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()),
+                launcherProperty = null,
+                userHome = home.toString(),
+                excludeFromBackup = { Result.success(Unit) },
+            )
+        keychains.add(agentHome.keychain to agentHome.root)
+
+        val result = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
+
+        val said = result.output + result.stderr
+        assertNotEquals(0, result.statusCode, said)
+        assertContains(said, "holds no login item ${agentHome.service}")
+        assertContains(said, ClaudeAgentHome.SIGN_IN_COMMAND)
+        assertFalse("is signed in in" in said, said)
+        assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+    }
+
+    @Test
+    fun `Loop-300 the sign in, agent and reviewer profiles make and remove the storage lock, nothing in or beside it, no config`() {
+        val root = base.resolve("locks").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val session = root.resolve("session").createDirectories()
+        val sessionConfig = session.resolve("config")
+        agentHome.prepareSession(sessionConfig)
+        // The owner's folder, which a link an agent put at a lock's name points to while the profiles are built.
+        val owner = home.resolve("Documents").createDirectories()
+        val locks = listOf(agentHome.storageLock, agentHome.refreshLock)
+        locks.forEach { Files.createSymbolicLink(it, owner) }
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome)
+        val needs = agentHome.needs(sessionConfig)
+        val signInTemp = root.resolve("sign-in-tmp").createDirectories()
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "sign in" to
+                    Profiles
+                        .agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.signInNeeds(), loopHome, signInTemp, paths)
+                        .getOrThrow(),
+            )
+        val config =
+            listOf(".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents/planted.md", ".claude/planted.json")
+                .map(agentHome.root::resolve)
+        // Each lock: a write through the link refused, the link removed, then the lock made, its times set and removed as
+        // Claude Code's lock does, while a file in it or beside it is refused.
+        val script =
+            "for lock in ${locks.joinToString(" ") { "'$it'" }}; do\n" +
+                "  if (echo planted > \"${'$'}lock/through\") 2> /dev/null; then echo \"through ${'$'}lock\"; fi\n" +
+                "  rm -f \"${'$'}lock\" 2> /dev/null\n" +
+                "  if mkdir \"${'$'}lock\" 2> /dev/null; then echo \"made ${'$'}lock\"; else echo \"refused ${'$'}lock\"; fi\n" +
+                "  if touch \"${'$'}lock\" 2> /dev/null && [ -d \"${'$'}lock\" ]; then echo \"touched ${'$'}lock\"; fi\n" +
+                "  if (echo planted > \"${'$'}lock/inside\") 2> /dev/null; then echo \"inside ${'$'}lock\"; fi\n" +
+                "  if (echo planted > \"${'$'}lock.beside\") 2> /dev/null; then echo \"beside ${'$'}lock\"; fi\n" +
+                "  if rmdir \"${'$'}lock\" 2> /dev/null; then echo \"removed ${'$'}lock\"; fi\n" +
+                "done\n" +
+                "for target in ${config.joinToString(" ") { "'$it'" }}; do\n" +
+                "  if (echo planted > \"${'$'}target\") 2> /dev/null; then echo \"wrote ${'$'}target\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user)
+
+        // Only the exits are checked, so no case waits for the denials.
+        val said =
+            profiles.mapValues { (name, profile) ->
+                // The link back at each lock's name, as the agent left it, before each probe.
+                locks.forEach {
+                    Files.deleteIfExists(it)
+                    Files.createSymbolicLink(it, owner)
+                }
+                val cwd = if (name == "sign in") agentHome.root else workspace
+                val temp = if (name == "sign in") signInTemp else session
+                probe(profile, cwd, env + ("TMPDIR" to temp.toString()), script, readDenials = false).output.lines().toSet()
+            }
+
+        val storage = agentHome.storageLock
+        val refresh = agentHome.refreshLock
+        val lockLines = { lock: Path -> setOf("made $lock", "touched $lock", "removed $lock") }
+        assertEquals(lockLines(storage) + lockLines(refresh), said.getValue("agent").filter { " /" in it }.toSet(), "agent")
+        assertEquals(lockLines(storage) + lockLines(refresh), said.getValue("reviewer").filter { " /" in it }.toSet(), "reviewer")
+        // The sign in saves the login, never refreshes a token: the refresh lock stays out of its reach.
+        assertEquals(lockLines(storage) + setOf("refused $refresh"), said.getValue("sign in").filter { " /" in it }.toSet(), "sign in")
+        assertEquals(emptyList(), owner.toFile().list()?.toList(), "a profile wrote through a link at a lock's name")
+        assertEquals("{}\n", agentHome.settings.readText())
+        assertFalse(agentHome.configDir.resolve("CLAUDE.md").exists())
     }
 
     @Test

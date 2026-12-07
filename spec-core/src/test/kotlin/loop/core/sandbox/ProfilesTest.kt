@@ -150,20 +150,25 @@ class ProfilesTest {
                 sessionConfig.resolve(it)
             }
 
-    /** What Claude Code's runner declares (ClaudeAgentHome.needs): of the agent home only the keychain folder writable. */
+    /**
+     * What Claude Code's runner declares (ClaudeAgentHome.needs): of the agent home only the keychain folder writable, and
+     * the locks of its secure storage by their literal path (Loop-300).
+     */
     private val claudeNeeds =
         SandboxNeeds(
             home = agentHome,
             stateFolders = listOf(agentHome.resolve("Library/Keychains")),
+            stateLocks = listOf(".storage-write.lock", ".oauth_refresh.lock").map { agentHome.resolve(".claude/$it") },
             config =
                 listOf(agentHome.resolve("Library/Preferences")) + configNames.map { agentHome.resolve(".claude/$it") } +
                     configNames.map { sessionConfig.resolve(it) },
         )
 
-    /** What the sign in declares (ClaudeAgentHome.signInNeeds): the keychain folder and the agent home's claude json. */
+    /** What the sign in declares (ClaudeAgentHome.signInNeeds): the keychain folder, the agent home's claude json and its storage lock. */
     private val signInNeeds =
         claudeNeeds.copy(
             stateFiles = listOf(agentHome.resolve(".claude/.claude.json")),
+            stateLocks = listOf(agentHome.resolve(".claude/.storage-write.lock")),
             config = listOf(agentHome.resolve("Library/Preferences")) + configNames.map { agentHome.resolve(".claude/$it") },
         )
 
@@ -254,6 +259,39 @@ class ProfilesTest {
         }
         val agent = profiles.first().second
         assertContains(agent.unwritable, subpath(sessionConfig.resolve("rules")), "the config rule names the link itself")
+    }
+
+    @Test
+    fun `Loop-300 a state lock is writable by its literal path alone in the agent, reviewer and sign in profiles, a link named itself`() {
+        val documents = home.resolve("Documents").createDirectories()
+        val claude = agentHome.resolve(".claude").createDirectories()
+        val storage = claude.resolve(".storage-write.lock")
+        // A lock name an agent made a link to the owner's folder before the build.
+        val refresh = claude.resolve(".oauth_refresh.lock")
+        Files.createSymbolicLink(refresh, documents)
+        val locks = listOf(storage, refresh)
+        val profiles =
+            listOf(
+                "agent" to Profiles.agent(sandbox, DenyList(), claudeNeeds.copy(stateLocks = locks), claudeAttempt, host).getOrThrow(),
+                "reviewer" to reviewer(claudeNeeds.copy(stateLocks = locks)).getOrThrow(),
+                "sign in" to
+                    Profiles
+                        .agentHome(sandbox, DenyList(), signInNeeds.copy(stateLocks = locks), loopHome, signInTemp, host)
+                        .getOrThrow(),
+            )
+        for ((name, profile) in profiles) {
+            locks.forEach {
+                assertContains(profile.writable, literal(it), "the $name profile names the lock $it as written")
+                assertTrue(writable(profile, it), "the $name profile cannot make the lock $it")
+                assertFalse(writable(profile, it.resolve("x")), "the $name profile writes in the lock $it")
+                assertFalse(writable(profile, Path.of("$it.x")), "the $name profile writes a name beside the lock $it")
+            }
+            assertFalse(writable(profile, claude.resolve("x")), "the $name profile writes the agent home's .claude")
+            unwritableInHome.forEach { assertFalse(writable(profile, it), "the $name profile writes $it") }
+            val rules = profile.writable + profile.readable + profile.readOnly + profile.exceptions + profile.pinned
+            assertEquals(emptyList(), rules.filter { it.path.startsWith(documents.toString()) }, "the $name profile names a link's target")
+            assertFalse(writable(profile, documents.resolve("x")), "the $name profile writes the link's target")
+        }
     }
 
     @Test

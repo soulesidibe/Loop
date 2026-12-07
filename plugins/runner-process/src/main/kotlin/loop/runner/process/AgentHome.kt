@@ -41,6 +41,9 @@ interface AgentHome {
     /** The command that makes the agent home and its keychain and signs the runtime in there, `loop sign-in <runtime>`. */
     val signInCommand: String
 
+    /** The runtime's login item in a sentence, the service it is stored under in the agent keychain (Loop-300). */
+    val loginItem: String
+
     /** Makes the agent home's folders, mode 0700, and rewrites what the runtime loads as config there. */
     fun writeConfig()
 

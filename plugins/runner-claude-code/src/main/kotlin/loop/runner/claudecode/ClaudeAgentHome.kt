@@ -7,6 +7,7 @@ import loop.runner.process.AgentHome
 import loop.runner.process.AgentKeychain
 import loop.runner.process.SecurityCommand
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -29,7 +30,14 @@ import kotlin.io.path.writeText
  * Code 2.1.330, so they all use the login of the sign in. Before each start Loop rewrites what Claude Code loads there as
  * config, instructions or code and empties what its Bash tool sources ([prepareSession]): a planted `apiKeyHelper`,
  * `SessionStart` hook or shell snapshot would otherwise run in a later session. Of the agent home, every profile writes
- * only the keychain folder ([needs]); its config, written by Loop ([writeConfig]), and its `Library/Preferences` never.
+ * only the keychain folder and the locks of Claude Code's secure storage ([needs]); its config, written by Loop
+ * ([writeConfig]), and its `Library/Preferences` never.
+ *
+ * The locks (Loop-300): Claude Code 2.1.330 saves every change of its secure storage, the login of the sign in and the
+ * token of a refresh, under a lock it takes with `mkdir` of [storageLock] in [configDir], its
+ * `CLAUDE_SECURESTORAGE_CONFIG_DIR`, and gives the save up, saying nothing, when the `mkdir` fails; a token refresh
+ * takes [refreshLock] there first. Each is writable by its literal path only, never [configDir] whole, and a link or a
+ * file an agent put at either name is removed before each start and before the sign in ([removePlantedLocks]).
  *
  * The keychain holds only Claude Code's login, which the agent may read anyway, so its password is empty. Loop makes it
  * the default and only user keychain of that `HOME` ([AgentKeychain.create]) with `HOME` set to the agent home, through a
@@ -49,11 +57,22 @@ class ClaudeAgentHome(
 
     override val signInCommand: String = SIGN_IN_COMMAND
 
+    override val loginItem: String get() = service
+
     /** Claude Code's config folder of the sign in, `CLAUDE_CONFIG_DIR` there and `CLAUDE_SECURESTORAGE_CONFIG_DIR` of every session. */
     val configDir: Path = this.root.resolve(CONFIG_DIR)
 
     /** The sign in's global config, `.claude.json`, which Claude Code keeps in [configDir] once `CLAUDE_CONFIG_DIR` is set. */
     val globalConfig: Path = configDir.resolve(GLOBAL_CONFIG)
+
+    /**
+     * The lock of Claude Code's secure storage, `.storage-write.lock` in [configDir], a folder it makes with `mkdir`
+     * before each save of its login and removes after (Loop-300).
+     */
+    val storageLock: Path = configDir.resolve(STORAGE_LOCK)
+
+    /** The lock of Claude Code's token refresh, `.oauth_refresh.lock` in [configDir], taken like [storageLock] (Loop-300). */
+    val refreshLock: Path = configDir.resolve(REFRESH_LOCK)
 
     /** The user settings Loop writes, `settings.json`. */
     val settings: Path = configDir.resolve(SETTINGS)
@@ -88,6 +107,7 @@ class ClaudeAgentHome(
      * What a session whose config folder is [sessionConfig] needs in the agent's or the reviewer's profile, which also
      * writes the session's own folder, holding [sessionConfig], as its temporary folder: the agent home readable, of it
      * only the keychain folder writable (`security` makes a lock file there, and a token refresh stores the new token),
+     * and, each by its literal path, the locks [storageLock] and [refreshLock] a token refresh takes (Loop-300),
      * what Claude Code loads as config of the agent home and of [sessionConfig] never writable, the mach services of
      * [MACH_SERVICES], and the DNS resolver's socket of [UNIX_SOCKETS], which only the reviewer's profile keeps.
      */
@@ -95,6 +115,7 @@ class ClaudeAgentHome(
         SandboxNeeds(
             home = root,
             stateFolders = listOf(keychains),
+            stateLocks = listOf(storageLock, refreshLock),
             config = config + CONFIG.map(sessionConfig::resolve),
             machServices = MACH_SERVICES,
             hosts = HOSTS,
@@ -104,14 +125,16 @@ class ClaudeAgentHome(
     /**
      * What the sign in needs, `claude auth login` with [configDir] as its `CLAUDE_CONFIG_DIR`: the agent home readable,
      * writable at the keychain folder, where the login lands, and at `.claude.json` (by prefix, since Claude Code writes it
-     * through a temporary file beside it), where the account's metadata lands, its config never writable, and the DNS
-     * resolver's socket of [UNIX_SOCKETS].
+     * through a temporary file beside it), where the account's metadata lands, and at the lock [storageLock] by its literal
+     * path, which Claude Code takes before it saves the login (Loop-300), its config never writable, and the DNS resolver's
+     * socket of [UNIX_SOCKETS].
      */
     override fun signInNeeds(): SandboxNeeds =
         SandboxNeeds(
             home = root,
             stateFolders = listOf(keychains),
             stateFiles = listOf(globalConfig),
+            stateLocks = listOf(storageLock),
             config = config,
             machServices = MACH_SERVICES,
             hosts = HOSTS,
@@ -121,11 +144,12 @@ class ClaudeAgentHome(
     /**
      * Makes the agent home's folders, mode 0700, and rewrites what Claude Code loads as config: `settings.json` is Loop's
      * ([SETTINGS_JSON]), `CLAUDE.md` is removed, `agents/`, `skills/`, `commands/` and `plugins/` are emptied, and the
-     * config keys of `.claude.json` ([resetGlobalConfig]) are reset. Run before each start of Claude Code in the agent
-     * home and before the sign in.
+     * config keys of `.claude.json` ([resetGlobalConfig]) are reset, and a link or a file at a lock's name removed
+     * ([removePlantedLocks]). Run before each start of Claude Code in the agent home and before the sign in.
      */
     override fun writeConfig() {
         ownFolders()
+        removePlantedLocks()
         replace(settings, SETTINGS_JSON)
         configDir.resolve(CLAUDE_MD).deleteIfExists()
         EMPTIED.map(configDir::resolve).forEach { folder ->
@@ -174,6 +198,19 @@ class ClaudeAgentHome(
 
     private fun read(file: Path): JsonObject =
         runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
+
+    /**
+     * Removes what stands at the name of [storageLock] or [refreshLock] unless it is a folder, the lock Claude Code makes
+     * (Loop-300): every agent writes those names, so a link may stand there, which is deleted itself, never followed, or a
+     * file, which would keep Claude Code from ever taking the lock. A folder there is a lock a running process may hold,
+     * so it stays; Claude Code removes it once it is stale. Gives what it removed.
+     */
+    fun removePlantedLocks(): List<Path> =
+        listOf(storageLock, refreshLock).filter { lock ->
+            Files.exists(lock, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isDirectory(lock, LinkOption.NOFOLLOW_LINKS) &&
+                Files.deleteIfExists(lock)
+        }
 
     /**
      * Whether the agent keychain holds Claude Code's login item, the item [service], read by its attributes, never its
@@ -247,6 +284,8 @@ class ClaudeAgentHome(
         private const val CONFIG_DIR = ".claude"
         private const val GLOBAL_CONFIG = ".claude.json"
         private const val SETTINGS = "settings.json"
+        private const val STORAGE_LOCK = ".storage-write.lock"
+        private const val REFRESH_LOCK = ".oauth_refresh.lock"
         private const val CLAUDE_MD = "CLAUDE.md"
         private const val HASH_DIGITS = 8
 
