@@ -52,6 +52,7 @@ class ResourceToolsTest {
 
     @Test
     fun `two attempts over loop tool mcp, preparing then granted, queued then granted, and loop trace prints the four events`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         resourcesWorkflow(fixture)
@@ -119,6 +120,7 @@ class ResourceToolsTest {
 
     @Test
     fun `prepare and release run in the loop run process, never in loop tool mcp`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         resourcesWorkflow(fixture)
         agent(
@@ -151,6 +153,7 @@ class ResourceToolsTest {
 
     @Test
     fun `the snapshot carries the resources, and loop tool mcp answers from it with no WORKFLOW_md`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         resourcesWorkflow(fixture)
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -177,6 +180,7 @@ class ResourceToolsTest {
 
     @Test
     fun `m5-16 the resource tools go over the broker of loop run, answered within the turn, and the tool process opens no store`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         resourcesWorkflow(fixture)
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -228,6 +232,7 @@ class ResourceToolsTest {
 
     @Test
     fun `an unknown name is a structured failure and the turn goes on`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         resourcesWorkflow(fixture)
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -249,6 +254,7 @@ class ResourceToolsTest {
 
     @Test
     fun `a second request of a resource the attempt holds is a structured failure and the turn goes on`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         resourcesWorkflow(fixture)
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -285,6 +291,7 @@ class ResourceToolsTest {
 
     @Test
     fun `a release of a resource the attempt does not hold is a structured failure and the turn goes on`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         resourcesWorkflow(fixture)
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -307,6 +314,7 @@ class ResourceToolsTest {
 
     @Test
     fun `bl-204 a project killed while holding a lock never keeps it, the queued request of another project is granted`() {
+        UnixSockets.assumeConnect()
         val machine = root.resolve("loop-home")
         val dead = LoopFixture(root.resolve("a"), machine)
         val live = LoopFixture(root.resolve("b"), machine)

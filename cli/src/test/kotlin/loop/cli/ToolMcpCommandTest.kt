@@ -125,6 +125,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `a submit_result call over MCP gives the same verdict path as the result file`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         val replies = root.resolve("replies")
@@ -191,6 +192,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `a valid call is queued from the snapshot alone and recorded, and stdout holds only JSON-RPC`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -215,6 +217,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `m5-15 submit_result, move and comment go over the broker of loop run, and the tool process opens no store`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         // A Loop home the tool process cannot use: the store the requests are recorded in is the broker's own.
@@ -244,6 +247,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `m5-30 request_approval goes over the broker of loop run, pending then approved, and a deny list entry is refused`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1")
@@ -286,6 +290,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `m5-16 with LOOP_HOME and the store read only for the tool process, every tool still works`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(
             extra =
                 """
@@ -379,6 +384,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `a call from a finished attempt is a tool error, and nothing is queued`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))
@@ -436,6 +442,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `move and comment over MCP queue the requests, events and replies of loop tool (m2-17)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptStarted(OTHER, "t-2"))
@@ -464,6 +471,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `a comment over MCP is redacted like a CLI comment (m2-17)`() {
+        UnixSockets.assumeConnect()
         val token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -502,6 +510,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `m3-14 a reply over tool_output_tokens is trimmed, and its full text is kept for the attempt file`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(
             extra =
                 """
@@ -538,6 +547,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `a move or a comment over MCP from a finished attempt is a tool error, and nothing is queued (m2-17)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))
 
@@ -557,6 +567,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `move and comment over MCP are applied at the drain like loop tool (m2-17)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         val replies = root.resolve("replies")
@@ -593,6 +604,7 @@ class ToolMcpCommandTest {
 
     @Test
     fun `in Loop mode a move over MCP to the handoff or a terminal state is intercepted like loop tool move (m2-17)`() {
+        UnixSockets.assumeConnect()
         // Since m5-16 a move to a terminal state is refused by the broker, over MCP and over loop tool move alike.
         listOf("t-1", "t-2", "t-3", "t-4").forEach { fixture.issue(it) }
         val replies = root.resolve("replies")

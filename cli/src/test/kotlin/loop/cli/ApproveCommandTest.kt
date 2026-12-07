@@ -211,6 +211,7 @@ class ApproveCommandTest {
 
     @Test
     fun `a verified result under policy human posts an evidence summary and waits for approval, never dispatched again`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         loopMode()
 
@@ -276,6 +277,7 @@ class ApproveCommandTest {
 
     @Test
     fun `delivery is human when the kind does not set it, and auto moves at once`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode(delivery = null)
 
@@ -293,6 +295,7 @@ class ApproveCommandTest {
 
     @Test
     fun `loop approve releases the waiting issue with a human touch and the next tick delivers it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode()
         runOnce()
@@ -598,6 +601,7 @@ class ApproveCommandTest {
 
     @Test
     fun `approve refuses to run inside an attempt and changes nothing in the store`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode()
         runOnce()
@@ -726,6 +730,7 @@ class ApproveCommandTest {
 
     @Test
     fun `an issue a human moves out of the active states while it waits stops waiting, the human change wins`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         loopMode()
         runOnce()
@@ -744,6 +749,7 @@ class ApproveCommandTest {
 
     @Test
     fun `bl-252 loop approve refuses an issue a human moved to another active state, records nothing and changes nothing`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         loopMode()
         runOnce()
@@ -768,6 +774,7 @@ class ApproveCommandTest {
 
     @Test
     fun `a malformed issue file ends no approval wait, approved or not, and the issue is delivered once it parses again`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         loopMode()
         runOnce()
@@ -814,6 +821,7 @@ class ApproveCommandTest {
 
     @Test
     fun `the wait survives a restart and a running loop delivers an approval given from another terminal`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         loopMode()
         fixture.workflow.writeText(fixture.workflow.readText().replace("interval_ms: 1000", "interval_ms: $POLL_INTERVAL_MS"))

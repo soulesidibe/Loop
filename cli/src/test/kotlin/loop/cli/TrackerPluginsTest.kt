@@ -167,6 +167,7 @@ class TrackerPluginsTest {
 
     @Test
     fun `a JAR tracker runs an attempt end to end through the installed launcher`() {
+        UnixSockets.assumeConnect()
         PluginJars.buildTracker(
             root.resolve("build"),
             fixture.loopHome.resolve("plugins").createDirectories(),

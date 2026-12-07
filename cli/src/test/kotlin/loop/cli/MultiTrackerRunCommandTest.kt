@@ -207,6 +207,7 @@ class MultiTrackerRunCommandTest {
 
     @Test
     fun `candidates of both trackers, each filtered by its own labels, are dispatched in the spec's order`() {
+        UnixSockets.assumeConnect()
         writeAgent()
         writeWorkflow(maxAgents = 3)
         // l-1 has a priority and goes first. GitHub issues have none and a creation date, so 26 and 28 come before
@@ -268,6 +269,7 @@ class MultiTrackerRunCommandTest {
 
     @Test
     fun `a tracker that fails its poll is logged by its id and the other tracker's candidates still dispatch`() {
+        UnixSockets.assumeConnect()
         listFailure = 401
         writeAgent()
         writeWorkflow(maxAgents = 3)

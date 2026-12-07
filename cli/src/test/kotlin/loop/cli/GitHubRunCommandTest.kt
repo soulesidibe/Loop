@@ -309,6 +309,7 @@ class GitHubRunCommandTest {
 
     @Test
     fun `m2-23 an agent's move to review and its comment reach GitHub as label writes and a comment, the token nowhere else`() {
+        UnixSockets.assumeConnect()
         writeToolAgent("loop tool move review", "loop tool comment \"Ready for review\"")
         writeWorkflow()
 
@@ -342,6 +343,7 @@ class GitHubRunCommandTest {
 
     @Test
     fun `m2-23 a write GitHub refuses is recorded as tool_request_failed with its status, sent once`() {
+        UnixSockets.assumeConnect()
         addLabelsAnswer = "write-forbidden"
         writeToolAgent("loop tool move review")
         writeWorkflow()

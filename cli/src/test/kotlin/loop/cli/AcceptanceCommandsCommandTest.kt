@@ -58,6 +58,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `the commands of the criteria run in the workspace and the judgment calls are saved as evidence`() {
+        UnixSockets.assumeConnect()
         // The agent wrote hello.txt in its workspace: the command passes only when it runs there.
         fixture.issue(
             "t-1",
@@ -100,6 +101,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `a command over the declared timeout gives unverified and parks the issue, like a command check`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1", criteria = "- [ ] `sleep 30` passes.")
         loopMode("{ type: acceptance_commands, timeout_ms: 300 }")
 
@@ -119,6 +121,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `criteria changed since the first dispatch park the issue until loop resume accepts the new list`() {
+        UnixSockets.assumeConnect()
         // The first dispatch froze two commands; the issue now holds one, as an agent could have rewritten it.
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.")
         loopMode("{ type: acceptance_commands }")
@@ -169,6 +172,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `m5-00 loop resume prints the changed list and accepts it only with accept commands`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.")
         loopMode("{ type: acceptance_commands }")
         freeze("test -f hello.txt", "echo restored")
@@ -220,6 +224,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `m5-00 a list frozen under a bare id before m4-12 is adopted by loop run, an edit made since still parks`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.")
         loopMode("{ type: acceptance_commands }")
         // A Loop before m4-12 froze two commands under the bare id; the issue has been edited since.
@@ -274,6 +279,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `restored criteria that match the frozen list forget the changed list, a later resume accepts nothing`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.")
         loopMode("{ type: acceptance_commands }")
         freeze("test -f hello.txt", "echo restored")
@@ -334,6 +340,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `loop resume accepts only the list the issue holds now`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.")
         loopMode("{ type: acceptance_commands }")
         freeze("test -f hello.txt", "echo restored")
@@ -370,6 +377,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `loop resume prints the commands it accepts, redacted`() {
+        UnixSockets.assumeConnect()
         val secret = "Rz4secretW81kT6pB3vN0"
         fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt && test $secret` passes.\n- [ ] A human reads it.")
         loopMode("{ type: acceptance_commands }")
@@ -395,6 +403,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `the judgment calls file is numbered with the check runs, loop show --evidence --check names the expanded checks`() {
+        UnixSockets.assumeConnect()
         fixture.issue(
             "t-1",
             criteria =
@@ -430,6 +439,7 @@ class AcceptanceCommandsCommandTest {
 
     @Test
     fun `a secret in a criterion command and in a judgment call is redacted everywhere Loop writes, the command still runs`() {
+        UnixSockets.assumeConnect()
         val secret = "Lp7secretQ93xZ0vK2mN5"
         fixture.issue(
             "t-1",

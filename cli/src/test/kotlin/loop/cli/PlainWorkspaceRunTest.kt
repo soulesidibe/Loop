@@ -26,6 +26,7 @@ class PlainWorkspaceRunTest {
 
     @Test
     fun `a command check verifies a plain workspace, and the verdict and the evidence carry a tree fingerprint`() {
+        UnixSockets.assumeConnect()
         fixture.issue("n-1", labels = listOf("ready-for-agent", "notes"))
         fixture.writeWorkflow(
             extra =

@@ -148,6 +148,7 @@ class AskToolTest {
 
     @Test
     fun `an ask over loop tool mcp ends the attempt unverified, comments the question, notifies once and waits as Waiting(ask)`() {
+        UnixSockets.assumeConnect()
         loopMode()
         agent(
             """
@@ -218,6 +219,7 @@ class AskToolTest {
 
     @Test
     fun `an ask takes no max_attempts slot and does not count toward max_continuations`() {
+        UnixSockets.assumeConnect()
         loopMode("agent:\n  max_retry_backoff_ms: 1000\nretries:\n  max_attempts: 2\n  max_continuations: 1")
         val failed = root.resolve("failed-once")
         agent(
@@ -248,6 +250,7 @@ class AskToolTest {
 
     @Test
     fun `a human move of the issue ends the ask wait and the issue is dispatched again`() {
+        UnixSockets.assumeConnect()
         loopMode()
         val asked = root.resolve("asked-once")
         agent(
@@ -274,6 +277,7 @@ class AskToolTest {
 
     @Test
     fun `a second ask in one attempt is a structured failure and only the first question is posted`() {
+        UnixSockets.assumeConnect()
         loopMode()
         agent(
             """
@@ -300,6 +304,7 @@ class AskToolTest {
 
     @Test
     fun `question_asked is recorded with its kind and options and printed by loop trace`() {
+        UnixSockets.assumeConnect()
         loopMode()
         agent(
             """

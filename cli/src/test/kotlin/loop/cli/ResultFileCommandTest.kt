@@ -86,6 +86,7 @@ class ResultFileCommandTest {
 
     @Test
     fun `a done result starts verification exactly like the intercepted move`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         // t-1 submits through the result file, t-2 through the intercepted move.
@@ -185,6 +186,7 @@ class ResultFileCommandTest {
 
     @Test
     fun `an unverified verdict wins over a blocked result in the same drain (m2-08)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.agentScript.toFile().writeText(
             """
@@ -206,6 +208,7 @@ class ResultFileCommandTest {
 
     @Test
     fun `a done result reaches diff_policy and the core checks like the intercepted move (m2-12)`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         fixture.projectDir

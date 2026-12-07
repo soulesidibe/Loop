@@ -108,6 +108,7 @@ class ResearchKindRunTest {
 
     @Test
     fun `a research issue works in an empty workspace with no hook run, its report is posted and waits for approval, approve moves it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("r-1", labels = listOf("ready-for-agent", "research"))
         agent()
         workflow()

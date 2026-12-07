@@ -33,6 +33,7 @@ class ExtraTrackersRunTest {
     // logged. It keeps its m4-11 name, since a renamed test counts as a deleted one for the `deleted_tests` guard.
     @Test
     fun `loop run with extra trackers logs one line that they are not polled yet and works the primary tracker`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(extra = trackers)
         fixture.issue("t-1")
 
@@ -78,6 +79,7 @@ class ExtraTrackersRunTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

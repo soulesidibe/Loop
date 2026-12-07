@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.kotlin.plugin.serialization")
@@ -46,6 +48,19 @@ tasks.withType<Test>().configureEach {
             val dir = sqliteTmpDir.get().asFile
             dir.mkdirs()
             listOf("-Dorg.sqlite.tmpdir=${dir.absolutePath}")
+        },
+    )
+    // m5-40: the test JVM's temporary folder is TMPDIR when it names a folder, nothing is added otherwise. The JVM ignores
+    // TMPDIR on macOS and uses the user temporary folder, where Loop's sandbox denies every entry named loop*. Under Loop's
+    // sandbox TMPDIR is the check's (or the attempt's) own folder; elsewhere it is the user temporary folder already, or
+    // unset on Linux CI. Read when the task runs, never an input of it, so the build cache key does not depend on it.
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            System
+                .getenv("TMPDIR")
+                ?.takeIf { it.isNotBlank() && File(it).isDirectory }
+                ?.let { listOf("-Djava.io.tmpdir=$it") }
+                .orEmpty()
         },
     )
     testLogging {

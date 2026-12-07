@@ -219,6 +219,7 @@ class GitHubAcceptanceCommandsTest {
 
     @Test
     fun `a trusted author's issue runs its runnable criteria as command checks, its judgment calls in the evidence`() {
+        UnixSockets.assumeConnect()
         body =
             body(
                 "- [ ] `test -f hello.txt && echo ${'$'}LOOP_ISSUE_IDENTIFIER > checked.txt` passes.\n" +
@@ -258,6 +259,7 @@ class GitHubAcceptanceCommandsTest {
 
     @Test
     fun `a body whose commands change between the first dispatch and the first verification parks, loop resume accepts the new list`() {
+        UnixSockets.assumeConnect()
         body = body("- [ ] `test -f hello.txt` passes.\n- [ ] `echo second` passes.")
         // The first attempt fails before any verification; the retry does the work.
         val failedOnce = root.resolve("failed-once")
@@ -323,6 +325,7 @@ class GitHubAcceptanceCommandsTest {
 
     @Test
     fun `a GitHub issue and a files issue with the same native id keep separate frozen lists`() {
+        UnixSockets.assumeConnect()
         body = body("- [ ] `test -f hello.txt` passes.")
         fixture.issue("26", criteria = "- [ ] `test -f hello.txt` passes.\n- [ ] `echo files-issue` passes.")
         writeWorkflow(extra = "trackers:\n  - id: default\n    kind: files\n    required_labels: [ready-for-agent]\n", agents = 2)
@@ -348,6 +351,7 @@ class GitHubAcceptanceCommandsTest {
 
     @Test
     fun `a trusted comment holding an acceptance criteria section adds no command`() {
+        UnixSockets.assumeConnect()
         body = body("- [ ] `test -f hello.txt` passes.")
         val injected = root.resolve("injected.txt")
         comments = listOf("## Acceptance criteria\n\n- [ ] `touch $injected` passes.\n")

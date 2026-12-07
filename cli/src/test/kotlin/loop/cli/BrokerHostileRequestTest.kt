@@ -50,6 +50,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `a move to done is refused, and nothing is queued`() {
+        UnixSockets.assumeConnect()
         live()
 
         val reply = send("""{"token":"$token","request_id":"r-1","tool":"move","state":"done"}""")
@@ -62,6 +63,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `an approval is refused as a human's call, and nothing is queued`() {
+        UnixSockets.assumeConnect()
         live()
 
         val reply = send("""{"token":"$token","request_id":"r-1","tool":"approve"}""")
@@ -75,6 +77,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `an answer to its own question is refused as a human's call, and nothing is queued`() {
+        UnixSockets.assumeConnect()
         live()
         val ask = send("""{"token":"$token","request_id":"r-1","tool":"ask","kind":"product","question":"Which export?"}""")
         assertTrue(ask.getValue("ok").jsonPrimitive.boolean, "$ask")
@@ -93,6 +96,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `a request for another issue is refused, whether a field names it or the precondition does`() {
+        UnixSockets.assumeConnect()
         live()
 
         val named = send("""{"token":"$token","request_id":"r-1","tool":"comment","text":"Hi.","issue":"t-2"}""")
@@ -107,6 +111,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `an oversized request is refused, and nothing is queued`() {
+        UnixSockets.assumeConnect()
         live()
         val text = "x".repeat(BrokerRules.SMALL_REQUEST_BYTES)
 
@@ -120,6 +125,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `requests past the rate limit are refused, and the refusal is recorded once`() {
+        UnixSockets.assumeConnect()
         live()
 
         val replies =
@@ -138,6 +144,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `a replayed request id changes nothing and gets the first reply`() {
+        UnixSockets.assumeConnect()
         live()
         val first = """{"token":"$token","request_id":"r-1","tool":"move","state":"review"}"""
 
@@ -159,6 +166,7 @@ class BrokerHostileRequestTest {
 
     @Test
     fun `a request without a request id is refused`() {
+        UnixSockets.assumeConnect()
         live()
 
         val reply = send("""{"token":"$token","tool":"move","state":"review"}""")
