@@ -162,15 +162,24 @@ internal fun checkSignInLogin(
 private val FUTURE_TOLERANCE = Duration.ofSeconds(2)
 
 /**
- * What the sign in [prefix] says of the sandbox's denials [read] of the runtime's login: a line per denial, then, when
- * the read was incomplete or failed, a line saying so, since the list may then miss some.
+ * What the sign in [prefix] says of the sandbox's denials [read] of the runtime's login: duplicate `(operation, target)`
+ * pairs are collapsed with a count, runtime-specific denials come before known macOS framework noise, and when the read
+ * was incomplete or failed a trailing line says so, since the list may then miss some.
  */
 internal fun signInDenialLines(
     read: Result<List<SandboxDenial>>,
     prefix: String = CLAUDE_SIGN_IN_PREFIX,
 ): List<String> {
     val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
-    return denials.map { "$prefix: the sandbox denied ${it.operation} on ${it.target}." } +
+    val counts = LinkedHashMap<SandboxDenial, Int>()
+    denials.forEach { denial -> counts[denial] = (counts[denial] ?: 0) + 1 }
+    val (osNoise, important) = counts.entries.partition { (denial, _) -> isExpectedOsNoise(denial) }
+    val lines =
+        (important + osNoise).map { (denial, count) ->
+            val times = if (count > 1) " ($count times)" else ""
+            "$prefix: the sandbox denied ${denial.operation} on ${denial.target}$times."
+        }
+    return lines +
         listOfNotNull(
             read.exceptionOrNull()?.let {
                 "$prefix: the sandbox's denials could not all be read, so this list may miss some: ${it.sentence()}."
@@ -178,29 +187,54 @@ internal fun signInDenialLines(
         )
 }
 
+/** Whether [denial] is routine macOS framework or LaunchServices noise rather than a runtime-specific failure. */
+private fun isExpectedOsNoise(denial: SandboxDenial): Boolean {
+    if (denial.operation == "lsopen") return true
+    if (denial.operation == "mach-lookup") {
+        return denial.target in OS_MACH_NOISE || denial.target.startsWith("com.apple.lsd.")
+    }
+    if (denial.operation in FILE_READ_OPS) {
+        return denial.target.endsWith("/.CFUserTextEncoding") ||
+            OS_PREF_NOISE.any { it in denial.target }
+    }
+    return false
+}
+
+private val FILE_READ_OPS = setOf("file-read-data", "file-read-metadata")
+private val OS_MACH_NOISE =
+    setOf(
+        "com.apple.analyticsd",
+        "com.apple.CoreServices.coreservicesd",
+        "com.apple.DiskArbitration.diskarbitrationd",
+    )
+private val OS_PREF_NOISE =
+    listOf(
+        "/Library/Preferences/.GlobalPreferences",
+        "/Library/Preferences/ByHost/.GlobalPreferences",
+        "/Library/Preferences/com.apple.LaunchServices/",
+    )
+
 private const val CLAUDE_SIGN_IN_PREFIX = "loop sign-in claude-code"
 private const val CODEX_SIGN_IN_PREFIX = "loop sign-in codex"
 
-/**
- * Runs [wrapped] in [cwd] on this terminal and gives its exit code, then [say]s what the sandbox denied it, each line
- * starting with [prefix]. Frees [wrapped].
- */
+/** Runs [wrapped] in [cwd] on this terminal and gives its exit code. The caller releases [wrapped]. */
 private fun runOnTerminal(
     wrapped: SandboxedCommand,
     cwd: Path,
+): Int {
+    val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).inheritIO()
+    builder.environment().clear()
+    builder.environment().putAll(wrapped.environment)
+    return builder.start().waitFor()
+}
+
+/** Reads what the sandbox denied [wrapped] and [say]s each formatted line with [prefix]. */
+private fun reportSignInDenials(
+    wrapped: SandboxedCommand,
     prefix: String,
     say: (String) -> Unit,
-): Int {
-    try {
-        val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).inheritIO()
-        builder.environment().clear()
-        builder.environment().putAll(wrapped.environment)
-        val code = builder.start().waitFor()
-        signInDenialLines(runCatching { wrapped.denials() }, prefix).forEach(say)
-        return code
-    } finally {
-        wrapped.release()
-    }
+) {
+    signInDenialLines(runCatching { wrapped.denials() }, prefix).forEach(say)
 }
 
 /** `loop sign-in <runtime>`: signs a runtime in in its agent home of Loop's (m5-19). */
@@ -211,7 +245,7 @@ class SignInCommand(
         subcommands(SignInClaudeCodeCommand(host), SignInCodexCommand(host), SignInAgyCommand(host))
     }
 
-    override fun help(context: Context): String = "Sign a runtime in in its own agent home, for its runs in the sandbox"
+    override fun help(context: Context): String = "Sign a runtime into its own agent home, for its runs in the sandbox"
 
     override fun run() = Unit
 }
@@ -238,6 +272,16 @@ abstract class AgentSignInCommand(
         help = "The command to sign in with, default $defaultCommand, looked up on PATH",
     ).default(defaultCommand)
 
+    private val showDenials by option(
+        "--show-denials",
+        help = "Print sandbox denials even when sign in succeeds",
+    ).flag()
+
+    private val status by option(
+        "--status",
+        help = "Check whether this runtime is signed in without starting sign in",
+    ).flag()
+
     /** The agent home of `LOOP_HOME` [loopHome]. */
     protected abstract fun home(loopHome: Path): AgentHome
 
@@ -261,24 +305,33 @@ abstract class AgentSignInCommand(
         val provider =
             host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
                 ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
-        val linked =
-            resolveCommand(command, host.rawEnv)?.let { Path.of(it) }
-                ?: fail("cannot find $command, install ${home.runtime} or pass --command")
-        // A command that is a link, in the home folder for example, runs at its real path, which the profile reads.
-        val real = runCatching { linked.toRealPath() }.getOrElse { fail("cannot resolve $linked: ${it.sentence()}") }
         val paths =
             hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
         val sandbox = provider.create()
+        if (status) {
+            reportStatus(home, sandbox, paths)
+            return
+        }
+        val linked =
+            resolveCommand(command, host.rawEnv)?.let { Path.of(it) }
+                ?: fail("cannot find $command, install ${home.runtime} or pass --command")
+        // A command that is a link, in the home folder for example, runs at its real path, which the profile reads.
+        val real = runCatching { linked.toRealPath() }.getOrElse { fail("cannot resolve $linked: ${it.sentence()}") }
+        echo("Preparing ${home.runtime} agent home...")
         setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv, host.excludeFromBackup).onFailure { fail(it.message.orEmpty()) }
         home.configNotes.forEach { echo("${home.signInCommand}: warning: $it", err = true) }
         runCatching { beforeLogin(home) }.onFailure { fail("cannot prepare the agent home ${home.root}: ${it.sentence()}") }
+        val preLoginSecurity = keychainSecurity(home, sandbox, paths)
         home
-            .unlock(keychainSecurity(home, sandbox, paths))
+            .unlock(preLoginSecurity)
             .onFailure { fail("cannot unlock the agent keychain ${home.agentKeychain.keychain}: ${it.sentence()}") }
         // Loop-300: the item found before the login, which a runtime that may keep a login that works does not save again.
-        val before = home.loginSavedAt(keychainSecurity(home, sandbox, paths)).getOrNull()
+        val before = home.loginSavedAt(preLoginSecurity).getOrNull()
+        if (before != null) {
+            echo("${home.runtime} is already signed in (saved $before); signing in again.")
+        }
         val temp = Files.createTempDirectory(paths.userTemp, "${home.runtime.lowercase().replace(' ', '-')}-sign-in-")
         try {
             val files = listOf(linked, real).distinct()
@@ -288,30 +341,61 @@ abstract class AgentSignInCommand(
                     .agentHome(SandboxConfig(SEATBELT, readHome = files), DenyList(), home.signInNeeds(), host.loopHome, temp, paths)
                     .getOrElse { fail("cannot build the profile of the sign in: ${it.sentence()}") }
             checkStateFolders(home, home.signInNeeds())
-            echo("Signing ${home.runtime} in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            echo("Signing ${home.runtime} into its agent home ${home.root}. Open the address it prints in your browser by hand.")
             val argv = loginArgv(home, real)
             val startedAt = Instant.now()
-            val code =
-                runOnTerminal(
-                    sandbox.wrap(SandboxCommand(argv, home.root, environment(home, temp)), profile),
-                    home.root,
-                    home.signInCommand,
-                ) { echo(redact(it), err = true) }
-            val login = (listOf(linked.fileName.toString()) + argv.drop(1)).joinToString(" ")
-            if (code != 0) {
-                echo(redact("${home.signInCommand}: $login exited with $code."), err = true)
-                throw ProgramResult(code)
+            val wrapped = sandbox.wrap(SandboxCommand(argv, home.root, environment(home, temp)), profile)
+            try {
+                val code = runOnTerminal(wrapped, home.root)
+                val login = (listOf(linked.fileName.toString()) + argv.drop(1)).joinToString(" ")
+                if (code != 0) {
+                    reportSignInDenials(wrapped, home.signInCommand) { echo(redact(it), err = true) }
+                    echo(redact("${home.signInCommand}: $login exited with $code."), err = true)
+                    throw ProgramResult(code)
+                }
+                // Loop-300: the login may end well and its save fail, so the item is looked up, as the start refusal does.
+                val found = checkSignInLogin(home, keychainSecurity(home, sandbox, paths), login, startedAt, before)
+                if (showDenials || found is SignInLogin.Failed) {
+                    reportSignInDenials(wrapped, home.signInCommand) { echo(redact(it), err = true) }
+                }
+                when (found) {
+                    is SignInLogin.Failed -> fail(found.message)
+                    is SignInLogin.Kept -> echo(redact("${home.signInCommand}: ${found.note}"), err = true)
+                    SignInLogin.Saved -> Unit
+                }
+                echo("${home.runtime} is signed in in ${home.agentKeychain.keychain}.")
+            } finally {
+                wrapped.release()
             }
-            // Loop-300: the login may end well and its save fail, so the item is looked up, as the start refusal does.
-            when (val found = checkSignInLogin(home, keychainSecurity(home, sandbox, paths), login, startedAt, before)) {
-                is SignInLogin.Failed -> fail(found.message)
-                is SignInLogin.Kept -> echo(redact("${home.signInCommand}: ${found.note}"), err = true)
-                SignInLogin.Saved -> Unit
-            }
-            echo("${home.runtime} is signed in in ${home.agentKeychain.keychain}.")
         } finally {
             removeSignInTemp(temp)
         }
+    }
+
+    /** Checks whether [home] holds a login item without launching sign in, exiting 0 if signed in or 1 if not. */
+    private fun reportStatus(
+        home: AgentHome,
+        sandbox: Sandbox,
+        paths: HostPaths,
+    ) {
+        val keychain = home.agentKeychain.keychain
+        if (!Files.exists(keychain, LinkOption.NOFOLLOW_LINKS)) {
+            echo("${home.runtime} is not signed in. Run `${home.signInCommand}`.")
+            throw ProgramResult(1)
+        }
+        val security = keychainSecurity(home, sandbox, paths)
+        home
+            .unlock(security)
+            .onFailure { fail("cannot unlock the agent keychain $keychain: ${it.sentence()}") }
+        val saved =
+            home
+                .loginSavedAt(security)
+                .getOrElse { fail("cannot read the agent keychain $keychain: ${it.sentence()}") }
+        if (saved == null) {
+            echo("${home.runtime} is not signed in. Run `${home.signInCommand}`.")
+            throw ProgramResult(1)
+        }
+        echo("${home.runtime} is signed in in $keychain (saved $saved).")
     }
 
     /** The sign in's environment: the agent home's `HOME`, its own [temp], the host's basic names and [loginEnvironment]. */
@@ -362,7 +446,7 @@ abstract class AgentSignInCommand(
 class SignInClaudeCodeCommand(
     host: Host,
 ) : AgentSignInCommand("claude-code", host, "claude") {
-    override fun help(context: Context): String = "Sign Claude Code in in its agent home, the login kept in its agent keychain"
+    override fun help(context: Context): String = "Sign Claude Code into its agent home, the login kept in its agent keychain"
 
     override fun home(loopHome: Path): AgentHome = ClaudeAgentHome.of(loopHome)
 
@@ -387,7 +471,7 @@ class SignInClaudeCodeCommand(
 class SignInAgyCommand(
     host: Host,
 ) : AgentSignInCommand("agy", host, "agy") {
-    override fun help(context: Context): String = "Sign agy in in its agent home, the login kept in its agent keychain"
+    override fun help(context: Context): String = "Sign agy into its agent home, the login kept in its agent keychain"
 
     override fun home(loopHome: Path): AgentHome = AgyAgentHome.of(loopHome)
 
@@ -482,10 +566,29 @@ class SignInCodexCommand(
         help = "Sign in with a device code instead of the browser's answer on localhost:1455",
     ).flag()
 
-    override fun help(context: Context): String = "Sign Codex in in its agent home, a login of its own for its runs in the sandbox"
+    private val showDenials by option(
+        "--show-denials",
+        help = "Print sandbox denials even when sign in succeeds",
+    ).flag()
+
+    private val status by option(
+        "--status",
+        help = "Check whether Codex is signed in without starting sign in",
+    ).flag()
+
+    override fun help(context: Context): String = "Sign Codex into its agent home, a login of its own for its runs in the sandbox"
 
     override fun body(scope: RedactorScope) {
         val home = CodexAgentHome.of(host.loopHome)
+        if (status) {
+            if (!home.hasLoginFile()) {
+                echo("Codex is not signed in. Run `${CodexAgentHome.SIGN_IN_COMMAND}`.")
+                throw ProgramResult(1)
+            }
+            val saved = runCatching { Files.getLastModifiedTime(home.login, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull()
+            echo("Codex is signed in in ${home.login}${saved?.let { " (saved $it)" }.orEmpty()}.")
+            return
+        }
         val provider =
             host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
                 ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
@@ -495,6 +598,7 @@ class SignInCodexCommand(
             hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
+        echo("Preparing Codex agent home...")
         runCatching { home.writeConfig() }.onFailure { fail("cannot write the config of the agent home ${home.root}: ${it.sentence()}") }
         // A process of an agent or a reviewer can put a link at the login or the files beside it: removed, never followed.
         runCatching { home.removeLinks() }
@@ -503,20 +607,32 @@ class SignInCodexCommand(
         host.excludeCodexHomeFromBackup(home).onFailure {
             fail("cannot exclude the agent home ${home.root} from Time Machine: ${it.sentence()}")
         }
+        if (home.hasLoginFile()) {
+            echo("Codex is already signed in; signing in again.")
+        }
         val temp = Files.createTempDirectory(paths.userTemp, CODEX_TEMP_PREFIX)
         try {
             val (signIn, profile) =
                 runCatching { codexSignIn(home, codex, deviceAuth, paths, host.loopHome, temp, host.rawEnv) }
                     .getOrElse { fail(it.message.orEmpty()) }
-            echo("Signing Codex in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
-            val code =
-                runOnTerminal(provider.create().wrap(signIn, profile), home.root, CODEX_SIGN_IN_PREFIX) { echo(redact(it), err = true) }
-            if (code != 0) {
-                echo(redact("$CODEX_SIGN_IN_PREFIX: codex login exited with $code."), err = true)
-                throw ProgramResult(code)
+            echo("Signing Codex into its agent home ${home.root}. Open the address it prints in your browser by hand.")
+            val wrapped = provider.create().wrap(signIn, profile)
+            try {
+                val code = runOnTerminal(wrapped, home.root)
+                if (code != 0) {
+                    reportSignInDenials(wrapped, CODEX_SIGN_IN_PREFIX) { echo(redact(it), err = true) }
+                    echo(redact("$CODEX_SIGN_IN_PREFIX: codex login exited with $code."), err = true)
+                    throw ProgramResult(code)
+                }
+                val hasLogin = home.hasLoginFile()
+                if (showDenials || !hasLogin) {
+                    reportSignInDenials(wrapped, CODEX_SIGN_IN_PREFIX) { echo(redact(it), err = true) }
+                }
+                if (!hasLogin) fail("codex login ended, but the agent home ${home.root} holds no login file at ${home.login}")
+                echo("Codex is signed in in ${home.login}.")
+            } finally {
+                wrapped.release()
             }
-            if (!home.hasLoginFile()) fail("codex login ended, but the agent home ${home.root} holds no login file at ${home.login}")
-            echo("Codex is signed in in ${home.login}.")
         } finally {
             // Never through a link: the sign in wrote the folder.
             removeSignInTemp(temp)
