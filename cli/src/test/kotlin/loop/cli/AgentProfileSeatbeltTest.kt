@@ -591,7 +591,12 @@ class AgentProfileSeatbeltTest {
     fun `simctl spawn of a denied file in a booted simulator is denied`() {
         val booted = simulator.await()
         val secretFile = home.resolve(".ssh/id_ed25519")
-        val run = probe("xcrun simctl spawn ${booted.udid} /bin/cat '$secretFile'")
+        // Call the real simctl binary directly when present, like python above: Xcode 26's bash wrapper captures
+        // PlistBuddy with 2>&1 and launches xcodebuild -runFirstLaunch under Seatbelt, stalling past the probe timeout
+        // before simctl ever runs.
+        val simctl = Path.of("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl")
+        val command = if (simctl.isExecutable()) "'$simctl'" else "xcrun simctl"
+        val run = probe("$command spawn ${booted.udid} /bin/cat '$secretFile'")
 
         run.assertDenied("simctl spawn in ${booted.label}") { it.operation == "mach-lookup" || it.operation.startsWith("file-") }
         assertFalse(secret in run.output, "the simulator read the secret")

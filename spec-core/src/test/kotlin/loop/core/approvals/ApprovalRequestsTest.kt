@@ -857,14 +857,20 @@ class ApprovalRequestsTest {
     @Test
     fun `m5-31 a command that could not start is recorded refused, not as run, and can be asked again`() =
         runTest {
+            val release = CompletableDeferred<Unit>()
             val ran = CopyOnWriteArrayList<String>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val running = restarted(ApprovedRuns(ApprovedCommand(), scope))
-            val broken = noting(ran) { CheckResult(null, timedOut = false, durationMs = 0, startError = "no sh on PATH") }
+            val broken =
+                noting(ran) {
+                    release.await()
+                    CheckResult(null, timedOut = false, durationMs = 0, startError = "no sh on PATH")
+                }
             val mine = attempt.copy(workspace = Path.of("/workspace"), checks = { broken })
             running.request(mine, "make deploy-staging", "needed")
             answer("new1", approved = true)
-            running.request(mine, "make deploy-staging", "needed")
+            assertEquals("running", running.request(mine, "make deploy-staging", "needed").field("run"))
+            release.complete(Unit)
             until { ran.isNotEmpty() }
 
             var failed = running.request(mine, "make deploy-staging", "needed")
