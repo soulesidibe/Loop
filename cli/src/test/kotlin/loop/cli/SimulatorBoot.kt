@@ -210,9 +210,10 @@ internal class SimulatorBoot(
     private fun prepare(): Ready {
         val listed =
             runCatching {
+                val inventory = simctl(listOf("list", "-j"), LIST_SECONDS)
                 SimulatorChoice.plan(
-                    SimulatorChoice.runtimes(simctl(listOf("list", "-j", "runtimes", "available"), LIST_SECONDS)),
-                    SimulatorChoice.devices(simctl(listOf("list", "-j", "devices", "available"), LIST_SECONDS)),
+                    SimulatorChoice.runtimes(inventory),
+                    SimulatorChoice.devices(inventory),
                     bootOwn,
                 )
             }
