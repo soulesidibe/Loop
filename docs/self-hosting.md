@@ -123,11 +123,23 @@ sandbox:
   kind: none       # the agents run unsandboxed, with all of your access
 ```
 
-Loop's own `WORKFLOW.md` says `kind: none` until the check, holdout and hook profiles land (m5-25). `loop status` prints a `Sandbox` line with the kind, and a warning for `none`. Under `kind: seatbelt`, preflight also refuses:
+Since m5-25 Loop's own `WORKFLOW.md` says `kind: seatbelt`: its agents, checks, holdout checks and hooks run in the sandbox. `loop status` prints a `Sandbox` line with the kind, and a warning for `none`. Under `kind: seatbelt`, preflight also refuses:
 
 - any system but macOS, naming it. On Linux write `kind: none`.
 - `workspace.git: hooks` when a kind works in a git work tree, since a worktree keeps its git folder in the project. Write `workspace.git: clone`.
-- a runner that cannot run in the sandbox yet, naming it: the `command` runner always, Claude Code, Codex and `agy` until their own slices (m5-19, m5-21, m5-22). Until then write `kind: none`.
+- a runner that cannot run in the sandbox, naming it: the `command` runner. Claude Code (m5-19), Codex (m5-21) and the ACP runner can.
+
+Loop's own block gives the sandboxed processes a Gradle user home of their own, `GRADLE_USER_HOME: ~/.gradle-loop` in `sandbox.env` and the same folder in `writable` (see [the sandbox environment](#the-sandbox-environment)), so no agent writes `~/.gradle`, whose caches and wrapper your own builds run. Its `gradle.properties` is made once by hand: the `org.gradle.java.home` line of yours, so the sandboxed builds use the same JDK, and `kotlin.compiler.execution.strategy=in-process`, since the Kotlin daemon's folder is denied. The block also lists `init.d` and `gradle.properties` of `~/.gradle` under `read_only`, which keeps them unwritable even if `~/.gradle` is ever made writable, so no agent plants an init script or a setting in your own builds. It lists the same for `~/.gradle-loop`, with its `init.gradle` and `init.gradle.kts`. The distributions and caches of `~/.gradle-loop` stay writable, so an agent can still change what later sandboxed builds run, as it could with `kind: none`. The block lets the profiles read the JDKs of `~/Library/Java/JavaVirtualMachines`, and opens Maven Central and the Gradle hosts to the proxy. A build that needs another folder of your home folder shows a `sandbox_denied` on it in `loop show`: add the folder to `writable` or `read_home`.
+
+**Switching on.** Loop reloads `WORKFLOW.md` while it runs, and a reload does not run the startup checks that refuse a runner that is not signed in to its agent home. So switch a running project in this order:
+
+1. `loop drain`, and wait for the run to stop.
+2. Reinstall (`installLoop`) from a `main` that holds m5-39 (`sandbox.env`) and m5-40 (the check profile Loop's own build passes in). An older installed build refuses the `env` key as an unknown key of `sandbox`, at start and at a live reload, so the run dispatches nothing until the reinstall.
+3. Seed the separate Gradle home once, so the first sandboxed build does not download Gradle and every dependency again (the Gradle download is redirected to hosts `network.allow` does not list): `mkdir -p ~/.gradle-loop/wrapper ~/.gradle-loop/caches`, then `cp -cR ~/.gradle/wrapper/dists ~/.gradle-loop/wrapper/` and `cp -cR ~/.gradle/caches/modules-2 ~/.gradle-loop/caches/` (on APFS, `-c` makes clones that take no extra space until they change). Then write `~/.gradle-loop/gradle.properties` as above.
+4. The edit, or the pull of a `main` that holds it.
+5. `loop run`. The refusals then run at start, no attempt runs under the old kind, and the `Sandbox` line of `loop status` shows `kind=seatbelt`.
+
+**The way back.** If the sandbox blocks a run, write `kind: none` in the block (the other keys can stay) and restart `loop run`: `loop drain`, or `loop stop` when an attempt is stuck, then `loop run`, so no attempt started under the old kind goes on. No reinstall is needed: the kind is a key of `WORKFLOW.md`, not of the build. The `Sandbox` line of `loop status` then shows `kind=none` with its warning. Switch back to `seatbelt` the same way once the lists are fixed.
 
 Before you switch to `seatbelt`, take gh's own token out of the login keychain, as [a token in the Keychain](#a-token-in-the-keychain) advises. See [the sandbox refusals](spec-decisions.md#the-sandbox-refusals-of-preflight-and-the-loop-status-sandbox-line-extension-m5-20) for the decisions.
 
