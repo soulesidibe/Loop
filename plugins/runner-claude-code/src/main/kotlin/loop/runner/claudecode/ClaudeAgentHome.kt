@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import loop.api.SandboxNeeds
 import loop.runner.process.AgentHome
 import loop.runner.process.AgentKeychain
+import loop.runner.process.SafeTree
 import loop.runner.process.SecurityCommand
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -12,6 +13,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.time.Instant
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -36,8 +38,8 @@ import kotlin.io.path.writeText
  * The locks (Loop-300): Claude Code 2.1.330 saves every change of its secure storage, the login of the sign in and the
  * token of a refresh, under a lock it takes with `mkdir` of [storageLock] in [configDir], its
  * `CLAUDE_SECURESTORAGE_CONFIG_DIR`, and gives the save up, saying nothing, when the `mkdir` fails; a token refresh
- * takes [refreshLock] there first. Each is writable by its literal path only, never [configDir] whole, and a link or a
- * file an agent put at either name is removed before each start and before the sign in ([removePlantedLocks]).
+ * takes [refreshLock] there first. Each is writable by its literal path only, never [configDir] whole, and anything an
+ * agent put at either name but an empty folder is removed before each start and before the sign in ([removePlantedLocks]).
  *
  * The keychain holds only Claude Code's login, which the agent may read anyway, so its password is empty. Loop makes it
  * the default and only user keychain of that `HOME` ([AgentKeychain.create]) with `HOME` set to the agent home, through a
@@ -144,8 +146,8 @@ class ClaudeAgentHome(
     /**
      * Makes the agent home's folders, mode 0700, and rewrites what Claude Code loads as config: `settings.json` is Loop's
      * ([SETTINGS_JSON]), `CLAUDE.md` is removed, `agents/`, `skills/`, `commands/` and `plugins/` are emptied, and the
-     * config keys of `.claude.json` ([resetGlobalConfig]) are reset, and a link or a file at a lock's name removed
-     * ([removePlantedLocks]). Run before each start of Claude Code in the agent home and before the sign in.
+     * config keys of `.claude.json` ([resetGlobalConfig]) are reset, and what stands at a lock's name but an empty folder
+     * removed ([removePlantedLocks]). Run before each start of Claude Code in the agent home and before the sign in.
      */
     override fun writeConfig() {
         ownFolders()
@@ -200,23 +202,51 @@ class ClaudeAgentHome(
         runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
 
     /**
-     * Removes what stands at the name of [storageLock] or [refreshLock] unless it is a folder, the lock Claude Code makes
-     * (Loop-300): every agent writes those names, so a link may stand there, which is deleted itself, never followed, or a
-     * file, which would keep Claude Code from ever taking the lock. A folder there is a lock a running process may hold,
-     * so it stays; Claude Code removes it once it is stale. Gives what it removed.
+     * Removes what stands at the name of [storageLock] or [refreshLock] unless it is an empty folder, the lock Claude Code
+     * makes (Loop-300). Every agent and reviewer writes those names, the entry's flags and mode included: a link, a file,
+     * or a folder that holds anything (a rename of a full folder onto the name passes the literal rule) would keep Claude
+     * Code from ever taking the lock, since its stale lock clean up is an `rmdir`, and no profile can empty the folder;
+     * so would an immutable entry (`chflags uchg`), which can be neither renamed nor removed. So the entry's flags are
+     * cleared first, never following a link ([AgentFolders.clearFlags]). Then an entry that is no empty folder is moved,
+     * in one rename that moves a link itself, to a fresh `.loop-gone-lock-` name in [configDir], which no profile writes,
+     * its tree opened to its owner there ([AgentFolders.loosen]) and deleted, never following a link ([SafeTree.remove]).
+     *
+     * An empty folder there is a lock a running Claude Code may hold, so it stays. Claude Code removes it itself once it
+     * is stale, older than its 15 or 60 seconds, so Loop does not remove an old one either: a held lock is touched every
+     * few seconds, and only a process that keeps touching it, which Loop cannot stop, keeps it from going stale.
+     *
+     * What remains: the check of an empty folder and the rename are two steps, so a process an agent left running can
+     * still swap a full folder in between, or put one back after, and the name stays taken until the next start or sign
+     * in runs this again. Nothing planted there reaches any file outside the name: every profile names the lock itself,
+     * never what a link there points to. Gives what it removed; throws when the name is still taken after a removal.
      */
     fun removePlantedLocks(): List<Path> =
         listOf(storageLock, refreshLock).filter { lock ->
-            Files.exists(lock, LinkOption.NOFOLLOW_LINKS) &&
-                !Files.isDirectory(lock, LinkOption.NOFOLLOW_LINKS) &&
-                Files.deleteIfExists(lock)
+            if (!Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) return@filter false
+            AgentFolders.clearFlags(lock)
+            if (emptyFolder(lock)) return@filter false
+            // A failure of the deletion after the move leaves the name free, and the tree out of every profile's reach.
+            SafeTree.remove(lock, configDir, "could not remove $lock", LOCK_GONE_PREFIX, AgentFolders::loosen)
+            check(!Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) { "could not remove $lock, which keeps Claude Code from its lock" }
+            true
         }
+
+    /** Whether [path] is a folder, not a link, that holds nothing. */
+    private fun emptyFolder(path: Path): Boolean =
+        Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) &&
+            runCatching { Files.newDirectoryStream(path).use { !it.iterator().hasNext() } }.getOrDefault(false)
 
     /**
      * Whether the agent keychain holds Claude Code's login item, the item [service], read by its attributes, never its
      * value, see [AgentKeychain.hasItem].
      */
     override fun hasLogin(security: SecurityCommand): Result<Boolean> = agentKeychain.hasItem(security, service)
+
+    /** When Claude Code last saved its login item [service], from its attributes, see [AgentKeychain.itemSavedAt]. */
+    override fun loginSavedAt(security: SecurityCommand): Result<Instant?> = agentKeychain.itemSavedAt(security, service)
+
+    /** The lock Claude Code takes before it saves its login, [storageLock], and the one of a token refresh, [refreshLock]. */
+    override val loginLocks: List<Path> get() = listOf(storageLock, refreshLock)
 
     /**
      * The agent home's folders, made when missing, mode 0700. Every agent writes the keychain folder, so it may be a
@@ -286,6 +316,9 @@ class ClaudeAgentHome(
         private const val SETTINGS = "settings.json"
         private const val STORAGE_LOCK = ".storage-write.lock"
         private const val REFRESH_LOCK = ".oauth_refresh.lock"
+
+        /** What a lock entry Loop removes is renamed to first, in the config folder, a name no profile writes. */
+        private const val LOCK_GONE_PREFIX = ".loop-gone-lock-"
         private const val CLAUDE_MD = "CLAUDE.md"
         private const val HASH_DIGITS = 8
 

@@ -5,6 +5,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
@@ -35,6 +36,40 @@ internal object AgentFolders {
     ) {
         Files.getFileAttributeView(path, PosixFileAttributeView::class.java, NOFOLLOW).setPermissions(PosixFilePermissions.fromString(mode))
     }
+
+    /**
+     * Clears the file flags of [path] itself, `uchg` among them, with `chflags -h`, which never follows a link (Loop-300):
+     * a profile that writes an entry by its literal path also lets its process set its flags, and an immutable entry can
+     * be neither renamed nor removed. A failure is ignored, a missing [path] for example; the step after it says why.
+     */
+    fun clearFlags(path: Path) = run(CHFLAGS, "-h", "0", path.toString())
+
+    /**
+     * Clears the file flags and opens the folders to their owner in [tree], a tree no process of any profile can write any
+     * more, moved aside, with `chflags -R -P` and `chmod -R -P`, which never follow a link: an agent can make the folders
+     * of a tree it renamed in unreadable or its files immutable, which would fail their deletion. A failure is ignored.
+     */
+    fun loosen(tree: Path) {
+        run(CHFLAGS, "-R", "-P", "0", tree.toString())
+        run(CHMOD, "-R", "-P", "u+rwx", tree.toString())
+    }
+
+    /** Runs [command] with its output dropped, at most [COMMAND_SECONDS] seconds; its outcome is ignored. */
+    private fun run(vararg command: String) {
+        runCatching {
+            val process =
+                ProcessBuilder(*command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
+                    .start()
+            if (!process.waitFor(COMMAND_SECONDS, TimeUnit.SECONDS)) process.destroyForcibly()
+        }
+    }
+
+    private const val CHFLAGS = "/usr/bin/chflags"
+    private const val CHMOD = "/bin/chmod"
+    private const val COMMAND_SECONDS = 30L
 
     /** Deletes [path] and what it holds, nothing to do when it is not there; a link is deleted itself, never followed. */
     @OptIn(ExperimentalPathApi::class)

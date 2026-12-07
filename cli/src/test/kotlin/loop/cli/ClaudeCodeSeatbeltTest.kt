@@ -599,6 +599,9 @@ class ClaudeCodeSeatbeltTest {
         val home = root.resolve("home").createDirectories()
         val loopHome = home.resolve(".loop").createDirectories()
         val agentHome = ClaudeAgentHome.of(loopHome)
+        // Loop-300: a login item an earlier sign in saved, which this sign in's login replaces, a second or more later.
+        signedIn(loopHome)
+        Thread.sleep(SECOND_AND_MORE)
         val ownerSecret = home.resolve("owner-secret.txt").also { it.writeText("owner") }
         // What an agent planted in the agent home's config before the sign in.
         agentHome.configDir.createDirectories()
@@ -630,7 +633,7 @@ class ClaudeCodeSeatbeltTest {
                 |lock="${'$'}CLAUDE_SECURESTORAGE_CONFIG_DIR/.storage-write.lock"
                 |if mkdir "${'$'}lock" 2> /dev/null; then
                 |  echo LOCK=made >> '$record'
-                |  /usr/bin/security add-generic-password -a "${'$'}USER" -s '${agentHome.service}' -w '$STAND_IN_LOGIN' \
+                |  /usr/bin/security add-generic-password -U -a "${'$'}USER" -s '${agentHome.service}' -w '$STAND_IN_LOGIN' \
                 |    "${'$'}HOME/Library/Keychains/agent.keychain-db"
                 |  rmdir "${'$'}lock"
                 |else
@@ -651,7 +654,7 @@ class ClaudeCodeSeatbeltTest {
                     Result.success(Unit)
                 },
             )
-        keychains.add(agentHome.keychain to agentHome.root)
+        // The keychain is deleted at the class's end: signedIn listed it.
 
         val result = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
 
@@ -674,7 +677,7 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    fun `Loop-300 the sign in fails when the login ends well but the agent keychain holds no login item, naming it`() {
+    fun `Loop-300 the sign in fails when the login ends well but saved no login item, none there or only an older one`() {
         val root = base.resolve("sign-in-no-item").createDirectories()
         val home = root.resolve("home").createDirectories()
         val loopHome = home.resolve(".loop").createDirectories()
@@ -696,8 +699,97 @@ class ClaudeCodeSeatbeltTest {
         assertNotEquals(0, result.statusCode, said)
         assertContains(said, "holds no login item ${agentHome.service}")
         assertContains(said, ClaudeAgentHome.SIGN_IN_COMMAND)
+        assertContains(said, "A lock Claude Code could not take is another cause: ${agentHome.storageLock} is not there now")
         assertFalse("is signed in in" in said, said)
+
+        // An item an earlier login saved, or an agent put there, a second or more before this sign in: no proof of this one.
+        security(
+            agentHome.root,
+            "add-generic-password",
+            "-a",
+            user,
+            "-s",
+            agentHome.service,
+            "-w",
+            STAND_IN_LOGIN,
+            agentHome.keychain.toString(),
+        )
+        Thread.sleep(SECOND_AND_MORE)
+        val again = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
+
+        val saidAgain = again.output + again.stderr
+        assertNotEquals(0, again.statusCode, saidAgain)
+        assertContains(saidAgain, "holds only an older login item ${agentHome.service}")
+        assertContains(saidAgain, "so this sign in saved nothing")
+        assertFalse("is signed in in" in saidAgain, saidAgain)
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+    }
+
+    @Test
+    fun `Loop-300 a full or immutable folder an agent or reviewer put at a lock's name is removed before the next start`() {
+        val root = base.resolve("lock-wedge").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val session = root.resolve("session").createDirectories()
+        val sessionConfig = session.resolve("config")
+        agentHome.prepareSession(sessionConfig)
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome)
+        val needs = agentHome.needs(sessionConfig)
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+            )
+        val storage = agentHome.storageLock
+        val refresh = agentHome.refreshLock
+        // A full folder, made unreadable, renamed onto the storage lock; an empty one made immutable at the refresh lock.
+        // Then Claude Code's stale lock clean up, an rmdir, fails on both.
+        val wedge =
+            "mkdir \"${'$'}TMPDIR/wedge\" && echo planted > \"${'$'}TMPDIR/wedge/file\"\n" +
+                "if mv \"${'$'}TMPDIR/wedge\" '$storage' 2> /dev/null && chmod 000 '$storage'; then echo 'moved in'; fi\n" +
+                "if mkdir '$refresh' 2> /dev/null && chflags uchg '$refresh' 2> /dev/null; then echo 'made immutable'; fi\n" +
+                "for lock in '$storage' '$refresh'; do\n" +
+                "  if rmdir \"${'$'}lock\" 2> /dev/null; then echo \"removed ${'$'}lock\"; else echo \"stuck ${'$'}lock\"; fi\n" +
+                "done\n"
+        // As Claude Code takes a lock, its stale lock clean up, an rmdir, first.
+        val take =
+            "for lock in '$storage' '$refresh'; do\n" +
+                "  rmdir \"${'$'}lock\" 2> /dev/null\n" +
+                "  if mkdir \"${'$'}lock\" 2> /dev/null && rmdir \"${'$'}lock\" 2> /dev/null; then echo \"took ${'$'}lock\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user, "TMPDIR" to session.toString())
+
+        // Only the exits are checked, so no case waits for the denials.
+        for ((name, profile) in profiles) {
+            val wedged = probe(profile, workspace, env, wedge, readDenials = false).output.lines()
+            assertContains(wedged, "moved in", "$name: $wedged")
+            assertContains(wedged, "made immutable", "$name: $wedged")
+            assertContains(wedged, "stuck $storage", "$name: $wedged")
+            assertContains(wedged, "stuck $refresh", "$name: $wedged")
+
+            // Before the next start, as ClaudeSandbox.prepare does.
+            agentHome.writeConfig()
+
+            assertFalse(Files.exists(storage, LinkOption.NOFOLLOW_LINKS), "$name: the full folder stays at the storage lock")
+            // An empty folder may be a held lock: it stays, no longer immutable.
+            assertTrue(Files.isDirectory(refresh, LinkOption.NOFOLLOW_LINKS), "$name: an empty lock folder is removed")
+            val taken = probe(profile, workspace, env, take, readDenials = false).output.lines()
+            assertContains(taken, "took $storage", "$name: $taken")
+            assertContains(taken, "took $refresh", "$name: $taken")
+            assertEquals(
+                emptyList(),
+                agentHome.configDir
+                    .toFile()
+                    .list()!!
+                    .filter { it.startsWith(".loop-gone-") },
+                "$name",
+            )
+        }
     }
 
     @Test
@@ -1649,6 +1741,9 @@ class ClaudeCodeSeatbeltTest {
                 "  }\n" +
                 "  select(undef, undef, undef, 0.1);\n" +
                 "}\n"
+
+        /** A wait past the second a keychain item's modification date ends in, so a later save has a later date (Loop-300). */
+        const val SECOND_AND_MORE = 1_100L
 
         /** The value of every stand in login item, never Claude Code's. */
         val STAND_IN_LOGIN = "stand-in-login-" + UUID.randomUUID()
