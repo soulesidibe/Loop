@@ -25,8 +25,13 @@ import loop.runner.codex.CodexSandbox
 import loop.runner.process.AgentHome
 import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.SafeTree
+import loop.runner.process.SecurityCommand
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.io.path.createDirectories
 
 /**
@@ -63,6 +68,98 @@ fun setUpAgentHome(
     }
 
 private const val SEATBELT = "seatbelt"
+
+/** What the sign in found of the login item once the runtime's login exited 0 (Loop-300). */
+internal sealed interface SignInLogin {
+    /** The login saved its item during this sign in. */
+    data object Saved : SignInLogin
+
+    /** The login saved nothing, and the item found before it is kept as the login, as [AgentHome.loginMayBeKept] allows. */
+    data class Kept(
+        val note: String,
+    ) : SignInLogin
+
+    /** The sign in failed, [message] says why. */
+    data class Failed(
+        val message: String,
+    ) : SignInLogin
+}
+
+/**
+ * Whether the sign in of [home] saved its login item, its [login] started at [startedAt] and exited 0 (Loop-300). Claude
+ * Code 2.1.330 says "Login successful" and exits 0 when the save of its login fails. Through [security], which runs
+ * inside the agent home's profile, the keychain is unlocked with its empty password first, as the start refusal does,
+ * then the item's modification date read from its attributes, never its value ([AgentHome.loginSavedAt]); the date is
+ * to the second, so [startedAt] is taken to its second.
+ *
+ * Saved when the date is from [startedAt] to [clock]'s now and [FUTURE_TOLERANCE] ahead. Failed when there is no item, or
+ * only an older one, an earlier login or one an agent put there, or one dated later than that, since an agent that
+ * writes the keychain folder can rewrite an item's date. Kept when the runtime may end well without saving a login
+ * that still works ([AgentHome.loginMayBeKept], `agy`) and the older item is the one found before the login, [before],
+ * unchanged. What remains: a process an agent left running that saves the item while the login runs passes this check,
+ * since Loop cannot tell its save from the login's. A failure names the locks the runtime takes before it saves
+ * ([AgentHome.loginLocks]) and whether each is there, since one an agent left would keep the save from happening.
+ */
+internal fun checkSignInLogin(
+    home: AgentHome,
+    security: SecurityCommand,
+    login: String,
+    startedAt: Instant,
+    before: Instant?,
+    clock: () -> Instant = Instant::now,
+): SignInLogin {
+    val keychain = home.agentKeychain.keychain
+    val locks =
+        home.loginLocks.joinToString("; ") { lock ->
+            "$lock ${if (Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) "is there now" else "is not there now"}"
+        }
+    val stuck =
+        if (locks.isEmpty()) {
+            ""
+        } else {
+            " A lock ${home.runtime} could not take is another cause: $locks. Loop removes what is not a lock a running " +
+                "${home.runtime} may hold before the next sign in."
+        }
+    val again = "look at the sandbox's denials above and run `${home.signInCommand}` again.$stuck"
+    home.unlock(security).exceptionOrNull()?.let {
+        return SignInLogin.Failed("$login ended, but the agent keychain $keychain cannot be unlocked (${it.sentence()}): $again")
+    }
+    val since = startedAt.truncatedTo(ChronoUnit.SECONDS)
+    val saved =
+        home.loginSavedAt(security).getOrElse {
+            return SignInLogin.Failed("$login ended, but the agent keychain $keychain cannot be read (${it.sentence()}): $again")
+        }
+    val now = clock()
+    return when {
+        saved == null ->
+            SignInLogin.Failed(
+                "$login ended, but the agent keychain $keychain holds no login item ${home.loginItem}, " +
+                    "so ${home.runtime} is not signed in: $again",
+            )
+        saved.isAfter(now.plus(FUTURE_TOLERANCE)) ->
+            SignInLogin.Failed(
+                "$login ended, but the agent keychain $keychain holds a login item ${home.loginItem} dated $saved, later " +
+                    "than now, $now, which no save gives, so this sign in cannot tell whether it saved: delete that item " +
+                    "from $keychain and run `${home.signInCommand}` again.",
+            )
+        saved < since && home.loginMayBeKept && saved == before ->
+            SignInLogin.Kept(
+                "$login saved no login item, so the item ${home.loginItem} saved at $saved, before this sign in, is kept " +
+                    "as the login, as ${home.runtime} may keep a login that still works. Loop cannot tell it from an item an " +
+                    "agent put there: if ${home.runtime} fails to start, delete that item from $keychain and run " +
+                    "`${home.signInCommand}` again.",
+            )
+        saved < since ->
+            SignInLogin.Failed(
+                "$login ended, but the agent keychain $keychain holds only an older login item ${home.loginItem}, " +
+                    "saved at $saved, before this sign in started at $since, so this sign in saved nothing: $again",
+            )
+        else -> SignInLogin.Saved
+    }
+}
+
+/** How far ahead of now a login item's date may be and still be a save of the sign in: the clock's own jitter. */
+private val FUTURE_TOLERANCE = Duration.ofSeconds(2)
 
 /**
  * What the sign in [prefix] says of the sandbox's denials [read] of the runtime's login: a line per denial, then, when
@@ -126,8 +223,10 @@ class SignInCommand(
  * with more reach than an agent: the home folder unreadable but the agent home and the command it runs, all of
  * `~/Library/Keychains` denied, `lsopen`, `appleevent-send` and `job-creation` refused, so the owner opens the printed
  * address by hand. The keychain is made inside a profile that writes only the agent home, so `security` never changes the
- * owner's search list or default keychain. The browser sign in is the owner's: Loop reads nothing of the login. It
- * refuses to run without the Seatbelt sandbox, off macOS for example, and exits with the code of the login.
+ * owner's search list or default keychain. The browser sign in is the owner's: Loop reads no value of the login. Once
+ * the login exits 0, Loop unlocks the agent keychain, reads its item's modification date from its attributes and fails
+ * when no item was saved since the login started ([checkSignInLogin], Loop-300). It refuses to run without the Seatbelt sandbox, off macOS for example, and exits
+ * with the code of the login.
  */
 abstract class AgentSignInCommand(
     name: String,
@@ -173,17 +272,13 @@ abstract class AgentSignInCommand(
             }
         val sandbox = provider.create()
         setUpAgentHome(home, sandbox, paths, host.loopHome, host.rawEnv, host.excludeFromBackup).onFailure { fail(it.message.orEmpty()) }
+        home.configNotes.forEach { echo("${home.signInCommand}: warning: $it", err = true) }
         runCatching { beforeLogin(home) }.onFailure { fail("cannot prepare the agent home ${home.root}: ${it.sentence()}") }
-        // An agent can write the keychain folder, so security unlocks it inside the agent home's profile.
-        checkStateFolders(home, home.keychainNeeds())
-        val keychainProfile =
-            Profiles
-                .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
-                .getOrElse { fail("cannot build the profile that unlocks the agent keychain: ${it.sentence()}") }
-        checkStateFolders(home, home.keychainNeeds())
         home
-            .unlock(AgentHomeSecurity(home.root, host.rawEnv, sandbox, keychainProfile))
+            .unlock(keychainSecurity(home, sandbox, paths))
             .onFailure { fail("cannot unlock the agent keychain ${home.agentKeychain.keychain}: ${it.sentence()}") }
+        // Loop-300: the item found before the login, which a runtime that may keep a login that works does not save again.
+        val before = home.loginSavedAt(keychainSecurity(home, sandbox, paths)).getOrNull()
         val temp = Files.createTempDirectory(paths.userTemp, "${home.runtime.lowercase().replace(' ', '-')}-sign-in-")
         try {
             val files = listOf(linked, real).distinct()
@@ -195,16 +290,23 @@ abstract class AgentSignInCommand(
             checkStateFolders(home, home.signInNeeds())
             echo("Signing ${home.runtime} in in its agent home ${home.root}. Open the address it prints in your browser by hand.")
             val argv = loginArgv(home, real)
+            val startedAt = Instant.now()
             val code =
                 runOnTerminal(
                     sandbox.wrap(SandboxCommand(argv, home.root, environment(home, temp)), profile),
                     home.root,
                     home.signInCommand,
                 ) { echo(redact(it), err = true) }
+            val login = (listOf(linked.fileName.toString()) + argv.drop(1)).joinToString(" ")
             if (code != 0) {
-                val login = (listOf(linked.fileName.toString()) + argv.drop(1)).joinToString(" ")
                 echo(redact("${home.signInCommand}: $login exited with $code."), err = true)
                 throw ProgramResult(code)
+            }
+            // Loop-300: the login may end well and its save fail, so the item is looked up, as the start refusal does.
+            when (val found = checkSignInLogin(home, keychainSecurity(home, sandbox, paths), login, startedAt, before)) {
+                is SignInLogin.Failed -> fail(found.message)
+                is SignInLogin.Kept -> echo(redact("${home.signInCommand}: ${found.note}"), err = true)
+                SignInLogin.Saved -> Unit
             }
             echo("${home.runtime} is signed in in ${home.agentKeychain.keychain}.")
         } finally {
@@ -219,6 +321,24 @@ abstract class AgentSignInCommand(
     ): Map<String, String> =
         BASIC_NAMES.mapNotNull { name -> host.rawEnv[name]?.let { name to it } }.toMap() +
             mapOf("HOME" to home.root.toString(), "TMPDIR" to temp.toString()) + loginEnvironment(home, temp)
+
+    /**
+     * The `security` that unlocks the agent keychain of [home] and looks its login item up, inside the agent home's
+     * profile, since an agent can write the keychain folder, its folders checked before and after the build.
+     */
+    private fun keychainSecurity(
+        home: AgentHome,
+        sandbox: Sandbox,
+        paths: HostPaths,
+    ): AgentHomeSecurity {
+        checkStateFolders(home, home.keychainNeeds())
+        val profile =
+            Profiles
+                .agentHome(SandboxConfig(SEATBELT), DenyList(), home.keychainNeeds(), host.loopHome, null, paths)
+                .getOrElse { fail("cannot build the profile that reads the agent keychain: ${it.sentence()}") }
+        checkStateFolders(home, home.keychainNeeds())
+        return AgentHomeSecurity(home.root, host.rawEnv, sandbox, profile)
+    }
 
     /** Fails when a folder of the agent home [needs] makes writable is not its own, before and after a profile's build. */
     private fun checkStateFolders(

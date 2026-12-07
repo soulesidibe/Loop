@@ -599,6 +599,9 @@ class ClaudeCodeSeatbeltTest {
         val home = root.resolve("home").createDirectories()
         val loopHome = home.resolve(".loop").createDirectories()
         val agentHome = ClaudeAgentHome.of(loopHome)
+        // Loop-300: a login item an earlier sign in saved, which this sign in's login replaces, a second or more later.
+        signedIn(loopHome)
+        Thread.sleep(SECOND_AND_MORE)
         val ownerSecret = home.resolve("owner-secret.txt").also { it.writeText("owner") }
         // What an agent planted in the agent home's config before the sign in.
         agentHome.configDir.createDirectories()
@@ -626,6 +629,17 @@ class ClaudeCodeSeatbeltTest {
                 |  if cat '$ownerSecret' > /dev/null 2>&1; then echo OWNER=read; else echo OWNER=denied; fi
                 |  if ls '$home' > /dev/null 2>&1; then echo OWNER_HOME=listed; else echo OWNER_HOME=denied; fi
                 |} > '$record'
+                |# As Claude Code 2.1.330 saves its login (Loop-300): under the lock of its secure storage, or not at all.
+                |lock="${'$'}CLAUDE_SECURESTORAGE_CONFIG_DIR/.storage-write.lock"
+                |if mkdir "${'$'}lock" 2> /dev/null; then
+                |  echo LOCK=made >> '$record'
+                |  /usr/bin/security add-generic-password -U -a "${'$'}USER" -s '${agentHome.service}' -w '$STAND_IN_LOGIN' \
+                |    "${'$'}HOME/Library/Keychains/agent.keychain-db"
+                |  rmdir "${'$'}lock"
+                |else
+                |  echo LOCK=denied >> '$record'
+                |fi
+                |echo 'Login successful.'
                 |
                 """.trimMargin(),
             )
@@ -640,7 +654,7 @@ class ClaudeCodeSeatbeltTest {
                     Result.success(Unit)
                 },
             )
-        keychains.add(agentHome.keychain to agentHome.root)
+        // The keychain is deleted at the class's end: signedIn listed it.
 
         val result = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
 
@@ -654,9 +668,209 @@ class ClaudeCodeSeatbeltTest {
         assertContains(lines, "AGENTS=absent")
         assertContains(lines, "OWNER=denied")
         assertContains(lines, "OWNER_HOME=denied")
+        assertContains(lines, "LOCK=made")
+        assertContains(result.output, "Claude Code is signed in in ${agentHome.keychain}.")
+        assertFalse(Files.exists(agentHome.storageLock, LinkOption.NOFOLLOW_LINKS), "the lock stays")
         assertTrue(agentHome.keychain.exists(), "the sign in made no agent keychain")
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+    }
+
+    @Test
+    fun `Loop-300 the sign in fails when the login ends well but saved no login item, none there or only an older one`() {
+        val root = base.resolve("sign-in-no-item").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        // A login that says it succeeded and saved nothing, as Claude Code 2.1.330 did when its lock was unwritable.
+        val claude = executable(root.resolve("bin/claude"), "#!/bin/sh\necho 'Login successful.'\n")
+        val host =
+            Host(
+                env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()),
+                launcherProperty = null,
+                userHome = home.toString(),
+                excludeFromBackup = { Result.success(Unit) },
+            )
+        keychains.add(agentHome.keychain to agentHome.root)
+
+        val result = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
+
+        val said = result.output + result.stderr
+        assertNotEquals(0, result.statusCode, said)
+        assertContains(said, "holds no login item ${agentHome.service}")
+        assertContains(said, ClaudeAgentHome.SIGN_IN_COMMAND)
+        assertContains(said, "A lock Claude Code could not take is another cause: ${agentHome.storageLock} is not there now")
+        assertFalse("is signed in in" in said, said)
+
+        // An item an earlier login saved, or an agent put there, a second or more before this sign in: no proof of this one.
+        security(
+            agentHome.root,
+            "add-generic-password",
+            "-a",
+            user,
+            "-s",
+            agentHome.service,
+            "-w",
+            STAND_IN_LOGIN,
+            agentHome.keychain.toString(),
+        )
+        Thread.sleep(SECOND_AND_MORE)
+        val again = LoopCommand(host).test(listOf("sign-in", "claude-code", "--command", claude.toString()))
+
+        val saidAgain = again.output + again.stderr
+        assertNotEquals(0, again.statusCode, saidAgain)
+        assertContains(saidAgain, "holds only an older login item ${agentHome.service}")
+        assertContains(saidAgain, "so this sign in saved nothing")
+        assertFalse("is signed in in" in saidAgain, saidAgain)
+        assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+    }
+
+    @Test
+    fun `Loop-300 what an agent or reviewer can put at a lock's name is removed before the next start, its mode, flags and ACL refused`() {
+        val root = base.resolve("lock-wedge").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val session = root.resolve("session").createDirectories()
+        val sessionConfig = session.resolve("config")
+        agentHome.prepareSession(sessionConfig)
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome)
+        val needs = agentHome.needs(sessionConfig)
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+            )
+        val storage = agentHome.storageLock
+        val refresh = agentHome.refreshLock
+        // A full folder, a closed folder and one denying its own deletion in it, renamed onto the storage lock: Claude Code's
+        // stale lock clean up, an rmdir, fails on it. At the refresh lock an empty folder: its mode, flags and ACL are
+        // refused, so nothing keeps an rmdir from it, but its dates are not, and one dated in the future is never stale.
+        val wedge =
+            "mkdir -p \"${'$'}TMPDIR/wedge/inner\" && echo planted > \"${'$'}TMPDIR/wedge/inner/file\"\n" +
+                "chmod +a 'everyone deny delete,list,search,delete_child' \"${'$'}TMPDIR/wedge/inner\" && echo 'inner denies'\n" +
+                "mkdir -p \"${'$'}TMPDIR/wedge/closed/in\" && chmod 000 \"${'$'}TMPDIR/wedge/closed\"\n" +
+                "if mv \"${'$'}TMPDIR/wedge\" '$storage' 2> /dev/null; then echo 'moved in'; fi\n" +
+                "if rmdir '$storage' 2> /dev/null; then echo 'removed $storage'; else echo 'stuck $storage'; fi\n" +
+                "mkdir '$refresh' 2> /dev/null && echo 'made'\n" +
+                "if chmod 000 '$refresh' 2> /dev/null; then echo 'mode set'; else echo 'mode refused'; fi\n" +
+                "if chflags uchg '$refresh' 2> /dev/null; then echo 'flags set'; else echo 'flags refused'; fi\n" +
+                "if chmod +a 'everyone deny delete' '$refresh' 2> /dev/null; then echo 'acl set'; else echo 'acl refused'; fi\n" +
+                "if rmdir '$refresh' 2> /dev/null && mkdir '$refresh' 2> /dev/null; then echo 'free'; fi\n" +
+                "if touch -t 203801010000 '$refresh' 2> /dev/null; then echo 'dated ahead'; fi\n"
+        // As Claude Code takes a lock, its stale lock clean up, an rmdir, first.
+        val take =
+            "for lock in '$storage' '$refresh'; do\n" +
+                "  rmdir \"${'$'}lock\" 2> /dev/null\n" +
+                "  if mkdir \"${'$'}lock\" 2> /dev/null && rmdir \"${'$'}lock\" 2> /dev/null; then echo \"took ${'$'}lock\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user, "TMPDIR" to session.toString())
+
+        // Only the exits are checked, so no case waits for the denials.
+        for ((name, profile) in profiles) {
+            val wedged = probe(profile, workspace, env, wedge, readDenials = false).output.lines()
+            listOf("inner denies", "moved in", "stuck $storage", "made", "free", "dated ahead").forEach {
+                assertContains(wedged, it, "$name: $wedged")
+            }
+            assertEquals(listOf("mode refused", "flags refused", "acl refused"), wedged.filter { " set" in it || " refused" in it }, name)
+
+            // Before the next start, as ClaudeSandbox.prepare does.
+            agentHome.writeConfig()
+
+            assertFalse(Files.exists(storage, LinkOption.NOFOLLOW_LINKS), "$name: the full folder stays at the storage lock")
+            // An empty folder dated in the future is no lock a running Claude Code holds: it goes too.
+            assertFalse(Files.exists(refresh, LinkOption.NOFOLLOW_LINKS), "$name: a lock dated in the future stays")
+            assertEquals(emptyList(), agentHome.configNotes, name)
+            val taken = probe(profile, workspace, env, take, readDenials = false).output.lines()
+            assertContains(taken, "took $storage", "$name: $taken")
+            assertContains(taken, "took $refresh", "$name: $taken")
+            assertEquals(
+                emptyList(),
+                agentHome.configDir
+                    .toFile()
+                    .list()!!
+                    .filter { it.startsWith(".loop-gone-") },
+                "$name",
+            )
+        }
+    }
+
+    @Test
+    fun `Loop-300 the sign in, agent and reviewer profiles make and remove the storage lock, nothing in or beside it, no config`() {
+        val root = base.resolve("locks").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val agentHome = ClaudeAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val session = root.resolve("session").createDirectories()
+        val sessionConfig = session.resolve("config")
+        agentHome.prepareSession(sessionConfig)
+        // The owner's folder, which a link an agent put at a lock's name points to while the profiles are built.
+        val owner = home.resolve("Documents").createDirectories()
+        val locks = listOf(agentHome.storageLock, agentHome.refreshLock)
+        locks.forEach { Files.createSymbolicLink(it, owner) }
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = session, loopHome = loopHome)
+        val needs = agentHome.needs(sessionConfig)
+        val signInTemp = root.resolve("sign-in-tmp").createDirectories()
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "sign in" to
+                    Profiles
+                        .agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.signInNeeds(), loopHome, signInTemp, paths)
+                        .getOrThrow(),
+            )
+        val config =
+            listOf(".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents/planted.md", ".claude/planted.json")
+                .map(agentHome.root::resolve)
+        // Each lock: a write through the link refused, the link removed, then the lock made, its times set and removed as
+        // Claude Code's lock does, while a file in it or beside it is refused.
+        val script =
+            "for lock in ${locks.joinToString(" ") { "'$it'" }}; do\n" +
+                "  if (echo planted > \"${'$'}lock/through\") 2> /dev/null; then echo \"through ${'$'}lock\"; fi\n" +
+                "  rm -f \"${'$'}lock\" 2> /dev/null\n" +
+                "  if mkdir \"${'$'}lock\" 2> /dev/null; then echo \"made ${'$'}lock\"; else echo \"refused ${'$'}lock\"; fi\n" +
+                "  if touch \"${'$'}lock\" 2> /dev/null && [ -d \"${'$'}lock\" ]; then echo \"touched ${'$'}lock\"; fi\n" +
+                "  if (echo planted > \"${'$'}lock/inside\") 2> /dev/null; then echo \"inside ${'$'}lock\"; fi\n" +
+                "  if (echo planted > \"${'$'}lock.beside\") 2> /dev/null; then echo \"beside ${'$'}lock\"; fi\n" +
+                "  if rmdir \"${'$'}lock\" 2> /dev/null; then echo \"removed ${'$'}lock\"; fi\n" +
+                "done\n" +
+                "for target in ${config.joinToString(" ") { "'$it'" }}; do\n" +
+                "  if (echo planted > \"${'$'}target\") 2> /dev/null; then echo \"wrote ${'$'}target\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user)
+
+        // Only the exits are checked, so no case waits for the denials.
+        val said =
+            profiles.mapValues { (name, profile) ->
+                // The link back at each lock's name, as the agent left it, before each probe.
+                locks.forEach {
+                    Files.deleteIfExists(it)
+                    Files.createSymbolicLink(it, owner)
+                }
+                val cwd = if (name == "sign in") agentHome.root else workspace
+                val temp = if (name == "sign in") signInTemp else session
+                probe(profile, cwd, env + ("TMPDIR" to temp.toString()), script, readDenials = false).output.lines().toSet()
+            }
+
+        val storage = agentHome.storageLock
+        val refresh = agentHome.refreshLock
+        val lockLines = { lock: Path -> setOf("made $lock", "touched $lock", "removed $lock") }
+        assertEquals(lockLines(storage) + lockLines(refresh), said.getValue("agent").filter { " /" in it }.toSet(), "agent")
+        assertEquals(lockLines(storage) + lockLines(refresh), said.getValue("reviewer").filter { " /" in it }.toSet(), "reviewer")
+        // The sign in saves the login, never refreshes a token: the refresh lock stays out of its reach.
+        assertEquals(lockLines(storage) + setOf("refused $refresh"), said.getValue("sign in").filter { " /" in it }.toSet(), "sign in")
+        assertEquals(emptyList(), owner.toFile().list()?.toList(), "a profile wrote through a link at a lock's name")
+        assertEquals("{}\n", agentHome.settings.readText())
+        assertFalse(agentHome.configDir.resolve("CLAUDE.md").exists())
     }
 
     @Test
@@ -1534,6 +1748,9 @@ class ClaudeCodeSeatbeltTest {
                 "  }\n" +
                 "  select(undef, undef, undef, 0.1);\n" +
                 "}\n"
+
+        /** A wait past the second a keychain item's modification date ends in, so a later save has a later date (Loop-300). */
+        const val SECOND_AND_MORE = 1_100L
 
         /** The value of every stand in login item, never Claude Code's. */
         val STAND_IN_LOGIN = "stand-in-login-" + UUID.randomUUID()
