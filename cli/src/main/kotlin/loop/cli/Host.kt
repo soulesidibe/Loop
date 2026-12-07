@@ -14,6 +14,7 @@ import loop.api.TrackerContext
 import loop.api.TrackerError
 import loop.api.isBasicEnvName
 import loop.core.resources.ResourceCheck
+import loop.core.sandbox.HostPaths
 import loop.core.sandbox.SandboxCheck
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainReference
@@ -100,6 +101,8 @@ class Host(
     private val runners: Result<RunnerPlugins>? = null,
     /** Tests may inject sandbox plugins instead of discovering them through ServiceLoader. */
     private val sandboxes: Result<SandboxPlugins>? = null,
+    /** Tests may inject host paths so sign-in tests run off macOS without `getconf DARWIN_USER_TEMP_DIR`. */
+    private val hostPathsOverride: Result<HostPaths>? = null,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -154,6 +157,9 @@ class Host(
     val sandboxPlugins: Result<SandboxPlugins> by lazy {
         sandboxes ?: pluginFolder.fold(onSuccess = { SandboxPlugins.discover(it) }, onFailure = { Result.failure(it) })
     }
+
+    /** The host paths of this machine for sandbox profiles, overridable by tests running off macOS. */
+    fun resolveHostPaths(): Result<HostPaths> = hostPathsOverride ?: hostPaths(rawEnv, home, keychain.file)
 
     /**
      * The [WorkflowLoader] every command uses: this env and home, [trackerPlugins], [runnerPlugins] and

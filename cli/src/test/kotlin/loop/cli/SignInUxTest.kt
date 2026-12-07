@@ -7,6 +7,7 @@ import loop.api.SandboxDenial
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
 import loop.api.SandboxedCommand
+import loop.core.sandbox.HostPaths
 import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.codex.CodexAgentHome
 import org.junit.jupiter.api.io.TempDir
@@ -91,6 +92,7 @@ class SignInUxTest {
                 "PATH" to "/usr/bin:/bin",
                 "USER" to "tester",
             )
+        val cache = tmp.parent.resolve("cache").createDirectories()
         return Host(
             env = env,
             launcherProperty = null,
@@ -98,6 +100,16 @@ class SignInUxTest {
             excludeFromBackup = { Result.success(Unit) },
             excludeCodexHomeFromBackup = { Result.success(Unit) },
             sandboxes = SandboxPlugins.of(listOf(PluginFolder.Found(provider, "test"))),
+            hostPathsOverride =
+                Result.success(
+                    HostPaths(
+                        home = home,
+                        userTemp = tmp,
+                        userCache = cache,
+                        keychainFile = home.resolve("Library/Keychains/loop.keychain-db"),
+                        agentPath = "/usr/bin:/bin",
+                    ),
+                ),
         )
     }
 
