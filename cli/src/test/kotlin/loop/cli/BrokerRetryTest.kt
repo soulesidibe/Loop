@@ -98,6 +98,7 @@ class BrokerRetryTest {
 
     @Test
     fun `a reply lost after the request was sent is asked again with the same request id`() {
+        UnixSockets.assumeConnect()
         broker(drops = 1).use {
             val result = comment()
 
@@ -109,6 +110,7 @@ class BrokerRetryTest {
 
     @Test
     fun `a reply lost twice says the request may be queued, never that nothing was`() {
+        UnixSockets.assumeConnect()
         broker(drops = 2).use {
             val result = comment()
 

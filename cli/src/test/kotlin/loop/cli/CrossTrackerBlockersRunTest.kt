@@ -184,6 +184,7 @@ class CrossTrackerBlockersRunTest {
 
     @Test
     fun `a files issue blocked by an open GitHub issue is skipped, and dispatched once the blocker reads closed`() {
+        UnixSockets.assumeConnect()
         writeAgent()
         writeWorkflow()
         fileIssue("l-1", "Write hello.txt.\n\nBlocked by gh:26")

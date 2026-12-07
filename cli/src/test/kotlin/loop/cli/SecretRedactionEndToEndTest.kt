@@ -40,6 +40,7 @@ class SecretRedactionEndToEndTest {
 
     @Test
     fun `a config secret echoed by the agent and a hook leaves no trace in the store, the loop home or the output`() {
+        UnixSockets.assumeConnect()
         val secret = "Lp7secretQ93xZ0vK2mN5"
         val workspaces = root.resolve("ws-root")
         fixture.writeWorkflow(extra = "hooks:\n  after_create: echo \"hook sees $secret\"")

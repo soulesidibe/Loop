@@ -29,6 +29,7 @@ class RunCommandTest {
 
     @Test
     fun `issue ends in review and the script file is in the workspace`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -42,6 +43,7 @@ class RunCommandTest {
 
     @Test
     fun `only eligible issues are dispatched`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val untouched =
             listOf(
@@ -65,6 +67,7 @@ class RunCommandTest {
 
     @Test
     fun `question round trip through needs_info resumes in the same workspace`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         showDescriptionInPrompt()
         fixture.agentScript.writeText(
@@ -180,6 +183,7 @@ class RunCommandTest {
 
     @Test
     fun `bl-06 the description warning never stops the run, preflight passes and the issue is dispatched`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -194,6 +198,7 @@ class RunCommandTest {
 
     @Test
     fun `rework after review resumes in the same workspace`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         fixture.agentScript.writeText(
             """
@@ -322,6 +327,7 @@ class RunCommandTest {
 
     @Test
     fun `stdout summarizes the attempts`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -345,6 +351,7 @@ class RunCommandTest {
 
     @Test
     fun `run defaults to WORKFLOW md in the current folder`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
 
         val result = fixture.loop("run", "--once", cwd = fixture.projectDir)
@@ -479,6 +486,7 @@ class RunCommandTest {
 
     @Test
     fun `17_3 a malformed issue file is logged as omitted and the other issues are dispatched`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val broken = fixture.issueFile("t-2").resolveSibling("t-2-broken.md")
         broken.writeText("---\nid: t-2\nstate: todo\n---\nno title\n")
@@ -496,6 +504,7 @@ class RunCommandTest {
 
     @Test
     fun `explicit path wins over WORKFLOW md in the current folder`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val elsewhere = root.resolve("elsewhere").createDirectories()
         elsewhere.resolve("WORKFLOW.md").writeText("---\n- not a map\n---\nbroken\n")
@@ -619,6 +628,7 @@ class RunCommandTest {
 
     @Test
     fun `three turns on one session then review`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.agentScript.writeText(
             """

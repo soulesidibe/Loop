@@ -67,6 +67,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `a finished attempt moves nothing and the exit is 5`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))
@@ -84,6 +85,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `an attempt of another issue moves nothing and the exit is 5`() {
+        UnixSockets.assumeConnect()
         val mine = fixture.issue("t-1")
         val other = fixture.issue("t-3")
         val before = mapOf(mine to mine.readBytes(), other to other.readBytes())
@@ -102,6 +104,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `m4-12 the attempt of a namespaced issue takes its native LOOP_ISSUE_ID with LOOP_TRACKER_ID`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "default:t-1").copy(issueIdentifier = "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1") + ("LOOP_TRACKER_ID" to "default")
@@ -153,6 +156,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `m2-23 with the github tracker a move to review or needs_info is queued, and another state is refused`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1")
@@ -186,6 +190,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `a move is queued from the snapshot alone, with no LOOP_WORKFLOW and WORKFLOW md deleted`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -254,6 +259,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `a requests folder that is gone queues nothing and the exit is 5`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1")
@@ -271,6 +277,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `m4-47 a snapshot written before m4-47 still queues a move of its own issue`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1")
@@ -284,6 +291,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `m4-47 a snapshot written before m4-47 still queues a move of a namespaced issue with LOOP_TRACKER_ID`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "default:t-1").copy(issueIdentifier = "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1") + ("LOOP_TRACKER_ID" to "default")
@@ -297,6 +305,7 @@ class ToolMoveCommandTest {
 
     @Test
     fun `m4-47 a snapshot written before m4-47 still refuses an attempt of another issue`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-3")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-3"))

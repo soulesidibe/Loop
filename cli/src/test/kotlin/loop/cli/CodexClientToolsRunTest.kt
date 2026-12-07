@@ -48,6 +48,7 @@ class CodexClientToolsRunTest {
 
     @Test
     fun `17_5 item 16 a Codex session's comment and move act on the tracker host side, and a refused move gets a failure result`() {
+        UnixSockets.assumeConnect()
         val codex =
             fakeCodex(
                 "comment" to buildJsonObject { put("text", question) },
@@ -88,6 +89,7 @@ class CodexClientToolsRunTest {
 
     @Test
     fun `17_5 item 16 a Codex session's submit_result is recorded and verified, and the session gets the reply`() {
+        UnixSockets.assumeConnect()
         val result =
             buildJsonObject {
                 put("status", "done")
@@ -123,6 +125,7 @@ class CodexClientToolsRunTest {
 
     @Test
     fun `m4-14 with a files and a GitHub tracker each Codex session's comment and move reach its issue's own tracker only`() {
+        UnixSockets.assumeConnect()
         RecordedGitHubIssue().use { github ->
             val codex =
                 fakeCodex(

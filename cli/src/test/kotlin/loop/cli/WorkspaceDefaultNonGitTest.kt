@@ -41,6 +41,7 @@ class WorkspaceDefaultNonGitTest {
 
     @Test
     fun `on a project that is not a git repository the default is hooks and a kind runs as today`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.writeWorkflow(extra = "hooks:\n  after_create: echo made by the hooks > marker.txt\n$kind", git = null)
         assertFalse("git:" in fixture.workflow.readText(), "no workspace.git line")
@@ -61,6 +62,7 @@ class WorkspaceDefaultNonGitTest {
 
     @Test
     fun `on a git repository the default is clone`() {
+        UnixSockets.assumeConnect()
         val seen = Files.createDirectories(root.resolve("seen"))
         fixture.issue("t-1")
         fixture.agentScript.writeText(

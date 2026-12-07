@@ -85,6 +85,7 @@ class DrainCommandTest {
 
     @Test
     fun `loop drain lets the running attempt finish, verify and deliver, starts nothing new, then the run exits 0`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         gatedAgent()

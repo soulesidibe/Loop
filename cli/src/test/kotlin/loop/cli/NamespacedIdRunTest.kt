@@ -57,6 +57,7 @@ class NamespacedIdRunTest {
 
     @Test
     fun `m4-12 events, rows, ledger lines and logs carry the namespaced id, the workspace and variables stay native`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
 
         val result = fixture.loop("run", "--once")
@@ -94,6 +95,7 @@ class NamespacedIdRunTest {
 
     @Test
     fun `m4-47 a project with trackers shows the namespaced id in its logs and its human log, the primary's included`() {
+        UnixSockets.assumeConnect()
         fixture.projectDir.resolve("other").createDirectories()
         fixture.workflow.writeText(
             fixture.workflow
@@ -114,6 +116,7 @@ class NamespacedIdRunTest {
 
     @Test
     fun `m4-12 a store and a ledger written before are read with their bare ids as the primary tracker's, never rewritten`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.issue("t-2")
         writtenBefore()

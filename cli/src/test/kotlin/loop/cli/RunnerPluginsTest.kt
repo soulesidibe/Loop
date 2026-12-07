@@ -217,6 +217,7 @@ class RunnerPluginsTest {
 
     @Test
     fun `a JAR provider runs an attempt end to end through the installed launcher`() {
+        UnixSockets.assumeConnect()
         PluginJars.build(root.resolve("build"), fixture.loopHome.resolve("plugins").createDirectories(), "JarRunnerProvider", "jar-runner")
         useRunner("jar-runner", "    script: \"${fixture.agentScript}\"\n")
         fixture.issue("m3-04")

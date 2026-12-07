@@ -35,6 +35,7 @@ class HookEnvAllowListTest {
 
     @Test
     fun `the workspace hooks and the notice hook keep only the basic names, hooks env_allow and the LOOP variables`() {
+        UnixSockets.assumeConnect()
         val createDump = root.resolve("after-create-env.txt")
         val noticeDump = root.resolve("notice-env.txt")
         fixture.writeWorkflow(

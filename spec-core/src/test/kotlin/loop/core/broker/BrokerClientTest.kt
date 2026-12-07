@@ -71,6 +71,7 @@ class BrokerClientTest {
 
     @Test
     fun `a connection closed after the request was sent is a lost reply`() {
+        UnixSockets.assumeConnect()
         server { it.close() }.use {
             val result = runBlocking { BrokerClient(socket, 2_000.milliseconds).send(request) }
 
@@ -80,6 +81,7 @@ class BrokerClientTest {
 
     @Test
     fun `a timeout after the request was sent is a lost reply, which says it may be queued`() {
+        UnixSockets.assumeConnect()
         server { Thread.sleep(5_000) }.use {
             val result = runBlocking { BrokerClient(socket, 300.milliseconds).send(request) }
 
@@ -90,6 +92,7 @@ class BrokerClientTest {
 
     @Test
     fun `a request the broker refuses as too large before it is read in full gets that refusal, not a broken pipe`() {
+        UnixSockets.assumeConnect()
         val broker =
             BrokerSocket
                 .open(
@@ -109,6 +112,7 @@ class BrokerClientTest {
 
     @Test
     fun `a reply is read as before`() {
+        UnixSockets.assumeConnect()
         server { channel ->
             channel.write(ByteBuffer.wrap((encodeReply(BrokerReply(ok = true, issue = "t-1")) + "\n").toByteArray()))
             channel.close()
@@ -121,6 +125,7 @@ class BrokerClientTest {
 
     @Test
     fun `a reply line is the answer as soon as its newline comes, even when the connection stays open`() {
+        UnixSockets.assumeConnect()
         server { channel ->
             channel.write(ByteBuffer.wrap((encodeReply(BrokerReply(ok = true, issue = "t-1")) + "\n").toByteArray()))
             Thread.sleep(5_000)
@@ -133,6 +138,7 @@ class BrokerClientTest {
 
     @Test
     fun `a refusal written before the request was read is the answer, though the close resets the connection`() {
+        UnixSockets.assumeConnect()
         // Reads nothing: on Linux the close of a connection with unread input resets it, after the reply line.
         val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).bind(UnixDomainSocketAddress.of(socket))
         val refusal = encodeReply(BrokerReply.refused("refused", BrokerReply.EXIT_NOT_LIVE)) + "\n"

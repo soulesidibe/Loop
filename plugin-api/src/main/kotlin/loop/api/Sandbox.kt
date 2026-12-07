@@ -160,18 +160,12 @@ public data class SandboxNetwork(
  *   as the rules above say. Only literal paths.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
  *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
- * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path, and any socket under a
- *   folder of [unixSocketFolders] (m5-40), by its real path. [network] says the rest.
+ * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
  * - [pseudoTerminal] makes `/dev/ptmx` and `/dev/ttys*` writable, for a runner that declares it needs one; the process
  *   starts in a new session with no controlling terminal either way.
  * - [otherProcesses] lets the process inspect and signal every process outside its sandbox too (m5-26): `xcodebuild
  *   test` watches the test host a simulator started, and stops it. Only a check that holds a resource whose provider
  *   asks for it gets it, an iOS simulator, whose checks already run host commands outside the profile (open question 11).
- *
- * [unixSocketFolders] is empty but in the check and holdout profiles (m5-40), which name the check's own temporary
- * folder there: a build's tests bind and connect to Unix sockets in their `TMPDIR`, and only that check's processes can
- * write there, so the connect reaches only sockets the check made itself. A provider that renders no such rule keeps every
- * other profile as before.
  */
 public data class SandboxProfile(
     public val writable: List<SandboxPath> = emptyList(),
@@ -191,7 +185,6 @@ public data class SandboxProfile(
     public val pinned: List<SandboxPath> = emptyList(),
     public val otherProcesses: Boolean = false,
     public val unwritable: List<SandboxPath> = emptyList(),
-    public val unixSocketFolders: List<String> = emptyList(),
 )
 
 /**

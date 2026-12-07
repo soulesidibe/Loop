@@ -117,6 +117,7 @@ class FileFollowupTest {
 
     @Test
     fun `a file_followup over loop tool mcp is queued, then filed needs-triage in the parent's files tracker and named`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(activeStates = listOf("todo", "in_progress"))
         fixture.issue("t-1")
         agent(
@@ -166,6 +167,7 @@ class FileFollowupTest {
 
     @Test
     fun `with kinds kind followup tracker set the follow up goes to that tracker, here GitHub on recorded responses`() {
+        UnixSockets.assumeConnect()
         RecordedGitHubIssue().use { github ->
             fixture.writeWorkflow(
                 activeStates = listOf("todo", "in_progress"),
@@ -240,6 +242,7 @@ class FileFollowupTest {
 
     @Test
     fun `past the limit per attempt file_followup is a structured failure and the turn goes on`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(activeStates = listOf("todo", "in_progress"))
         fixture.issue("t-1")
         agent(

@@ -137,6 +137,7 @@ class SendBackCommandTest {
 
     @Test
     fun `loop send-back ends an approval wait, comments the reason, and the next prompt carries it as verify findings`() {
+        UnixSockets.assumeConnect()
         loopMode()
         fixture.issue("t-1")
         savingAgent()
@@ -166,6 +167,7 @@ class SendBackCommandTest {
 
     @Test
     fun `an approved wait is sent back too, and is never delivered`() {
+        UnixSockets.assumeConnect()
         loopMode()
         fixture.issue("t-1")
         savingAgent()
@@ -184,6 +186,7 @@ class SendBackCommandTest {
 
     @Test
     fun `a send back takes no max_attempts slot, an issue with no slot left is sent back and dispatches again`() {
+        UnixSockets.assumeConnect()
         loopMode("retries:\n  max_attempts: 1")
         fixture.issue("t-1")
         savingAgent()
@@ -202,6 +205,7 @@ class SendBackCommandTest {
 
     @Test
     fun `sent_back and the send_back human touch are recorded, the touch counted in the next ledger row, and loop trace prints it`() {
+        UnixSockets.assumeConnect()
         loopMode()
         fixture.issue("t-1")
         savingAgent()

@@ -33,6 +33,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `a claude-code attempt moves the issue to review and traces the Claude session and usage`() {
+        UnixSockets.assumeConnect()
         val claude = fakeClaude()
         fixture.workflow.writeText(
             """
@@ -75,6 +76,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `an estimate crossing 10M mid turn records an estimated threshold before the turn ends, the hook told`() {
+        UnixSockets.assumeConnect()
         val hookOut = root.resolve("hook-out.txt")
         val claude = estimatingClaude()
         fixture.workflow.writeText(
@@ -106,6 +108,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `a turn woken by a background task puts the sum of its result lines in the ledger line and the attempt row (bl-25)`() {
+        UnixSockets.assumeConnect()
         // m3-07: the wake comes between turns, so the next turn reads it and counts it.
         fixture.workflow.writeText(claudeWorkflow(wakingClaude()))
         fixture.issue("t-1")
@@ -207,6 +210,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `m3-11 a session over the soft limit is rotated at its turn end into a new claude process, without --resume`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("claude-calls")
         // m3-14: the prompt limit at the soft limit, 200 tokens of the 1000 token window, so the rotated prompt fits
         // whole and shows the brief as it is built. The m3-11 hard limit of 0.25, above the default of 0.21 (m4-02), so
@@ -270,6 +274,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `m3-12 an occupancy over the hard limit interrupts the turn at once and rotates into a new claude process, without --resume`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("claude-calls")
         fixture.workflow.writeText(hardLimitWorkflow(hardLimitClaude(calls, workingSpawns = 1)))
         fixture.issue("t-1")
@@ -473,6 +478,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `bl-210 a claude of the pinned major version runs, its version on the run started log line`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("calls.txt")
         fixture.workflow.writeText(claudeWorkflow(versionedClaude("2.9.1", calls)))
         fixture.issue("t-1")
@@ -490,6 +496,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `tracker provider credentials and the Anthropic keys are absent from the agent env, loop tool still works`() {
+        UnixSockets.assumeConnect()
         val envDump = root.resolve("agent-env.txt")
         val claude = fakeClaude(envDump)
         // `tracker.provider.token` is a credential the adapter would resolve itself: the loader
@@ -523,6 +530,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `a non-credential dollar var is absent from the agent env too, and loop tool moves the issue through the snapshot`() {
+        UnixSockets.assumeConnect()
         val envDump = root.resolve("agent-env.txt")
         val claude = fakeClaude(envDump)
         fixture.workflow.writeText(claudeWorkflow(claude, workspaceRoot = "${'$'}LOOP_TEST_WORKSPACES"))
@@ -543,6 +551,7 @@ class ClaudeCodeRunCommandTest {
 
     @Test
     fun `a var shared by tracker provider dir and workspace root is stripped, and loop tool still moves the issue`() {
+        UnixSockets.assumeConnect()
         val envDump = root.resolve("agent-env.txt")
         val claude = fakeClaude(envDump)
         fixture.workflow.writeText(

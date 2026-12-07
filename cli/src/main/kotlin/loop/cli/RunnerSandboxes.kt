@@ -242,8 +242,8 @@ private fun projectObjects(
  * the paths of this machine the agent's profile reads ([hostPaths], with the Gradle user home of `sandbox.env`). A failure
  * names why it cannot be built: every command check then could not run, never outside the sandbox. A check that holds a
  * resource of `resources:` gets what the resource plugin of its kind declares (m5-26), such as the CoreSimulator services
- * of an iOS simulator. Each check's temporary folder is made in [CheckSandbox.TEMP_ROOT] (m5-40), where it reaches the
- * Unix sockets of its own tests.
+ * of an iOS simulator. Each check's temporary folder is made in [CheckSandbox.TEMP_ROOT] (m5-40), short enough for the
+ * Unix sockets its tests bind.
  */
 fun checkSandboxFor(
     workflow: WorkflowFile,
@@ -263,7 +263,7 @@ fun checkSandboxFor(
             loopHome = host.loopHome,
             workspaceRoot = workflow.workspaceRoot,
             host = paths,
-            // m5-40: `/private/tmp`, short enough for the Unix sockets of a check's tests, where every other profile denies
+            // m5-40: `/private/tmp`, short enough for the Unix sockets a check's tests bind, where every other profile denies
             // the check's `loop-check-*` folder as it does in the user temporary folder.
             tempRoot = CheckSandbox.TEMP_ROOT,
             projectObjects = projectObjects(workflow, host.rawEnv),

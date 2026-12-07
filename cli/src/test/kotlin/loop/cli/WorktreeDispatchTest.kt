@@ -25,6 +25,7 @@ class WorktreeDispatchTest {
 
     @Test
     fun `dispatch creates a worktree on the issue branch without the issues folder`() {
+        UnixSockets.assumeConnect()
         fixture.issue("m1-04")
         val repo = fixture.useGitWorktrees(beforeRunExtra = "env | grep '^LOOP_' > hook-env.txt")
 
@@ -64,6 +65,7 @@ class WorktreeDispatchTest {
 
     @Test
     fun `m4-12 an in flight primary workspace keeps its folder and branch, and after_create never runs again`() {
+        UnixSockets.assumeConnect()
         fixture.issue("m1-04")
         val repo = fixture.useGitWorktrees(beforeRunExtra = "env | grep '^LOOP_' > hook-env.txt")
         // Counts every after_create run, after the hook made the worktree.

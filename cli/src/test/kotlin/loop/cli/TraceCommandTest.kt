@@ -25,6 +25,7 @@ class TraceCommandTest {
 
     @Test
     fun `prints phases in order with their ids`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val run = fixture.loop("run", fixture.workflow.toString(), "--once")
         assertEquals(0, run.exitCode, run.toString())
@@ -1040,6 +1041,7 @@ class TraceCommandTest {
 
     @Test
     fun `m3-13 with the command runner the limit is the smallest window, and a prompt over it is recorded and logged, not cut`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(
             extra =
                 """
@@ -1069,6 +1071,7 @@ class TraceCommandTest {
 
     @Test
     fun `m3-14 a prompt over its limit is cut to fit, and the building prompt line and the human log say what each slot lost`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(
             extra =
                 """

@@ -86,6 +86,7 @@ class ToolBrokerSocketTest {
 
     @Test
     fun `a stale socket is removed at start`() {
+        UnixSockets.assumeConnect()
         val folder = tmp.resolve("loop").createDirectory()
         Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
         // A socket whose process is gone: bound, then closed without removing its file, as a killed run leaves it.
@@ -128,6 +129,7 @@ class ToolBrokerSocketTest {
 
     @Test
     fun `a request with a valid token is applied to its own attempt`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         waitingAgent(then = "")
         val run = fixture.start("run", "--once", fixture.workflow.toString(), env = env())
@@ -157,6 +159,7 @@ class ToolBrokerSocketTest {
 
     @Test
     fun `a request with a revoked or unknown token is refused`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         waitingAgent()
         val run = fixture.start("run", fixture.workflow.toString(), env = env())
@@ -192,6 +195,7 @@ class ToolBrokerSocketTest {
 
     @Test
     fun `a request naming another issue in a field still acts on the token's issue only`() {
+        UnixSockets.assumeConnect()
         // Since m5-16 the foreign field is refused: neither issue is touched, and the refusal is recorded on the token's issue only.
         fixture.issue("t-1")
         fixture.issue("t-2", labels = emptyList())

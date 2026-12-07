@@ -79,6 +79,7 @@ class HoldoutCommandTest {
 
     @Test
     fun `a failing holdout refutes the attempt and the guidance says a hidden check failed, without its content or output`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         hiddenCheck()
         recordingAgent(fixOn = 2)
@@ -191,6 +192,7 @@ class HoldoutCommandTest {
 
     @Test
     fun `LOOP_HOLDOUT exported on the host reaches neither the agent nor a visible check, only the holdout`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val script = hiddenCheck()
         script.writeText("#!/bin/sh\necho \"${'$'}LOOP_HOLDOUT\" > \"$inputs/holdout-env.txt\"\nexit 0\n")
@@ -222,6 +224,7 @@ class HoldoutCommandTest {
 
     @Test
     fun `with the sandbox kind none, the checks run as before, outside any profile and with no denial recorded`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val script = hiddenCheck()
         fixture.agentScript.toFile().writeText("#!/bin/sh\nset -e\ntouch fixed.txt\nloop tool move review\n")

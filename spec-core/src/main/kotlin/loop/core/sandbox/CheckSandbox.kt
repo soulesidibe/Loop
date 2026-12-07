@@ -24,7 +24,7 @@ import kotlin.time.Duration.Companion.minutes
  * ([Profiles.check], [Profiles.holdout]) from the workflow's `sandbox:` block [config], its deny list [deny], the check's
  * workspace and the [host]'s paths, and each process is wrapped by [sandbox], the provider's. Each check process gets a
  * temporary folder of its own under [tempRoot], its `TMPDIR`, removed once it ended; `loop run` gives [TEMP_ROOT] (m5-40),
- * where the check reaches the Unix sockets its tests bind ([Profiles.check]). A workspace reads the objects it
+ * where the path of a socket its tests bind stays short. A workspace reads the objects it
  * borrows from the project only when they are the project's object folder [projectObjects], null outside clone mode.
  * A check that holds a resource gets what the [resources] of its kind need (m5-26).
  */
@@ -134,10 +134,11 @@ class CheckSandbox(
 
         /**
          * Where `loop run` makes the checks' temporary folders (m5-40): the real path of `/tmp`, `/private/tmp` on macOS.
-         * Short, so a socket the check's tests bind in a folder of their own there, `<TMPDIR>/junit-<n>/loop/<8>.sock` of 87
-         * bytes for example, stays under the 102 bytes the JDK binds on macOS, where `loop run`'s own broker socket under
-         * a check folder of the user temporary folder took 106. Every other profile denies the `loop` prefix there, so no
-         * agent, hook or other check reads a check's folder.
+         * Short, so a socket the check's tests bind in a folder of their own there, the broker socket of a `loop run` they
+         * start, `<TMPDIR>/loop/<8>.sock` of 62 bytes for example, stays under the 102 bytes the JDK binds on macOS, where it
+         * took 106 under a check folder of the user temporary folder. The check binds it, and connects to none of them
+         * ([Profiles.check]). Every other profile denies the `loop` prefix there, so no agent, hook or other check reads a
+         * check's folder.
          */
         val TEMP_ROOT: Path get() = Profiles.real(Path.of("/tmp"))
 

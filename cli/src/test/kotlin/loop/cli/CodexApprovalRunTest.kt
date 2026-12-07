@@ -47,6 +47,7 @@ class CodexApprovalRunTest {
 
     @Test
     fun `m5-32 a Codex session's request_approval answers pending, then approved after loop approve --request`() {
+        UnixSockets.assumeConnect()
         val approved = root.resolve("approved")
         val codex = fakeCodex(approved)
         useCodex(codex)
