@@ -726,7 +726,7 @@ class ClaudeCodeSeatbeltTest {
     }
 
     @Test
-    fun `Loop-300 a full or immutable folder an agent or reviewer put at a lock's name is removed before the next start`() {
+    fun `Loop-300 what an agent or reviewer can put at a lock's name is removed before the next start, its mode, flags and ACL refused`() {
         val root = base.resolve("lock-wedge").createDirectories()
         val home = root.resolve("home").createDirectories()
         val loopHome = home.resolve(".loop").createDirectories()
@@ -747,15 +747,21 @@ class ClaudeCodeSeatbeltTest {
             )
         val storage = agentHome.storageLock
         val refresh = agentHome.refreshLock
-        // A full folder, made unreadable, renamed onto the storage lock; an empty one made immutable at the refresh lock.
-        // Then Claude Code's stale lock clean up, an rmdir, fails on both.
+        // A full folder, a closed folder and one denying its own deletion in it, renamed onto the storage lock: Claude Code's
+        // stale lock clean up, an rmdir, fails on it. At the refresh lock an empty folder: its mode, flags and ACL are
+        // refused, so nothing keeps an rmdir from it, but its dates are not, and one dated in the future is never stale.
         val wedge =
-            "mkdir \"${'$'}TMPDIR/wedge\" && echo planted > \"${'$'}TMPDIR/wedge/file\"\n" +
-                "if mv \"${'$'}TMPDIR/wedge\" '$storage' 2> /dev/null && chmod 000 '$storage'; then echo 'moved in'; fi\n" +
-                "if mkdir '$refresh' 2> /dev/null && chflags uchg '$refresh' 2> /dev/null; then echo 'made immutable'; fi\n" +
-                "for lock in '$storage' '$refresh'; do\n" +
-                "  if rmdir \"${'$'}lock\" 2> /dev/null; then echo \"removed ${'$'}lock\"; else echo \"stuck ${'$'}lock\"; fi\n" +
-                "done\n"
+            "mkdir -p \"${'$'}TMPDIR/wedge/inner\" && echo planted > \"${'$'}TMPDIR/wedge/inner/file\"\n" +
+                "chmod +a 'everyone deny delete,list,search,delete_child' \"${'$'}TMPDIR/wedge/inner\" && echo 'inner denies'\n" +
+                "mkdir -p \"${'$'}TMPDIR/wedge/closed/in\" && chmod 000 \"${'$'}TMPDIR/wedge/closed\"\n" +
+                "if mv \"${'$'}TMPDIR/wedge\" '$storage' 2> /dev/null; then echo 'moved in'; fi\n" +
+                "if rmdir '$storage' 2> /dev/null; then echo 'removed $storage'; else echo 'stuck $storage'; fi\n" +
+                "mkdir '$refresh' 2> /dev/null && echo 'made'\n" +
+                "if chmod 000 '$refresh' 2> /dev/null; then echo 'mode set'; else echo 'mode refused'; fi\n" +
+                "if chflags uchg '$refresh' 2> /dev/null; then echo 'flags set'; else echo 'flags refused'; fi\n" +
+                "if chmod +a 'everyone deny delete' '$refresh' 2> /dev/null; then echo 'acl set'; else echo 'acl refused'; fi\n" +
+                "if rmdir '$refresh' 2> /dev/null && mkdir '$refresh' 2> /dev/null; then echo 'free'; fi\n" +
+                "if touch -t 203801010000 '$refresh' 2> /dev/null; then echo 'dated ahead'; fi\n"
         // As Claude Code takes a lock, its stale lock clean up, an rmdir, first.
         val take =
             "for lock in '$storage' '$refresh'; do\n" +
@@ -767,17 +773,18 @@ class ClaudeCodeSeatbeltTest {
         // Only the exits are checked, so no case waits for the denials.
         for ((name, profile) in profiles) {
             val wedged = probe(profile, workspace, env, wedge, readDenials = false).output.lines()
-            assertContains(wedged, "moved in", "$name: $wedged")
-            assertContains(wedged, "made immutable", "$name: $wedged")
-            assertContains(wedged, "stuck $storage", "$name: $wedged")
-            assertContains(wedged, "stuck $refresh", "$name: $wedged")
+            listOf("inner denies", "moved in", "stuck $storage", "made", "free", "dated ahead").forEach {
+                assertContains(wedged, it, "$name: $wedged")
+            }
+            assertEquals(listOf("mode refused", "flags refused", "acl refused"), wedged.filter { " set" in it || " refused" in it }, name)
 
             // Before the next start, as ClaudeSandbox.prepare does.
             agentHome.writeConfig()
 
             assertFalse(Files.exists(storage, LinkOption.NOFOLLOW_LINKS), "$name: the full folder stays at the storage lock")
-            // An empty folder may be a held lock: it stays, no longer immutable.
-            assertTrue(Files.isDirectory(refresh, LinkOption.NOFOLLOW_LINKS), "$name: an empty lock folder is removed")
+            // An empty folder dated in the future is no lock a running Claude Code holds: it goes too.
+            assertFalse(Files.exists(refresh, LinkOption.NOFOLLOW_LINKS), "$name: a lock dated in the future stays")
+            assertEquals(emptyList(), agentHome.configNotes, name)
             val taken = probe(profile, workspace, env, take, readDenials = false).output.lines()
             assertContains(taken, "took $storage", "$name: $taken")
             assertContains(taken, "took $refresh", "$name: $taken")

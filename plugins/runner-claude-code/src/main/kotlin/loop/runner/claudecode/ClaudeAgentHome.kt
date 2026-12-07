@@ -13,6 +13,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.time.Duration
 import java.time.Instant
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
@@ -38,8 +39,9 @@ import kotlin.io.path.writeText
  * The locks (Loop-300): Claude Code 2.1.330 saves every change of its secure storage, the login of the sign in and the
  * token of a refresh, under a lock it takes with `mkdir` of [storageLock] in [configDir], its
  * `CLAUDE_SECURESTORAGE_CONFIG_DIR`, and gives the save up, saying nothing, when the `mkdir` fails; a token refresh
- * takes [refreshLock] there first. Each is writable by its literal path only, never [configDir] whole, and anything an
- * agent put at either name but an empty folder is removed before each start and before the sign in ([removePlantedLocks]).
+ * takes [refreshLock] there first. Each can be made, removed, renamed onto and dated by its literal path only, never
+ * [configDir] whole, and anything an agent put at either name but a lock a running Claude Code may hold is removed
+ * before each start and before the sign in ([removePlantedLocks]).
  *
  * The keychain holds only Claude Code's login, which the agent may read anyway, so its password is empty. Loop makes it
  * the default and only user keychain of that `HOME` ([AgentKeychain.create]) with `HOME` set to the agent home, through a
@@ -146,8 +148,8 @@ class ClaudeAgentHome(
     /**
      * Makes the agent home's folders, mode 0700, and rewrites what Claude Code loads as config: `settings.json` is Loop's
      * ([SETTINGS_JSON]), `CLAUDE.md` is removed, `agents/`, `skills/`, `commands/` and `plugins/` are emptied, and the
-     * config keys of `.claude.json` ([resetGlobalConfig]) are reset, and what stands at a lock's name but an empty folder
-     * removed ([removePlantedLocks]). Run before each start of Claude Code in the agent home and before the sign in.
+     * config keys of `.claude.json` ([resetGlobalConfig]) are reset, and what stands at a lock's name but a lock a
+     * running Claude Code may hold removed ([removePlantedLocks]). Run before each start of Claude Code in the agent home and before the sign in.
      */
     override fun writeConfig() {
         ownFolders()
@@ -202,34 +204,113 @@ class ClaudeAgentHome(
         runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
 
     /**
-     * Removes what stands at the name of [storageLock] or [refreshLock] unless it is an empty folder, the lock Claude Code
-     * makes (Loop-300). Every agent and reviewer writes those names, the entry's flags and mode included: a link, a file,
-     * or a folder that holds anything (a rename of a full folder onto the name passes the literal rule) would keep Claude
-     * Code from ever taking the lock, since its stale lock clean up is an `rmdir`, and no profile can empty the folder;
-     * so would an immutable entry (`chflags uchg`), which can be neither renamed nor removed. So the entry's flags are
-     * cleared first, never following a link ([AgentFolders.clearFlags]). Then an entry that is no empty folder is moved,
-     * in one rename that moves a link itself, to a fresh `.loop-gone-lock-` name in [configDir], which no profile writes,
-     * its tree opened to its owner there ([AgentFolders.loosen]) and deleted, never following a link ([SafeTree.remove]).
+     * Clears what stands at the name of [storageLock] or [refreshLock], keeping only a lock a running Claude Code may hold,
+     * an empty folder dated from its stale time ago ([STORAGE_STALE], [REFRESH_STALE], as Claude Code 2.1.330 takes
+     * them) to [FUTURE_TOLERANCE] ahead, since the lock library dates a lock it takes up to a second ahead (Loop-300).
      *
-     * An empty folder there is a lock a running Claude Code may hold, so it stays. Claude Code removes it itself once it
-     * is stale, older than its 15 or 60 seconds, so Loop does not remove an old one either: a held lock is touched every
-     * few seconds, and only a process that keeps touching it, which Loop cannot stop, keeps it from going stale.
+     * Every agent and reviewer can make, remove, rename onto and date those names, and nothing else there: the profile
+     * refuses an entry's mode, flags, ACL and extended attributes there ([loop.api.SandboxProfile.locks]). Anything else
+     * would keep Claude Code from its lock for good, every later token refresh and save failing: a link, a file, or a
+     * folder that holds anything, since Claude Code's stale lock clean up is an `rmdir`; an empty folder dated in the
+     * future, which Claude Code never takes for stale; an entry renamed in that is immutable (`chflags uchg`) or denies
+     * its own deletion in its ACL, which a rename onto the name refuses, but which [AgentFolders] still clears. So the
+     * entry's flags and ACL are cleared first, never following a link ([AgentFolders.clearFlags],
+     * [AgentFolders.clearAcl]). Then an entry that is no held lock is moved, in one rename that moves a link itself, to a
+     * fresh `.loop-gone-lock-` name in [configDir], which no profile writes, its tree's flags and ACLs cleared and its
+     * folders opened there ([AgentFolders.loosen]) and deleted, never following a link ([SafeTree.remove]). An empty
+     * folder older than its stale time is removed too: Claude Code would remove it itself. One that cannot be deleted
+     * stays under its moved name, a [configNotes] sentence each start, which also tries every such name again.
      *
-     * What remains: the check of an empty folder and the rename are two steps, so a process an agent left running can
-     * still swap a full folder in between, or put one back after, and the name stays taken until the next start or sign
-     * in runs this again. Nothing planted there reaches any file outside the name: every profile names the lock itself,
-     * never what a link there points to. Gives what it removed; throws when the name is still taken after a removal.
+     * What remains: the check and the rename are two steps, so a process an agent left running can put an entry back
+     * between them or after. It is checked again up to [ATTEMPTS] times; past that the start refuses with a sentence
+     * that says so, and a process that keeps touching an empty folder keeps it held. Nothing put there reaches any file
+     * outside the name: every profile names the lock itself, never what a link there points to. Gives what it removed.
      */
-    fun removePlantedLocks(): List<Path> =
-        listOf(storageLock, refreshLock).filter { lock ->
-            if (!Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) return@filter false
-            AgentFolders.clearFlags(lock)
-            if (emptyFolder(lock)) return@filter false
-            // A failure of the deletion after the move leaves the name free, and the tree out of every profile's reach.
-            SafeTree.remove(lock, configDir, "could not remove $lock", LOCK_GONE_PREFIX, AgentFolders::loosen)
-            check(!Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) { "could not remove $lock, which keeps Claude Code from its lock" }
-            true
+    fun removePlantedLocks(now: Instant = Instant.now()): List<Path> {
+        val found = mutableListOf<String>()
+        configDir.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }?.let { dir ->
+            Files.newDirectoryStream(dir, "$LOCK_GONE_PREFIX*").use { it.toList() }.forEach { gone ->
+                moveAndDelete(gone, "could not delete $gone, a lock entry an agent put there").left?.let { found += it }
+            }
         }
+        val removed =
+            listOf(storageLock to STORAGE_STALE, refreshLock to REFRESH_STALE).filter { (lock, stale) ->
+                removePlanted(lock, stale, now, found)
+            }
+        notes = found
+        return removed.map { it.first }
+    }
+
+    /** Clears what stands at [lock] but a lock held within [stale] of [now], a sentence in [found] for a tree left. */
+    private fun removePlanted(
+        lock: Path,
+        stale: Duration,
+        now: Instant,
+        found: MutableList<String>,
+    ): Boolean {
+        var removed = false
+        var why: String? = null
+        repeat(ATTEMPTS) {
+            if (!Files.exists(lock, LinkOption.NOFOLLOW_LINKS)) return removed
+            AgentFolders.clearFlags(lock)
+            AgentFolders.clearAcl(lock)
+            if (held(lock, stale, now)) return removed
+            val gone = moveAndDelete(lock, "could not delete what an agent put at $lock")
+            why = gone.why
+            gone.left?.let { found += it }
+            if (gone.moved) removed = true
+        }
+        check(!Files.exists(lock, LinkOption.NOFOLLOW_LINKS) || held(lock, stale, now)) {
+            "could not remove $lock, which keeps Claude Code from its lock${why?.let { " ($it)" }.orEmpty()}: a process an agent " +
+                "left running may keep putting an entry there, stop it or remove the entry by hand"
+        }
+        return removed
+    }
+
+    /**
+     * What became of an entry [moveAndDelete] took: whether it was [moved] aside, [why] a step failed, and, when it was
+     * moved but is still there under its moved name, the sentence that says so, [left].
+     */
+    private class Gone(
+        val moved: Boolean,
+        val why: String?,
+        val left: String?,
+    )
+
+    /**
+     * Moves [entry] to a fresh `.loop-gone-lock-` name in [configDir], clears and opens its tree there and deletes it
+     * ([SafeTree.remove], [AgentFolders.loosen]). A tree moved but not deleted leaves its name free and stays out of
+     * every profile's reach, so it is only said; a link removed alone is no failure.
+     */
+    private fun moveAndDelete(
+        entry: Path,
+        prefix: String,
+    ): Gone {
+        var moved: Path? = null
+        val why =
+            SafeTree.remove(entry, configDir, prefix, LOCK_GONE_PREFIX) { tree ->
+                moved = tree
+                AgentFolders.loosen(tree)
+            }
+        val left = moved?.takeIf { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
+        return Gone(moved != null, why, left?.let { "$why, now $it; remove it by hand" })
+    }
+
+    /** Whether [lock] is a lock a running Claude Code may hold: an empty folder dated within [stale] of [now]. */
+    private fun held(
+        lock: Path,
+        stale: Duration,
+        now: Instant,
+    ): Boolean {
+        if (!emptyFolder(lock)) return false
+        val date = runCatching { Files.getLastModifiedTime(lock, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull() ?: return false
+        return !date.isBefore(now.minus(stale)) && !date.isAfter(now.plus(FUTURE_TOLERANCE))
+    }
+
+    private var notes: List<String> = emptyList()
+
+    /** What the last [removePlantedLocks] moved aside but could not delete, a sentence each. */
+    override val configNotes: List<String> get() = notes
 
     /** Whether [path] is a folder, not a link, that holds nothing. */
     private fun emptyFolder(path: Path): Boolean =
@@ -319,6 +400,18 @@ class ClaudeAgentHome(
 
         /** What a lock entry Loop removes is renamed to first, in the config folder, a name no profile writes. */
         private const val LOCK_GONE_PREFIX = ".loop-gone-lock-"
+
+        /** Claude Code 2.1.330 takes [storageLock] for stale 15 seconds after its date, `stale:15000`. */
+        val STORAGE_STALE: Duration = Duration.ofMillis(15_000)
+
+        /** Claude Code 2.1.330 takes [refreshLock] for stale 60 seconds after its date, `stale:60000`. */
+        val REFRESH_STALE: Duration = Duration.ofMillis(60_000)
+
+        /** How far ahead a held lock may be dated: the lock library dates a lock up to a second ahead. */
+        val FUTURE_TOLERANCE: Duration = Duration.ofSeconds(2)
+
+        /** How many times an entry put back at a lock's name is removed again before the start refuses. */
+        private const val ATTEMPTS = 3
         private const val CLAUDE_MD = "CLAUDE.md"
         private const val HASH_DIGITS = 8
 

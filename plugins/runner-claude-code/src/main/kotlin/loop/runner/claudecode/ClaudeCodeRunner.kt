@@ -714,6 +714,8 @@ class ClaudeCodeRunner internal constructor(
                     )
                     return null
                 }
+                // Loop-300: what an agent put at a lock's name that Loop moved aside but could not delete.
+                session?.let { box?.home?.configNotes }?.forEach { emit(RunnerEvent.Output(Stream.Stderr, "${LOOP_PREFIX}warning: $it")) }
                 val stdin = Channel<String>(Channel.UNLIMITED)
                 val events = Channel<ProcessEvent>(Channel.UNLIMITED)
                 // Outside the workspace, so the agent cannot edit its own guardrail; kept until the process is gone.

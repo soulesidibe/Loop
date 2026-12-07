@@ -107,6 +107,13 @@ class AgyAgentHome(
     /** When `agy` last saved its login item, from its attributes, see [AgentKeychain.itemSavedAt]. */
     override fun loginSavedAt(security: SecurityCommand): Result<Instant?> = agentKeychain.itemSavedAt(security, SERVICE, ACCOUNT)
 
+    /**
+     * `agy`'s binary holds "Already authenticated." and "User already authenticated": whether `agy acp --login` ends well
+     * without a save when its login still works is not known without a real login (Loop-300), so an unchanged item from
+     * before the sign in is taken as the login, and the sign in says so.
+     */
+    override val loginMayBeKept: Boolean = true
+
     /** The argv of `agy`'s own login at the real path [agy]: `acp --login` with the sign in's gemini dir. */
     fun signInArgv(agy: Path): List<String> = listOf(agy.toString(), "acp", "--login", "--gemini-dir", SIGN_IN_DIR)
 

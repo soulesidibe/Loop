@@ -20,7 +20,8 @@ import loop.api.SandboxProfile
  * 6. The [SandboxProfile.readOnly] and [SandboxProfile.unwritable] paths unwritable (only the read only ones are
  *    readable again in step 2), then the [SandboxProfile.secrets] unreadable and unwritable,
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
- *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place.
+ *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place,
+ *    then of the [SandboxProfile.locks] only the making, removal, renaming and dates allowed (Loop-300).
  * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
  *    the same sandbox, and the information of every process outside the same sandbox, so `lsof` lists no listener of
  *    the machine (#202). The arguments and environment of a process are a sysctl read (`KERN_PROCARGS2`), not a
@@ -41,6 +42,10 @@ internal object SeatbeltRender {
     private val TAG = Regex("[A-Za-z0-9:_-]+")
     private const val PTY = "(literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\")"
     private const val LOOPBACK = "\"localhost:*\""
+
+    /** What a lock entry's rule refuses (Loop-300): all of a write but `mkdir`, `rmdir`, a rename and `utimes`. */
+    private const val LOCK_DENIED =
+        "file-write-acl file-write-flags file-write-mode file-write-owner file-write-setugid file-write-xattr file-write-data"
 
     /** [profile] in SBPL, each deny rule tagged with [tag]. Throws [SandboxException] on a text SBPL cannot hold. */
     fun render(
@@ -90,6 +95,7 @@ internal object SeatbeltRender {
         deny("file-write*", filters(profile.readOnly + profile.unwritable))
         deny("file-read* file-write*", filters(profile.secrets))
         deny("file-write-unlink file-write-create", filters(profile.pinned))
+        deny(LOCK_DENIED, filters(profile.locks))
 
         deny("process-exec*", filters(profile.deniedExecutables))
         if (profile.deniedOperations.isNotEmpty()) rules += "(deny ${profile.deniedOperations.joinToString(" ") { operation(it) }} $with)"

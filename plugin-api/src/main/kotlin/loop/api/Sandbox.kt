@@ -158,6 +158,9 @@ public data class SandboxNetwork(
  * - The [pinned] folders stay where they are whatever any other rule says (m5-23): nothing deletes, renames or makes
  *   the entry itself, so no process moves its workspace away and leaves a link in its place, while what they hold stays
  *   as the rules above say. Only literal paths.
+ * - Of the writes on a path of [locks], a runtime's lock entry, only the making, removal, renaming and dates of the
+ *   entry are allowed, never its mode, flags, ACL, owner, extended attributes or data (Loop-300): a process could set
+ *   an ACL or a flag no rename or `rmdir` can pass, and keep the runtime from its lock.
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
  *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
@@ -185,6 +188,7 @@ public data class SandboxProfile(
     public val pinned: List<SandboxPath> = emptyList(),
     public val otherProcesses: Boolean = false,
     public val unwritable: List<SandboxPath> = emptyList(),
+    public val locks: List<SandboxPath> = emptyList(),
 )
 
 /**
@@ -204,6 +208,7 @@ public data class SandboxProfile(
  * with `mkdir` of a folder, `.storage-write.lock` before it saves its login. Each is writable by its literal path only,
  * the entry itself, never what it holds or a name beside it, and named by the real path of its folder and its own name
  * as written, so a link a process put at that name is named itself, never followed to its target.
+ * Of the writes on the entry only its making, removal, renaming and dates are allowed ([SandboxProfile.locks]).
  *
  * The [hosts] are those the runtime reaches over the network, its model API and its login's token refresh, which the
  * attempt's network proxy allows for the runner's processes (m5-33). Each is a host name, or `*.` and a name for every

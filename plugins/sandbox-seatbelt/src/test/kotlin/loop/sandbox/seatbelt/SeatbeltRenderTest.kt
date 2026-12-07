@@ -146,6 +146,20 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `Loop-300 of a lock entry only the making, removal, renaming and dates are allowed, after every rule that allows a write`() {
+        val lock = SandboxPath("/home/.claude/.storage-write.lock", Match.Literal)
+        val lines = render(SandboxProfile(writable = listOf(lock, SandboxPath("/T")), locks = listOf(lock)))
+
+        val denied =
+            lines.indexOfRule(
+                "(deny file-write-acl file-write-flags file-write-mode file-write-owner file-write-setugid file-write-xattr " +
+                    "file-write-data (literal \"/home/.claude/.storage-write.lock\") $with)",
+            )
+        assertTrue(lines.drop(denied + 1).none { it.startsWith("(allow file-") }, "no file rule after it reopens the entry")
+        assertTrue(render(SandboxProfile(writable = listOf(lock))).none { "file-write-acl" in it }, "no lock, no rule")
+    }
+
+    @Test
     fun `a denied executable is refused by its literal path or by a prefix`() {
         val lines =
             render(
