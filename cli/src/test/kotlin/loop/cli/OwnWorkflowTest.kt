@@ -81,6 +81,8 @@ class OwnWorkflowTest {
         assertTrue(sandbox.writable.none { it.startsWith(home.resolve(".gradle")) }, sandbox.writable.toString())
         assertTrue(home.resolve(".gradle/init.d") in sandbox.readOnly, sandbox.readOnly.toString())
         assertTrue(home.resolve(".gradle/gradle.properties") in sandbox.readOnly, sandbox.readOnly.toString())
+        assertTrue(home.resolve(".gradle-loop/init.d") in sandbox.readOnly, sandbox.readOnly.toString())
+        assertTrue(home.resolve(".gradle-loop/gradle.properties") in sandbox.readOnly, sandbox.readOnly.toString())
     }
 
     @Test

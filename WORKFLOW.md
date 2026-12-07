@@ -39,9 +39,12 @@ sandbox:
   writable:
     - ~/.gradle-loop
   # Never writable, even if ~/.gradle is ever listed above, so an agent cannot plant code in the owner's own builds.
+  # The same two paths of ~/.gradle-loop, so an agent cannot plant an init script or a setting in later attempts.
   read_only:
     - ~/.gradle/init.d
     - ~/.gradle/gradle.properties
+    - ~/.gradle-loop/init.d
+    - ~/.gradle-loop/gradle.properties
   # The JDKs of the home folder, read only.
   read_home:
     - ~/Library/Java/JavaVirtualMachines
