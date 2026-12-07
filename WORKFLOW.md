@@ -27,9 +27,34 @@ workspace:
   root: ./workspaces
   # bl-28: each workspace is a clone of the project, so an agent cannot move the operator's refs. See docs/adr/0002.
   git: clone
-# m5-20: workers run unsandboxed until Loop's workflow switches to Seatbelt (m5-25). Without this block preflight refuses the workflow.
+# m5-25: every agent, check, holdout and hook runs in the macOS Seatbelt sandbox. The way back, if the sandbox blocks a
+# run: write kind: none, then restart loop run, no reinstall (docs/self-hosting.md, the sandbox block).
 sandbox:
-  kind: none
+  kind: seatbelt
+  # m5-39: the sandboxed processes get a Gradle user home of their own, so no agent writes ~/.gradle, whose caches and
+  # wrapper the owner's own builds run. It costs the disk twice. To share ~/.gradle instead, drop env and list its caches,
+  # wrapper and native folders under writable, knowing an agent could then plant code there.
+  env:
+    GRADLE_USER_HOME: ~/.gradle-loop
+  writable:
+    - ~/.gradle-loop
+  # Never writable, even if ~/.gradle is ever listed above, so an agent cannot plant code in the owner's own builds.
+  # The init scripts and the settings of ~/.gradle-loop too. Its distributions and caches stay writable, so an agent
+  # can still change what later sandboxed builds run (as with kind: none), never what the owner's own builds run.
+  read_only:
+    - ~/.gradle/init.d
+    - ~/.gradle/gradle.properties
+    - ~/.gradle-loop/init.d
+    - ~/.gradle-loop/init.gradle
+    - ~/.gradle-loop/init.gradle.kts
+    - ~/.gradle-loop/gradle.properties
+  # The JDKs of the home folder, read only.
+  read_home:
+    - ~/Library/Java/JavaVirtualMachines
+  network:
+    allow:
+      - repo.maven.apache.org:443
+      - "*.gradle.org"
 hooks:
   after_create: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-after-create.sh"
   before_run: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-before-run.sh"
