@@ -79,6 +79,7 @@ class AgentKeychainTest {
             override val config: List<Path> = emptyList()
             override val runtime: String = "test"
             override val signInCommand: String = "loop sign-in test"
+            override val loginItem: String = "test"
 
             override fun writeConfig() = Unit
 

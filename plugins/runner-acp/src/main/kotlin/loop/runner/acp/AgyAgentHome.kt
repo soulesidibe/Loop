@@ -34,6 +34,8 @@ class AgyAgentHome(
 
     override val signInCommand: String = SIGN_IN_COMMAND
 
+    override val loginItem: String = "$SERVICE of the account $ACCOUNT"
+
     /** `agy`'s default gemini dir under this `HOME`, written by Loop with the strict settings, never writable. */
     val defaultGeminiDir: Path = this.root.resolve(DEFAULT_GEMINI_DIR)
 

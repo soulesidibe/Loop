@@ -397,9 +397,10 @@ object Profiles {
 
     /**
      * The read only profile of a merge risk reviewer (m5-19): the agent's rules, but no writable path except the
-     * [attempt]'s temporary folder and the state its runtime declares in [needs] (Claude Code's keychain folder and
-     * `.claude.json`), the workspace readable only, `sandbox.writable` readable only, no broker socket and nothing of
-     * `LOOP_HOME`. The system's sockets [needs] declares stay reachable (m5-21, Codex's DNS). Fails like [agent].
+     * [attempt]'s temporary folder and the state its runtime declares in [needs] (Claude Code's keychain folder and the
+     * locks of its secure storage, Loop-300), the workspace readable only, `sandbox.writable` readable only, no broker
+     * socket and nothing of `LOOP_HOME`. The system's sockets [needs] declares stay reachable (m5-21, Codex's DNS).
+     * Fails like [agent].
      */
     fun reviewer(
         sandbox: SandboxConfig,
@@ -460,7 +461,7 @@ object Profiles {
             ).getOrElse { return Result.failure(it) }
         val writable =
             needs.stateFolders.map(::nodeSubpath) + listOfNotNull(temp).map(::subpath) + needs.stateFiles.map(::prefix) +
-                DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
+                needs.stateLocks.map(::node) + DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
         val readable =
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome).map(::subpath) + readOnlyPaths.map(::resolved) +
                 needs.login.map(::fileOrFolder)
@@ -626,7 +627,7 @@ object Profiles {
             ) +
                 listOf(
                     "the workspace" to listOf(workspace),
-                    "the runner's state folders" to needs.stateFolders + needs.stateFiles,
+                    "the runner's state folders" to needs.stateFolders + needs.stateFiles + needs.stateLocks,
                     "the runner's agent home" to listOfNotNull(needs.home),
                     "the paths a resource grants" to granted,
                     "the holdout folder" to holdouts,
@@ -674,7 +675,8 @@ object Profiles {
         val checks = process == Process.CHECK || process == Process.HOLDOUT
         val terminal = if (checks) listOf(SandboxPath(DEVICE_TTY, Match.Literal)) else emptyList()
         val writable =
-            owned + subpath(attempt.temp) + ownState.map(::resolved) + needs.stateFiles.map(::prefix) + extra.writable +
+            owned + subpath(attempt.temp) + ownState.map(::resolved) + needs.stateFiles.map(::prefix) +
+                needs.stateLocks.map(::node) + extra.writable +
                 shared + DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
         val generated = listOfNotNull(attempt.settingsFile) + attempt.runnerFiles
         val readable =

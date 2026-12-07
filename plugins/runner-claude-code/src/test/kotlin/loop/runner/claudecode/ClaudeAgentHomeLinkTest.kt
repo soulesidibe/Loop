@@ -57,6 +57,23 @@ class ClaudeAgentHomeLinkTest {
     }
 
     @Test
+    fun `Loop-300 a link or a file at a lock's name is removed before each start, never followed, a lock folder kept`() {
+        home.configDir.createDirectories()
+        Files.createSymbolicLink(home.storageLock, owner)
+        home.refreshLock.writeText("planted")
+
+        home.writeConfig()
+
+        assertOwnerKept()
+        assertFalse(Files.exists(home.storageLock, LinkOption.NOFOLLOW_LINKS), "the link at the storage lock stays")
+        assertFalse(Files.exists(home.refreshLock, LinkOption.NOFOLLOW_LINKS), "the file at the refresh lock stays")
+        // A lock folder may be held by a running Claude Code: it stays.
+        home.storageLock.createDirectories()
+        assertEquals(emptyList(), home.removePlantedLocks())
+        assertTrue(Files.isDirectory(home.storageLock, LinkOption.NOFOLLOW_LINKS))
+    }
+
+    @Test
     fun `a session config folder replaced by a link becomes a real folder, the owner's folder and its mode untouched`() {
         val session = root.resolve("session").createDirectories()
         val config = session.resolve("config")
