@@ -312,6 +312,7 @@ tasks.test {
             "cliTestShard out of range: $spec"
         }
         inputs.property("cliTestShard", spec)
+        val seatbeltOnly = providers.gradleProperty("seatbeltTests").isPresent
         val testSrcRootPath =
             layout.projectDirectory
                 .dir("src/test/kotlin")
@@ -348,6 +349,7 @@ tasks.test {
                             .walkTopDown()
                             .filter { it.isFile && it.extension == "class" && '$' !in it.name }
                             .map { it.relativeTo(dir).invariantSeparatorsPath.removeSuffix(".class") }
+                            .filter { !seatbeltOnly || it.endsWith("SeatbeltTest") }
                             .toList()
                     }.distinct()
                     .map { base -> base to (sourceWeights[base] ?: 1L) }
