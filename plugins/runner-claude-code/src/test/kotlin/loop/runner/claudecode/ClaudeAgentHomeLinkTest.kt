@@ -1,5 +1,6 @@
 package loop.runner.claudecode
 
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -75,7 +76,7 @@ class ClaudeAgentHomeLinkTest {
     }
 
     @Test
-    fun `Loop-300 a full folder at a lock's name is moved aside and deleted, a link in it never followed, an immutable one freed`() {
+    fun `Loop-300 a full folder at a lock's name is moved aside and deleted, a link in it never followed`() {
         home.configDir.createDirectories()
         // A folder an agent filled in its own folder, a link to the owner's folder and a locked folder in it, renamed onto
         // the storage lock.
@@ -89,9 +90,6 @@ class ClaudeAgentHomeLinkTest {
             .writeText("planted")
         Files.setPosixFilePermissions(full.resolve("locked"), PosixFilePermissions.fromString("---------"))
         Files.move(full, home.storageLock)
-        // An empty folder made immutable at the refresh lock, which neither Claude Code's rmdir nor a rename can remove.
-        home.refreshLock.createDirectories()
-        flags("uchg", home.refreshLock)
 
         val removed = home.removePlantedLocks()
 
@@ -99,6 +97,18 @@ class ClaudeAgentHomeLinkTest {
         assertOwnerKept()
         assertFalse(Files.exists(home.storageLock, LinkOption.NOFOLLOW_LINKS), "the full folder at the storage lock stays")
         assertEquals(emptyList(), home.configDir.listDirectoryEntries(".loop-gone-*"), "a moved lock is left behind")
+    }
+
+    @Test
+    fun `Loop-300 an immutable empty folder at a lock's name is kept but freed, so Claude Code's rmdir removes it`() {
+        assumeTrue(Files.isExecutable(CHFLAGS), "$CHFLAGS is missing: file flags exist on macOS only")
+        home.configDir.createDirectories()
+        // An empty folder made immutable at the refresh lock, which neither Claude Code's rmdir nor a rename can remove.
+        home.refreshLock.createDirectories()
+        flags("uchg", home.refreshLock)
+
+        assertEquals(emptyList(), home.removePlantedLocks())
+
         // The empty folder may be a held lock, so it stays, but no longer immutable: Claude Code's rmdir removes it.
         Files.delete(home.refreshLock)
     }
@@ -107,7 +117,7 @@ class ClaudeAgentHomeLinkTest {
         flag: String,
         path: Path,
     ) {
-        val process = ProcessBuilder("/usr/bin/chflags", flag, path.toString()).inheritIO().start()
+        val process = ProcessBuilder(CHFLAGS.toString(), flag, path.toString()).inheritIO().start()
         assertEquals(0, process.waitFor(), "chflags $flag $path")
     }
 
@@ -220,5 +230,9 @@ class ClaudeAgentHomeLinkTest {
         assertFalse(Files.isSymbolicLink(folder), "$folder is no longer a link")
         assertTrue(Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS), "$folder is a folder")
         assertEquals(emptyList(), folder.listDirectoryEntries(), "$folder is empty")
+    }
+
+    private companion object {
+        val CHFLAGS: Path = Path.of("/usr/bin/chflags")
     }
 }
