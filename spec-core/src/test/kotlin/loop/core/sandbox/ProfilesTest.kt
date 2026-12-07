@@ -28,11 +28,13 @@ import kotlin.test.assertTrue
 /**
  * m5-18, story 151: the agent's profile, built in the core from the workflow's `sandbox:` block, the deny list, the
  * runner's declared needs and the attempt's paths. Every rule names a real path, so the test's folders are real paths
- * too, and it runs on Linux as on macOS. The root's name never starts with `loop`: on Linux it sits in `/tmp`, where
- * every profile denies Loop's entries `/tmp/loop*`, which would deny the whole test home.
+ * too, and it runs on Linux as on macOS. The root sits in the module's `build/tmp`, never in the JVM's temporary folder,
+ * and its name never starts with `loop`: on Linux, and inside Loop's own check profile, where the JVM's temporary folder
+ * is the check's `/private/tmp/loop-check-*` (m5-40), every profile denies Loop's entries `/tmp/loop*`, which would deny
+ * the whole test home.
  */
 class ProfilesTest {
-    private val root: Path = createTempDirectory("sandbox-profiles").toRealPath()
+    private val root: Path = createTempDirectory(Path.of("build/tmp").createDirectories(), "sandbox-profiles").toRealPath()
     private val home: Path = root.resolve("home").createDirectories()
     private val userTemp: Path = root.resolve("T").createDirectories()
     private val userCache: Path = root.resolve("C").createDirectories()
@@ -89,6 +91,9 @@ class ProfilesTest {
     private fun subpath(path: Path) = SandboxPath(path.toString(), Match.Subpath)
 
     private fun literal(path: Path) = SandboxPath(path.toString(), Match.Literal)
+
+    /** The pin of the attempt's temporary folder, which only the check and holdout profiles carry (m5-40). */
+    private fun checkTempPin(name: String) = if (name == "check" || name == "holdout") listOf(literal(attemptTemp)) else emptyList()
 
     /** Whether [rules] cover [path] as a sandbox would match it. */
     private fun covers(
@@ -572,7 +577,7 @@ class ProfilesTest {
     @Test
     fun `the workspace itself is pinned in the four profiles, so no process moves it away and leaves a link in its place`() {
         fourProfiles(attempt).forEach { (name, built) ->
-            assertEquals(listOf(literal(workspace), literal(gradle)), built.getOrThrow().pinned, "the $name profile")
+            assertEquals(listOf(literal(workspace), literal(gradle)) + checkTempPin(name), built.getOrThrow().pinned, "the $name profile")
         }
     }
 
@@ -587,7 +592,7 @@ class ProfilesTest {
             val named = rules.filter { it.path == workspace.toString() || it.path.startsWith("$linkedRoot") }
             assertTrue(named.isNotEmpty(), "the $name profile names its workspace")
             assertTrue(named.all { it.path == workspace.toString() }, "the $name profile names the workspace by another path: $named")
-            assertEquals(listOf(literal(workspace), literal(gradle)), profile.pinned, "the $name profile")
+            assertEquals(listOf(literal(workspace), literal(gradle)) + checkTempPin(name), profile.pinned, "the $name profile")
         }
     }
 
@@ -1808,7 +1813,7 @@ class ProfilesTest {
             assertFalse(writable(profile, granted.resolveSibling("Other/x")), "the iOS $name writes another DerivedData folder")
             assertFalse(readable(profile, home.resolve(".ssh/id_ed25519")), "the iOS $name reads a secret")
             assertEquals(
-                listOf(literal(workspace), literal(gradle), literal(granted), literal(swiftpmCache)),
+                listOf(literal(workspace), literal(gradle), literal(granted), literal(swiftpmCache), literal(attemptTemp)),
                 profile.pinned,
                 "the pins of the iOS $name",
             )
@@ -1825,7 +1830,7 @@ class ProfilesTest {
             }
             // The agent's state folder is pinned too (Loop-252), and sandbox.writable's folder (review round 5 of #220).
             val runner = if (name == "agent") listOf(literal(state)) else emptyList()
-            assertEquals(listOf(literal(workspace), literal(gradle)) + runner, profile.pinned, "the pins of the $name")
+            assertEquals(listOf(literal(workspace), literal(gradle)) + runner + checkTempPin(name), profile.pinned, "the pins of the $name")
             assertFalse(profile.unixSockets.any { "testmanagerd" in it }, "the $name reaches the test runner's socket")
             assertFalse(profile.otherProcesses, "the $name watches processes outside its sandbox")
         }
@@ -1861,6 +1866,48 @@ class ProfilesTest {
         assertFalse(writable(profile, documents.resolve("x")), "the check writes through a link")
         assertFalse(readable(profile, documents.resolve("x")), "the check reads through a link")
         assertTrue(writable(profile, granted.resolve("x")), "the check writes its granted folder")
-        assertEquals(listOf(literal(workspace), literal(gradle), literal(granted)), profile.pinned)
+        assertEquals(listOf(literal(workspace), literal(gradle), literal(granted), literal(attemptTemp)), profile.pinned)
+    }
+
+    @Test
+    fun `m5-40 the check and holdout profiles pin the check's own temporary folder and connect to no Unix socket`() {
+        listOf("check" to check(), "holdout" to holdout()).forEach { (name, profile) ->
+            assertContains(profile.pinned, literal(attemptTemp), "the $name profile")
+            assertEquals(emptyList(), profile.unixSockets, "the $name profile")
+        }
+        val others =
+            mapOf(
+                "agent" to profile(),
+                "reviewer" to reviewer(claudeNeeds).getOrThrow(),
+                "hook" to hookProfile(),
+                "sign in" to signIn().getOrThrow(),
+            )
+        others.forEach { (name, other) -> assertFalse(literal(attemptTemp) in other.pinned, "the $name profile pins ${other.pinned}") }
+    }
+
+    @Test
+    fun `m5-40 a check's temporary folder in TEMP_ROOT is denied to the agent, the reviewer and a hook, and its own in the check`() {
+        val tmp = Profiles.real(Path.of("/tmp"))
+        assertEquals(tmp, CheckSandbox.TEMP_ROOT)
+        if (System.getProperty("os.name").startsWith("Mac")) assertEquals(Path.of("/private/tmp"), CheckSandbox.TEMP_ROOT)
+        // Never made: inside Loop's own check profile, /private/tmp is writable only in the check's own folder.
+        val checkTemp = CheckSandbox.TEMP_ROOT.resolve(CheckSandbox.TEMP_PREFIX + "1234567890123456789")
+        val file = checkTemp.resolve("junit-1/loop/a1b2c3d4.sock")
+
+        val others =
+            mapOf(
+                "agent" to profile(),
+                "reviewer" to reviewer(claudeNeeds).getOrThrow(),
+                "hook" to hookProfile(),
+                "another check" to check(),
+            )
+        others.forEach { (name, other) ->
+            assertFalse(readable(other, file), "the $name profile reads a check's temporary folder")
+            assertFalse(writable(other, file), "the $name profile writes a check's temporary folder")
+        }
+        val own = Profiles.check(sandbox, DenyList(), attempt.copy(temp = checkTemp), host).getOrThrow()
+        assertTrue(readable(own, file), "the check reads its own temporary folder")
+        assertTrue(writable(own, file), "the check writes its own temporary folder")
+        assertContains(own.pinned, literal(checkTemp), "the check pins its own temporary folder")
     }
 }

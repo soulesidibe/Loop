@@ -150,6 +150,7 @@ class PluginProfilesTest {
 
     @Test
     fun `an unknown key under a plugin section gives a startup warning naming it, and the run goes on`() {
+        UnixSockets.assumeConnect()
         useRunner("command", "    command: \"${fixture.agentScript}\"\n    comand: typo\n")
         fixture.workflow.writeText(
             fixture.workflow.readText().replace("  kind: files\n", "  kind: files\n  provider:\n    dirr: elsewhere\n"),

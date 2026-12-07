@@ -39,6 +39,7 @@ class ClaudeCodeTrackerToolsTest {
 
     @Test
     fun `a replayed transcript that calls comment and move over MCP queues and applies the loop tool requests`() {
+        UnixSockets.assumeConnect()
         val record = root.resolve("claude-record").createDirectories()
         val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), transcript, record)
         fixture.workflow.writeText(
@@ -118,6 +119,7 @@ class ClaudeCodeTrackerToolsTest {
 
     @Test
     fun `m4-14 with a files and a GitHub tracker each agent's comment and move reach its issue's own tracker only`() {
+        UnixSockets.assumeConnect()
         RecordedGitHubIssue().use { github ->
             val record = root.resolve("claude-record").createDirectories()
             val claude = TranscriptReplay.fakeClaude(root.resolve("claude-bin").createDirectories(), transcript, record)
@@ -211,6 +213,7 @@ class ClaudeCodeTrackerToolsTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ) + listOfNotNull(githubToken?.let { "GITHUB_TOKEN" to it }),

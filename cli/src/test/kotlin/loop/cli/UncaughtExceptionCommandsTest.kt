@@ -65,6 +65,7 @@ class UncaughtExceptionCommandsTest {
                 "LOOP_TEST_SECRET" to secret,
                 "LOOP_HOME" to fixture.loopHome.toString(),
                 "HOME" to fixture.homeDir.toString(),
+                "TMPDIR" to ShortTemp.base.toString(),
             ) + extraEnv
         return Host(
             ThrowingEnv(base, boomName, boomMessage),

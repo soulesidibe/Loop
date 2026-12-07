@@ -239,6 +239,7 @@ class ExporterPluginsTest {
 
     @Test
     fun `m4-42 an exporter whose endpoint cannot be reached never stops the run`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         // Port 9 on the loopback interface: nothing listens there.
         fixture.writeWorkflow(extra = "exporters:\n  otel:\n    endpoint: http://127.0.0.1:9\n    timeout_ms: 1000")

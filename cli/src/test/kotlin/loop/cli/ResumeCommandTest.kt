@@ -227,6 +227,7 @@ class ResumeCommandTest {
 
     @Test
     fun `resume clears an unverified park like any other (m2-08)`() {
+        UnixSockets.assumeConnect()
         // The default agent submits its result; a kind with no check cannot verify it.
         fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\nkinds:\n  code:\n    verify:\n      checks: []")
         fixture.issue("t-1")

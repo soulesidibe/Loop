@@ -46,6 +46,7 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `a success turn with only policy denials applies its queued comment and move to review`() {
+        UnixSockets.assumeConnect()
         val result = run("policy_denials_move")
 
         assertEquals("review", fixture.stateOf("t-1"), result)
@@ -67,6 +68,7 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `a success turn with only policy denials applies its queued comment and submitted result`() {
+        UnixSockets.assumeConnect()
         val result = run("policy_denials_submit")
 
         assertEquals("review", fixture.stateOf("t-1"), result)
@@ -88,6 +90,7 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `bl-267 a denied command in a turn that ended normally goes on with a continuation turn naming it`() {
+        UnixSockets.assumeConnect()
         val result = run("policy_denial_continues", maxTurns = 2, comment = "Wrote hello.txt without the denied install command.")
 
         assertEquals("review", fixture.stateOf("t-1"), result)
@@ -114,16 +117,19 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `m5-08 a denied git stash gives policy_denied stash`() {
+        UnixSockets.assumeConnect()
         assertEquals(denied("stash", "git stash"), policyDenied(bash("git stash")))
     }
 
     @Test
     fun `m5-08 a denied gh pr view gives policy_denied other`() {
+        UnixSockets.assumeConnect()
         assertEquals(denied("other", "gh pr view 12"), policyDenied(bash("gh pr view 12")))
     }
 
     @Test
     fun `m5-08 a denied plain git push gives policy_denied push_base, its token redacted`() {
+        UnixSockets.assumeConnect()
         val token = "ghp_" + "a1B2c3D4e5".repeat(4)
         val command = "git push https://x-access-token:$token@github.com/o/r.git HEAD:loop/t-1"
 
@@ -135,6 +141,7 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `m5-08 a denied force push gives policy_denied force_push`() {
+        UnixSockets.assumeConnect()
         val command = "git push --force origin HEAD:main"
 
         assertEquals(denied("force_push", command), policyDenied(bash(command)))
@@ -142,21 +149,25 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `m5-08 a denied push to a release branch gives policy_denied release_branch`() {
+        UnixSockets.assumeConnect()
         assertEquals(denied("release_branch", "git push origin HEAD:release/1.2"), policyDenied(bash("git push origin HEAD:release/1.2")))
     }
 
     @Test
     fun `m5-08 a denied gh pr merge gives policy_denied merge`() {
+        UnixSockets.assumeConnect()
         assertEquals(denied("merge", "gh pr merge 12 --squash"), policyDenied(bash("gh pr merge 12 --squash")))
     }
 
     @Test
     fun `m5-08 a denied gh auth token gives policy_denied token_read`() {
+        UnixSockets.assumeConnect()
         assertEquals(denied("token_read", "gh auth token"), policyDenied(bash("gh auth token")))
     }
 
     @Test
     fun `m5-08 a read of the holdout folder denied by HiddenFolders gives policy_denied holdout_read`() {
+        UnixSockets.assumeConnect()
         val check = Holdouts.dir(fixture.loopHome).resolve("t-1/acceptance.sh").toString()
 
         val event = policyDenied("Read" to buildJsonObject { put("file_path", check) })
@@ -166,17 +177,20 @@ class ClaudeCodePolicyDenialTest {
 
     @Test
     fun `m5-08 a denied loop approve gives policy_denied operator`() {
+        UnixSockets.assumeConnect()
         assertEquals(denied("operator", "loop approve t-1"), policyDenied(bash("loop approve t-1")))
     }
 
     @Test
     fun `m5-30 a denied loop deny gives policy_denied operator`() {
+        UnixSockets.assumeConnect()
         val command = "loop deny t-1 --request 3f9a1c2e 'not from an agent'"
         assertEquals(denied("operator", command), policyDenied(bash(command)))
     }
 
     @Test
     fun `m5-08 an entry the workflow adds under deny reaches the runner and names its denial`() {
+        UnixSockets.assumeConnect()
         val deny = "deny:\n  - { id: deploy, commands: [\"make deploy\"] }\n"
 
         assertEquals(denied("deploy", "make deploy --prod"), policyDenied(bash("make deploy --prod"), deny))
@@ -405,6 +419,7 @@ class ClaudeCodePolicyDenialTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

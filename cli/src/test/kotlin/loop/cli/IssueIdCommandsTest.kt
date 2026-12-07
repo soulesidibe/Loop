@@ -231,6 +231,7 @@ class IssueIdCommandsTest {
 
     @Test
     fun `m4-47 an agent tool without LOOP_TRACKER_ID takes its bare LOOP_ISSUE_ID as the primary tracker's`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "default:t-1").copy(issueIdentifier = "t-1"))
 
@@ -242,6 +243,7 @@ class IssueIdCommandsTest {
 
     @Test
     fun `m4-47 an agent tool of an extra tracker's issue takes LOOP_TRACKER_ID as its tracker`() {
+        UnixSockets.assumeConnect()
         withExtraTracker()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "local:t-1").copy(issueIdentifier = "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1") + ("LOOP_TRACKER_ID" to "local")

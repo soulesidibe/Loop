@@ -260,6 +260,7 @@ class MergeGitHubCommandTest {
 
     @Test
     fun `bl-32 a patch that deletes a test and moves local main to HEAD is refuted against the fetched base, nothing merged`() {
+        UnixSockets.assumeConnect()
         val project = playground.resolve("project")
         Files.walk(project).use { paths ->
             paths.filter { Files.isRegularFile(it) }.forEach { file ->

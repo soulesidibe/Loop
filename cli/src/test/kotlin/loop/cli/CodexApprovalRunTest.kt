@@ -47,6 +47,7 @@ class CodexApprovalRunTest {
 
     @Test
     fun `m5-32 a Codex session's request_approval answers pending, then approved after loop approve --request`() {
+        UnixSockets.assumeConnect()
         val approved = root.resolve("approved")
         val codex = fakeCodex(approved)
         useCodex(codex)
@@ -224,6 +225,7 @@ class CodexApprovalRunTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

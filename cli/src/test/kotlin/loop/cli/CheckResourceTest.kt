@@ -52,6 +52,7 @@ class CheckResourceTest {
 
     @Test
     fun `two verifications each get their own resource as LOOP_RESOURCE env, a third waits in the queue without a failed check`() {
+        UnixSockets.assumeConnect()
         listOf("t-1", "t-2", "t-3").forEach { fixture.issue(it) }
         val check = checkScript()
         fixture.writeWorkflow(
@@ -127,6 +128,7 @@ class CheckResourceTest {
 
     @Test
     fun `a check whose attempt still holds the only resource of its kind takes it back and runs`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val seen = root.resolve("seen.log")
         fixture.writeWorkflow(

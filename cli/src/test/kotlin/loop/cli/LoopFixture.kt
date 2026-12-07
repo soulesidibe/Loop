@@ -667,8 +667,10 @@ class LoopFixture(
                 ?.let { " \"-XX:SharedArchiveFile=$it\" -Xlog:cds*=off" }
                 .orEmpty()
         // Keep sqlite-jdbc out of the host TMPDIR and skip C2 JIT in short-lived test launcher JVMs.
+        // The JVM's temporary folder of the test, which follows TMPDIR inside Loop's own check sandbox (build-logic).
+        val tmpOpt = " \"-Djava.io.tmpdir=${System.getProperty("java.io.tmpdir")}\""
         processEnv["LOOP_OPTS"] =
-            "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt" +
+            "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\"$tmpOpt -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt" +
             properties.entries.joinToString("") { (name, value) -> " \"-D$name=$value\"" }
         env.forEach { (key, value) -> if (value == null) processEnv.remove(key) else processEnv[key] = value }
         return RunningLoop(builder.start(), args.toList(), stdout, stderr)

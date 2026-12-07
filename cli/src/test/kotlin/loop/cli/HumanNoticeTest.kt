@@ -115,6 +115,7 @@ class HumanNoticeTest {
 
     @Test
     fun `an approval wait prints one terminal line and runs the hook once with the notice JSON on stdin`() {
+        UnixSockets.assumeConnect()
         approvalWait()
 
         val run = runOnce()
@@ -163,6 +164,7 @@ class HumanNoticeTest {
 
     @Test
     fun `m5-30 an agent's approval request prints one terminal line and runs the hook once with the approval_request_waiting notice`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\n${hooks()}")
         fixture.issue("t-1")
         askingAgent("""{"action":"registry.npmjs.org","reason":"npm install needs the registry"}""")
@@ -188,6 +190,7 @@ class HumanNoticeTest {
 
     @Test
     fun `m5-30 a reason with line breaks, control characters, an escape sequence and a token shows as one printable redacted line`() {
+        UnixSockets.assumeConnect()
         val envReasons = root.resolve("env-reasons.txt")
         // The hook also keeps LOOP_NOTICE_REASON, one line per run when the value is one line.
         val hook = root.resolve("hook.sh")
@@ -234,6 +237,7 @@ class HumanNoticeTest {
 
     @Test
     fun `the same approval wait does not notify again across ticks or across a restart of loop run`() {
+        UnixSockets.assumeConnect()
         approvalWait()
         fixture.workflow.writeText(fixture.workflow.readText().replace("interval_ms: 1000", "interval_ms: $POLL_INTERVAL_MS"))
         runOnce()
