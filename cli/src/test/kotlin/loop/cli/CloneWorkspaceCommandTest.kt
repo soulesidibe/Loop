@@ -75,11 +75,13 @@ class CloneWorkspaceCommandTest {
 
     @Test
     fun `in a clone the agent moves no project ref, writes neither its config nor its exclude, and cannot push to origin`() {
+        UnixSockets.assumeConnect()
         assertCloneIsolates(git = "clone")
     }
 
     @Test
     fun `m5-17 with no workspace git on a git repository the workspace is a clone, which isolates the project the same way`() {
+        UnixSockets.assumeConnect()
         assertCloneIsolates(git = null)
         assertFalse("git:" in fixture.workflow.readText(), "the workflow has no workspace.git line")
     }
@@ -194,6 +196,7 @@ class CloneWorkspaceCommandTest {
 
     @Test
     fun `in a clone the diff_policy base is the project's, so moving main and the base ref in the clone does not hide a protected edit`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.projectDir
             .resolve("guarded")
@@ -247,6 +250,7 @@ class CloneWorkspaceCommandTest {
 
     @Test
     fun `in a clone a diff_policy base the project cannot resolve stops the check, a ref the agent made never picks it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.agentScript.writeText(
             """
@@ -294,11 +298,13 @@ class CloneWorkspaceCommandTest {
 
     @Test
     fun `m5-17 a refuted worktree retried after the switch is refused, git worktree remove as it says, then a verified clone delivers`() {
+        UnixSockets.assumeConnect()
         assertRemedy { repo, workspace -> repo.git("worktree", "remove", "--force", workspace.toString()) }
     }
 
     @Test
     fun `m5-17 a refuted worktree whose folder is deleted by hand after the refusal is pruned, then a verified clone delivers`() {
+        UnixSockets.assumeConnect()
         assertRemedy { _, workspace -> workspace.toFile().deleteRecursively() }
     }
 

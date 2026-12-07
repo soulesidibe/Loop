@@ -46,6 +46,7 @@ class ResourceReleaseCheckTest {
 
     @Test
     fun `a failing read only check keeps the lock and answers the difference and restore, a passing one releases it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         workflow(readOnlyCheck = failingCheck, restore = "rm -f $changed")
         ResourceAgent.write(
@@ -86,6 +87,7 @@ class ResourceReleaseCheckTest {
 
     @Test
     fun `a provider check that fails after release marks the resource dirty without asking the agent`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         workflow(readOnlyCheck = "true", restore = "true")
         FakeResourceProvider.changed += resource
@@ -114,6 +116,7 @@ class ResourceReleaseCheckTest {
 
     @Test
     fun `an attempt that ends with a failing read only check runs restore once, then marks the resource dirty`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val restored = root.resolve("restored.log")
         workflow(readOnlyCheck = failingCheck, restore = "echo restored >> $restored")
@@ -142,6 +145,7 @@ class ResourceReleaseCheckTest {
 
     @Test
     fun `an attempt whose restore fixes the resource leaves it clean`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         workflow(readOnlyCheck = failingCheck, restore = "rm -f $changed")
         ResourceAgent.write(
@@ -164,6 +168,7 @@ class ResourceReleaseCheckTest {
 
     @Test
     fun `a dirty resource is not granted until its check passes again, then it is granted`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         val clean = root.resolve("clean")
         workflow(readOnlyCheck = "test -f $clean || { echo still changed; exit 1; }", restore = "true")

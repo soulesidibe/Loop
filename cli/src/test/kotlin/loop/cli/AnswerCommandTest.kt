@@ -136,6 +136,7 @@ class AnswerCommandTest {
 
     @Test
     fun `loop answer ends the wait and the next attempt's first prompt carries the question, the answer and retry kind answer`() {
+        UnixSockets.assumeConnect()
         loopMode()
         fixture.issue("t-1")
         askingAgent()

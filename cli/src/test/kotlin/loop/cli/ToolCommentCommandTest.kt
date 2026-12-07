@@ -65,6 +65,7 @@ class ToolCommentCommandTest {
 
     @Test
     fun `a finished attempt queues nothing and the exit is 5`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"), fixture.attemptFinished(ATTEMPT, "t-1"))
@@ -83,6 +84,7 @@ class ToolCommentCommandTest {
 
     @Test
     fun `a requests folder that is gone queues nothing and the exit is 5`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val env = fixture.toolEnv(ATTEMPT, "t-1")
@@ -118,6 +120,7 @@ class ToolCommentCommandTest {
 
     @Test
     fun `a token pattern in the text is redacted before it is queued`() {
+        UnixSockets.assumeConnect()
         val token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -130,6 +133,7 @@ class ToolCommentCommandTest {
 
     @Test
     fun `text starting with a dash works after a double dash`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
 
@@ -149,6 +153,7 @@ class ToolCommentCommandTest {
 
     @Test
     fun `a comment is queued from the snapshot alone, with no LOOP_WORKFLOW and WORKFLOW md deleted`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         val before = file.readBytes()
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
@@ -180,6 +185,7 @@ class ToolCommentCommandTest {
 
     @Test
     fun `the request event records the length and never the text, and trace shows it`() {
+        UnixSockets.assumeConnect()
         fixture.issue("t-1")
         fixture.seed(fixture.attemptStarted(ATTEMPT, "t-1"))
         val text = "Is two chars enough?"

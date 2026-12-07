@@ -74,6 +74,7 @@ class ReadinessCommandTest {
 
     @Test
     fun `an issue with acceptance criteria dispatches as before`() {
+        UnixSockets.assumeConnect()
         val file = fixture.issue("t-1")
         val before = file.readText()
         loopModeWithReadiness()

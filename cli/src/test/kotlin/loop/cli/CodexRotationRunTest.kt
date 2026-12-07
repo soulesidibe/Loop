@@ -38,6 +38,7 @@ class CodexRotationRunTest {
 
     @Test
     fun `m3-23 a Codex session over the soft limit rotates at its turn end onto a new thread with the session brief`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("codex-calls")
         fixture.workflow.writeText(workflow(rotatingCodex(calls, hardLimit = false)))
         fixture.issue("t-1")
@@ -83,6 +84,7 @@ class CodexRotationRunTest {
 
     @Test
     fun `m3-23 a Codex session over the hard limit has its turn interrupted, then rotates onto a new thread`() {
+        UnixSockets.assumeConnect()
         val calls = root.resolve("codex-calls")
         fixture.workflow.writeText(workflow(rotatingCodex(calls, hardLimit = true)))
         fixture.issue("t-1")
@@ -283,6 +285,7 @@ class CodexRotationRunTest {
                 mapOf(
                     "PATH" to System.getenv("PATH"),
                     "HOME" to fixture.homeDir.toString(),
+                    "TMPDIR" to ShortTemp.base.toString(),
                     "LOOP_HOME" to fixture.loopHome.toString(),
                     "JAVA_HOME" to System.getProperty("java.home"),
                 ),

@@ -54,6 +54,7 @@ class KindsRunCommandTest {
 
     @Test
     fun `a labelled issue runs under the second kind, an unlabelled one under code, and the ledger holds each kind`() {
+        UnixSockets.assumeConnect()
         fixture.issue("c-1")
         fixture.issue("p-1", labels = listOf("ready-for-agent", "content"))
         twoKinds()

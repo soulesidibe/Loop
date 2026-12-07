@@ -136,7 +136,7 @@ class CheckResourceSandboxTest {
         assertTrue(Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS), "Loop did not make the granted folder")
         assertEquals(Profiles.CHECK_MACH_SERVICES, plainProfile.machServices)
         assertFalse(plainProfile.writes(derivedData.resolve("Build")), "a check holding no resource writes the granted folder")
-        assertEquals(listOf(SandboxPath(workspace.toString(), Match.Literal)), plainProfile.pinned)
+        assertEquals(listOf(SandboxPath(workspace.toString(), Match.Literal), tempPin(plainProfile)), plainProfile.pinned)
         assertEquals(listOf("iphone", "ipad", "iphone", "ipad").map { it to workspace }, provider.asked)
     }
 
@@ -180,13 +180,13 @@ class CheckResourceSandboxTest {
 
         assertTrue(result.passed, result.toString())
         assertFalse(documents.resolve("DerivedData").exists(), "Loop made a folder through the agent's link")
-        assertEquals(
-            listOf(SandboxPath(workspace.toString(), Match.Literal)),
-            sandbox.wrapped
-                .single()
-                .profile.pinned,
-        )
+        val profile = sandbox.wrapped.single().profile
+        assertEquals(listOf(SandboxPath(workspace.toString(), Match.Literal), tempPin(profile)), profile.pinned)
     }
+
+    /** The pin of the check's own temporary folder (m5-40), a `loop-check-` folder of the user temporary folder here. */
+    private fun tempPin(profile: SandboxProfile): SandboxPath =
+        profile.pinned.single { it.path.startsWith(hostPaths.userTemp.resolve(CheckSandbox.TEMP_PREFIX).toString()) }
 
     private companion object {
         const val KIND = "sim"

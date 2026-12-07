@@ -57,6 +57,7 @@ class ApprovalWaitTest {
 
     @Test
     fun `m5-32 a new request whose notice is slow answers pending once the notice ended, within the wait`() {
+        UnixSockets.assumeConnect()
         fixture.approvalNotice = { delay(2.seconds) }
         val (tool, env) = tool()
 
@@ -69,6 +70,7 @@ class ApprovalWaitTest {
 
     @Test
     fun `m5-32 a reply lost to a slow notice says the request stands, and a repeat call with the same action only polls it`() {
+        UnixSockets.assumeConnect()
         fixture.approvalNotice = { delay(3.seconds) }
         val (tool, env) = tool()
 

@@ -31,6 +31,7 @@ class ContentKindRunTest {
 
     @Test
     fun `a content issue runs under content, its deliverable files are recorded with the verdict, its checks run in the worktree`() {
+        UnixSockets.assumeConnect()
         fixture.issue("c-1", labels = listOf("ready-for-agent", "content"))
         fixture.agentScript.writeText(
             """
