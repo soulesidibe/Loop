@@ -312,6 +312,7 @@ tasks.test {
             "cliTestShard out of range: $spec"
         }
         inputs.property("cliTestShard", spec)
+        val seatbeltOnly = providers.gradleProperty("seatbeltTests").isPresent
         val testSrcRootPath =
             layout.projectDirectory
                 .dir("src/test/kotlin")
@@ -330,10 +331,10 @@ tasks.test {
                             val text = file.readText()
                             val tests = testRegex.findAll(text).count()
                             val weight =
-                                if (tests > 0) {
-                                    spawnRegex.findAll(text).count() * 10L + tests
-                                } else {
-                                    0L
+                                when {
+                                    seatbeltOnly && tests > 0 -> text.count { it == '\n' }.toLong() + 1L
+                                    tests > 0 -> spawnRegex.findAll(text).count() * 10L + tests
+                                    else -> 0L
                                 }
                             file.relativeTo(testSrcRoot).invariantSeparatorsPath.removeSuffix(".kt") to weight
                         }
@@ -348,6 +349,7 @@ tasks.test {
                             .walkTopDown()
                             .filter { it.isFile && it.extension == "class" && '$' !in it.name }
                             .map { it.relativeTo(dir).invariantSeparatorsPath.removeSuffix(".class") }
+                            .filter { !seatbeltOnly || it.endsWith("SeatbeltTest") }
                             .toList()
                     }.distinct()
                     .map { base -> base to (sourceWeights[base] ?: 1L) }

@@ -53,6 +53,10 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-26-intel
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       # A real Seatbelt test fails instead of skipping when this is set, so this job never passes on skipped tests.
       LOOP_SEATBELT_REQUIRED: "1"
@@ -74,7 +78,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || matrix.shard != 1 }}
 
       # sandbox-exec refuses a profile inside an outer sandbox, which would make every real test skip: fail loudly here.
       - name: sandbox-exec applies a profile
@@ -90,7 +94,11 @@ jobs:
             exit 1
           fi
 
-      - run: ./gradlew :plugins:sandbox-seatbelt:test :cli:test -PseatbeltTests -x :cli:installDist -x :cli:generateTestCdsArchive
+      - if: matrix.shard == 1
+        run: ./gradlew :plugins:sandbox-seatbelt:test :cli:test -PseatbeltTests -PcliTestShard=1/2 -x :cli:installDist -x :cli:generateTestCdsArchive
+
+      - if: matrix.shard == 2
+        run: ./gradlew :cli:test -PseatbeltTests -PcliTestShard=2/2 -x :cli:installDist -x :cli:generateTestCdsArchive
 
   cli-test:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
@@ -114,6 +122,6 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || matrix.shard != 1 }}
 
       - run: ./gradlew :cli:test -PcliTestShard=${{ matrix.shard }}/4
