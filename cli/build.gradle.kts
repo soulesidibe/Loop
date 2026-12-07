@@ -331,10 +331,10 @@ tasks.test {
                             val text = file.readText()
                             val tests = testRegex.findAll(text).count()
                             val weight =
-                                if (tests > 0) {
-                                    spawnRegex.findAll(text).count() * 10L + tests
-                                } else {
-                                    0L
+                                when {
+                                    seatbeltOnly && tests > 0 -> text.count { it == '\n' }.toLong() + 1L
+                                    tests > 0 -> spawnRegex.findAll(text).count() * 10L + tests
+                                    else -> 0L
                                 }
                             file.relativeTo(testSrcRoot).invariantSeparatorsPath.removeSuffix(".kt") to weight
                         }
