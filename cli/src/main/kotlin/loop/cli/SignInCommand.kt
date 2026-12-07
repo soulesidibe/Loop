@@ -306,7 +306,7 @@ abstract class AgentSignInCommand(
             host.sandboxPlugins.getOrElse { fail("cannot find the sandbox plugins: ${it.sentence()}") }.provider(SEATBELT)
                 ?: fail("the sign in runs only inside the $SEATBELT sandbox, which no sandbox plugin of this host serves")
         val paths =
-            hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
+            host.resolveHostPaths().getOrElse {
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
         val sandbox = provider.create()
@@ -595,7 +595,7 @@ class SignInCodexCommand(
         val codex =
             resolveCommand(command, host.rawEnv)?.let { Path.of(it) } ?: fail("cannot find $command, install Codex or pass --command")
         val paths =
-            hostPaths(host.rawEnv, host.home, host.keychain.file).getOrElse {
+            host.resolveHostPaths().getOrElse {
                 fail("cannot read the paths of this machine: ${it.sentence()}")
             }
         echo("Preparing Codex agent home...")
