@@ -98,6 +98,8 @@ class Host(
      * declares a capability its runner does not declare yet.
      */
     private val runners: Result<RunnerPlugins>? = null,
+    /** Tests may inject sandbox plugins instead of discovering them through ServiceLoader. */
+    private val sandboxes: Result<SandboxPlugins>? = null,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -150,7 +152,7 @@ class Host(
      * provider of m5-38, then the JARs'. A `sandbox.kind` none serves fails preflight with `invalid_config`.
      */
     val sandboxPlugins: Result<SandboxPlugins> by lazy {
-        pluginFolder.fold(onSuccess = { SandboxPlugins.discover(it) }, onFailure = { Result.failure(it) })
+        sandboxes ?: pluginFolder.fold(onSuccess = { SandboxPlugins.discover(it) }, onFailure = { Result.failure(it) })
     }
 
     /**

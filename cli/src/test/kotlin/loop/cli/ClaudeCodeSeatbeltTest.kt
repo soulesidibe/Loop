@@ -670,10 +670,15 @@ class ClaudeCodeSeatbeltTest {
         assertContains(lines, "OWNER_HOME=denied")
         assertContains(lines, "LOCK=made")
         assertContains(result.output, "Claude Code is signed in in ${agentHome.keychain}.")
+        assertFalse("the sandbox denied" in result.stderr, result.stderr)
         assertFalse(Files.exists(agentHome.storageLock, LinkOption.NOFOLLOW_LINKS), "the lock stays")
         assertTrue(agentHome.keychain.exists(), "the sign in made no agent keychain")
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+
+        val status = LoopCommand(host).test(listOf("sign-in", "claude-code", "--status"))
+        assertEquals(0, status.statusCode, status.output + status.stderr)
+        assertContains(status.output, "Claude Code is signed in in ${agentHome.keychain} (saved ")
     }
 
     @Test

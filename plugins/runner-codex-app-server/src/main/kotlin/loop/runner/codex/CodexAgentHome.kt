@@ -3,11 +3,10 @@ package loop.runner.codex
 import loop.api.SandboxNeeds
 import loop.api.SandboxPath
 import loop.api.SandboxProfile
-import java.io.File
+import loop.runner.process.BackupExclusion
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 
 /**
@@ -127,23 +126,10 @@ class CodexAgentHome(
     }
 
     /**
-     * Excludes the agent home from Time Machine backups with `tmutil addexclusion`, a sticky exclusion kept by the folder
-     * itself, so the agent login never lands in a backup. Fails naming why.
+     * Excludes the agent home from Time Machine backups, a sticky exclusion kept by the folder itself, so the agent
+     * login never lands in a backup. Fails naming why.
      */
-    fun excludeFromBackup(): Result<Unit> =
-        runCatching {
-            val process =
-                ProcessBuilder(TMUTIL, "addexclusion", root.toString())
-                    .redirectErrorStream(true)
-                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                    .start()
-            val output = process.inputStream.readAllBytes().decodeToString()
-            if (!process.waitFor(TMUTIL_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                throw IllegalStateException("tmutil addexclusion did not end within $TMUTIL_SECONDS seconds")
-            }
-            check(process.exitValue() == 0) { "tmutil addexclusion failed, exit ${process.exitValue()}: ${output.trim().take(LINE_MAX)}" }
-        }
+    fun excludeFromBackup(): Result<Unit> = BackupExclusion.exclude(root)
 
     override fun toString(): String = "CodexAgentHome($root)"
 
@@ -168,8 +154,5 @@ class CodexAgentHome(
 
         /** The names a profile writes in the agent home start with one of these ([refreshFiles] and [SIGN_IN_LOCK]). */
         private val WRITTEN_PREFIXES = listOf(AUTH, SIGN_IN_LOCK, REFRESH_TEMP_PREFIX)
-        private const val TMUTIL = "/usr/bin/tmutil"
-        private const val TMUTIL_SECONDS = 30L
-        private const val LINE_MAX = 300
     }
 }
