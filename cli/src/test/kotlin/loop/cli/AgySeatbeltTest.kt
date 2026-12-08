@@ -28,6 +28,7 @@ import loop.api.SandboxProfile
 import loop.api.SandboxProvider
 import loop.api.SandboxedCommand
 import loop.core.events.SandboxDenied
+import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
@@ -522,6 +523,58 @@ class AgySeatbeltTest {
         assertTrue(agentHome.agentKeychain.keychain.exists(), "the sign in made no agent keychain")
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+    }
+
+    @Test
+    fun `Loop-311 the sign in and the reviewer reach the DNS socket, the agent does not, another socket of the system none`() {
+        // The sign in and the reviewer resolve names outside a proxy; the agent reaches only loopback, with a proxy or
+        // none, so its profile leaves the DNS socket out (m5-33, review round 1 of #277).
+        val root = base.resolve("dns").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        // An agent home of its own, its config written as before each start; no keychain needed to build the profiles.
+        val agentHome = AgyAgentHome.of(loopHome)
+        agentHome.writeConfig()
+        agentHome.writeSignInDir()
+        val workspaceRoot = root.resolve("workspaces").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val gemini = root.resolve("gemini").createDirectories()
+        val paths = paths(home)
+        val attempt = AttemptPaths(workspace = workspace, workspaceRoot = workspaceRoot, temp = gemini, loopHome = loopHome)
+        val needs = agentHome.needs()
+        val signInTemp = root.resolve("sign-in-tmp").createDirectories()
+        val profiles =
+            mapOf(
+                "agent" to Profiles.agent(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "reviewer" to Profiles.reviewer(SandboxConfig(SEATBELT), DenyList(), needs, attempt, paths).getOrThrow(),
+                "sign in" to
+                    Profiles
+                        .agentHome(SandboxConfig(SEATBELT), DenyList(), agentHome.signInNeeds(), loopHome, signInTemp, paths)
+                        .getOrThrow(),
+            )
+        // Another stream socket of the system, beside the DNS socket, when this Mac has it.
+        val sockets = listOf(DNS_SOCKET) + listOf(OTHER_SOCKET).filter { Files.exists(Path.of(it)) }
+        val script =
+            "for socket in ${sockets.joinToString(" ")}; do\n" +
+                "  if nc -U -w1 \"${'$'}socket\" < /dev/null > /dev/null 2>&1; then echo \"reached ${'$'}socket\"; " +
+                "else echo \"refused ${'$'}socket\"; fi\n" +
+                "done\n"
+        val env = mapOf("HOME" to agentHome.root.toString(), "PATH" to SYSTEM_PATH, "USER" to user)
+
+        // Only the exits are checked, so no case waits for the denials.
+        val reached =
+            profiles.mapValues { (name, profile) ->
+                val cwd = if (name == "sign in") agentHome.root else workspace
+                val temp = if (name == "sign in") signInTemp else gemini
+                val output = probe(profile, cwd, env + ("TMPDIR" to temp.toString()), script)
+                val lines = output.lines().filter { it.startsWith("reached ") || it.startsWith("refused ") }
+                assertEquals(sockets.size, lines.size, "$name: $output")
+                lines.filter { it.startsWith("reached ") }.map { it.removePrefix("reached ") }.toSet()
+            }
+
+        assertEquals(setOf(DNS_SOCKET), reached.getValue("sign in"), "the sign in reaches only the DNS socket")
+        assertEquals(setOf(DNS_SOCKET), reached.getValue("reviewer"), "the reviewer reaches only the DNS socket")
+        assertEquals(emptySet(), reached.getValue("agent"), "the agent reaches no socket of the system")
     }
 
     /** What one run of the agent case left: its record folder, the paths it must not write and the denials missing. */
@@ -1100,6 +1153,30 @@ class AgySeatbeltTest {
         keychains.add(keychain to home)
     }
 
+    /** Runs [script] under [profile] in [cwd] with [env] without waiting for denials, returning its merged output. */
+    private fun probe(
+        profile: SandboxProfile,
+        cwd: Path,
+        env: Map<String, String>,
+        script: String,
+    ): String {
+        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), cwd, env), profile)
+        try {
+            val builder = ProcessBuilder(wrapped.argv).directory(cwd.toFile()).redirectErrorStream(true)
+            builder.environment().clear()
+            builder.environment().putAll(wrapped.environment)
+            val process = builder.redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start()
+            val output = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().decodeToString() }
+            if (!process.waitFor(PROBE_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                fail("$script did not end within $PROBE_SECONDS seconds")
+            }
+            return output.get(PROBE_SECONDS, TimeUnit.SECONDS)
+        } finally {
+            wrapped.release()
+        }
+    }
+
     /** Runs the shell [script] of `security` calls as [security] does; fails when it exits non zero. */
     private fun securityShell(
         home: Path,
@@ -1350,6 +1427,12 @@ class AgySeatbeltTest {
         const val SEATBELT = "seatbelt"
         const val SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
         const val PROBE_SECONDS = 60L
+
+        /** The DNS resolver's socket, which `agy` declares. */
+        const val DNS_SOCKET = "/private/var/run/mDNSResponder"
+
+        /** A stream socket of the system `agy` does not declare, in the same folder. */
+        const val OTHER_SOCKET = "/private/var/run/usbmuxd"
 
         /** How many files the no preset agent puts in its temporary folder, so Loop's removal takes a while. */
         const val NO_PRESET_FILES = 2000
