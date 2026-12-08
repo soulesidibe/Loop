@@ -177,6 +177,39 @@ class HookProfileSeatbeltTest {
     }
 
     @Test
+    fun `the worktree before_run hook runs real git under Loop's rendered hook profile with no denial flood`() {
+        val key = WorkspaceKey("Probe-RealGit")
+        val hooksDir = Path.of(checkNotNull(System.getProperty("loop.hooksDir")) { "system property loop.hooksDir is not set" })
+        val projectHooks = repo.dir.resolve("scripts/hooks").createDirectories()
+        listOf("worktree-lock.sh", "worktree-after-create.sh", "worktree-before-run.sh").forEach { name ->
+            val target = projectHooks.resolve(name)
+            if (!target.exists()) Files.copy(hooksDir.resolve(name), target)
+        }
+        val clones = WorkspaceClones(repo.dir, WorkspaceGit(repo.env + ("PATH" to "/usr/bin:/bin")))
+        val workspacePath = workflow.workspaceRoot.resolve(key.value)
+        clones.create(workspacePath, key, base = null)
+        val script =
+            "command -v git > git-path.txt && sh \"\$(dirname \"\$LOOP_WORKFLOW\")/scripts/hooks/worktree-before-run.sh\""
+        val started = System.nanoTime()
+        val result = runBlocking { runner.run(HookName.BEFORE_RUN, script, workspacePath, env(key), 60_000) }
+        report("before_run_real_git", result, started)
+
+        assertTrue(result.ok, describe(result))
+        assertEquals(null, result.denialsIncomplete, "hook denials must not be dropped past the cap: ${describe(result)}")
+        assertTrue(
+            result.denials.size < 100,
+            "hook with real git should stay far below the 1000 denial cap, got ${result.denials.size}: ${describe(result)}",
+        )
+        assertTrue(
+            result.denials.none { "com.apple.lsd." in it.target || "DeveloperTools" in it.target },
+            "xcrun/Xcode stub denials should be gone: ${describe(result)}",
+        )
+        val gitUsed = workspacePath.resolve("git-path.txt").readText().trim()
+        assertTrue(gitUsed != "/usr/bin/git", "expected real git instead of /usr/bin/git stub, got $gitUsed")
+        assertFalse("xcodebuild" in result.output, "unexpected xcodebuild warning in hook output: ${describe(result)}")
+    }
+
+    @Test
     fun `a write elsewhere in the project fails and comes back as a denial`() {
         val readme = repo.dir.resolve("README.md")
         val before = readme.readText()

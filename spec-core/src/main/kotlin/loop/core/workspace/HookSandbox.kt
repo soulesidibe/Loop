@@ -9,6 +9,7 @@ import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.workflow.WorkflowFile
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -60,12 +61,24 @@ class HookSandbox(
             Profiles.hook(config, deny, AttemptPaths(workspace, workspaceRoot, temp, loopHome), paths, project).getOrThrow()
         }
 
-    /** The environment of a hook run in [workspace], [env] with `TMPDIR` [temp] and the rest of [Profiles.environment]. */
+    /**
+     * The environment of a hook run in [workspace], [env] with `TMPDIR` [temp] and the rest of [Profiles.environment].
+     * On macOS, when `/usr/bin/git` would be selected (Apple's `xcrun` stub, which floods the hook profile with Xcode
+     * and LaunchServices `mach-lookup` denials), inserts the real git's `bin` folder (`gitExecPath/../../bin`) just
+     * before `/usr/bin` so earlier entries such as Homebrew stay ahead of it (Loop-316). Leaves `PATH` unchanged with
+     * no error when [host] fails or [HostPaths.gitExecPath] is empty.
+     */
     fun environment(
         env: Map<String, String>,
         workspace: Path,
         temp: Path,
-    ): Map<String, String> = Profiles.environment(config, env, workspace, temp)
+    ): Map<String, String> {
+        val base = Profiles.environment(config, env, workspace, temp)
+        val execPaths = host().getOrNull()?.gitExecPath.orEmpty()
+        if (execPaths.isEmpty()) return base
+        val updatedPath = withRealGitBeforeUsrBin(base[PATH_ENV] ?: return base, execPaths) ?: return base
+        return base + (PATH_ENV to updatedPath)
+    }
 
     companion object {
         /** The prefix of a hook run's temporary folder. */
@@ -76,6 +89,51 @@ class HookSandbox(
 
         /** What follows [TEMP_PREFIX] in the name of a temporary folder moved out of reach. */
         private const val GONE_MARK = "gone-"
+
+        private const val PATH_ENV = "PATH"
+        private const val USR_BIN = "/usr/bin"
+        private val USR_BIN_PATH: Path = Path.of(USR_BIN)
+
+        /**
+         * Inserts the real git `bin` folder derived from [gitExecPaths] (`<execPath>/../../bin`) just before `/usr/bin`
+         * in [path], or returns null when `PATH` needs no change (no `/usr/bin`, an earlier `PATH` entry already holds
+         * an executable `git`, or no distinct real git `bin` exists).
+         */
+        internal fun withRealGitBeforeUsrBin(
+            path: String,
+            gitExecPaths: List<Path>,
+        ): String? {
+            val entries = path.split(File.pathSeparatorChar)
+            val usrBinIndex = entries.indexOfFirst { it.trimEnd('/') == USR_BIN }
+            if (usrBinIndex < 0) return null
+            val hasEarlierGit =
+                entries.take(usrBinIndex).any { dir ->
+                    dir.isNotEmpty() && isExecutableGit(runCatching { Path.of(dir, "git") }.getOrNull())
+                }
+            if (hasEarlierGit) return null
+            val realGitBin =
+                gitExecPaths.firstNotNullOfOrNull { execPath ->
+                    val bin =
+                        execPath.parent
+                            ?.parent
+                            ?.resolve("bin")
+                            ?.toAbsolutePath()
+                            ?.normalize() ?: return@firstNotNullOfOrNull null
+                    bin.takeIf { it != USR_BIN_PATH && isExecutableGit(it.resolve("git")) }
+                } ?: return null
+            val binText = realGitBin.toString()
+            val updated =
+                buildList {
+                    entries.forEachIndexed { index, entry ->
+                        if (index == usrBinIndex) add(binText)
+                        if (entry.trimEnd('/') != binText) add(entry)
+                    }
+                }
+            return updated.joinToString(File.pathSeparator).takeIf { it != path }
+        }
+
+        private fun isExecutableGit(candidate: Path?): Boolean =
+            candidate != null && Files.isRegularFile(candidate) && Files.isExecutable(candidate)
 
         private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
 

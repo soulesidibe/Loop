@@ -113,6 +113,50 @@ class AgySandboxTest {
         assertTrue(AgySandbox.GONE_PREFIX.startsWith("loop"), "every profile denies the loop names of the temporary folder")
     }
 
+    @Test
+    fun `resolveExecutable uses the agent PATH rather than the host PATH`() {
+        val hostBin = dir.resolve("host-bin").createDirectories()
+        val agentBin = dir.resolve("agent-bin").createDirectories()
+        val hostAgy = makeExecutable(hostBin.resolve("agy"))
+        val agentAgy = makeExecutable(agentBin.resolve("agy"))
+        val workspace = dir.resolve("ws").createDirectories()
+
+        val resolved = AgySandbox.resolveExecutable("agy", mapOf("PATH" to "$agentBin:$hostBin"), workspace)
+
+        assertEquals(agentAgy.toAbsolutePath().normalize(), resolved)
+        assertTrue(hostAgy.exists())
+        assertNull(AgySandbox.resolveExecutable("agy", mapOf("PATH" to dir.resolve("empty").toString()), workspace))
+        assertEquals(
+            hostAgy.toAbsolutePath().normalize(),
+            AgySandbox.resolveExecutable(hostAgy.toString(), emptyMap(), workspace),
+        )
+    }
+
+    @Test
+    fun `HOSTS declares the agy 1_5_26 endpoints for the network proxy`() {
+        assertEquals(
+            listOf(
+                "cloudcode-pa.googleapis.com",
+                "daily-cloudcode-pa.googleapis.com",
+                "oauth2.googleapis.com",
+                "www.googleapis.com",
+                "aicode.googleapis.com",
+                "lh3.googleusercontent.com",
+            ),
+            AgySandbox.HOSTS,
+        )
+    }
+
+    private fun makeExecutable(path: Path): Path {
+        path.writeText("#!/bin/sh\n")
+        Files.setPosixFilePermissions(
+            path,
+            java.nio.file.attribute.PosixFilePermissions
+                .fromString("rwxr-xr-x"),
+        )
+        return path
+    }
+
     private fun sandbox(): AgySandbox =
         AgySandbox(
             FakeRunnerSandbox(dir.resolve("loop-home").createDirectories()),

@@ -11,6 +11,7 @@ import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.ProcessEvent
 import loop.runner.process.SafeTree
 import loop.runner.process.SandboxLaunch
+import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -139,18 +140,21 @@ internal class AgySandbox(
      * writable, and its gemini dir as its own folder, writable and an exception to the deny on `LOOP_HOME`, so the `agy/`
      * root and the folders of the other attempts stay denied. The gemini dir's folders Loop writes in
      * ([AgyIsolationDir.nodes]) are read only by their literal path, so the process cannot rename them or put a link in
-     * their place. The agent home's keychain folder is named by the real path of the folder that holds it and its own
-     * name, its node pinned in every profile (Loop-252), and checked before and after the build
+     * their place. Its [executable] binary, resolved on the agent's `PATH`, is also read only by its literal path
+     * (Loop-316), so a self contained `agy` installed under the owner's home folder can read itself while `$HOME` stays
+     * closed. The agent home's keychain folder is named by the real path of the folder that holds it and its own name,
+     * its node pinned in every profile (Loop-252), and checked before and after the build
      * ([loop.runner.process.AgentHome.checkStateFolders]).
      */
     fun launch(
         ctx: AttemptContext,
         process: Process,
         geminiDir: AgyIsolationDir?,
+        executable: Path? = null,
     ): SandboxLaunch {
         val declared =
             if (geminiDir != null) {
-                RunnerProcess(geminiDir.path, agentHome.needs(), geminiDir.nodes)
+                RunnerProcess(geminiDir.path, agentHome.needs(), (geminiDir.nodes + listOfNotNull(executable)).distinct())
             } else {
                 RunnerProcess(process.temp, SandboxNeeds.NONE)
             }
@@ -174,10 +178,25 @@ internal class AgySandbox(
         const val GONE_PREFIX = "${TEMP_PREFIX}gone-"
 
         /**
-         * The hosts `agy` reaches, declared for the proxy (m5-33): its model API, `cloudcode-pa.googleapis.com`, which
-         * its quota errors name, and Google's token endpoint, `oauth2.googleapis.com`, which a refresh of its login calls.
+         * The hosts `agy` reaches, declared for the proxy (m5-33, Loop-316):
+         * - `cloudcode-pa.googleapis.com`, the model API endpoint its quota errors name, and
+         *   `daily-cloudcode-pa.googleapis.com`, the default `--cloud_code_endpoint` of agy 1.5.26;
+         * - `oauth2.googleapis.com`, Google's token endpoint, which a refresh of its login calls;
+         * - `www.googleapis.com`, Google's account metadata endpoint read during session startup;
+         * - `aicode.googleapis.com`, Google's AI code endpoint contacted during session startup;
+         * - `lh3.googleusercontent.com`, Google's file host for user content, not an API: agy 1.5.26 fetches the
+         *   signed in account's avatar there during session startup, and refusing it records a `network_refused`
+         *   audit violation on every attempt.
          */
-        val HOSTS: List<String> = listOf("cloudcode-pa.googleapis.com", "oauth2.googleapis.com")
+        val HOSTS: List<String> =
+            listOf(
+                "cloudcode-pa.googleapis.com",
+                "daily-cloudcode-pa.googleapis.com",
+                "oauth2.googleapis.com",
+                "www.googleapis.com",
+                "aicode.googleapis.com",
+                "lh3.googleusercontent.com",
+            )
 
         /**
          * Removes the temporary folders of `agy` processes in [tempRoot] whose Loop process, the PID after
@@ -210,7 +229,39 @@ internal class AgySandbox(
 
         private const val TMPDIR = "TMPDIR"
         private const val HOME = "HOME"
+        private const val PATH_ENV = "PATH"
         private const val FOLDER_MODE = "rwx------"
+
+        /**
+         * Resolves [program] as the spawned process will find it in [cwd] with [env]'s `PATH`: a path with `/` is
+         * resolved against [cwd], and a bare name is looked up across `env["PATH"]`. Returns null when no executable
+         * regular file matches.
+         */
+        fun resolveExecutable(
+            program: String,
+            env: Map<String, String>,
+            cwd: Path,
+        ): Path? {
+            if (program.isBlank()) return null
+            val runnable = { path: Path -> Files.isRegularFile(path) && Files.isExecutable(path) }
+            if ('/' in program) {
+                val path = runCatching { cwd.resolve(program).toAbsolutePath().normalize() }.getOrNull() ?: return null
+                return path.takeIf(runnable)
+            }
+            return env[PATH_ENV]
+                .orEmpty()
+                .split(File.pathSeparatorChar)
+                .filter { it.isNotEmpty() }
+                .firstNotNullOfOrNull { dir ->
+                    runCatching {
+                        cwd
+                            .resolve(dir)
+                            .resolve(program)
+                            .toAbsolutePath()
+                            .normalize()
+                    }.getOrNull()?.takeIf(runnable)
+                }
+        }
 
         /**
          * The events of what the sandbox denied an `agy` process that [exited]: one [RunnerEvent.SandboxDenied] per
