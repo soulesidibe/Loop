@@ -401,7 +401,12 @@ class AcpRunner internal constructor(
                                 temp = it
                                 temps += it
                             }
-                        box.environment(ctx, agentEnv, own) to box.launch(ctx, own, geminiDir)
+                        val processEnv = box.environment(ctx, agentEnv, own)
+                        val executable =
+                            geminiDir?.let {
+                                argv.firstOrNull()?.let { program -> AgySandbox.resolveExecutable(program, processEnv, ctx.workspace) }
+                            }
+                        processEnv to box.launch(ctx, own, geminiDir, executable)
                     }
                 }
             val ownTemp = temp
@@ -595,7 +600,7 @@ class AcpRunner internal constructor(
                         val process = startProcess(input, mcpServers)
                         read(process)
                         val refusal = resumeRefusal ?: return
-                        killAndDrain(process)
+                        stopAndDrain(process)
                         giveUpResume(checkNotNull(pendingResume), refusal)
                         read(startProcess(input, mcpServers))
                     } else {
@@ -798,7 +803,7 @@ class AcpRunner internal constructor(
                                             (step.failure as? AcpHandshakeFailure.ErrorAnswer)?.let { err ->
                                                 AcpErrors.classify(err.method, err.code, err.message, err.data, clock.now())
                                             }
-                                        return killAndEnd(
+                                        return stopAndEnd(
                                             process,
                                             RunnerEvent.TurnFailed(
                                                 sessionId = sessionId,
@@ -965,6 +970,63 @@ class AcpRunner internal constructor(
             ) {
                 killAndDrain(process)
                 end(event)
+            }
+
+            /**
+             * Ends a turn after a startup failure before `session/prompt` (`initialize`, `session/new`, `session/load`,
+             * `session/set_model`), letting a sandboxed process exit on stdin EOF so its denials are read (Loop-316).
+             */
+            private suspend fun stopAndEnd(
+                process: LiveProcess,
+                event: RunnerEvent,
+            ) {
+                stopAndDrain(process)
+                end(event)
+            }
+
+            /**
+             * Closes stdin of [process] and waits up to [stopGrace] for [ProcessEvent.Exited] when running in a sandbox,
+             * so sandbox denials of a startup failure are read instead of lost to an immediate kill (Loop-316). Without a
+             * sandbox, or once [stopGrace] expires, kills the process group. Safety refusals (`guardFail`) and mid turn
+             * failures never call this; they keep [killAndDrain].
+             */
+            private suspend fun stopAndDrain(process: LiveProcess) {
+                if (sandbox == null) {
+                    killAndDrain(process)
+                    return
+                }
+                val collected = mutableListOf<RunnerEvent>()
+                var exited = false
+                withContext(NonCancellable) {
+                    if (live === process) live = null
+                    process.stdin.close()
+                    val drained =
+                        withTimeoutOrNull(stopGrace) {
+                            while (true) {
+                                val next = process.events.receiveCatching()
+                                if (next.isClosed) break
+                                val event = next.getOrNull() ?: continue
+                                if (event is ProcessEvent.Line) collected += echoed(event)
+                                if (event is ProcessEvent.Exited) {
+                                    exited = true
+                                    collected += AgySandbox.denials(event, sessionId, turnId)
+                                }
+                            }
+                        }
+                    process.job.cancelAndJoin()
+                    if (drained == null) {
+                        while (true) {
+                            val queued = process.events.tryReceive().getOrNull() ?: break
+                            if (queued is ProcessEvent.Line) collected += echoed(queued)
+                            if (queued is ProcessEvent.Exited) {
+                                exited = true
+                                collected += AgySandbox.denials(queued, sessionId, turnId)
+                            }
+                        }
+                    }
+                }
+                collected.forEach { out(it) }
+                if (!exited) out(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
             }
 
             private suspend fun killAndDrain(process: LiveProcess) {
