@@ -39,7 +39,7 @@ internal data class AndroidTimeouts(
  * an `android-device` entry is the device's serial, the `id` of an `avd` entry the name of the AVD.
  *
  * [prepare] grants a connected device by its serial, checked with `adb devices`. For an AVD it grants an emulator of
- * that AVD already connected, else boots one, `emulator -avd <name> -no-snapshot-save -port <port>` in the background
+ * that AVD already connected, else boots one, `emulator -avd <name> -no-snapshot-save -no-window -port <port>` in the background
  * as a child of `loop run`, on the first free even port from 5554, waits for `adb wait-for-device` and
  * `sys.boot_completed`, and grants `emulator-<port>`. The attempt that holds the lock is written on the record of the
  * boot and names its log (bl-208). A prepare run again for the same attempt waits for the emulator the first one booted
@@ -474,10 +474,14 @@ class AndroidResourceProvider internal constructor(
         /** How long [recover] keeps an emulator log that no clean release deleted. */
         val LOG_RETENTION = 7.days
 
+        /**
+         * Headless: the holder drives the emulator through adb and never needs its window, and a windowed emulator
+         * started by a `loop run` with no window server, such as one started over SSH, crashes before it boots.
+         */
         fun emulatorArgs(
             avd: String,
             port: Int,
-        ): List<String> = listOf("-avd", avd, "-no-snapshot-save", "-port", port.toString())
+        ): List<String> = listOf("-avd", avd, "-no-snapshot-save", "-no-window", "-port", port.toString())
 
         fun killCommand(record: BootRecord): String = AndroidCommands.display("adb", listOf("-s", record.serial, "emu", "kill"))
 
