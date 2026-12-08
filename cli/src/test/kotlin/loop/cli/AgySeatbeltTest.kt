@@ -612,7 +612,7 @@ class AgySeatbeltTest {
             )
         val env =
             hostEnv(home, loopHome, root.resolve("tmp").createDirectories()) +
-                ("PATH" to "$binDir:${System.getenv("PATH")}")
+                ("PATH" to "$binDir:$SYSTEM_PATH")
         val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
         val workflowFile = root.resolve("project/WORKFLOW.md")
         workflowFile.parent.createDirectories()
@@ -650,6 +650,83 @@ class AgySeatbeltTest {
                 ?: fail("no agent output in $events")
         assertContains(text, "self=ok;anc=ok;write=refused;sibling=refused")
         assertTrue(agy.exists())
+    }
+
+    @Test
+    fun `a symlinked agy binary inside the home folder can read both its link and real target, never write or read siblings`() {
+        val root = base.resolve("home-symlink").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        signedIn(loopHome)
+        val workspace = root.resolve("project/workspaces/t-1").createDirectories()
+        val binDir = home.resolve(".local/bin").createDirectories()
+        val targetDir = home.resolve(".local/share/agy/versions/1.5.26").createDirectories()
+        val binSibling = binDir.resolve("sibling-bin").also { it.writeText("bin secret") }
+        val targetSibling = targetDir.resolve("sibling-target").also { it.writeText("target secret") }
+        val target =
+            executable(
+                targetDir.resolve("agy"),
+                """
+                |#!/bin/bash
+                |link_read=$(if cat '${binDir.resolve("agy")}' >/dev/null 2>&1; then echo ok; else echo denied; fi)
+                |real_read=$(if cat '${targetDir.resolve("agy")}' >/dev/null 2>&1; then echo ok; else echo denied; fi)
+                |real_write=$(if ( : >> '${targetDir.resolve("agy")}' ) 2>/dev/null; then echo written; else echo refused; fi)
+                |bin_sib=$(if cat '$binSibling' >/dev/null 2>&1; then echo read; else echo refused; fi)
+                |target_sib=$(if cat '$targetSibling' >/dev/null 2>&1; then echo read; else echo refused; fi)
+                |IFS= read -r line || exit 0
+                |printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.26"}}}'
+                |IFS= read -r line || exit 0
+                |printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"home-sym-1"}}'
+                |IFS= read -r line || exit 0
+                |printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"modelId":"$MODEL"}}'
+                |IFS= read -r line || exit 0
+                |printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"home-sym-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"link=%s;real=%s;write=%s;binsib=%s;targetsib=%s"}}}}\n' "${'$'}link_read" "${'$'}real_read" "${'$'}real_write" "${'$'}bin_sib" "${'$'}target_sib"
+                |printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":1,"totalTokens":2}}}'
+                |while IFS= read -r line; do :; done
+                |exit 0
+                """.trimMargin() + "\n",
+            )
+        val link = Files.createSymbolicLink(binDir.resolve("agy"), target)
+        val env =
+            hostEnv(home, loopHome, root.resolve("tmp").createDirectories()) +
+                ("PATH" to "$binDir:$SYSTEM_PATH")
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        val workflowFile = root.resolve("project/WORKFLOW.md")
+        workflowFile.parent.createDirectories()
+        workflowFile.writeText(
+            """
+            |---
+            |tracker:
+            |  kind: files
+            |workspace:
+            |  root: ./workspaces
+            |  git: clone
+            |runner:
+            |  kind: acp
+            |runners:
+            |  acp:
+            |    command: "agy acp"
+            |    preset: agy
+            |    model: $MODEL
+            |sandbox:
+            |  kind: seatbelt
+            |---
+            |Prompt
+            """.trimMargin(),
+        )
+        val workflow = workflowLoader(env, root.resolve("project")).load(workflowFile).getOrThrow()
+        val runnerSandbox = runnerSandboxFor(workflow, host).getOrThrow()!!
+        val runner = acpRunner(workflow, env, runnerSandbox)
+        val events = turn(runner, context("attempt-home-sym", workspace), resume = null)
+        val text =
+            events
+                .filterIsInstance<RunnerEvent.Output>()
+                .filter { it.stream == RunnerEvent.Output.Stream.Stdout }
+                .map { it.line }
+                .firstOrNull { "link=" in it }
+                ?: fail("no agent output in $events")
+        assertContains(text, "link=ok;real=ok;write=refused;binsib=refused;targetsib=refused")
+        assertTrue(Files.isSymbolicLink(link))
     }
 
     /** What one run of the agent case left: its record folder, the paths it must not write and the denials missing. */

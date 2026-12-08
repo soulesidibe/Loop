@@ -114,20 +114,25 @@ class AgySandboxTest {
     }
 
     @Test
-    fun `resolveExecutable uses the agent PATH rather than the host PATH`() {
+    fun `resolveExecutable uses the agent PATH, skips relative PATH entries, and returns both link and real path`() {
         val hostBin = dir.resolve("host-bin").createDirectories()
         val agentBin = dir.resolve("agent-bin").createDirectories()
+        val targetDir = dir.resolve("versions/1.5.26").createDirectories()
         val hostAgy = makeExecutable(hostBin.resolve("agy"))
-        val agentAgy = makeExecutable(agentBin.resolve("agy"))
+        val realAgy = makeExecutable(targetDir.resolve("agy"))
+        val linkedAgy = Files.createSymbolicLink(agentBin.resolve("agy"), realAgy)
         val workspace = dir.resolve("ws").createDirectories()
+        val relDir = workspace.resolve("rel-bin").createDirectories()
+        makeExecutable(relDir.resolve("agy"))
 
-        val resolved = AgySandbox.resolveExecutable("agy", mapOf("PATH" to "$agentBin:$hostBin"), workspace)
+        // Relative PATH entry is skipped; symlink resolves to both linked path and real target.
+        val resolved = AgySandbox.resolveExecutable("agy", mapOf("PATH" to "rel-bin:$agentBin:$hostBin"), workspace)
 
-        assertEquals(agentAgy.toAbsolutePath().normalize(), resolved)
+        assertEquals(listOf(linkedAgy.toAbsolutePath().normalize(), realAgy.toRealPath()), resolved)
         assertTrue(hostAgy.exists())
-        assertNull(AgySandbox.resolveExecutable("agy", mapOf("PATH" to dir.resolve("empty").toString()), workspace))
+        assertEquals(emptyList(), AgySandbox.resolveExecutable("agy", mapOf("PATH" to "rel-bin:${dir.resolve("empty")}"), workspace))
         assertEquals(
-            hostAgy.toAbsolutePath().normalize(),
+            listOf(hostAgy.toAbsolutePath().normalize(), hostAgy.toRealPath()).distinct(),
             AgySandbox.resolveExecutable(hostAgy.toString(), emptyMap(), workspace),
         )
     }

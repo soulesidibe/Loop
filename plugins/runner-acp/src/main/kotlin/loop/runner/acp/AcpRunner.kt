@@ -322,25 +322,20 @@ class AcpRunner internal constructor(
                 live = null
                 try {
                     if (process != null) {
-                        process.stdin.close()
+                        var exited = false
                         val drained =
-                            withTimeoutOrNull(stopGrace) {
-                                while (true) {
-                                    val next = process.events.receiveCatching()
-                                    if (next.isClosed) break
-                                    val event = next.getOrNull()
-                                    if (event is ProcessEvent.Line && event.stream == Stream.Stdout) {
-                                        drainStoppedUsage(event.text)?.let { reports += it }
-                                    }
-                                    // m5-22a: what the sandbox denied the process, known once it ended.
-                                    val ended = latest
-                                    if (event is ProcessEvent.Exited && ended != null) {
-                                        reports += AgySandbox.denials(event, ended.sessionId, ended.turnId)
-                                    }
+                            drainGracefully(process) { event ->
+                                if (event is ProcessEvent.Line && event.stream == Stream.Stdout) {
+                                    drainStoppedUsage(event.text)?.let { reports += it }
+                                }
+                                // m5-22a: what the sandbox denied the process, known once it ended.
+                                val ended = latest
+                                if (event is ProcessEvent.Exited && ended != null) {
+                                    exited = true
+                                    reports += AgySandbox.denials(event, ended.sessionId, ended.turnId)
                                 }
                             }
-                        process.job.cancelAndJoin()
-                        if (drained == null) {
+                        if (!drained) {
                             latest?.let { ids ->
                                 reports +=
                                     RunnerEvent.StopGraceExpired(
@@ -350,7 +345,7 @@ class AcpRunner internal constructor(
                                         wake = false,
                                         wakeMessages = 0,
                                     )
-                                if (sandbox != null) {
+                                if (sandbox != null && !exited) {
                                     reports += RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD)
                                 }
                             }
@@ -402,11 +397,12 @@ class AcpRunner internal constructor(
                                 temps += it
                             }
                         val processEnv = box.environment(ctx, agentEnv, own)
-                        val executable =
-                            geminiDir?.let {
-                                argv.firstOrNull()?.let { program -> AgySandbox.resolveExecutable(program, processEnv, ctx.workspace) }
-                            }
-                        processEnv to box.launch(ctx, own, geminiDir, executable)
+                        val executables =
+                            geminiDir
+                                ?.let {
+                                    argv.firstOrNull()?.let { program -> AgySandbox.resolveExecutable(program, processEnv, ctx.workspace) }
+                                }.orEmpty()
+                        processEnv to box.launch(ctx, own, geminiDir, executables)
                     }
                 }
             val ownTemp = temp
@@ -511,6 +507,35 @@ class AcpRunner internal constructor(
             } else {
                 deleteIsolationDir()
             }
+        }
+
+        /**
+         * Closes stdin of [process], drains its events up to [stopGrace], then cancels and joins its job (draining any
+         * remaining queued events if the grace expired). Returns true when the channel closed before [stopGrace]
+         * expired, false when the grace expired and the job had to be cancelled.
+         */
+        private suspend fun drainGracefully(
+            process: LiveProcess,
+            onEvent: (ProcessEvent) -> Unit,
+        ): Boolean {
+            if (live === process) live = null
+            process.stdin.close()
+            val drained =
+                withTimeoutOrNull(stopGrace) {
+                    while (true) {
+                        val next = process.events.receiveCatching()
+                        if (next.isClosed) break
+                        next.getOrNull()?.let(onEvent)
+                    }
+                }
+            process.job.cancelAndJoin()
+            if (drained == null) {
+                while (true) {
+                    val queued = process.events.tryReceive().getOrNull() ?: break
+                    onEvent(queued)
+                }
+            }
+            return drained != null
         }
 
         private suspend fun kill(process: LiveProcess) =
@@ -998,30 +1023,11 @@ class AcpRunner internal constructor(
                 val collected = mutableListOf<RunnerEvent>()
                 var exited = false
                 withContext(NonCancellable) {
-                    if (live === process) live = null
-                    process.stdin.close()
-                    val drained =
-                        withTimeoutOrNull(stopGrace) {
-                            while (true) {
-                                val next = process.events.receiveCatching()
-                                if (next.isClosed) break
-                                val event = next.getOrNull() ?: continue
-                                if (event is ProcessEvent.Line) collected += echoed(event)
-                                if (event is ProcessEvent.Exited) {
-                                    exited = true
-                                    collected += AgySandbox.denials(event, sessionId, turnId)
-                                }
-                            }
-                        }
-                    process.job.cancelAndJoin()
-                    if (drained == null) {
-                        while (true) {
-                            val queued = process.events.tryReceive().getOrNull() ?: break
-                            if (queued is ProcessEvent.Line) collected += echoed(queued)
-                            if (queued is ProcessEvent.Exited) {
-                                exited = true
-                                collected += AgySandbox.denials(queued, sessionId, turnId)
-                            }
+                    drainGracefully(process) { event ->
+                        if (event is ProcessEvent.Line) collected += echoed(event)
+                        if (event is ProcessEvent.Exited) {
+                            exited = true
+                            collected += AgySandbox.denials(event, sessionId, turnId)
                         }
                     }
                 }
