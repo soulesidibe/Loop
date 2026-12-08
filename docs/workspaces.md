@@ -1,6 +1,6 @@
 # Workspaces and Loop's own worktree hooks
 
-Loop gives each Issue a Workspace, a folder under `workspace.root` named after the workspace key. Loop has no built in VCS logic: the hooks in `WORKFLOW.md` fill and clean the Workspace. This page documents the hook scripts Loop's own Project uses to make each Workspace a git worktree. With `workspace.git: clone`, the default on a git repository since m5-17, Loop makes each Workspace a clone of the project itself, before the hooks run, see [clone workspaces](#clone-workspaces). The worktree scripts below run in `hooks` mode, written as `workspace.git: hooks`, and also accept a clone.
+Loop gives each Issue a Workspace, a folder under `workspace.root` named after the workspace key. With `workspace.git: clone`, the default on a git repository since m5-17 and required under `sandbox.kind: seatbelt`, Loop clones the project repository into each Workspace before the hooks run, see [clone workspaces](#clone-workspaces). In `hooks` mode (`workspace.git: hooks`), the hooks in `WORKFLOW.md` fill and clean the Workspace. This page documents both clone mode and the hook scripts Loop's own Project uses (which work in both `clone` and `hooks` modes).
 
 Policies live in [`spec-decisions.md`](spec-decisions.md), not here:
 
