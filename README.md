@@ -163,6 +163,7 @@ This minimal workflow runs no verification checks. For real projects, add `kinds
 | `loop sign-in <claude-code\|codex\|agy>` | Sign a runtime into its isolated agent home for Seatbelt runs. Supports `--status`, `--show-denials`, `--command=<text>`, and `--device-auth` (Codex). |
 | `loop keychain init` | Create Loop's own macOS keychain file (`~/Library/Keychains/loop.keychain-db` or `$LOOP_KEYCHAIN`) with no lock. |
 | `loop keychain set <service>` | Read a token from standard input and store it in Loop's keychain file for `keychain:<service>` references in `WORKFLOW.md`. |
+| `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
 ### Human actions
 
