@@ -598,7 +598,10 @@ object Profiles {
      */
     private enum class Process { AGENT, REVIEWER, CHECK, HOLDOUT }
 
-    /** The file name of the system DNS resolver's socket, `/private/var/run/mDNSResponder`, which Codex declares (m5-21). */
+    /**
+     * The file name of the system DNS resolver's socket, `/private/var/run/mDNSResponder`, which Codex, Claude Code and
+     * agy declare (m5-21, Loop-296, Loop-311).
+     */
     private const val DNS_SOCKET = "mDNSResponder"
 
     private fun build(
