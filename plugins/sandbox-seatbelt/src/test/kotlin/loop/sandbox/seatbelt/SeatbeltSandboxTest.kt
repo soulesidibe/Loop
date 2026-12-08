@@ -117,6 +117,22 @@ class SeatbeltSandboxTest {
     }
 
     @Test
+    fun `wrapping with recordDenials false skips opening the denial log and still deletes the profile on release`() {
+        val log = ScriptedLog()
+        val sandbox = sandbox(log)
+        val profile = SandboxProfile(writable = listOf(SandboxPath("/w")))
+        val command = SandboxCommand(listOf("echo", "hi"), dir, mapOf("A" to "1"))
+
+        val wrapped = sandbox.wrap(command, profile, recordDenials = false)
+        val file = Path.of(wrapped.argv[2])
+
+        assertTrue(log.tags.isEmpty(), "expected no denial log opened")
+        assertTrue(file.exists(), "expected profile file to exist before release")
+        assertFailsWith<SandboxException> { wrapped.denials() }
+        assertFalse(file.exists(), "expected profile file deleted after release")
+    }
+
+    @Test
     fun `each wrap gets its own tag and its own file, deleted once its denials are read`() {
         val sandbox = sandbox(ScriptedLog())
 

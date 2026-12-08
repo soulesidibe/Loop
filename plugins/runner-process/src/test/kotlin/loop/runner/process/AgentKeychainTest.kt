@@ -1,8 +1,15 @@
 package loop.runner.process
 
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
+import loop.api.SandboxProfile
+import loop.api.SandboxedCommand
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.createDirectories
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.writeText
@@ -10,6 +17,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -94,6 +102,52 @@ class AgentKeychainTest {
         val setup = SandboxNeeds(home = root, stateFolders = listOf(root))
 
         home().checkStateFolders(setup)
+    }
+
+    @Test
+    fun `AgentHomeSecurity wraps security calls with recordDenials false and releases without reading denials`() {
+        root.createDirectories()
+        val recordedFlag = AtomicBoolean(true)
+        val denialsCalled = AtomicInteger()
+        val released = AtomicInteger()
+        val sandbox =
+            object : Sandbox {
+                override val kind: String = "seatbelt"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = error("expected 3-arg wrap with recordDenials = false")
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                    recordDenials: Boolean,
+                ): SandboxedCommand {
+                    recordedFlag.set(recordDenials)
+                    return object : SandboxedCommand {
+                        override val argv: List<String> = listOf("/bin/sh", "-c", "echo ok")
+                        override val environment: Map<String, String> = command.environment
+
+                        override fun denials(): List<SandboxDenial> {
+                            denialsCalled.incrementAndGet()
+                            return emptyList()
+                        }
+
+                        override fun release() {
+                            released.incrementAndGet()
+                        }
+                    }
+                }
+            }
+
+        val outcome = AgentHomeSecurity(root, emptyMap(), sandbox, SandboxProfile()).run(listOf("unlock-keychain"))
+
+        assertEquals(0, outcome.exitCode)
+        assertEquals("ok", outcome.output.trim())
+        assertFalse(recordedFlag.get(), "AgentHomeSecurity should disable denial recording")
+        assertEquals(0, denialsCalled.get(), "AgentHomeSecurity should never read denials")
+        assertEquals(1, released.get(), "AgentHomeSecurity should release wrapped command")
     }
 
     private fun home(): AgentHome =

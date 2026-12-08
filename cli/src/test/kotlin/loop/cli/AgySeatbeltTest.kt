@@ -94,7 +94,7 @@ import kotlin.time.Clock
  * `LOOP_SEATBELT_REQUIRED` is set.
  *
  * The agent case gives the host a provider ([ProfileNamed]) that hands each process the path of its profile file, which
- * the fake cannot find on its own. No case runs the real `tmutil addexclusion`, about 11 seconds.
+ * the fake cannot find on its own. No case runs the real Time Machine exclusion; `BackupExclusionTest` checks it.
  *
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
  * beside the other real Seatbelt classes of the cli, and its cases run in parallel. A case whose expected denial is
@@ -1009,7 +1009,7 @@ class AgySeatbeltTest {
 
     /**
      * agy's agent home under [loopHome], set up as the sign in command sets it up, its keychain holding a stand in login
-     * item of agy's. Not excluded from Time Machine: `tmutil addexclusion` takes about 11 seconds.
+     * item of agy's. Not excluded from Time Machine here; `BackupExclusionTest` checks the real exclusion.
      */
     private fun signedIn(loopHome: Path): AgyAgentHome {
         val home = AgyAgentHome.of(loopHome)

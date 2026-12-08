@@ -21,6 +21,19 @@ public interface Sandbox {
         command: SandboxCommand,
         profile: SandboxProfile,
     ): SandboxedCommand
+
+    /**
+     * Same as [wrap], letting callers opt out of denial collection when [recordDenials] is false (for internal helper
+     * invocations that never call [SandboxedCommand.denials]). Providers that do not override this fall back to [wrap].
+     *
+     * Any decorator wrapping a [Sandbox] (especially one using `Sandbox by delegate`) must override both overloads, or
+     * three-argument calls bypass the decorator and go straight to the delegate.
+     */
+    public fun wrap(
+        command: SandboxCommand,
+        profile: SandboxProfile,
+        recordDenials: Boolean,
+    ): SandboxedCommand = wrap(command, profile)
 }
 
 /**
