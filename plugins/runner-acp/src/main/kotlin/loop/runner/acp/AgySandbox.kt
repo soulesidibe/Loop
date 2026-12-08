@@ -140,21 +140,21 @@ internal class AgySandbox(
      * writable, and its gemini dir as its own folder, writable and an exception to the deny on `LOOP_HOME`, so the `agy/`
      * root and the folders of the other attempts stay denied. The gemini dir's folders Loop writes in
      * ([AgyIsolationDir.nodes]) are read only by their literal path, so the process cannot rename them or put a link in
-     * their place. Its [executable] binary, resolved on the agent's `PATH`, is also read only by its literal path
-     * (Loop-316), so a self contained `agy` installed under the owner's home folder can read itself while `$HOME` stays
-     * closed. The agent home's keychain folder is named by the real path of the folder that holds it and its own name,
-     * its node pinned in every profile (Loop-252), and checked before and after the build
-     * ([loop.runner.process.AgentHome.checkStateFolders]).
+     * their place. Its [executables] binary paths (the path found on the agent's `PATH` and its real path, Loop-316)
+     * are also read only by their literal paths, so a self contained `agy` installed under the owner's home folder,
+     * including through a symlink, can read itself while `$HOME` stays closed. The agent home's keychain folder is
+     * named by the real path of the folder that holds it and its own name, its node pinned in every profile (Loop-252),
+     * and checked before and after the build ([loop.runner.process.AgentHome.checkStateFolders]).
      */
     fun launch(
         ctx: AttemptContext,
         process: Process,
         geminiDir: AgyIsolationDir?,
-        executable: Path? = null,
+        executables: List<Path> = emptyList(),
     ): SandboxLaunch {
         val declared =
             if (geminiDir != null) {
-                RunnerProcess(geminiDir.path, agentHome.needs(), (geminiDir.nodes + listOfNotNull(executable)).distinct())
+                RunnerProcess(geminiDir.path, agentHome.needs(), (geminiDir.nodes + executables).distinct())
             } else {
                 RunnerProcess(process.temp, SandboxNeeds.NONE)
             }
@@ -234,33 +234,33 @@ internal class AgySandbox(
 
         /**
          * Resolves [program] as the spawned process will find it in [cwd] with [env]'s `PATH`: a path with `/` is
-         * resolved against [cwd], and a bare name is looked up across `env["PATH"]`. Returns null when no executable
-         * regular file matches.
+         * resolved against [cwd], and a bare name is looked up across absolute entries of `env["PATH"]`. Returns both
+         * the matched path and its `toRealPath()` (deduplicated) so a symlinked binary and its target are both allowed,
+         * or an empty list when no executable regular file matches.
          */
         fun resolveExecutable(
             program: String,
             env: Map<String, String>,
             cwd: Path,
-        ): Path? {
-            if (program.isBlank()) return null
+        ): List<Path> {
+            if (program.isBlank()) return emptyList()
             val runnable = { path: Path -> Files.isRegularFile(path) && Files.isExecutable(path) }
-            if ('/' in program) {
-                val path = runCatching { cwd.resolve(program).toAbsolutePath().normalize() }.getOrNull() ?: return null
-                return path.takeIf(runnable)
-            }
-            return env[PATH_ENV]
-                .orEmpty()
-                .split(File.pathSeparatorChar)
-                .filter { it.isNotEmpty() }
-                .firstNotNullOfOrNull { dir ->
-                    runCatching {
-                        cwd
-                            .resolve(dir)
-                            .resolve(program)
-                            .toAbsolutePath()
-                            .normalize()
-                    }.getOrNull()?.takeIf(runnable)
-                }
+            val found =
+                if ('/' in program) {
+                    runCatching { cwd.resolve(program).toAbsolutePath().normalize() }.getOrNull()?.takeIf(runnable)
+                } else {
+                    env[PATH_ENV]
+                        .orEmpty()
+                        .split(File.pathSeparatorChar)
+                        .asSequence()
+                        .filter { it.isNotEmpty() }
+                        .mapNotNull { dir -> runCatching { Path.of(dir) }.getOrNull()?.takeIf { it.isAbsolute } }
+                        .firstNotNullOfOrNull { dir ->
+                            runCatching { dir.resolve(program).normalize() }.getOrNull()?.takeIf(runnable)
+                        }
+                } ?: return emptyList()
+            val real = runCatching { found.toRealPath() }.getOrNull()
+            return listOfNotNull(found, real).distinct()
         }
 
         /**

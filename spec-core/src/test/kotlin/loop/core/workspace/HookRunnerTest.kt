@@ -394,6 +394,7 @@ class HookRunnerTest {
                 userCache = root.resolve("C").createDirectories(),
                 keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
                 agentPath = "/usr/bin:/bin",
+                gitExecPath = listOf(Path.of("/usr/libexec/git-core")),
             )
         return HookSandbox(
             sandbox = sandbox,
@@ -988,8 +989,17 @@ class HookRunnerTest {
                 tempRoot = root.resolve("tmp").createDirectories(),
             )
 
-        assertEquals("/usr/bin:/bin", failing.environment(mapOf("PATH" to "/usr/bin:/bin"), workspace, hookTemp)["PATH"])
-        assertEquals("/usr/bin:/bin", emptyExec.environment(mapOf("PATH" to "/usr/bin:/bin"), workspace, hookTemp)["PATH"])
+        val failWarnings = mutableListOf<String>()
+        val emptyWarnings = mutableListOf<String>()
+        assertEquals("/usr/bin:/bin", failing.environment(mapOf("PATH" to "/usr/bin:/bin"), workspace, hookTemp, failWarnings::add)["PATH"])
+        assertEquals(
+            "/usr/bin:/bin",
+            emptyExec.environment(mapOf("PATH" to "/usr/bin:/bin"), workspace, hookTemp, emptyWarnings::add)["PATH"],
+        )
+        assertEquals(1, failWarnings.size, "$failWarnings")
+        assertTrue("no host" in failWarnings.single(), failWarnings.single())
+        assertEquals(1, emptyWarnings.size, "$emptyWarnings")
+        assertTrue("git exec path is empty" in emptyWarnings.single(), emptyWarnings.single())
     }
 
     /** True once process group [pgid] has no member, polled up to 2 s. */

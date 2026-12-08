@@ -68,8 +68,9 @@ class AcpRunnerContractTest : AgentRunnerContract() {
         assertEquals(listOf(agentHome.agentKeychain.keychains), declared.needs.stateFolders)
         assertEquals(AgySandbox.HOSTS, declared.needs.hosts)
         val expectedBinary = Path.of(wrapped.command.argv.first()).toAbsolutePath().normalize()
-        assertEquals(4, declared.files.size, "the gemini dir's nodes and the agy binary: ${declared.files}")
-        assertTrue(expectedBinary in declared.files, "expected $expectedBinary in ${declared.files}")
+        val expectedBinaries = listOf(expectedBinary, expectedBinary.toRealPath()).distinct()
+        assertEquals(3 + expectedBinaries.size, declared.files.size, "the gemini dir's nodes and the agy binary: ${declared.files}")
+        expectedBinaries.forEach { path -> assertTrue(path in declared.files, "expected $path in ${declared.files}") }
         val tmpdir = Path.of(checkNotNull(wrapped.command.environment["TMPDIR"]))
         assertEquals(declared.temp, tmpdir.parent)
         assertFalse(tmpdir.exists(), "the temporary folder $tmpdir is removed at the stop")
