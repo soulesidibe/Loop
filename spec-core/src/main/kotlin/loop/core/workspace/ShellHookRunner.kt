@@ -113,7 +113,7 @@ class ShellHookRunner(
                     start(command.argv, dir, command.environment)
                 }
             val result =
-                wrapping.run(script, cwd, sandbox.environment(environment, cwd, temp), timeoutMs) {
+                wrapping.run(script, cwd, sandbox.environment(environment, cwd, temp, warn), timeoutMs) {
                     stopped(hookResult(hook, timeoutMs, it).copy(stopped = true))
                 }
             wrapError?.let { return notStarted(hook, timeoutMs, it).copy(durationMs = result.durationMs) }
