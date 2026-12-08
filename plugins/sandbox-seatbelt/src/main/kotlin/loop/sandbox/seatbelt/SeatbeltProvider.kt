@@ -54,6 +54,12 @@ internal class SeatbeltSandbox(
     override fun wrap(
         command: SandboxCommand,
         profile: SandboxProfile,
+    ): SandboxedCommand = wrap(command, profile, recordDenials = true)
+
+    override fun wrap(
+        command: SandboxCommand,
+        profile: SandboxProfile,
+        recordDenials: Boolean,
     ): SandboxedCommand {
         if (!Files.isExecutable(sandboxExec)) {
             throw SandboxException("Seatbelt needs $sandboxExec, which only macOS ships")
@@ -74,7 +80,7 @@ internal class SeatbeltSandbox(
             throw SandboxException("cannot write the profile file $file: ${e.message}", e)
         }
         // The log only notes the time and marks the start: nothing waits on it before the process starts.
-        val reader = log.open(tag, file)
+        val reader = if (recordDenials) log.open(tag, file) else null
         return Wrapped(listOf(sandboxExec.toString(), "-f", file.toString()) + command.argv, command.environment, reader, file)
     }
 
@@ -82,7 +88,7 @@ internal class SeatbeltSandbox(
     private class Wrapped(
         override val argv: List<String>,
         override val environment: Map<String, String>,
-        private val reader: DenialReader,
+        private val reader: DenialReader?,
         private val file: Path,
     ) : SandboxedCommand {
         private val released = AtomicBoolean()
@@ -90,7 +96,8 @@ internal class SeatbeltSandbox(
         override fun denials(): List<SandboxDenial> {
             if (released.get()) throw SandboxException("the denials of this command were already read or released")
             return try {
-                reader.finish()
+                val active = reader ?: throw SandboxException("denials were not recorded for this command")
+                active.finish()
             } finally {
                 release()
             }
@@ -98,7 +105,7 @@ internal class SeatbeltSandbox(
 
         override fun release() {
             if (!released.compareAndSet(false, true)) return
-            runCatching { reader.close() }
+            reader?.let { runCatching { it.close() } }
             runCatching { Files.deleteIfExists(file) }
         }
     }

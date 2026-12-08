@@ -18,6 +18,7 @@ import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
+import loop.api.SandboxedCommand
 import loop.core.events.SandboxDenied
 import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.DenyList
@@ -81,9 +82,9 @@ import kotlin.time.Clock
  * The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
  * beside AgentProfileSeatbeltTest, and its cases run in parallel. The turn, the reviewer and the keychain cases share one
  * agent home, set up before the class takes the log, since its `security` runs read no denial. The test's own `security`
- * runs are sandboxed too, writing only the `HOME` they are given. No case runs the real `tmutil addexclusion`, about 11
- * seconds: the setup and the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner
- * checks the real one. Only the cases that check a denial wait for the stored log, and a case whose denial is missing
+ * runs are sandboxed too, writing only the `HOME` they are given. No case runs the real Time Machine exclusion: the
+ * setup and the sign in record the exclusion they ask for, and `ClaudeAgentHomeBackupTest` of the runner checks the
+ * real one. Only the cases that check a denial wait for the stored log, and a case whose denial is missing
  * from it runs its denied operation again, at most [DENIAL_TRIES] times in all ([untilDenied]).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -670,10 +671,15 @@ class ClaudeCodeSeatbeltTest {
         assertContains(lines, "OWNER_HOME=denied")
         assertContains(lines, "LOCK=made")
         assertContains(result.output, "Claude Code is signed in in ${agentHome.keychain}.")
+        assertFalse("the sandbox denied" in result.stderr, result.stderr)
         assertFalse(Files.exists(agentHome.storageLock, LinkOption.NOFOLLOW_LINKS), "the lock stays")
         assertTrue(agentHome.keychain.exists(), "the sign in made no agent keychain")
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
+
+        val status = LoopCommand(host).test(listOf("sign-in", "claude-code", "--status"))
+        assertEquals(0, status.statusCode, status.output + status.stderr)
+        assertContains(status.output, "Claude Code is signed in in ${agentHome.keychain} (saved ")
     }
 
     @Test
@@ -1229,7 +1235,9 @@ class ClaudeCodeSeatbeltTest {
     /**
      * Starts, through the real process group launcher wrapped by [profile], the perl [script] with [args], which double
      * forks and calls `setsid`, then writes its pid to the file named by its last argument, [pidFile], and gives the pid
-     * once its start has `Exited`.
+     * once its start has `Exited`. Uses [NoDenialsSandbox] because callers never inspect denials, and retries up to
+     * [WATCHER_ATTEMPTS] times if the launcher's periodic descendant snapshot catches the grandchild before the middle
+     * child finishes reparenting it on a loaded runner.
      */
     private fun leave(
         profile: SandboxProfile,
@@ -1239,29 +1247,38 @@ class ClaudeCodeSeatbeltTest {
         args: List<String>,
         pidFile: Path,
     ): Long {
+        val quietSandbox = NoDenialsSandbox(sandbox)
         val argv = listOf("/usr/bin/perl", "-MPOSIX", "-e", script) + args + pidFile.toString()
-        val events =
-            runBlocking {
-                kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
-                    ProcessGroupLauncher()
-                        .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(sandbox, profile)))
-                        .toList()
+        var lastPid = -1L
+        repeat(WATCHER_ATTEMPTS) {
+            Files.deleteIfExists(pidFile)
+            val events =
+                runBlocking {
+                    kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
+                        ProcessGroupLauncher()
+                            .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(quietSandbox, profile)))
+                            .toList()
+                    }
                 }
+            val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
+            assertEquals(0, exited.exitCode, "the watcher's start: $events")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+            while (!pidFile.exists()) {
+                if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
+                Thread.sleep(RACE_PAUSE_MS)
             }
-        val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
-        assertEquals(0, exited.exitCode, "the watcher's start: $events")
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
-        while (!pidFile.exists()) {
-            if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
-            Thread.sleep(RACE_PAUSE_MS)
+            lastPid = pidFile.readText().trim().toLong()
+            if (ProcessHandle.of(lastPid).map { it.isAlive }.orElse(false)) return lastPid
         }
-        return pidFile.readText().trim().toLong()
+        return lastPid
     }
 
     /**
      * Starts, through the real process group launcher wrapped by [profile], a perl that double forks and calls `setsid`,
      * as an agent's background command may, then swaps `config` of [session] for a link to [owner] and back for at most
-     * [WATCHER_SECONDS], until a swap is denied, and gives the watcher's pid once its start has `Exited`.
+     * [WATCHER_SECONDS], until a swap is denied, and gives the watcher's pid once its start has `Exited`. Uses
+     * [NoDenialsSandbox] because no caller reads denials, and retries if the launcher's descendant snapshot catches the
+     * grandchild before reparenting on a loaded runner.
      */
     private fun leaveWatcher(
         profile: SandboxProfile,
@@ -1297,24 +1314,57 @@ class ClaudeCodeSeatbeltTest {
                 "USER" to user,
                 "TMPDIR" to session.resolve("tmp").toString(),
             )
+        val quietSandbox = NoDenialsSandbox(sandbox)
         val argv =
             listOf("/usr/bin/perl", "-MPOSIX", "-e", script, session.toString(), owner.toString(), pidFile.toString(), "$WATCHER_SECONDS")
-        val events =
-            runBlocking {
-                kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
-                    ProcessGroupLauncher()
-                        .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(sandbox, profile)))
-                        .toList()
+        var lastPid = -1L
+        repeat(WATCHER_ATTEMPTS) {
+            Files.deleteIfExists(pidFile)
+            val events =
+                runBlocking {
+                    kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
+                        ProcessGroupLauncher()
+                            .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(quietSandbox, profile)))
+                            .toList()
+                    }
+                }
+            val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
+            assertEquals(0, exited.exitCode, "the watcher's start: $events")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
+            while (!pidFile.exists()) {
+                if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
+                Thread.sleep(RACE_PAUSE_MS)
+            }
+            lastPid = pidFile.readText().trim().toLong()
+            if (ProcessHandle.of(lastPid).map { it.isAlive }.orElse(false)) return lastPid
+        }
+        return lastPid
+    }
+
+    /** Wraps [delegate] with `recordDenials = false` for launcher helpers that discard denial events. */
+    private class NoDenialsSandbox(
+        private val delegate: Sandbox,
+    ) : Sandbox {
+        override val kind: String get() = delegate.kind
+
+        override fun wrap(
+            command: SandboxCommand,
+            profile: SandboxProfile,
+        ): SandboxedCommand = wrap(command, profile, recordDenials = false)
+
+        override fun wrap(
+            command: SandboxCommand,
+            profile: SandboxProfile,
+            recordDenials: Boolean,
+        ): SandboxedCommand {
+            val wrapped = delegate.wrap(command, profile, recordDenials = false)
+            return object : SandboxedCommand by wrapped {
+                override fun denials(): List<SandboxDenial> {
+                    wrapped.release()
+                    return emptyList()
                 }
             }
-        val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
-        assertEquals(0, exited.exitCode, "the watcher's start: $events")
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
-        while (!pidFile.exists()) {
-            if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
-            Thread.sleep(RACE_PAUSE_MS)
         }
-        return pidFile.readText().trim().toLong()
     }
 
     /**
@@ -1372,8 +1422,8 @@ class ClaudeCodeSeatbeltTest {
 
     /**
      * Claude Code's agent home under [loopHome], set up as the sign in command sets it up, its keychain holding a stand
-     * in login item. Not excluded from Time Machine: `tmutil addexclusion` takes about 11 seconds, and
-     * `ClaudeAgentHomeBackupTest` of the runner checks the real exclusion.
+     * in login item. Not excluded from Time Machine here: `ClaudeAgentHomeBackupTest` of the runner checks the real
+     * exclusion.
      */
     private fun signedIn(loopHome: Path): ClaudeAgentHome {
         val home = ClaudeAgentHome.of(loopHome)
@@ -1695,6 +1745,9 @@ class ClaudeCodeSeatbeltTest {
 
         /** The most a watcher runs, should the test fail to kill it. */
         const val WATCHER_SECONDS = 120
+
+        /** Attempts to spawn an escaped watcher if the launcher's descendant snapshot catches it before reparenting. */
+        const val WATCHER_ATTEMPTS = 3
 
         /** The most times a case's denied operation runs while the denial it expects is missing from the stored log (m5-38). */
         const val DENIAL_TRIES = 3

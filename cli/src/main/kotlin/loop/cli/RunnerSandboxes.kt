@@ -303,8 +303,15 @@ class RecordingRunnerSandbox(
             override fun wrap(
                 command: SandboxCommand,
                 profile: SandboxProfile,
+            ): SandboxedCommand = wrap(command, profile, recordDenials = true)
+
+            override fun wrap(
+                command: SandboxCommand,
+                profile: SandboxProfile,
+                recordDenials: Boolean,
             ): SandboxedCommand {
-                val wrapped = delegate.sandbox.wrap(command, profile)
+                val wrapped = delegate.sandbox.wrap(command, profile, recordDenials)
+                if (!recordDenials) return wrapped
                 return object : SandboxedCommand by wrapped {
                     override fun denials(): List<SandboxDenial> {
                         val read = runCatching { wrapped.denials() }

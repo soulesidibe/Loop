@@ -11,9 +11,9 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 
 /**
- * m5-19: the agent home's real Time Machine exclusion, with `/usr/bin/tmutil`, on a temporary folder. Kept out of the
- * real Seatbelt classes of the cli, which run in the per push CI job: `tmutil addexclusion` takes about 11 seconds, and
- * those classes only record the exclusion they ask for. Skips off macOS.
+ * m5-19: the agent home's real Time Machine exclusion, verified with `/usr/bin/tmutil isexcluded`, on a temporary
+ * folder. The real Seatbelt classes of the cli record the exclusion they ask for instead of calling macOS backup tools.
+ * Skips off macOS.
  */
 class ClaudeAgentHomeBackupTest {
     @Test

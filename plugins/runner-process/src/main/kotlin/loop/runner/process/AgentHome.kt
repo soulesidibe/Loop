@@ -238,23 +238,10 @@ class AgentKeychain(
         }
 
     /**
-     * Excludes the agent home from Time Machine backups with `tmutil addexclusion`, a sticky exclusion kept by the folder
-     * itself, so the agent keychain and the session state never land in a backup. Fails naming why.
+     * Excludes the agent home from Time Machine backups, a sticky exclusion kept by the folder itself, so the agent
+     * keychain and the session state never land in a backup. Fails naming why.
      */
-    fun excludeFromBackup(): Result<Unit> =
-        runCatching {
-            val process =
-                ProcessBuilder(TMUTIL, "addexclusion", root.toString())
-                    .redirectErrorStream(true)
-                    .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
-                    .start()
-            val output = process.inputStream.readAllBytes().decodeToString()
-            if (!process.waitFor(TMUTIL_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                throw IllegalStateException("tmutil addexclusion did not end within $TMUTIL_SECONDS seconds")
-            }
-            check(process.exitValue() == 0) { "tmutil addexclusion failed, exit ${process.exitValue()}: ${output.trim().take(LINE_MAX)}" }
-        }
+    fun excludeFromBackup(): Result<Unit> = BackupExclusion.exclude(root)
 
     override fun toString(): String = "AgentKeychain($keychain)"
 
@@ -332,9 +319,6 @@ class AgentKeychain(
         private const val KEYCHAIN = "agent.keychain-db"
         private const val PREFERENCES = "Library/Preferences"
         private const val NOT_FOUND = 44
-        private const val LINE_MAX = 300
-        private const val TMUTIL = "/usr/bin/tmutil"
-        private const val TMUTIL_SECONDS = 30L
     }
 }
 
@@ -386,7 +370,7 @@ class AgentHomeSecurity(
             mapOf("HOME" to root.toString(), "PATH" to SYSTEM_PATH) +
                 listOf("USER", "LOGNAME").mapNotNull { name -> hostEnv[name]?.let { name to it } }
         val command = SandboxCommand(listOf(SECURITY) + args, root, env)
-        val wrapped = if (sandbox != null && profile != null) sandbox.wrap(command, profile) else null
+        val wrapped = if (sandbox != null && profile != null) sandbox.wrap(command, profile, recordDenials = false) else null
         try {
             val builder = ProcessBuilder(wrapped?.argv ?: command.argv).directory(root.toFile()).redirectErrorStream(true)
             builder.environment().clear()

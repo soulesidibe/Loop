@@ -14,6 +14,7 @@ import loop.api.TrackerContext
 import loop.api.TrackerError
 import loop.api.isBasicEnvName
 import loop.core.resources.ResourceCheck
+import loop.core.sandbox.HostPaths
 import loop.core.sandbox.SandboxCheck
 import loop.core.sandbox.SandboxConfig
 import loop.core.secrets.KeychainReference
@@ -87,8 +88,8 @@ class Host(
     /** m5-20: the `os.name` of this machine, which tells whether `sandbox.kind: seatbelt` can run; tests fake it. */
     val osName: String = System.getProperty("os.name").orEmpty(),
     /**
-     * m5-19: what excludes a runtime's agent home from Time Machine for `loop sign-in`, `tmutil addexclusion`, which
-     * took 11 seconds on an empty folder; tests fake it.
+     * m5-19: what excludes a runtime's agent home from Time Machine for `loop sign-in` ([loop.runner.process.BackupExclusion]);
+     * tests fake it so they do not invoke macOS backup tools.
      */
     val excludeFromBackup: (AgentHome) -> Result<Unit> = AgentHome::excludeFromBackup,
     /** m5-21: the same for Codex's agent home, for `loop sign-in codex`; tests fake it. */
@@ -98,6 +99,10 @@ class Host(
      * declares a capability its runner does not declare yet.
      */
     private val runners: Result<RunnerPlugins>? = null,
+    /** Tests may inject sandbox plugins instead of discovering them through ServiceLoader. */
+    private val sandboxes: Result<SandboxPlugins>? = null,
+    /** Tests may inject host paths so sign-in tests run off macOS without `getconf DARWIN_USER_TEMP_DIR`. */
+    private val hostPathsOverride: Result<HostPaths>? = null,
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
@@ -150,8 +155,11 @@ class Host(
      * provider of m5-38, then the JARs'. A `sandbox.kind` none serves fails preflight with `invalid_config`.
      */
     val sandboxPlugins: Result<SandboxPlugins> by lazy {
-        pluginFolder.fold(onSuccess = { SandboxPlugins.discover(it) }, onFailure = { Result.failure(it) })
+        sandboxes ?: pluginFolder.fold(onSuccess = { SandboxPlugins.discover(it) }, onFailure = { Result.failure(it) })
     }
+
+    /** The host paths of this machine for sandbox profiles, overridable by tests running off macOS. */
+    fun resolveHostPaths(): Result<HostPaths> = hostPathsOverride ?: hostPaths(rawEnv, home, keychain.file)
 
     /**
      * The [WorkflowLoader] every command uses: this env and home, [trackerPlugins], [runnerPlugins] and

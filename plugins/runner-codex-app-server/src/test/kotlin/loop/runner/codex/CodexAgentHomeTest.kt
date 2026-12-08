@@ -1,9 +1,12 @@
 package loop.runner.codex
 
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -125,5 +128,24 @@ class CodexAgentHomeTest {
         assertEquals(CodexSandbox.CONFIG.map(home.root::resolve), needs.config)
         assertEquals(CodexSandbox.HOSTS, needs.hosts)
         assertEquals(listOf(Path.of("/private/var/run/mDNSResponder")), needs.unixSockets, "the sign in resolves auth.openai.com")
+    }
+
+    @Test
+    fun `excludeFromBackup marks the codex agent home excluded on macOS`() {
+        val tmutil = Path.of("/usr/bin/tmutil")
+        assumeTrue(Files.isExecutable(tmutil), "tmutil is macOS only")
+        home.writeConfig()
+
+        home.excludeFromBackup().getOrThrow()
+
+        val process =
+            ProcessBuilder(tmutil.toString(), "isexcluded", home.root.toString())
+                .redirectErrorStream(true)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .start()
+        val output = process.inputStream.readAllBytes().decodeToString()
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS))
+        assertEquals(0, process.exitValue(), output)
+        assertContains(output, "[Excluded]")
     }
 }
