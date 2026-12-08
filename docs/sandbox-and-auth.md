@@ -90,7 +90,7 @@ sandbox:
 Key roles at a glance:
 
 - `env`: environment variables given to every sandboxed process (agents, checks, holdout checks, approved commands, and workspace hooks). Useful for isolating tool caches from your own home folder.
-- `writable`: extra host folders sandboxed processes may write to (must be real paths, not symlinks).
+- `writable`: extra host folders sandboxed processes may write to (must be real paths, not symlinks; a leading `~/` resolves to your home folder and a relative path resolves against the workflow's folder, while `$VAR` and `~user` forms are refused).
 - `read_only`: paths kept unwritable even inside a writable parent.
 - `read_home`: folders under `$HOME` that sandboxed processes may read. If your agent CLI is installed under `$HOME` (for example Claude Code's native installer at `~/.local/bin/claude`, which links into `~/.local/share/claude`), add those folders to `read_home` so `sandbox-exec` can execute it.
 - `network.allow` and `network.ask`: outbound hosts permitted through the per-attempt proxy, or hosts the agent may ask you to open mid-run. Each runner's model API hosts are allowed automatically.
@@ -106,7 +106,7 @@ For full rules on the sandbox block, the network proxy, check temporary folders,
 
 ## Answer mid-run approval requests
 
-Under `kind: seatbelt`, an agent can request access to a network host (from `sandbox.network.ask`, or any public host when `ask` is unset) or ask Loop to run a command listed under `approvals.commands`:
+An agent can ask Loop to run a command listed under `approvals.commands` in both `seatbelt` and `none` modes (Loop runs it through the attempt's check runner, sandboxed in the check profile under `kind: seatbelt` and unsandboxed under `kind: none`). Under `kind: seatbelt`, where the per-attempt network proxy runs, an agent can also request access to a network host (from `sandbox.network.ask`, or any public host when `ask` is unset):
 
 ```yaml
 approvals:
