@@ -113,6 +113,55 @@ class AgySandboxTest {
         assertTrue(AgySandbox.GONE_PREFIX.startsWith("loop"), "every profile denies the loop names of the temporary folder")
     }
 
+    @Test
+    fun `resolveExecutable uses the agent PATH, skips relative PATH entries, and returns both link and real path`() {
+        val hostBin = dir.resolve("host-bin").createDirectories()
+        val agentBin = dir.resolve("agent-bin").createDirectories()
+        val targetDir = dir.resolve("versions/1.5.26").createDirectories()
+        val hostAgy = makeExecutable(hostBin.resolve("agy"))
+        val realAgy = makeExecutable(targetDir.resolve("agy"))
+        val linkedAgy = Files.createSymbolicLink(agentBin.resolve("agy"), realAgy)
+        val workspace = dir.resolve("ws").createDirectories()
+        val relDir = workspace.resolve("rel-bin").createDirectories()
+        makeExecutable(relDir.resolve("agy"))
+
+        // Relative PATH entry is skipped; symlink resolves to both linked path and real target.
+        val resolved = AgySandbox.resolveExecutable("agy", mapOf("PATH" to "rel-bin:$agentBin:$hostBin"), workspace)
+
+        assertEquals(listOf(linkedAgy.toAbsolutePath().normalize(), realAgy.toRealPath()), resolved)
+        assertTrue(hostAgy.exists())
+        assertEquals(emptyList(), AgySandbox.resolveExecutable("agy", mapOf("PATH" to "rel-bin:${dir.resolve("empty")}"), workspace))
+        assertEquals(
+            listOf(hostAgy.toAbsolutePath().normalize(), hostAgy.toRealPath()).distinct(),
+            AgySandbox.resolveExecutable(hostAgy.toString(), emptyMap(), workspace),
+        )
+    }
+
+    @Test
+    fun `HOSTS declares the agy 1_5_26 endpoints for the network proxy`() {
+        assertEquals(
+            listOf(
+                "cloudcode-pa.googleapis.com",
+                "daily-cloudcode-pa.googleapis.com",
+                "oauth2.googleapis.com",
+                "www.googleapis.com",
+                "aicode.googleapis.com",
+                "lh3.googleusercontent.com",
+            ),
+            AgySandbox.HOSTS,
+        )
+    }
+
+    private fun makeExecutable(path: Path): Path {
+        path.writeText("#!/bin/sh\n")
+        Files.setPosixFilePermissions(
+            path,
+            java.nio.file.attribute.PosixFilePermissions
+                .fromString("rwxr-xr-x"),
+        )
+        return path
+    }
+
     private fun sandbox(): AgySandbox =
         AgySandbox(
             FakeRunnerSandbox(dir.resolve("loop-home").createDirectories()),

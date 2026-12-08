@@ -394,6 +394,7 @@ class HookRunnerTest {
                 userCache = root.resolve("C").createDirectories(),
                 keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
                 agentPath = "/usr/bin:/bin",
+                gitExecPath = listOf(Path.of("/usr/libexec/git-core")),
             )
         return HookSandbox(
             sandbox = sandbox,
@@ -899,6 +900,106 @@ class HookRunnerTest {
         } finally {
             session?.process?.pid()?.let { signalGroup(it, "KILL") }
         }
+    }
+
+    @Test
+    fun `HookSandbox environment inserts the real git bin directory just before usr bin without hiding earlier PATH entries`() {
+        val fakeDev = root.resolve("dev-usr").createDirectories()
+        val fakeBin = fakeDev.resolve("bin").createDirectories()
+        val fakeExec = fakeDev.resolve("libexec/git-core").createDirectories()
+        val fakeGit = fakeBin.resolve("git").also { it.writeText("#!/bin/sh\n") }
+        Files.setPosixFilePermissions(
+            fakeGit,
+            java.nio.file.attribute.PosixFilePermissions
+                .fromString("rwxr-xr-x"),
+        )
+        val brewBin = root.resolve("brew-bin").createDirectories()
+        val hostHome = createTempDirectory("loop-hooks-git-home").toRealPath()
+        val hostPaths =
+            HostPaths(
+                home = hostHome,
+                userTemp = root.resolve("T").createDirectories(),
+                userCache = root.resolve("C").createDirectories(),
+                keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
+                agentPath = "$brewBin:/usr/bin:/bin",
+                gitExecPath = listOf(fakeExec),
+            )
+        val sandbox =
+            HookSandbox(
+                sandbox = FakeSandbox(),
+                config = SandboxConfig(FakeSandboxProvider.KIND),
+                deny = DenyList(),
+                project = root.resolve("project").createDirectories(),
+                workspaceRoot = workspace.parent,
+                loopHome = hostHome.resolve(".loop"),
+                host = { Result.success(hostPaths) },
+                tempRoot = root.resolve("tmp").createDirectories(),
+            )
+        val hookTemp = root.resolve("hook-tmp").createDirectories()
+
+        val withBrew = sandbox.environment(mapOf("PATH" to "$brewBin:/usr/bin:/bin"), workspace, hookTemp)
+        assertEquals("$brewBin:$fakeBin:/usr/bin:/bin", withBrew["PATH"])
+
+        // When Homebrew already provides git ahead of /usr/bin, PATH stays untouched.
+        val brewGit = brewBin.resolve("git").also { it.writeText("#!/bin/sh\n") }
+        Files.setPosixFilePermissions(
+            brewGit,
+            java.nio.file.attribute.PosixFilePermissions
+                .fromString("rwxr-xr-x"),
+        )
+        val withBrewGit = sandbox.environment(mapOf("PATH" to "$brewBin:/usr/bin:/bin"), workspace, hookTemp)
+        assertEquals("$brewBin:/usr/bin:/bin", withBrewGit["PATH"])
+    }
+
+    @Test
+    fun `HookSandbox environment leaves PATH unchanged when host fails or gitExecPath is empty`() {
+        val hostHome = createTempDirectory("loop-hooks-empty-home").toRealPath()
+        val hookTemp = root.resolve("hook-tmp-empty").createDirectories()
+        val failing =
+            HookSandbox(
+                sandbox = FakeSandbox(),
+                config = SandboxConfig(FakeSandboxProvider.KIND),
+                deny = DenyList(),
+                project = root.resolve("project").createDirectories(),
+                workspaceRoot = workspace.parent,
+                loopHome = hostHome.resolve(".loop"),
+                host = { Result.failure(IllegalStateException("no host")) },
+                tempRoot = root.resolve("tmp").createDirectories(),
+            )
+        val emptyExec =
+            HookSandbox(
+                sandbox = FakeSandbox(),
+                config = SandboxConfig(FakeSandboxProvider.KIND),
+                deny = DenyList(),
+                project = root.resolve("project").createDirectories(),
+                workspaceRoot = workspace.parent,
+                loopHome = hostHome.resolve(".loop"),
+                host = {
+                    Result.success(
+                        HostPaths(
+                            home = hostHome,
+                            userTemp = root.resolve("T").createDirectories(),
+                            userCache = root.resolve("C").createDirectories(),
+                            keychainFile = hostHome.resolve("Library/Keychains/loop.keychain-db"),
+                            agentPath = "/usr/bin:/bin",
+                            gitExecPath = emptyList(),
+                        ),
+                    )
+                },
+                tempRoot = root.resolve("tmp").createDirectories(),
+            )
+
+        val failWarnings = mutableListOf<String>()
+        val emptyWarnings = mutableListOf<String>()
+        assertEquals("/usr/bin:/bin", failing.environment(mapOf("PATH" to "/usr/bin:/bin"), workspace, hookTemp, failWarnings::add)["PATH"])
+        assertEquals(
+            "/usr/bin:/bin",
+            emptyExec.environment(mapOf("PATH" to "/usr/bin:/bin"), workspace, hookTemp, emptyWarnings::add)["PATH"],
+        )
+        assertEquals(1, failWarnings.size, "$failWarnings")
+        assertTrue("no host" in failWarnings.single(), failWarnings.single())
+        assertEquals(1, emptyWarnings.size, "$emptyWarnings")
+        assertTrue("git exec path is empty" in emptyWarnings.single(), emptyWarnings.single())
     }
 
     /** True once process group [pgid] has no member, polled up to 2 s. */

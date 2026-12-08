@@ -9,6 +9,7 @@ import loop.core.sandbox.HostPaths
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.workflow.WorkflowFile
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -39,6 +40,7 @@ class HookSandbox(
     private val tempRoot: Path? = null,
 ) {
     private val swept = AtomicBoolean(false)
+    private val warnedMissingGit = AtomicBoolean(false)
 
     /**
      * A new temporary folder for one hook run, mode 0700, named for this Loop's process. The first one swept the folders
@@ -60,12 +62,40 @@ class HookSandbox(
             Profiles.hook(config, deny, AttemptPaths(workspace, workspaceRoot, temp, loopHome), paths, project).getOrThrow()
         }
 
-    /** The environment of a hook run in [workspace], [env] with `TMPDIR` [temp] and the rest of [Profiles.environment]. */
+    /**
+     * The environment of a hook run in [workspace], [env] with `TMPDIR` [temp] and the rest of [Profiles.environment].
+     * On macOS, when `/usr/bin/git` would be selected (Apple's `xcrun` stub, which floods the hook profile with Xcode
+     * and LaunchServices `mach-lookup` denials), inserts the real git's `bin` folder (`gitExecPath/../../bin`) just
+     * before `/usr/bin` so earlier entries such as Homebrew stay ahead of it (Loop-316). Leaves `PATH` unchanged with
+     * no error when [host] fails or [HostPaths.gitExecPath] is empty, logging one `loop:` line through [warn].
+     */
     fun environment(
         env: Map<String, String>,
         workspace: Path,
         temp: Path,
-    ): Map<String, String> = Profiles.environment(config, env, workspace, temp)
+        warn: (String) -> Unit = {},
+    ): Map<String, String> {
+        val base = Profiles.environment(config, env, workspace, temp)
+        val currentPath = base[PATH_ENV] ?: return base
+        val entries = currentPath.split(File.pathSeparatorChar)
+        val usrBinIndex = entries.indexOfFirst { it.trimEnd('/') == USR_BIN }
+        if (usrBinIndex < 0 || hasEarlierGit(entries, usrBinIndex)) return base
+        val paths =
+            host().getOrElse { error ->
+                if (warnedMissingGit.compareAndSet(false, true)) {
+                    warn("loop: cannot read host git exec path for hook PATH, keeping PATH as is: ${error.message ?: error}")
+                }
+                return base
+            }
+        if (paths.gitExecPath.isEmpty()) {
+            if (warnedMissingGit.compareAndSet(false, true)) {
+                warn("loop: host git exec path is empty, keeping hook PATH as is")
+            }
+            return base
+        }
+        val updatedPath = withRealGitBeforeUsrBin(currentPath, paths.gitExecPath) ?: return base
+        return base + (PATH_ENV to updatedPath)
+    }
 
     companion object {
         /** The prefix of a hook run's temporary folder. */
@@ -76,6 +106,54 @@ class HookSandbox(
 
         /** What follows [TEMP_PREFIX] in the name of a temporary folder moved out of reach. */
         private const val GONE_MARK = "gone-"
+
+        private const val PATH_ENV = "PATH"
+        private const val USR_BIN = "/usr/bin"
+        private val USR_BIN_PATH: Path = Path.of(USR_BIN)
+
+        /**
+         * Inserts the real git `bin` folder derived from [gitExecPaths] (`<execPath>/../../bin`) just before `/usr/bin`
+         * in [path], or returns null when `PATH` needs no change (no `/usr/bin`, an earlier `PATH` entry already holds
+         * an executable `git`, or no distinct real git `bin` exists).
+         */
+        internal fun withRealGitBeforeUsrBin(
+            path: String,
+            gitExecPaths: List<Path>,
+        ): String? {
+            val entries = path.split(File.pathSeparatorChar)
+            val usrBinIndex = entries.indexOfFirst { it.trimEnd('/') == USR_BIN }
+            if (usrBinIndex < 0 || hasEarlierGit(entries, usrBinIndex)) return null
+            val realGitBin =
+                gitExecPaths.firstNotNullOfOrNull { execPath ->
+                    val bin =
+                        execPath.parent
+                            ?.parent
+                            ?.resolve("bin")
+                            ?.toAbsolutePath()
+                            ?.normalize() ?: return@firstNotNullOfOrNull null
+                    bin.takeIf { it != USR_BIN_PATH && isExecutableGit(it.resolve("git")) }
+                } ?: return null
+            val binText = realGitBin.toString()
+            val updated =
+                buildList {
+                    entries.forEachIndexed { index, entry ->
+                        if (index == usrBinIndex) add(binText)
+                        if (entry.trimEnd('/') != binText) add(entry)
+                    }
+                }
+            return updated.joinToString(File.pathSeparator).takeIf { it != path }
+        }
+
+        private fun hasEarlierGit(
+            entries: List<String>,
+            usrBinIndex: Int,
+        ): Boolean =
+            entries.take(usrBinIndex).any { dir ->
+                dir.isNotEmpty() && isExecutableGit(runCatching { Path.of(dir, "git") }.getOrNull())
+            }
+
+        private fun isExecutableGit(candidate: Path?): Boolean =
+            candidate != null && Files.isRegularFile(candidate) && Files.isExecutable(candidate)
 
         private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
 

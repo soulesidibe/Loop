@@ -683,16 +683,19 @@ object Profiles {
                 needs.stateLocks.map(::node) + extra.writable +
                 shared + DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath) + terminal
         val generated = listOfNotNull(attempt.settingsFile) + attempt.runnerFiles
+        val generatedRules = generated.flatMap { listOf(node(it), literal(it)) }.distinct()
         val readable =
             listOf(ownWorkspace) +
                 (ownState + ownWritable).map(::resolved) + (sandbox.readHome + attempt.sharedObjects).map(::subpath) +
                 needs.stateFiles.map(::prefix) + needs.login.map(::fileOrFolder) +
                 listOfNotNull(needs.home).map(::subpath) + extra.readable
         // The generated files carry the attempt's deny list and its broker token: readable again as an exception, never
-        // writable, though the user temporary folder they sit in is.
+        // writable, though the user temporary folder they sit in is. Including each node alongside its real literal
+        // allows a symlinked runner binary inside the closed home folder to be traversed and read without opening its
+        // containing directory (Loop-316).
         // The holdout folder of a holdout check is readable again as an exception, never writable.
         val readOnly =
-            readOnlyPaths.map(::resolved) + generated.map(::literal) +
+            readOnlyPaths.map(::resolved) + generatedRules +
                 (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host) + extra.readOnly
         // Loop-252: the runner's config, the agent home's and its session's, is never writable and opens no read: the
         // folders that hold it are readable already, and a rule that also read would open a link's target.
@@ -702,7 +705,7 @@ object Profiles {
         // also writable, its state.
         val exceptions =
             listOf(ownWorkspace, subpath(attempt.temp)) +
-                generated.map(::literal) +
+                generatedRules +
                 attempt.loopHomeNeeds.map(::subpath) +
                 listOfNotNull(needs.home).map(::subpath) +
                 holdouts.map(::subpath)
