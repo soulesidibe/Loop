@@ -65,6 +65,14 @@ class AgyAgentHomeTest {
     }
 
     @Test
+    fun `Loop-311 the agent, the reviewer and the sign in declare the DNS resolver's socket`() {
+        // Profiles drops it from the agent's loopback only profile; the sign in and the reviewer resolve names through it.
+        for (needs in listOf(home.needs(), home.signInNeeds())) {
+            assertEquals(listOf(Path.of("/private/var/run/mDNSResponder")), needs.unixSockets)
+        }
+    }
+
+    @Test
     fun `the login is looked up by its service and account, never its value`() {
         val calls = mutableListOf<List<String>>()
         home.agentKeychain.keychains.createDirectories()

@@ -49,7 +49,8 @@ class AgyAgentHome(
      * What a session needs in the agent's or the reviewer's profile, which also writes its own `--gemini-dir` as its
      * temporary folder: the agent home readable, of it only the keychain folder writable (`security` makes a lock file
      * there, and a token refresh stores the new token), its config never, the mach services of
-     * [AgentKeychain.MACH_SERVICES] and the hosts of [AgySandbox.HOSTS].
+     * [AgentKeychain.MACH_SERVICES], the hosts of [AgySandbox.HOSTS], and the DNS resolver's socket of [UNIX_SOCKETS],
+     * which only the reviewer's profile keeps.
      */
     fun needs(): SandboxNeeds =
         SandboxNeeds(
@@ -58,9 +59,13 @@ class AgyAgentHome(
             config = config,
             machServices = AgentKeychain.MACH_SERVICES,
             hosts = AgySandbox.HOSTS,
+            unixSockets = UNIX_SOCKETS.map { Path.of(it) },
         )
 
-    /** What the sign in needs: as a session, and its own gemini dir [signInDir] writable. */
+    /**
+     * What the sign in needs: as a session, keeping the DNS resolver's socket of [UNIX_SOCKETS], and its own gemini dir
+     * [signInDir] writable.
+     */
     override fun signInNeeds(): SandboxNeeds = needs().copy(stateFolders = listOf(agentKeychain.keychains, signInDir))
 
     /**
@@ -120,6 +125,14 @@ class AgyAgentHome(
     override fun toString(): String = "AgyAgentHome($root)"
 
     companion object {
+        /**
+         * The DNS resolver's socket, through which `agy` resolves its hosts' names outside a proxy: the sign in of its
+         * agent home and the Gemini merge risk reviewer (Loop-311). A profile that reaches only loopback, the agent's,
+         * leaves it out (m5-33, review round 1 of #277): the proxy resolves the names, and a lookup of a name made of
+         * data would carry it out past the proxy.
+         */
+        val UNIX_SOCKETS: List<String> = listOf("/private/var/run/mDNSResponder")
+
         /** The folder of the agent home in `LOOP_HOME`. */
         const val FOLDER = "agy-home"
 
