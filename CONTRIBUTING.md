@@ -4,7 +4,7 @@ Thanks for your interest in Loop. It is a solo project for now, built in the ope
 
 ## What is welcome today
 
-GitHub issues are the place for anyone outside the project. The files in `.loop/issues/` are the maintainer's own backlog, which Loop works.
+GitHub issues are the primary tracker for the project and the place for anyone outside the project. Remaining legacy backlog items still live in `.loop/issues/` and only shrink as they close.
 
 - **Bug reports.** Open a GitHub issue with what you ran, what you expected and what happened. `loop trace <issue>` and `loop show <attempt>` output helps a lot. Check that it holds no secret before you paste it.
 - **Ideas and questions.** Open a GitHub issue. Say what you are trying to do, not only the feature you want.
@@ -29,7 +29,7 @@ It certifies that you wrote the change, or have the right to submit it, under th
 
 ## How the project works
 
-- Issues the maintainer and Loop work on live as files in [`.loop/issues/`](.loop/issues/), described in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
+- Issues the maintainer and Loop work on live primarily on GitHub (`soulesidibe/Loop`), with remaining legacy backlog files in [`.loop/issues/`](.loop/issues/), described in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 - Terms are defined in [`CONTEXT.md`](CONTEXT.md). Decisions are in [`docs/adr/`](docs/adr/) and [`docs/spec-decisions.md`](docs/spec-decisions.md).
 - Writing rules for code comments, docs and commit messages: sentence case, and no em or en dashes.
 - `./gradlew build` must pass. It is the check CI runs.

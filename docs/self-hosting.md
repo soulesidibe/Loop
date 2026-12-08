@@ -84,7 +84,7 @@ The version shows in three places:
 
 ## Running Loop on its own issues
 
-Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `todo` issues labeled `ready-for-agent`, runs Claude Code in a clone of the project per issue on the branch `loop/<identifier>` (`workspace.git: clone`, see [`workspaces.md`](workspaces.md#clone-workspaces)), and asks the agent to end with a commit and `loop tool move review`.
+Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `open` GitHub issues on `soulesidibe/Loop` (tracker `gh`, primary since m5-01) alongside remaining legacy `todo` issues in `.loop/issues/` (tracker `default`), both labeled `ready-for-agent`. It runs Claude Code in a clone of the project per issue on the branch `loop/<identifier>` (`workspace.git: clone`, see [`workspaces.md`](workspaces.md#clone-workspaces)), and asks the agent to end with a commit and `mcp__loop__move` (or `loop tool move review`).
 
 1. Run Loop from the main checkout's `WORKFLOW.md`, never from a worktree. A worktree has no `.loop/issues/`, so Loop would find no issues there.
 2. Make exactly one issue eligible. `max_concurrent_agents` is 1, so a second eligible issue waits for the first agent. Remove `ready-for-agent` from the others for now, or add a `blocked_by`.
@@ -105,7 +105,7 @@ Since bl-59 Loop fetches `main` itself before every attempt, the first and every
 
 Loop's own `WORKFLOW.md` uses the plain hooks of [`workspaces.md`](workspaces.md#usage) and a prompt that syncs with `refs/loop/base/main`, which Loop fetches before each run. The earlier `fetch-base.sh` workaround is gone.
 
-Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix (`write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force <path>`), see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone). Loop's own workflow writes `git: clone`, as a hardened workflow should: the default rests on a `.git` the agent's user can create or delete until the sandbox lands.
+Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix (`write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force <path>`), see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone). Loop's own workflow writes `git: clone`, as a hardened workflow should, and `sandbox.kind: seatbelt` requires it.
 
 Workspaces live in `workspaces/` at the repository root, which is gitignored. The agent keeps its progress file and evidence in `.scratch/<identifier>/` inside its workspace, also gitignored, so they are never committed.
 
@@ -221,7 +221,7 @@ Since m4-12 the store, the ledger and events name every issue with its tracker, 
 
 - **Typing an id.** `loop trace`, `loop approve` and `loop resume` take a bare id, such as `loop approve m4-12`, which means the primary tracker. A namespaced id, such as `loop trace gh:454`, names its tracker. One whose tracker is not in the project is refused with exit 2, naming the tracker id: `loop approve: no tracker "gh" in this project, its tracker is default. Nothing changed.`
 - **The agent tools.** `loop tool move`, `loop tool comment` and the `loop` MCP server name their issue from `LOOP_TRACKER_ID` and `LOOP_ISSUE_ID`. With no `LOOP_TRACKER_ID` the issue is the primary tracker's.
-- **Reading ids.** Loop's own `WORKFLOW.md` has one tracker and no `trackers:`, so the logs, `loop trace`, `loop show` and `loop status` show bare ids, `issue_id=m4-12`, as before m4-12. A project with extra trackers in `trackers:` shows namespaced ids everywhere, the primary's included, such as `issue_id=default:m4-12` and `gh:example-app-454`.
+- **Reading ids.** A workflow with one tracker and no `trackers:` shows bare ids in logs, `loop trace`, `loop show`, and `loop status`, such as `issue_id=m4-12`. A project with extra trackers in `trackers:`, including Loop's own `WORKFLOW.md` since m5-01 (`gh` primary and `default` in `trackers:`), shows namespaced ids everywhere, the primary's included, such as `issue_id=default:m4-12` and `gh:197`.
 
 Details in [Issue ids in commands and their display](spec-decisions.md#issue-ids-in-commands-and-their-display-extension-m4-47).
 
@@ -544,5 +544,5 @@ loop run ~/loop-playground/WORKFLOW.md --once
 
 - The `poll` line of the operator log shows `candidates=3`, the three seeded issues, and one Attempt starts on the oldest, `loop-playground-1`. The issue stays `open`: the stub agent changes nothing.
 - `active_states` and `terminal_states` are left out, so the profile defaults `open` and `closed` apply.
-- The writes come with m2-23. Until then an agent's `loop tool move` and `loop tool comment` are queued, then fail host side as `tool_request_failed`, so keep the stub agent here and leave real runners for later. The command runs in the workspace, so a script would need an absolute path.
+- The command runs in the workspace, so a script would need an absolute path.
 - A missing or empty `LOOP_PLAYGROUND_GITHUB_TOKEN` stops startup with `missing_tracker_secret`, naming the variable.

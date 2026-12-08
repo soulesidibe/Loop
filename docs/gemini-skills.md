@@ -2,7 +2,7 @@
 
 Loop stays runner agnostic: it renders `WORKFLOW.md` and lets the runtime load whatever skills exist in the environment or the workspace. This page covers the setup that lives outside Loop's code when a project runs Gemini next to Claude Code and Codex: the runtime to use, sharing `SKILL.md` skills, sharing project and global instructions, adapting Claude specific skills, and where enforcement belongs.
 
-Written 2026-11-24 for the spec [`.loop/specs/gemini-support.md`](../.loop/specs/gemini-support.md), section out of scope, and updated with the Spike 0 findings of 2026-11-24 (`agy` 1.5.16). Terms follow [`CONTEXT.md`](../CONTEXT.md). Loop has no Gemini runner yet.
+Written 2026-11-24 for the spec [`.loop/specs/gemini-support.md`](../.loop/specs/gemini-support.md), section out of scope, and updated with the Spike 0 findings of 2026-11-24 (`agy` 1.5.16). Terms follow [`CONTEXT.md`](../CONTEXT.md). Loop runs Gemini through the [`acp` runner](plugins/runner-acp.md) with `preset: agy` (signed in for Seatbelt via `loop sign-in agy`).
 
 ## Contents
 
