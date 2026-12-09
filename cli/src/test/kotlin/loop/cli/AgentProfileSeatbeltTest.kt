@@ -815,29 +815,29 @@ class AgentProfileSeatbeltTest {
             assertEquals("built", second.readText())
             val daemons = daemon.output.lines().mapNotNull { Regex("""^\s*(\d+)\s+(IDLE|BUSY)\b""").find(it)?.groupValues?.get(1) }
             assertEquals(1, daemons.size, "one daemon ran both builds: ${daemon.describe()}")
-            // Review round 4 of #277: the daemon listens on the IPv6 loopback address the agent's environment names
-            // (GRADLE_DAEMON_BIND_ADDRESS), never on 127.0.0.1, which Seatbelt's localhost does not match on every macOS.
+            // Loop-319: the profile makes no IPv6 socket, so the daemon's JVM runs on its IPv4 stack and listens on
+            // Gradle's default 127.0.0.1, a plain IPv4 address that Seatbelt's localhost matches on every macOS.
             val listening = host("lsof", "-nP", "-a", "-p", daemons.single(), "-iTCP", "-sTCP:LISTEN", check = false)
-            assertTrue("[::1]:" in listening, "the daemon does not listen on ::1: $listening")
-            assertFalse("127.0.0.1:" in listening, "the daemon listens on 127.0.0.1: $listening")
+            assertTrue("127.0.0.1:" in listening, "the daemon does not listen on 127.0.0.1: $listening")
+            assertFalse("[::" in listening, "the daemon listens on an IPv6 address: $listening")
         } finally {
             probe("cd gradle-probe && ./gradlew --stop", 120)
         }
     }
 
     @Test
-    fun `a JVM reaches a server at Gradle's bind address, as Gradle's client reaches its daemon`() {
-        // Review round 4 of #277, the per push stand in for the Gradle cases: the address Gradle's InetAddressFactory binds
-        // its daemon to and its client connects to, GRADLE_DAEMON_BIND_ADDRESS or else the JVM's loopback address. A JVM
-        // connecting to 127.0.0.1 is printed, never asserted: its dual stack socket asks for ::ffff:127.0.0.1, which
-        // Seatbelt's localhost does not match on every macOS.
+    fun `a JVM reaches a server at 127_0_0_1, as Gradle's client and workers reach their daemon`() {
+        // Loop-319, the per push stand in for the Gradle cases: a dual stack JVM socket asks for ::ffff:127.0.0.1, which
+        // Seatbelt's localhost does not match on macOS 26. The profile makes no IPv6 socket, so the JVM runs on its IPv4
+        // stack: it reaches 127.0.0.1, Gradle's default bind address, and cannot make an IPv6 socket.
         val source = workspace.resolve("BindProbe.java")
         source.writeText(BIND_PROBE)
         val run = probe("\"${'$'}JAVA_HOME/bin/java\" '$source'", 120)
 
         println("bind probe: ${run.describe()}")
         run.assertSucceeded()
-        assertTrue("gradle ipv6 loopback reached" in run.output, run.describe())
+        assertTrue("ipv4 loopback reached" in run.output, run.describe())
+        assertTrue("ipv6 socket refused" in run.output, run.describe())
     }
 
     /** What a probe command did: its exit code, its output and error merged, and what Seatbelt denied it. */
@@ -1025,26 +1025,25 @@ class AgentProfileSeatbeltTest {
         const val OWN_GROUP = "setpgrp(0, 0) or die \"setpgrp: \$!\\n\"; exec { \$ARGV[0] } @ARGV or die \"exec: \$!\\n\""
 
         /**
-         * Binds a server where Gradle binds its daemon and connects to it, then prints whether a plain connection to
-         * 127.0.0.1 got through, which is not asserted.
+         * Binds a server at 127.0.0.1, where Gradle binds its daemon, and connects to it, then tries to bind ::1, which
+         * an IPv4 only JVM refuses. Each outcome is printed.
          */
         val BIND_PROBE =
             """
             import java.net.*;
             public class BindProbe {
-                static void reach(String name, InetAddress address) throws Exception {
-                    try (ServerSocket server = new ServerSocket(0, 5, address); Socket client = new Socket()) {
-                        client.connect(new InetSocketAddress(address, server.getLocalPort()), 5000);
-                        System.out.println(name + " " + (address instanceof Inet6Address ? "ipv6" : "ipv4") + " loopback reached");
-                    }
-                }
                 public static void main(String[] args) throws Exception {
-                    String named = System.getenv("GRADLE_DAEMON_BIND_ADDRESS");
-                    reach("gradle", named == null ? InetAddress.getLoopbackAddress() : InetAddress.getByName(named));
-                    try {
-                        reach("ipv4", InetAddress.getByName("127.0.0.1"));
+                    InetAddress ipv4 = InetAddress.getByName("127.0.0.1");
+                    try (ServerSocket server = new ServerSocket(0, 5, ipv4); Socket client = new Socket()) {
+                        client.connect(new InetSocketAddress(ipv4, server.getLocalPort()), 5000);
+                        System.out.println("ipv4 loopback reached");
                     } catch (Exception e) {
                         System.out.println("ipv4 loopback not reached: " + e);
+                    }
+                    try (ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName("::1"))) {
+                        System.out.println("ipv6 socket made");
+                    } catch (Exception e) {
+                        System.out.println("ipv6 socket refused: " + e);
                     }
                 }
             }

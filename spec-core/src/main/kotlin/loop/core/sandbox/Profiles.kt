@@ -212,8 +212,6 @@ object Profiles {
     private const val GRADLE_OPTS = "GRADLE_OPTS"
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
-    private const val GRADLE_BIND_ADDRESS = "GRADLE_DAEMON_BIND_ADDRESS"
-    private const val IPV6_LOOPBACK = "::1"
     private const val DOT_GIT = ".git"
     private const val GITDIR = "gitdir:"
     private const val COMMONDIR = "commondir"
@@ -1058,17 +1056,15 @@ object Profiles {
      * The environment of a process under [sandbox], from the [env] it would get: `TMPDIR` the attempt's temporary folder
      * [temp], Loop's own Gradle daemon registry under the [workspace]'s `.scratch/` added at the end of `GRADLE_OPTS`, so
      * it wins over one the workflow sets while the rest of its options stay, quoted when its path needs it, and clang's
-     * module cache under the same folder unless the workflow names one, and `GRADLE_DAEMON_BIND_ADDRESS` the IPv6
-     * loopback address `::1` unless the workflow names one (review round 4 of #277): Gradle's daemon and workers listen
-     * there and its client connects there. Its default, `127.0.0.1` on the JVM's dual stack socket, is the IPv4 mapped
-     * `::ffff:127.0.0.1`, which Seatbelt's `localhost`, the loopback rule of a profile, does not match on every macOS: an
-     * offline Gradle build under the loopback only rule failed on the macOS 26 CI runner and passed on macOS 27. When [env]
+     * module cache under the same folder unless the workflow names one. Loop names no `GRADLE_DAEMON_BIND_ADDRESS`
+     * (Loop-319): a profile only to loopback makes no IPv6 socket, so a JVM runs on its IPv4 stack, binds Gradle's
+     * default `127.0.0.1` and cannot bind `::1`; a `GRADLE_DAEMON_BIND_ADDRESS` of the workflow still passes. When [env]
      * names the attempt's network proxy ([NetworkProxyEnv.PROXY], m5-33), Gradle's proxy system properties
      * ([NetworkProxyEnv.gradleOptions]) go into
      * `GRADLE_OPTS` before the registry: the JVM reads no proxy variable, and Loop never sets `JAVA_TOOL_OPTIONS`.
      * The variables of `sandbox.env` (m5-39) go over [env] first, so the workflow's copy of a folder wins over one the
      * process would inherit, and Loop's own apply on top of them as on top of [env]: a `GRADLE_OPTS` of `sandbox.env`
-     * keeps the registry and the proxy options appended, a `GRADLE_DAEMON_BIND_ADDRESS` of it wins over `::1`.
+     * keeps the registry and the proxy options appended.
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
      * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
      */
@@ -1085,8 +1081,7 @@ object Profiles {
         val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
         val gradleOpts = given[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
         return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
-            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
-            (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK))
+            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString()))
     }
 
     /**
