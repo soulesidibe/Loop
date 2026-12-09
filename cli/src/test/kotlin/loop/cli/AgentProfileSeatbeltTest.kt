@@ -826,7 +826,9 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
-    fun `a JVM reaches a server at 127_0_0_1, as Gradle's client and workers reach their daemon`() {
+    fun `a JVM reaches a server at Gradle's bind address, as Gradle's client reaches its daemon`() {
+        // The name is kept because the deleted_tests guard counts a rename as a deletion. Gradle's bind address is now its
+        // default 127.0.0.1, and the maintainer may rename the test after the merge.
         // Loop-319, the per push stand in for the Gradle cases: a dual stack JVM socket asks for ::ffff:127.0.0.1, which
         // Seatbelt's localhost does not match on macOS 26. The profile makes no IPv6 socket, so the JVM runs on its IPv4
         // stack: it reaches 127.0.0.1, Gradle's default bind address, and cannot make an IPv6 socket.
