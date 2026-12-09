@@ -306,7 +306,7 @@ class RunCommand(
         // m5-23: nor does a check, so a sandbox of the checks that cannot be built stops the run here.
         checkSandboxFor(workflow, host)?.onFailure { fail("cannot build the sandbox of the checks: ${it.sentence()}") }
         // Loop-302: nor does Loop's own git in a workspace, so a git profile that cannot run `git version` stops the run here.
-        gitSandboxRefusal(workflow, gitSandboxFor(workflow, host))?.let { fail(it) }
+        gitSandboxRefusal(workflow, gitSandboxFor(workflow, host)) { it.canary(host.rawEnv) }?.let { fail(it) }
         // Loop-302: every git Loop runs in a workspace starts in the git profile of the workflow in effect, built once per
         // workflow; its denials are events of the run, through the sink made below.
         val gitSink = AtomicReference<EventSink?>()
