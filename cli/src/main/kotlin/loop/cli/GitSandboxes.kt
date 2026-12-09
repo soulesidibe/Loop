@@ -145,13 +145,14 @@ internal fun recordGitDenials(
 
 /**
  * Loop-302: why the git of [workflow]'s workspaces cannot run in the git profile, for preflight, null when it can or when
- * the workflow has no sandbox: the sandbox cannot be built, or `git version`, the canary, fails under the profile.
+ * the workflow has no sandbox: the sandbox cannot be built, or `git version`, the [canary], fails under the profile.
  */
 internal fun gitSandboxRefusal(
     workflow: WorkflowFile,
     built: Result<GitProfileSandbox>?,
+    canary: (GitProfileSandbox) -> String? = { it.canary() },
 ): String? {
     val sandbox = built ?: return null
     val git = sandbox.getOrElse { return "cannot build the sandbox of Loop's git: ${it.message ?: it}" }
-    return git.canary()?.let { "Loop's git cannot run in the ${workflow.config.sandbox?.kind} git profile: $it" }
+    return canary(git)?.let { "Loop's git cannot run in the ${workflow.config.sandbox?.kind} git profile: $it" }
 }

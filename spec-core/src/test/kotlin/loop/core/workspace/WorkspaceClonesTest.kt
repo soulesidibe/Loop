@@ -1,6 +1,10 @@
 package loop.core.workspace
 
 import loop.core.verify.LazyFetchTrap
+import loop.api.SandboxCommand
+import loop.core.verify.GitSandbox
+import loop.core.verify.GitSandboxes
+import loop.core.verify.GitWrap
 import loop.core.verify.WorkspaceGit
 import java.io.IOException
 import java.nio.file.Files
@@ -486,6 +490,55 @@ class WorkspaceClonesTest {
         // not read the clone's config, so no command of the import fetches even unguarded; the environment test covers it.
         assertFalse(trap.marker.exists(), "the import ran the agent's program")
         assertEquals(work, git("rev-parse", "refs/heads/loop/t-1"))
+    }
+
+    @Test
+    fun `Loop-302 the import's fetch stays host side and runs no filter, merge driver or packObjectsHook of the clone`() {
+        create(base = first)
+        val work = commit("agent.txt", "agent\n", dir = workspace)
+        val ran = folder.resolve("ran").also { Files.createDirectories(it) }
+        val program = { name: String -> "sh -c 'touch $ran/$name' --" }
+        git("config", "filter.trap.clean", program("clean"), dir = workspace)
+        git("config", "filter.trap.smudge", program("smudge"), dir = workspace)
+        git("config", "filter.trap.process", program("process"), dir = workspace)
+        git("config", "merge.trap.driver", program("merge"), dir = workspace)
+        git("config", "uploadpack.packObjectsHook", program("pack-objects-hook"), dir = workspace)
+        Files.writeString(Files.createDirectories(workspace.resolve(".git/info")).resolve("attributes"), "* filter=trap merge=trap\n")
+        // Positive control: the clone's own git runs the filter, so the traps are live.
+        git("hash-object", "--path=agent.txt", "agent.txt", dir = workspace, ok = false)
+        assertTrue(Files.list(ran).use { it.count() } > 0, "the trap never ran, the test proves nothing")
+        Files.list(ran).use { entries -> entries.toList() }.forEach(Files::delete)
+        val wrapped = mutableListOf<List<String>>()
+        val sandbox =
+            object : GitSandbox {
+                override val kind = "fake"
+
+                override fun enclosing(root: Path): Path? =
+                    root.toAbsolutePath().normalize().takeIf { it.startsWith(this@WorkspaceClonesTest.root) && it != this@WorkspaceClonesTest.root }
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    workspace: Path,
+                ): GitWrap {
+                    wrapped += command.argv
+                    return object : GitWrap {
+                        override val argv = command.argv
+                        override val environment = command.environment
+
+                        override fun ended(readDenials: Boolean) {}
+
+                        override fun close() {}
+                    }
+                }
+            }
+        val sandboxed = WorkspaceClones(project, WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(sandbox)))
+
+        sandboxed.import(workspace, work, "loop/t-1")
+
+        assertEquals(work, git("rev-parse", "refs/heads/loop/t-1"))
+        assertEquals(emptyList(), Files.list(ran).use { entries -> entries.map { it.fileName.toString() }.toList() })
+        // The fetch runs in a temporary repository of Loop's, outside every workspace: never wrapped.
+        assertFalse(wrapped.any { "fetch" in it }, "$wrapped")
     }
 
     @Test

@@ -193,7 +193,7 @@ class ReplayCommand(
         val siteParent = AtomicReference<Path?>()
         val objects = projectObjects(workflow, host.rawEnv)
         val gitSandbox = gitSandboxFor(workflow, host, places = { replayPlaces(workflow.workspaceRoot, siteParent.get(), objects) })
-        gitSandboxRefusal(workflow, gitSandbox)?.let { fail(it, EXIT_NOT_REPLAYABLE) }
+        gitSandboxRefusal(workflow, gitSandbox) { it.canary(host.rawEnv) }?.let { fail(it, EXIT_NOT_REPLAYABLE) }
         val gitSandboxes = GitSandboxes { gitSandbox }
         // m5-23: under a sandbox the restore after the checks runs on the site held aside, as in a run.
         val fingerprinter =
