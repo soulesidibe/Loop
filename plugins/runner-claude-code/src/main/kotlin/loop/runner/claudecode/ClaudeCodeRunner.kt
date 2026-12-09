@@ -39,6 +39,7 @@ import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.ShellGroupSignaller
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
+import loop.runner.process.resolveExecutable
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -737,9 +738,15 @@ class ClaudeCodeRunner internal constructor(
                         resolveAddedEnv(addedEnv, ctx.workspace),
                     )
                 // m5-19: in the sandbox, the process runs in the agent home with the issue's own config and temporary folders.
-                val launch =
+                val (processEnv, launch) =
                     try {
-                        session?.let { box?.agent(ctx, it, listOfNotNull(settingsFile, mcpConfig)) }
+                        if (session != null && box != null) {
+                            val env = box.environment(ctx, environment, session)
+                            val executables = resolveExecutable(settings.command, env, ctx.workspace)
+                            env to box.agent(ctx, session, listOfNotNull(settingsFile, mcpConfig), executables)
+                        } else {
+                            environment to null
+                        }
                     } catch (e: Exception) {
                         failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, null, "$SANDBOX_FAILED: ${e.message ?: e}"))
                         return null
@@ -748,7 +755,7 @@ class ClaudeCodeRunner internal constructor(
                     LaunchSpec(
                         argv = argv(settingsFile, mcpConfig, resume),
                         cwd = ctx.workspace,
-                        environment = session?.let { box?.environment(ctx, environment, it) } ?: environment,
+                        environment = processEnv,
                         stdinLines = stdin,
                         sandbox = launch,
                     )

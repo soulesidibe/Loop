@@ -19,6 +19,7 @@ import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
 import loop.runner.process.DeniedCommands
 import loop.runner.process.agentEnvironment
+import loop.runner.process.resolveExecutable
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.file.Path
@@ -82,8 +83,10 @@ class ClaudeCodeRiskReviewer internal constructor(
             val wrapped =
                 try {
                     if (box != null && session != null) {
-                        val launch = box.reviewer(request.workspace, session, listOf(settings, mcp))
-                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, box.environment(null, base, session)), launch.profile)
+                        val processEnv = box.environment(null, base, session)
+                        val executables = resolveExecutable(command, processEnv, request.workspace)
+                        val launch = box.reviewer(request.workspace, session, listOf(settings, mcp), executables)
+                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, processEnv), launch.profile)
                     } else {
                         null
                     }

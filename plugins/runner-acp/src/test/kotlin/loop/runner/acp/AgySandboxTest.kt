@@ -1,6 +1,7 @@
 package loop.runner.acp
 
 import loop.api.FakeRunnerSandbox
+import loop.runner.process.resolveExecutable
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -126,14 +127,14 @@ class AgySandboxTest {
         makeExecutable(relDir.resolve("agy"))
 
         // Relative PATH entry is skipped; symlink resolves to both linked path and real target.
-        val resolved = AgySandbox.resolveExecutable("agy", mapOf("PATH" to "rel-bin:$agentBin:$hostBin"), workspace)
+        val resolved = resolveExecutable("agy", mapOf("PATH" to "rel-bin:$agentBin:$hostBin"), workspace)
 
         assertEquals(listOf(linkedAgy.toAbsolutePath().normalize(), realAgy.toRealPath()), resolved)
         assertTrue(hostAgy.exists())
-        assertEquals(emptyList(), AgySandbox.resolveExecutable("agy", mapOf("PATH" to "rel-bin:${dir.resolve("empty")}"), workspace))
+        assertEquals(emptyList(), resolveExecutable("agy", mapOf("PATH" to "rel-bin:${dir.resolve("empty")}"), workspace))
         assertEquals(
             listOf(hostAgy.toAbsolutePath().normalize(), hostAgy.toRealPath()).distinct(),
-            AgySandbox.resolveExecutable(hostAgy.toString(), emptyMap(), workspace),
+            resolveExecutable(hostAgy.toString(), emptyMap(), workspace),
         )
     }
 
