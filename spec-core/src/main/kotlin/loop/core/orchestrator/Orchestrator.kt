@@ -493,10 +493,10 @@ class Orchestrator(
      */
     private val cloneRoots = CloneRoots { CloneScope.of(effective) }
 
-    /** The git of the merge check and every other read of a workspace, under [cloneRoots] (bl-253). */
     /** Loop-302: the sandbox of git in a workspace under the workflow in effect, read at each git call. */
     private val gitSandboxes = GitSandboxes { gitSandboxFor(effective) }
 
+    /** The git of the merge check and every other read of a workspace, under [cloneRoots] (bl-253) and [gitSandboxes]. */
     private val scopedGit: WorkspaceGit = workspaceGit.withClones(cloneRoots).withSandbox(gitSandboxes)
 
     /**

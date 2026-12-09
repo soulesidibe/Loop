@@ -156,7 +156,11 @@ class WorkspaceGitSeatbeltTest {
         setup(dir, "add", "a.txt")
         setup(dir, "commit", "-q", "-m", "first")
         config.forEach { (key, value) -> setup(dir, "config", key, value) }
-        dir.resolve(".git/info").createDirectories().resolve("attributes").writeText("$attributes\n")
+        dir
+            .resolve(".git/info")
+            .createDirectories()
+            .resolve("attributes")
+            .writeText("$attributes\n")
         return dir
     }
 
