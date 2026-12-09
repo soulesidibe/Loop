@@ -35,6 +35,13 @@ class DenyPaths private constructor(
         fun isAt(form: Path): Boolean = if (caseBlind) fold(form) == folded else form == path
     }
 
+    /**
+     * The resolved paths of the deny list folders, files and executables, each in every form [of] resolved it to. Read
+     * from what is held, with no file system call, so a test can check where they sit without a stat (Loop-324).
+     */
+    internal val entryPaths: List<Path>
+        get() = (folders + files + executables).map { it.path }
+
     /** True when [target], a path as a sandbox denial names it, is a deny list path or executable. */
     fun matches(target: String): Boolean {
         val path =
