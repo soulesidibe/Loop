@@ -3,6 +3,7 @@ package loop.core.workspace
 import loop.core.verify.CloneLayout
 import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
+import loop.core.verify.GitSandboxes
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
@@ -519,11 +520,12 @@ class WorkspaceClones(
         fun of(
             workflow: WorkflowFile,
             hostEnv: Map<String, String>,
+            sandboxes: GitSandboxes = GitSandboxes.NONE,
         ): WorkspaceClones? {
             if (workflow.workspaceGit != WorkspaceGitMode.Clone) return null
             return WorkspaceClones(
                 workflow.path.toAbsolutePath().parent,
-                WorkspaceGit(hostEnv, clones = CloneRoots.of(CloneScope.of(workflow))),
+                WorkspaceGit(hostEnv, clones = CloneRoots.of(CloneScope.of(workflow))).withSandbox(sandboxes),
             )
         }
 

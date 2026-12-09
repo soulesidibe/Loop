@@ -308,6 +308,83 @@ object Profiles {
     }
 
     /**
+     * The git profile (Loop-302): the profile of every git Loop runs for itself in the [attempt]'s workspace, so a filter,
+     * a `process` filter or a merge driver the clone's config names runs here, never as the operator. Not the check
+     * profile, which grants more than git needs and keeps the global git config closed. Writable: the workspace, the
+     * attempt's temporary folder (one per git call), the device files git opens, and [writable], the folders a `loop
+     * replay` site needs written beside it. Readable: the workspace, the four files of git's global config, which git
+     * stops without, the objects the clone borrows from the project ([AttemptPaths.sharedObjects]), never writable, and
+     * [readable]. No network but the loopback interface, with nothing listening for it. `LOOP_HOME`, the workspace root,
+     * Loop's keychain file, the holdout folder, the home folder's secrets and `sandbox.deny_read` are denied as in every
+     * profile; so is the rest of the home folder. Fails like [agent], when Loop's keychain file sits inside a folder it
+     * opens, and when the workspace is a link or sits in one.
+     */
+    fun git(
+        sandbox: SandboxConfig,
+        deny: DenyList,
+        attempt: AttemptPaths,
+        host: HostPaths,
+        writable: List<Path> = emptyList(),
+        readable: List<Path> = emptyList(),
+    ): Result<SandboxProfile> {
+        val workspace =
+            LinkedWorkspace
+                .resolve(attempt.workspace, attempt.workspaceRoot)
+                .getOrElse { return Result.failure(IllegalArgumentException(it.message, it)) }
+        val opened = listOf("the workspace" to listOf(workspace), "a replay site" to writable + readable)
+        keychainRefusal(host.keychainFile, opened, "Loop's git")?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
+        widening(attempt, workspace, host)?.let { return Result.failure(IllegalArgumentException(it)) }
+        val everyWritten = listOf(attempt.temp, workspace, host.userTemp, host.userCache)
+        val (denyReadPaths) =
+            resolvedPaths(listOf("sandbox.deny_read" to sandbox.denyRead), everyWritten).getOrElse { return Result.failure(it) }
+        val home = host.home
+        val ownWorkspace = SandboxPath(workspace.toString(), Match.Subpath)
+        val extraWritable = writable.map(::subpath)
+        val extraReadable = readable.map(::subpath)
+        val writes =
+            listOf(ownWorkspace, subpath(attempt.temp)) + extraWritable +
+                DEVICE_FILES.map { SandboxPath(it, Match.Literal) } + SandboxPath(DEVICE_FDS, Match.Subpath)
+        val reads =
+            listOf(ownWorkspace) + extraReadable + attempt.sharedObjects.map(::subpath) +
+                GIT_GLOBAL_CONFIG.map { literal(home.resolve(it)) }
+        val readOnly = attempt.sharedObjects.map(::subpath) + sharedNodes(host)
+        val exceptions = listOf(ownWorkspace, subpath(attempt.temp)) + extraWritable + extraReadable
+        val secrets =
+            SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
+                SECRET_FILES.map { literal(home.resolve(it)) } +
+                withRealPath(host.keychainFile).map { SandboxPath(it.toString(), Match.Literal) } +
+                subpath(attempt.holdouts) + denyReadPaths.map(::resolved)
+        val allowed = writes + reads + readOnly + exceptions
+        return Result.success(
+            SandboxProfile(
+                writable = writes.distinct(),
+                readable = reads.distinct(),
+                readOnly = readOnly.distinct(),
+                closed = listOf(subpath(home)),
+                denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }.distinct(),
+                exceptions = exceptions.distinct(),
+                secrets = secrets.distinct(),
+                metadata = ancestors(allowed.filter { it.match != Match.Prefix }.map { it.path }),
+                deniedExecutables = deniedExecutables(deny, host),
+                deniedOperations = DENIED_OPERATIONS,
+                machServices = GIT_MACH_SERVICES,
+                network = SandboxNetwork.CLOSED,
+                pinned = listOf(SandboxPath(workspace.toString(), Match.Literal)),
+            ),
+        )
+    }
+
+    /** The mach services git looks up: the user and group lookups, the per user folders, notifications and the log. */
+    private val GIT_MACH_SERVICES: List<String> =
+        listOf(
+            "com.apple.system.opendirectoryd.libinfo",
+            "com.apple.system.opendirectoryd.membership",
+            "com.apple.bsd.dirhelper",
+            "com.apple.system.notification_center",
+            "com.apple.logd",
+        )
+
+    /**
      * Why no hook may run with the real git folder [git]: an entry of the hook lock's prefix, the only entries the hook
      * profile makes writable there, or a path inside one, is a symbolic link, or cannot be listed and could hide one.
      * Loop's hook scripts never make a link there, so one was planted by an earlier hook. The walk is bounded (review

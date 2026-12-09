@@ -63,6 +63,7 @@ import loop.core.sandbox.HostPaths
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckRunner
 import loop.core.verify.EvidenceFiles
+import loop.core.verify.GitSandboxes
 import loop.core.verify.Holdouts
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
@@ -304,6 +305,15 @@ class RunCommand(
         agyLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m5-23: nor does a check, so a sandbox of the checks that cannot be built stops the run here.
         checkSandboxFor(workflow, host)?.onFailure { fail("cannot build the sandbox of the checks: ${it.sentence()}") }
+        // Loop-302: nor does Loop's own git in a workspace, so a git profile that cannot run `git version` stops the run here.
+        gitSandboxRefusal(workflow, gitSandboxFor(workflow, host))?.let { fail(it) }
+        // Loop-302: every git Loop runs in a workspace starts in the git profile of the workflow in effect, built once per
+        // workflow; its denials are events of the run, through the sink made below.
+        val gitSink = AtomicReference<EventSink?>()
+        val gitSandboxes =
+            GitSandboxCache { wf ->
+                gitSandboxFor(wf, host, record = { read -> recordGitDenials(read, gitSink.get(), projectId, runId, redactor, clock) })
+            }
         // m3-21: a runner that reports no cost, such as Codex, spends nothing against a dollar budget; said once at startup.
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
@@ -313,7 +323,7 @@ class RunCommand(
         val workspacesOf = { wf: WorkflowFile ->
             // bl-28: with workspace.git: clone, Loop makes each workspace a clone of the project, its git pinned. bl-253: the
             // git it runs in a workspace passes the layout check and gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE.
-            val clones = WorkspaceClones.of(wf, host.rawEnv)
+            val clones = WorkspaceClones.of(wf, host.rawEnv, GitSandboxes { gitSandboxes.of(wf) })
             // m5-24: with a sandbox, the workspace hooks run in the hook profile; kind: none, or no sandbox block, changes nothing.
             val hookSandbox =
                 HookSandbox.of(wf, { kind -> host.sandboxPlugins.getOrNull()?.provider(kind) }, host.loopHome) { hookHostPaths }
@@ -378,6 +388,7 @@ class RunCommand(
         // m2-02: and every stored claim was left by a dead process; it is released and recorded.
         runBlocking { releaseAbandonedClaims(projectId, runId, store, log, clock) }
         val sink = exportingSink(workflow, store, log, context, runnerPlugins, redactor)
+        gitSink.set(sink)
         // m4-25: this process prepares and gives back the resources its attempts take with request_resource, so a
         // booted device is its child, never the tool process's; the entries follow each reload.
         val resourcesAt = AtomicReference(workflow.config.resources)
@@ -419,7 +430,7 @@ class RunCommand(
         // the holdout profile, the only one that reads the holdout folder.
         val checksOf = { wf: WorkflowFile ->
             val allowed = agentEnvAllowedNames(wf)
-            val runner = coreCheckRunnerOf(wf, checkSandboxFor(wf, host))
+            val runner = coreCheckRunnerOf(wf, checkSandboxFor(wf, host), GitSandboxes { gitSandboxes.of(wf) })
             CheckRunner.byProcess {
                 check,
                 cwd,
@@ -577,6 +588,7 @@ class RunCommand(
                     runnerFor = runnerOf,
                     workspacesFor = workspacesOf,
                     checkRunnerFor = checksOf,
+                    gitSandboxFor = gitSandboxes::of,
                     // Called once per applied reload: the trackers' required labels follow the new effective workflow too.
                     reloadWarnings = { previous, reloaded ->
                         trackersAt.set(reloaded.trackers)
