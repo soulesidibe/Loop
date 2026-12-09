@@ -1,5 +1,6 @@
 package loop.runner.acp
 
+import loop.api.IsolatedGit
 import java.nio.file.Path
 import kotlin.io.path.appendText
 import kotlin.io.path.createDirectories
@@ -45,19 +46,6 @@ internal class ReviewerCloneRecipe(
         fun git(
             dir: Path,
             vararg args: String,
-        ): String {
-            val process =
-                ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false") + args)
-                    .directory(dir.toFile())
-                    .redirectErrorStream(true)
-                    .apply {
-                        environment().keys.removeIf { it.startsWith("GIT_") }
-                        environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                        environment()["GIT_CONFIG_NOSYSTEM"] = "1"
-                    }.start()
-            val out = process.inputStream.bufferedReader().readText()
-            check(process.waitFor() == 0) { "git ${args.toList()} failed: $out" }
-            return out.trim()
-        }
+        ): String = IsolatedGit.run(dir, *args)
     }
 }

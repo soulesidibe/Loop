@@ -1,9 +1,11 @@
 package loop.core.replay
 
+import loop.api.IsolatedGit
 import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -24,21 +26,19 @@ class ReplaySitesTest {
     private val workspace: Path = root.resolve("workspaces/t-1")
     private val temp: Path = root.resolve("tmp").createDirectories()
     private val warnings = mutableListOf<String>()
-    private val sites = ReplaySites(tempParent = { Files.createTempDirectory(temp, "replay-") }, warn = { warnings += it })
+    private val workspaceGit = WorkspaceGit(IsolatedGit.env())
+    private val fingerprinter = WorkspaceFingerprinter(workspaceGit)
+    private val sites =
+        ReplaySites(
+            tempParent = { Files.createTempDirectory(temp, "replay-") },
+            git = workspaceGit,
+            warn = { warnings += it },
+        )
 
     private fun git(
         dir: Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
-        return output
-    }
+    ): String = IsolatedGit.run(dir, *args)
 
     /** A project repository on main, and the workspace as its worktree on loop/t-1 with one commit of the agent. */
     private fun gitWorkspace(): String {
@@ -55,7 +55,7 @@ class ReplaySitesTest {
         return git(workspace, "rev-parse", "HEAD").trim()
     }
 
-    private fun fingerprint(dir: Path): String = WorkspaceFingerprint.of(dir).getOrThrow()
+    private fun fingerprint(dir: Path): String = fingerprinter.of(dir).getOrThrow()
 
     /** Every file under [dir] but git's own state, with its content. */
     private fun files(dir: Path): Map<String, String> =
@@ -165,7 +165,7 @@ class ReplaySitesTest {
     fun `a plain folder with an absolute link into itself is refused, never copied`() {
         workspace.createDirectories().resolve("report.md").writeText("# Report\n")
         Files.createSymbolicLink(workspace.resolve("inside"), workspace.resolve("report.md"))
-        val recorded = WorkspaceFingerprint.tree(workspace).getOrThrow()
+        val recorded = fingerprinter.tree(workspace).getOrThrow()
 
         val refused = assertIs<Placement.Refused>(sites.place(recorded, Result.success(workspace), project))
 
@@ -238,7 +238,7 @@ class ReplaySitesTest {
     fun `a kept plain folder at its tree fingerprint is copied, without its top git entry`() {
         workspace.createDirectories().resolve("report.md").writeText("# Report\n")
         workspace.resolve(".git").writeText("gitdir: /somewhere\n")
-        val recorded = WorkspaceFingerprint.tree(workspace).getOrThrow()
+        val recorded = fingerprinter.tree(workspace).getOrThrow()
 
         val site =
             assertIs<ReplaySite.WorkspaceCopy>(assertIs<Placement.Ready>(sites.place(recorded, Result.success(workspace), project)).site)
@@ -253,7 +253,7 @@ class ReplaySitesTest {
     @Test
     fun `a tree fingerprint whose folder is gone or changed cannot be rebuilt`() {
         workspace.createDirectories().resolve("report.md").writeText("# Report\n")
-        val recorded = WorkspaceFingerprint.tree(workspace).getOrThrow()
+        val recorded = fingerprinter.tree(workspace).getOrThrow()
 
         val gone = assertIs<Placement.Refused>(sites.place(recorded, Result.success(null), project))
         assertEquals(recorded, gone.recorded)
@@ -262,7 +262,7 @@ class ReplaySitesTest {
 
         workspace.resolve("report.md").writeText("# Another report\n")
         val changed = assertIs<Placement.Refused>(sites.place(recorded, Result.success(workspace), project))
-        assertEquals(WorkspaceFingerprint.tree(workspace).getOrThrow(), changed.current)
+        assertEquals(fingerprinter.tree(workspace).getOrThrow(), changed.current)
         assertContains(changed.reason, "changed since the verdict")
     }
 

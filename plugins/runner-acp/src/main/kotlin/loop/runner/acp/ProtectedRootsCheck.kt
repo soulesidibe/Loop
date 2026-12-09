@@ -53,6 +53,8 @@ internal object ProtectedRootsCheck {
         listOf(
             "core.hooksPath=/dev/null",
             "core.fsmonitor=false",
+            "core.excludesFile=/dev/null",
+            "core.attributesFile=/dev/null",
             "commit.gpgsign=false",
             "core.commitGraph=false",
             "merge.verifySignatures=false",
@@ -74,6 +76,9 @@ internal object ProtectedRootsCheck {
         baseEnv.filterKeys { it in KEPT_ENV || it.startsWith("LC_") } +
             pins +
             mapOf(
+                "GIT_CONFIG_GLOBAL" to "/dev/null",
+                "GIT_CONFIG_SYSTEM" to "/dev/null",
+                "GIT_CONFIG_NOSYSTEM" to "1",
                 "GIT_TERMINAL_PROMPT" to "0",
                 "GIT_GRAFT_FILE" to "/dev/null",
                 "GIT_NO_LAZY_FETCH" to "1",

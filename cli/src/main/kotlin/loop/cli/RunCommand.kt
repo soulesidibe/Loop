@@ -64,6 +64,7 @@ import loop.core.template.TemplateEngine
 import loop.core.verify.CheckRunner
 import loop.core.verify.EvidenceFiles
 import loop.core.verify.Holdouts
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
@@ -577,6 +578,7 @@ class RunCommand(
                     runnerFor = runnerOf,
                     workspacesFor = workspacesOf,
                     checkRunnerFor = checksOf,
+                    workspaceGit = WorkspaceGit(host.rawEnv),
                     // Called once per applied reload: the trackers' required labels follow the new effective workflow too.
                     reloadWarnings = { previous, reloaded ->
                         trackersAt.set(reloaded.trackers)

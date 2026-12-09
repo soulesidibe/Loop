@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.api.IsolatedGit
 import loop.core.workspace.WorkspaceHold
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -25,15 +26,10 @@ import kotlin.test.assertTrue
 /** m2-05: the fingerprint of the workspace state a verification ran on, real git and real files. */
 class WorkspaceFingerprintTest {
     private val workspace: Path = createTempDirectory("loop-fingerprint").toRealPath()
+    private val fingerprinter = WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env()))
 
     private fun git(vararg args: String) {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(workspace.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        IsolatedGit.run(workspace, *args)
     }
 
     private fun repo() {
@@ -44,7 +40,7 @@ class WorkspaceFingerprintTest {
         git("commit", "-q", "-m", "first")
     }
 
-    private fun fingerprint(): String = WorkspaceFingerprint.of(workspace).getOrThrow()
+    private fun fingerprint(): String = fingerprinter.of(workspace).getOrThrow()
 
     @Test
     fun `two fingerprints of the same git state are the same`() {
@@ -137,7 +133,7 @@ class WorkspaceFingerprintTest {
         val inner = workspace.resolve("inner").createDirectories()
         inner.resolve("x.txt").writeText("x\n")
 
-        val fingerprint = WorkspaceFingerprint.of(inner).getOrThrow()
+        val fingerprint = fingerprinter.of(inner).getOrThrow()
 
         assertTrue(fingerprint.startsWith("tree:"), fingerprint)
     }
@@ -193,7 +189,7 @@ class WorkspaceFingerprintTest {
     @Test
     fun `the uncommitted files are the changed tracked ones and the untracked ones, never ignored ones or the result file (m2-25)`() {
         repo()
-        assertEquals(UncommittedFiles(emptyList(), emptyList()), WorkspaceFingerprint.uncommitted(workspace).getOrThrow())
+        assertEquals(UncommittedFiles(emptyList(), emptyList()), fingerprinter.uncommitted(workspace).getOrThrow())
 
         workspace.resolve("a.txt").writeText("changed\n")
         workspace.resolve("staged.txt").writeText("staged\n")
@@ -205,7 +201,7 @@ class WorkspaceFingerprintTest {
         workspace.resolve(".loop").createDirectories()
         workspace.resolve(".loop/result.json").writeText("{}")
 
-        val files = WorkspaceFingerprint.uncommitted(workspace).getOrThrow()
+        val files = fingerprinter.uncommitted(workspace).getOrThrow()
 
         assertEquals(listOf("a.txt", "staged.txt"), files.changed)
         assertEquals(listOf("dir/new file.txt"), files.untracked)
@@ -219,7 +215,7 @@ class WorkspaceFingerprintTest {
         workspace.resolve("a.txt").writeText("two\n")
         workspace.resolve("b.txt").writeText("b\n")
 
-        val files = WorkspaceFingerprint.uncommitted(workspace).getOrThrow()
+        val files = fingerprinter.uncommitted(workspace).getOrThrow()
 
         assertEquals(listOf("a.txt"), files.changed)
         assertEquals(listOf("b.txt"), files.untracked)
@@ -239,7 +235,7 @@ class WorkspaceFingerprintTest {
         workspace.resolve(".loop").createDirectories()
         workspace.resolve(".loop/result.json").writeText("{}")
 
-        WorkspaceFingerprint.restore(workspace).getOrThrow()
+        fingerprinter.restore(workspace).getOrThrow()
 
         assertEquals(clean, fingerprint())
         assertEquals("one\n", workspace.resolve("a.txt").readText())
@@ -253,7 +249,7 @@ class WorkspaceFingerprintTest {
     fun `restore outside the top of a git work tree fails and changes nothing (m2-25)`() {
         workspace.resolve("a.txt").writeText("one\n")
 
-        assertTrue(WorkspaceFingerprint.restore(workspace).isFailure)
+        assertTrue(fingerprinter.restore(workspace).isFailure)
         assertEquals("one\n", workspace.resolve("a.txt").readText())
     }
 
@@ -266,10 +262,10 @@ class WorkspaceFingerprintTest {
         val swapped = parent.resolve("Loop-1")
         swapped.createSymbolicLinkPointingTo(workspace)
 
-        val restored = WorkspaceFingerprint.restore(swapped)
-        val read = WorkspaceFingerprint.of(swapped)
-        val tree = WorkspaceFingerprint.tree(swapped)
-        val listed = WorkspaceFingerprint.uncommitted(swapped)
+        val restored = fingerprinter.restore(swapped)
+        val read = fingerprinter.of(swapped)
+        val tree = fingerprinter.tree(swapped)
+        val listed = fingerprinter.uncommitted(swapped)
 
         for (result in listOf(restored, read, tree, listed)) {
             assertTrue(result.isFailure, "a linked workspace is refused, got $result")
@@ -295,13 +291,13 @@ class WorkspaceFingerprintTest {
             }
             process
         }
-        return WorkspaceFingerprinter(WorkspaceGit(startProcess = start))
+        return WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env(), startProcess = start))
     }
 
     /** A throwaway repository with the work an operator would lose: an uncommitted change and the [untracked] files. */
     private fun victim(vararg untracked: String): Path {
         val victim = createTempDirectory("loop-fingerprint-victim").toRealPath()
-        ProcessBuilder("git", "init", "-q").directory(victim.toFile()).start().waitFor(30, TimeUnit.SECONDS)
+        IsolatedGit.run(victim, "init", "-q", identity = false)
         victim.resolve("a.txt").writeText("uncommitted work\n")
         untracked.forEach { victim.resolve(it).also { file -> file.parent.createDirectories() }.writeText("untracked work\n") }
         return victim
@@ -411,7 +407,7 @@ class WorkspaceFingerprintTest {
 
         val restores =
             Flipper(tracked, victim).use {
-                (1..FLIP_RESTORES).map { WorkspaceFingerprinter(hold = { true }).restore(workspace) }
+                (1..FLIP_RESTORES).map { WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env()), hold = { true }).restore(workspace) }
             }
 
         assertEquals(before, contents(victim), "the restore's git wrote through the link")
@@ -437,7 +433,7 @@ class WorkspaceFingerprintTest {
                         untracked.createDirectories()
                         names.forEach { name -> untracked.resolve(name).writeText("left by a check\n") }
                     }
-                    WorkspaceFingerprinter(hold = { true }).restore(workspace)
+                    WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env()), hold = { true }).restore(workspace)
                 }
             }
 

@@ -36,7 +36,8 @@ import loop.core.template.TemplateEngine
 import loop.core.trackers.NamespacedId
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
-import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.PromptVariables
 import loop.core.workflow.WorkflowFile
@@ -183,8 +184,9 @@ class ReplayCommand(
         val identifier = first.issueIdentifier ?: issue.identifier
         val located = Workspaces(workflow.workspaceRoot).locate(NamespacedId.workspaceKey(issueId, identifier, workflow.trackerId))
         val target = ReplayTarget(attemptId, issueId, identifier, issue.description, workflow, kind, issue.blockedReason)
+        val workspaceGit = WorkspaceGit(host.rawEnv)
         // m5-23: under a sandbox the restore after the checks runs on the site held aside, as in a run.
-        val fingerprinter = WorkspaceFingerprint.withHold { WorkspaceHold.appliesTo(workflow.config.sandbox) }
+        val fingerprinter = WorkspaceFingerprinter(workspaceGit).withHold { WorkspaceHold.appliesTo(workflow.config.sandbox) }
         val replay =
             VerificationReplay(
                 projectId,
@@ -194,7 +196,7 @@ class ReplayCommand(
                 frozen = { frozen },
                 fingerprinter = fingerprinter,
             )
-        val sites = ReplaySites(warn = { echo(redact("loop replay: $it."), err = true) })
+        val sites = ReplaySites(git = workspaceGit, warn = { echo(redact("loop replay: $it."), err = true) })
         // The site is placed and checked under the shutdown hook, so a signal during the copy or a check still removes it.
         val (site, replayed) =
             untilSignal {

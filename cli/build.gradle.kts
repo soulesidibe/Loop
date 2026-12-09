@@ -56,7 +56,11 @@ abstract class GitVersionSource : ValueSource<GitVersion.Result, GitVersionSourc
         val result =
             exec.exec {
                 workingDir = parameters.repository.get().asFile
-                commandLine(listOf("git") + args)
+                // Isolate git from the owner's global and system config, which Loop's check sandbox denies.
+                environment("GIT_CONFIG_GLOBAL", "/dev/null")
+                environment("GIT_CONFIG_SYSTEM", "/dev/null")
+                environment("GIT_CONFIG_NOSYSTEM", "1")
+                commandLine(listOf("git", "-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null") + args)
                 standardOutput = out
                 errorOutput = OutputStream.nullOutputStream()
                 isIgnoreExitValue = true
@@ -131,6 +135,8 @@ dependencies {
     implementation(libs.clikt)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
+    // Shared isolated test fixtures (such as IsolatedGit).
+    testImplementation(testFixtures(project(":plugin-api")))
     // m2-25: the git smart HTTP server the pull request delivery test pushes to.
     testImplementation(testFixtures(project(":plugins:tracker-github")))
 }
@@ -240,7 +246,11 @@ val rootGitignore = layout.projectDirectory.file("../.gitignore")
 
 tasks.test {
     // Hook tests run real git in temporary repositories: no GIT_* variable from the host.
-    setEnvironment(environment.filterKeys { !it.startsWith("GIT_") })
+    // Strip at execution time so the configuration cache does not snapshot the host environment (including TMPDIR).
+    doFirst {
+        val testTask = this as Test
+        testTask.environment.keys.removeIf { it.startsWith("GIT_") }
+    }
     // The cli tests spawn the installed launcher end to end.
     dependsOn(tasks.installDist, generateTestCdsArchive)
     val cdsArchivePath = cdsArchiveFile.map { it.asFile.absolutePath }
