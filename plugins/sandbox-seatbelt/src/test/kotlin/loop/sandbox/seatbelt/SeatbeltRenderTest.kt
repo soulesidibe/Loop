@@ -248,6 +248,20 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `Loop-319 behind the proxy no IPv6 socket is made, so a JVM's 127_0_0_1 is plain IPv4 loopback`() {
+        val ipv6 = "(deny system-socket (socket-domain AF_INET6) (with no-log))"
+
+        // A dual stack JVM socket asks for ::ffff:127.0.0.1, which localhost does not match on macOS 26. Without an IPv6
+        // socket the JDK starts on its IPv4 stack. Every JVM start trips the rule, so it is neither tagged nor logged.
+        assertTrue(ipv6 in render(SandboxProfile(network = SandboxNetwork.PROXY)))
+        assertTrue(ipv6 !in render(SandboxProfile(network = SandboxNetwork.BEFORE_PROXY)), "open outbound keeps IPv6")
+        assertTrue(
+            ipv6 !in render(SandboxProfile(network = SandboxNetwork(SandboxNetwork.Outbound.Loopback, loopback = false))),
+            "with no loopback there is no loopback form to fix",
+        )
+    }
+
+    @Test
     fun `loopback off is denied`() {
         val lines = render(SandboxProfile(network = SandboxNetwork(SandboxNetwork.Outbound.Open, loopback = false)))
 

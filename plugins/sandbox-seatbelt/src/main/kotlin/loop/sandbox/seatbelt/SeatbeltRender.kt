@@ -31,7 +31,8 @@ import loop.api.SandboxProfile
  *    [SandboxProfile.otherProcesses] signals and inspects every process (m5-26).
  * 8. The network: outbound open, or only to loopback (m5-33), behind the attempt's network proxy or with none, every
  *    outbound connection to an IP address denied but to the loopback interface, where the proxy listens, an allow of
- *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones.
+ *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones. Only to loopback, no IPv6
+ *    socket is made (Loop-319), so a JVM uses its IPv4 stack and its 127.0.0.1 matches the loopback rule.
  *
  * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
  * so the provider finds the denials of one wrapped process among those of every other sandbox of the machine. A rule
@@ -128,6 +129,11 @@ internal object SeatbeltRender {
             // with sandbox-exec on macOS 27, an allow of network* never lifts the deny of network-outbound above, and a
             // later deny of network-outbound, the unix sockets' above, denies loopback again (checked 2026-12-05).
             rules += "(allow network-outbound (remote ip $LOOPBACK))"
+            // Loop-319: a JVM's socket is dual stack, so its 127.0.0.1 is the IPv4 mapped ::ffff:127.0.0.1, which localhost
+            // does not match on macOS 26 (the denial names the host `*`), and SBPL names no host but `*` and localhost. With
+            // no IPv6 socket the JDK starts on its IPv4 stack, whose 127.0.0.1 is loopback. Every JVM start trips the
+            // rule, so it is neither tagged nor logged.
+            rules += "(deny system-socket (socket-domain AF_INET6) (with no-log))"
         }
         return rules.joinToString("\n", postfix = "\n")
     }
