@@ -24,6 +24,7 @@ import loop.api.FrozenCommands
 import loop.api.HumanChannel
 import loop.api.HumanEvent
 import loop.api.HumanNotice
+import loop.api.IsolatedGit
 import loop.api.Issue
 import loop.api.IssueTextTrust
 import loop.api.MergeMethod
@@ -82,7 +83,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
@@ -115,20 +115,7 @@ class MergeCheckOrchestratorTest {
     private fun git(
         dir: Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .apply {
-                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
-                    environment()["GIT_TERMINAL_PROMPT"] = "0"
-                }.start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
-        return output.trim()
-    }
+    ): String = IsolatedGit.run(dir, *(listOf("-c", "core.hooksPath=/dev/null") + args).toTypedArray(), home = home)
 
     private fun commit(
         dir: Path,

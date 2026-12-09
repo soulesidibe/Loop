@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.api.IsolatedGit
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -55,20 +56,7 @@ class WorkspaceGitTest {
     private fun git(
         vararg args: String,
         dir: Path = repo,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + TEST_PINS + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .apply {
-                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
-                    environment()["GIT_TERMINAL_PROMPT"] = "0"
-                }.start()
-        val out = process.inputStream.bufferedReader().readText()
-        check(process.waitFor() == 0) { "git ${args.toList()} failed: $out" }
-        return out.trim()
-    }
+    ): String = IsolatedGit.run(dir, *(TEST_PINS + args).toTypedArray(), home = home)
 
     private fun commit(
         file: String,
