@@ -36,7 +36,9 @@ import loop.core.template.TemplateEngine
 import loop.core.trackers.NamespacedId
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
+import loop.core.verify.GitSandboxes
 import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.PromptVariables
 import loop.core.workflow.WorkflowFile
@@ -45,8 +47,11 @@ import loop.core.workspace.WorkspaceHold
 import loop.core.workspace.Workspaces
 import loop.runner.process.agentEnvironment
 import loop.store.GzipAttemptRecords
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Clock
 
 /**
@@ -183,18 +188,32 @@ class ReplayCommand(
         val identifier = first.issueIdentifier ?: issue.identifier
         val located = Workspaces(workflow.workspaceRoot).locate(NamespacedId.workspaceKey(issueId, identifier, workflow.trackerId))
         val target = ReplayTarget(attemptId, issueId, identifier, issue.description, workflow, kind, issue.blockedReason)
+        // Loop-302: under a sandbox, Loop's git in a kept workspace and in the replay site starts in the git profile, as in a
+        // run. The site's temporary folder is a place of its own once it is made; nothing runs host side when it cannot be had.
+        val siteParent = AtomicReference<Path?>()
+        val objects = projectObjects(workflow, host.rawEnv)
+        val gitSandbox = gitSandboxFor(workflow, host, places = { replayPlaces(workflow.workspaceRoot, siteParent.get(), objects) })
+        gitSandboxRefusal(workflow, gitSandbox)?.let { fail(it, EXIT_NOT_REPLAYABLE) }
+        val gitSandboxes = GitSandboxes { gitSandbox }
         // m5-23: under a sandbox the restore after the checks runs on the site held aside, as in a run.
-        val fingerprinter = WorkspaceFingerprint.withHold { WorkspaceHold.appliesTo(workflow.config.sandbox) }
+        val fingerprinter =
+            WorkspaceFingerprint.withSandbox(gitSandboxes).withHold { WorkspaceHold.appliesTo(workflow.config.sandbox) }
         val replay =
             VerificationReplay(
                 projectId,
                 host.loopHome,
                 project.redactor,
-                checkRunner(workflow),
+                checkRunner(workflow, gitSandboxes),
                 frozen = { frozen },
                 fingerprinter = fingerprinter,
             )
-        val sites = ReplaySites(warn = { echo(redact("loop replay: $it."), err = true) })
+        val sites =
+            ReplaySites(
+                fingerprinter = fingerprinter,
+                git = WorkspaceGit().withSandbox(gitSandboxes),
+                tempParent = { Files.createTempDirectory("loop-replay-").also { siteParent.set(it.toRealPath()) } },
+                warn = { echo(redact("loop replay: $it."), err = true) },
+            )
         // The site is placed and checked under the shutdown hook, so a signal during the copy or a check still removes it.
         val (site, replayed) =
             untilSignal {
@@ -286,9 +305,12 @@ class ReplayCommand(
      * takes no resource lock, a store write, so the check would run with no lock and no `LOOP_RESOURCE_<KEY>` env. It
      * could not run, and the verdict is `unverified`.
      */
-    private fun checkRunner(workflow: WorkflowFile): CheckRunner {
+    private fun checkRunner(
+        workflow: WorkflowFile,
+        gitSandboxes: GitSandboxes,
+    ): CheckRunner {
         val allowed = agentEnvAllowedNames(workflow)
-        val runner = coreCheckRunnerOf(workflow, checkSandboxFor(workflow, host))
+        val runner = coreCheckRunnerOf(workflow, checkSandboxFor(workflow, host), gitSandboxes)
         return CheckRunner.byProcess {
             check,
             cwd,

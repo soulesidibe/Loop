@@ -81,7 +81,8 @@ class GitStart(
 ) {
     /**
      * Wraps [builder], the start of git with `-C` [root], in place: its command and its environment become the wrap's.
-     * Returns the wrap, or null when git in [root] stays host side and [builder] is left as it is.
+     * Its folder becomes [root], the folder the sandbox was told. Returns the wrap, or null when git in [root] stays host
+     * side and [builder] is left as it is.
      */
     fun wrap(
         builder: ProcessBuilder,
@@ -103,6 +104,7 @@ class GitStart(
                 throw IOException("the ${sandbox.kind} sandbox cannot wrap Loop's git in $workspace: ${e.message ?: e}", e)
             }
         builder.command(wrapped.argv)
+        builder.directory(root.toFile())
         builder.environment().clear()
         builder.environment().putAll(wrapped.environment)
         return wrapped

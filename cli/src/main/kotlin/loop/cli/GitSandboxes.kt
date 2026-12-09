@@ -15,7 +15,9 @@ import loop.core.sandbox.Profiles
 import loop.core.verify.GitSandbox
 import loop.core.verify.GitSandboxes
 import loop.core.workflow.WorkflowFile
-import loop.core.workspace.WorkspaceClones
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import kotlin.time.Clock
 
 /**
@@ -47,13 +49,51 @@ internal fun gitSandboxFor(
             places = places,
             host = { paths },
             project = project,
-            projectObjects =
-                WorkspaceClones.of(workflow, host.rawEnv)?.let { runCatching { it.projectObjects() }.getOrNull() }
-                    ?: Profiles.gitFolder(project)?.resolve("objects"),
+            projectObjects = projectObjects(workflow, host.rawEnv) ?: Profiles.gitFolder(project)?.resolve("objects"),
             record = record,
         )
     }
 }
+
+/**
+ * Loop-302: the places of `loop replay`'s git, [workspaceRoot] and the temporary [parent] of the replay site once it is
+ * made. A git in a kept workspace, such as the `worktree add` that starts its copy, may write the site. A git in the site
+ * writes its worktree record and reads the git folder of the repository it is a worktree of, and the [projectObjects] a
+ * clone borrows.
+ */
+internal fun replayPlaces(
+    workspaceRoot: Path,
+    parent: Path?,
+    projectObjects: Path?,
+): List<GitPlace> =
+    listOfNotNull(
+        GitPlace(workspaceRoot, writable = listOfNotNull(parent)),
+        parent?.let {
+            GitPlace(
+                it,
+                readable = listOfNotNull(projectObjects),
+                writableFor = { site -> listOfNotNull(worktreeRecord(site)) },
+                readableFor = { site -> listOfNotNull(worktreeRecord(site)?.let(::commonDir)) },
+            )
+        },
+    )
+
+/** The worktree record of the linked worktree [site], the folder its `.git` file names, null when it names none. */
+internal fun worktreeRecord(site: Path): Path? {
+    val dotGit = site.resolve(".git")
+    if (!Files.isRegularFile(dotGit, LinkOption.NOFOLLOW_LINKS)) return null
+    val line = runCatching { Files.readAllLines(dotGit).firstOrNull() }.getOrNull() ?: return null
+    if (!line.startsWith(GITDIR)) return null
+    return site.resolve(line.removePrefix(GITDIR).trim()).normalize()
+}
+
+/** The git folder the worktree [record] belongs to, as its `commondir` file names it, else two levels up. */
+private fun commonDir(record: Path): Path {
+    val named = runCatching { Files.readAllLines(record.resolve("commondir")).firstOrNull()?.trim() }.getOrNull()
+    return if (named.isNullOrEmpty()) record.parent.parent else record.resolve(named).normalize()
+}
+
+private const val GITDIR = "gitdir:"
 
 /**
  * The git sandbox of the workflow in effect, one per workflow (Loop-302): `loop run` keeps one [WorkflowFile] until a
