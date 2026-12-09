@@ -30,8 +30,9 @@ class ReplaySitesTest {
     private val fingerprinter = WorkspaceFingerprinter(workspaceGit)
     private val sites =
         ReplaySites(
-            tempParent = { Files.createTempDirectory(temp, "replay-") },
+            fingerprinter = fingerprinter,
             git = workspaceGit,
+            tempParent = { Files.createTempDirectory(temp, "replay-") },
             warn = { warnings += it },
         )
 
