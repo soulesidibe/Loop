@@ -477,8 +477,12 @@ class Orchestrator(
      * the attempt ends. Null, for tests that run no tool, gives no broker env.
      */
     private val broker: AttemptBroker? = null,
-    /** m5-27: the audits of the run's attempts; the cli gives the host's paths and the trail its tool broker records through. */
-    private val audits: AttemptAudits = AttemptAudits(),
+    /**
+     * m5-27: the audits of the run's attempts; the cli gives the host's paths and the trail its tool broker records through.
+     * Loop-324: the default is for tests, on [AttemptAudits.EMPTY_HOME]. It is blind to the owner's secret paths, so a
+     * denial there is only evidence, and `loop run` always passes audits on the owner's home and keychain file.
+     */
+    private val audits: AttemptAudits = AttemptAudits.ofEmptyHome(),
 ) {
     /**
      * bl-253: the clone workspaces of the workflow in effect, read at each git call: with `workspace.git: clone`, every
