@@ -179,16 +179,22 @@ class ClaudeSandbox(
     }
 
     /**
-     * The agent's launch of one process of [ctx] in its [session], reading the generated [files], the session's
+     * The agent's launch of one process of [ctx] in its [session], reading the generated [files] and its [executables]
+     * binary paths (the path found on the process `PATH` and its real path, literal read only), with the session's
      * [Session.nodes] pinned. Throws when the profile cannot be built, or when a node became a link ([checkNodes]).
      */
     fun agent(
         ctx: AttemptContext,
         session: Session,
         files: List<Path>,
+        executables: List<Path> = emptyList(),
     ): SandboxLaunch {
         checkNodes(session)
-        val profile = runnerSandbox.agent(ctx, RunnerProcess(session.root, home.needs(session.config), files + session.nodes))
+        val profile =
+            runnerSandbox.agent(
+                ctx,
+                RunnerProcess(session.root, home.needs(session.config), (files + session.nodes + executables).distinct()),
+            )
         checkNodes(session)
         return SandboxLaunch(runnerSandbox.sandbox, profile)
     }
@@ -198,9 +204,14 @@ class ClaudeSandbox(
         workspace: Path,
         session: Session,
         files: List<Path>,
+        executables: List<Path> = emptyList(),
     ): SandboxLaunch {
         checkNodes(session)
-        val profile = runnerSandbox.reviewer(workspace, RunnerProcess(session.root, home.needs(session.config), files + session.nodes))
+        val profile =
+            runnerSandbox.reviewer(
+                workspace,
+                RunnerProcess(session.root, home.needs(session.config), (files + session.nodes + executables).distinct()),
+            )
         checkNodes(session)
         return SandboxLaunch(runnerSandbox.sandbox, profile)
     }
