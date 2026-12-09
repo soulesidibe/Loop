@@ -12,6 +12,7 @@ import loop.api.Redactor
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
 import loop.api.RunId
+import loop.api.RunnerEvent
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
@@ -275,6 +276,107 @@ class ClaudeCodeSeatbeltTest {
                     it.attemptId == attempt
             }
         }
+    }
+
+    @Test
+    fun `a symlinked claude binary inside the home folder can read its link and target, never write them or read or write siblings`() {
+        val root = base.resolve("home-symlink").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = sharedLoopHome
+        assertTrue(shared.keychain.exists(), "the shared agent home has no keychain")
+        val workspace = root.resolve("project/workspaces/t-1").createDirectories()
+        val binDir = home.resolve(".local/bin").createDirectories()
+        val versionsDir = home.resolve(".local/share/claude/versions").createDirectories()
+        val binSibling = binDir.resolve("sibling-bin").also { it.writeText("bin secret") }
+        val versionSibling = versionsDir.resolve("2.1.329").also { it.writeText("older version secret") }
+        val target =
+            executable(
+                versionsDir.resolve("2.1.330"),
+                """
+                |#!/bin/bash
+                |link_read=$(if cat '${binDir.resolve("claude")}' >/dev/null 2>&1; then echo ok; else echo denied; fi)
+                |real_read=$(if cat '${versionsDir.resolve("2.1.330")}' >/dev/null 2>&1; then echo ok; else echo denied; fi)
+                |link_write=$(if ( : >> '${binDir.resolve("claude")}' ) 2>/dev/null; then echo written; else echo refused; fi)
+                |real_write=$(if ( : >> '${versionsDir.resolve("2.1.330")}' ) 2>/dev/null; then echo written; else echo refused; fi)
+                |bin_sib_read=$(if cat '$binSibling' >/dev/null 2>&1; then echo read; else echo refused; fi)
+                |bin_sib_write=$(if ( echo x >> '$binSibling' ) 2>/dev/null; then echo written; else echo refused; fi)
+                |ver_sib_read=$(if cat '$versionSibling' >/dev/null 2>&1; then echo read; else echo refused; fi)
+                |ver_sib_write=$(if ( echo x >> '$versionSibling' ) 2>/dev/null; then echo written; else echo refused; fi)
+                |ver_dir_ls=$(if ls '$versionsDir' >/dev/null 2>&1; then echo listed; else echo refused; fi)
+                |summary="link=${'$'}link_read;real=${'$'}real_read;lw=${'$'}link_write;rw=${'$'}real_write;bsr=${'$'}bin_sib_read;bsw=${'$'}bin_sib_write;vsr=${'$'}ver_sib_read;vsw=${'$'}ver_sib_write;vls=${'$'}ver_dir_ls"
+                |if printf '%s\n' "${'$'}@" | grep -qx 'stream-json'; then
+                |  IFS= read -r line || exit 0
+                |  printf '%s\n' '{"type":"system","subtype":"init","session_id":"sym-1","cwd":".","tools":[]}'
+                |  printf '{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"sym-1"}\n' "${'$'}summary"
+                |  printf '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"sym-1","result":"%s","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"permission_denials":[]}\n' "${'$'}summary"
+                |  while IFS= read -r line; do :; done
+                |else
+                |  cat > /dev/null
+                |  printf '{"type":"result","is_error":false,"result":"%s"}\n' "${'$'}summary"
+                |fi
+                |exit 0
+                """.trimMargin() + "\n",
+            )
+        val link = Files.createSymbolicLink(binDir.resolve("claude"), target)
+        val env =
+            hostEnv(home, loopHome, root.resolve("tmp").createDirectories()) +
+                mapOf("PATH" to "$binDir:$SYSTEM_PATH", "WIDGETS_PR_TOKEN" to "not-a-token")
+        val workflow = reviewedWorkflow(root.resolve("project"), Path.of("claude"), env)
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        val runnerSandbox = runnerSandboxFor(workflow, host).getOrThrow()!!
+        val expected = "link=ok;real=ok;lw=refused;rw=refused;bsr=refused;bsw=refused;vsr=refused;vsw=refused;vls=refused"
+
+        val runner =
+            runnerFor(
+                workflow,
+                RunnerPlugins.classpath,
+                env,
+                agentEnvAllowedNames(workflow),
+                sandbox = runnerSandbox,
+            )
+        val ctx =
+            AttemptContext(
+                runId = RunId("run-home-sym"),
+                projectId = ProjectId("p"),
+                issue = Issue("t-1", "t-1", "Symlink", "todo", null, emptyList(), emptyList(), null, null),
+                attemptId = AttemptId("attempt-home-sym"),
+                workspace = workspace,
+                env = emptyMap(),
+            )
+        val events = runBlocking { runner.run(ctx, "Probe binary access").toList() }
+        val agentText =
+            events
+                .filterIsInstance<RunnerEvent.Output>()
+                .filter { it.stream == RunnerEvent.Output.Stream.Stdout }
+                .map { it.line }
+                .firstOrNull { "link=" in it }
+                ?: fail("no agent output in $events")
+        assertContains(agentText, expected)
+
+        val reviewer =
+            riskReviewerFor(
+                workflow,
+                env,
+                agentEnvAllowedNames(workflow),
+                sandbox = runnerSandbox,
+            ) ?: fail("no reviewer for $workflow")
+        val review =
+            runBlocking {
+                reviewer.review(
+                    RiskReviewRequest(
+                        workspace,
+                        "claude-sonnet-5-5",
+                        "Review this.",
+                        60_000,
+                        issueId = "default:t-1",
+                        attemptId = AttemptId("attempt-home-sym-review"),
+                    ),
+                )
+            }
+        assertEquals(expected, review.getOrThrow().text)
+        assertTrue(Files.isSymbolicLink(link))
+        assertEquals("bin secret", binSibling.readText())
+        assertEquals("older version secret", versionSibling.readText())
     }
 
     @Test

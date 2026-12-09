@@ -10,6 +10,7 @@ import loop.api.AttemptId
 import loop.api.FakeRunnerSandbox
 import loop.api.Issue
 import loop.api.ProjectId
+import loop.api.RiskReviewRequest
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.RunnerSandbox
@@ -19,6 +20,7 @@ import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
+import loop.runner.process.DeniedCommands
 import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.SecurityCommand
 import loop.runner.process.SecurityOutcome
@@ -91,11 +93,11 @@ class ClaudeSandboxTest {
         val process = sandbox.processes.single()
         assertEquals(home.needs(process.temp.resolve("config")), process.needs)
         assertEquals(
-            listOf("settings.json"),
+            listOf("settings.json", "claude"),
             process.files.filterNot { it.startsWith(process.temp) }.map {
                 it.fileName.toString()
             },
-            "the generated settings, no MCP config without the launcher, beside the session's folders (Loop-252)",
+            "the generated settings and resolved executable, no MCP config without the launcher, beside the session's folders (Loop-252)",
         )
         val env =
             claude.record
@@ -314,8 +316,20 @@ class ClaudeSandboxTest {
         assertEquals(session.toRealPath(), session, "the root is its real path")
         assertTrue(session.startsWith(tempRoot.toRealPath()))
         assertEquals(
-            listOf("settings.json", session.toString(), session.resolve("config").toString(), session.resolve("tmp").toString()),
-            process.files.map { if (it.startsWith(session)) it.toString() else it.fileName.toString() },
+            listOf(
+                "settings.json",
+                session.toString(),
+                session.resolve("config").toString(),
+                session.resolve("tmp").toString(),
+                claude.script.toRealPath().toString(),
+            ),
+            process.files.map {
+                when {
+                    it.startsWith(session) -> it.toString()
+                    it == claude.script.toRealPath() -> it.toString()
+                    else -> it.fileName.toString()
+                }
+            },
         )
     }
 
@@ -508,5 +522,194 @@ class ClaudeSandboxTest {
         for (needs in listOf(home.needs(Path.of("/tmp/loop-claude-issue-1/config")), home.signInNeeds())) {
             assertEquals(listOf(Path.of("/private/var/run/mDNSResponder")), needs.unixSockets)
         }
+    }
+
+    @Test
+    fun `a symlinked claude on PATH yields both its link and real path in the agent and reviewer profiles`() {
+        val binDir = ownerHome.resolve(".local/bin").createDirectories()
+        val versionsDir = ownerHome.resolve(".local/share/claude/versions").createDirectories()
+        val target = versionsDir.resolve("2.1.330")
+        target.writeText(
+            """
+            |#!/bin/sh
+            |if printf '%s\n' "${'$'}@" | grep -qx 'stream-json'; then
+            |  IFS= read -r line || exit 0
+            |  cat '${Fixtures.path("success")}'
+            |  while IFS= read -r line; do :; done
+            |else
+            |  cat > /dev/null
+            |  echo '{"type":"result","is_error":false,"result":"ok"}'
+            |fi
+            """.trimMargin() + "\n",
+        )
+        Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("rwxr-xr-x"))
+        val link = Files.createSymbolicLink(binDir.resolve("claude"), target)
+        val pathEnv = host + ("PATH" to "$binDir:${System.getenv("PATH").orEmpty()}")
+
+        val agentSandbox = FakeRunnerSandbox(loopHome)
+        val agentRunner =
+            ClaudeCodeRunner(
+                ClaudeCodeSettings(command = "claude", strictMcp = false),
+                hostEnv = pathEnv,
+                allowedEnvNames = emptySet(),
+                launchProcess = ProcessGroupLauncher()::launch,
+                sandbox =
+                    ClaudeSandbox(
+                        agentSandbox,
+                        pathEnv,
+                        { Result.success(Unit) },
+                        root.resolve("tmp-sym-agent").createDirectories(),
+                    ),
+            )
+        val agentEvents = run(agentRunner)
+        assertIs<RunnerEvent.TurnCompleted>(agentEvents.last(), "$agentEvents")
+        val agentFiles = agentSandbox.processes.single().files
+        assertTrue(link.toAbsolutePath().normalize() in agentFiles, "link path in agent files: $agentFiles")
+        assertTrue(target.toRealPath() in agentFiles, "real path in agent files: $agentFiles")
+
+        val reviewerSandbox = FakeRunnerSandbox(loopHome)
+        val reviewer =
+            ClaudeCodeRiskReviewer(
+                link.toString(),
+                pathEnv,
+                emptySet(),
+                null,
+                DeniedCommands.ENTRIES,
+                ClaudeSandbox(
+                    reviewerSandbox,
+                    pathEnv,
+                    { Result.success(Unit) },
+                    root.resolve("tmp-sym-reviewer").createDirectories(),
+                ),
+            )
+        val review = runBlocking { reviewer.review(RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 10_000)) }
+        assertEquals("ok", review.getOrThrow().text)
+        val reviewerFiles = reviewerSandbox.processes.single().files
+        assertTrue(link.toAbsolutePath().normalize() in reviewerFiles, "link path in reviewer files: $reviewerFiles")
+        assertTrue(target.toRealPath() in reviewerFiles, "real path in reviewer files: $reviewerFiles")
+
+        // Also verify bare command resolution on PATH for the reviewer (without colliding with a host binary).
+        val bareLink = Files.createSymbolicLink(binDir.resolve("claude-symlink-probe"), target)
+        val bareReviewerSandbox = FakeRunnerSandbox(loopHome)
+        runBlocking {
+            ClaudeCodeRiskReviewer(
+                "claude-symlink-probe",
+                pathEnv,
+                emptySet(),
+                null,
+                DeniedCommands.ENTRIES,
+                ClaudeSandbox(
+                    bareReviewerSandbox,
+                    pathEnv,
+                    { Result.success(Unit) },
+                    root.resolve("tmp-sym-bare-reviewer").createDirectories(),
+                ),
+            ).review(RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 10_000))
+        }
+        val bareReviewerFiles = bareReviewerSandbox.processes.single().files
+        assertTrue(bareLink.toAbsolutePath().normalize() in bareReviewerFiles, "link path in bare reviewer files: $bareReviewerFiles")
+        assertTrue(target.toRealPath() in bareReviewerFiles, "real path in bare reviewer files: $bareReviewerFiles")
+    }
+
+    @Test
+    fun `a relative PATH entry is skipped and a missing claude program yields no extra paths`() {
+        val emptyBin = root.resolve("empty-bin").createDirectories()
+        val relDir = workspace.resolve("rel-bin").createDirectories()
+        val relClaude = relDir.resolve("claude").also { it.writeText("#!/bin/sh\nexit 0\n") }
+        Files.setPosixFilePermissions(relClaude, PosixFilePermissions.fromString("rwxr-xr-x"))
+        val relPathEnv = host + ("PATH" to "rel-bin:$emptyBin")
+
+        val relAgentSandbox = FakeRunnerSandbox(loopHome)
+        run(
+            ClaudeCodeRunner(
+                ClaudeCodeSettings(command = "claude", strictMcp = false),
+                hostEnv = relPathEnv,
+                allowedEnvNames = emptySet(),
+                launchProcess = ProcessGroupLauncher()::launch,
+                sandbox =
+                    ClaudeSandbox(
+                        relAgentSandbox,
+                        relPathEnv,
+                        { Result.success(Unit) },
+                        root.resolve("tmp-rel-agent").createDirectories(),
+                    ),
+            ),
+        )
+        val relAgentProcess = relAgentSandbox.processes.single()
+        assertEquals(
+            listOf("settings.json"),
+            relAgentProcess.files.filterNot { it.startsWith(relAgentProcess.temp) }.map { it.fileName.toString() },
+        )
+
+        val relReviewerSandbox = FakeRunnerSandbox(loopHome)
+        runBlocking {
+            ClaudeCodeRiskReviewer(
+                "claude",
+                relPathEnv,
+                emptySet(),
+                null,
+                DeniedCommands.ENTRIES,
+                ClaudeSandbox(
+                    relReviewerSandbox,
+                    relPathEnv,
+                    { Result.success(Unit) },
+                    root.resolve("tmp-rel-reviewer").createDirectories(),
+                ),
+            ).review(RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 10_000))
+        }
+        val relReviewerProcess = relReviewerSandbox.processes.single()
+        assertEquals(
+            listOf("settings.json", "mcp.json"),
+            relReviewerProcess.files.filterNot { it.startsWith(relReviewerProcess.temp) }.map { it.fileName.toString() },
+        )
+
+        val missingEnv = host + ("PATH" to emptyBin.toString())
+        val agentSandbox = FakeRunnerSandbox(loopHome)
+        val agentEvents =
+            run(
+                ClaudeCodeRunner(
+                    ClaudeCodeSettings(command = "no-such-claude", strictMcp = false),
+                    hostEnv = missingEnv,
+                    allowedEnvNames = emptySet(),
+                    launchProcess = ProcessGroupLauncher()::launch,
+                    sandbox =
+                        ClaudeSandbox(
+                            agentSandbox,
+                            missingEnv,
+                            { Result.success(Unit) },
+                            root.resolve("tmp-miss-agent").createDirectories(),
+                        ),
+                ),
+            )
+        assertIs<RunnerEvent.TurnFailed>(agentEvents.last(), "$agentEvents")
+        val agentProcess = agentSandbox.processes.single()
+        assertEquals(
+            listOf("settings.json"),
+            agentProcess.files.filterNot { it.startsWith(agentProcess.temp) }.map { it.fileName.toString() },
+        )
+
+        val reviewerSandbox = FakeRunnerSandbox(loopHome)
+        val review =
+            runBlocking {
+                ClaudeCodeRiskReviewer(
+                    "no-such-claude",
+                    missingEnv,
+                    emptySet(),
+                    null,
+                    DeniedCommands.ENTRIES,
+                    ClaudeSandbox(
+                        reviewerSandbox,
+                        missingEnv,
+                        { Result.success(Unit) },
+                        root.resolve("tmp-miss-reviewer").createDirectories(),
+                    ),
+                ).review(RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 10_000))
+            }
+        assertTrue(review.isFailure, "$review")
+        val reviewerProcess = reviewerSandbox.processes.single()
+        assertEquals(
+            listOf("settings.json", "mcp.json"),
+            reviewerProcess.files.filterNot { it.startsWith(reviewerProcess.temp) }.map { it.fileName.toString() },
+        )
     }
 }
