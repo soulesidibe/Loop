@@ -196,7 +196,12 @@ class ReplayCommand(
                 frozen = { frozen },
                 fingerprinter = fingerprinter,
             )
-        val sites = ReplaySites(git = workspaceGit, warn = { echo(redact("loop replay: $it."), err = true) })
+        val sites =
+            ReplaySites(
+                fingerprinter = fingerprinter,
+                git = workspaceGit,
+                warn = { echo(redact("loop replay: $it."), err = true) },
+            )
         // The site is placed and checked under the shutdown hook, so a signal during the copy or a check still removes it.
         val (site, replayed) =
             untilSignal {
