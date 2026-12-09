@@ -40,6 +40,7 @@ import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.ProtectedWorkspaceRoots
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
+import loop.runner.process.resolveExecutable
 import java.nio.file.Path
 import java.util.UUID
 import kotlin.io.path.isDirectory
@@ -400,7 +401,7 @@ class AcpRunner internal constructor(
                         val executables =
                             geminiDir
                                 ?.let {
-                                    argv.firstOrNull()?.let { program -> AgySandbox.resolveExecutable(program, processEnv, ctx.workspace) }
+                                    argv.firstOrNull()?.let { program -> resolveExecutable(program, processEnv, ctx.workspace) }
                                 }.orEmpty()
                         processEnv to box.launch(ctx, own, geminiDir, executables)
                     }
