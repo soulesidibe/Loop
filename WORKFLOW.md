@@ -70,6 +70,9 @@ agent:
   env:
     # bl-01: each attempt gets its own Gradle daemon pool, see docs/self-hosting.md.
     GRADLE_OPTS: "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons"
+    # Loop-323: Claude Code's telemetry and error reporting call Datadog, which the network proxy refuses and the
+    # audit counts as a violation. A workaround until the claude-code runner sets it in its sandbox env itself.
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
 retries:
   max_attempts: 5
   max_continuations: 3
