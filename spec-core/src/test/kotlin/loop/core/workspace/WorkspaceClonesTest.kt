@@ -1,10 +1,10 @@
 package loop.core.workspace
 
-import loop.core.verify.LazyFetchTrap
 import loop.api.SandboxCommand
 import loop.core.verify.GitSandbox
 import loop.core.verify.GitSandboxes
 import loop.core.verify.GitWrap
+import loop.core.verify.LazyFetchTrap
 import loop.core.verify.WorkspaceGit
 import java.io.IOException
 import java.nio.file.Files
@@ -514,7 +514,10 @@ class WorkspaceClonesTest {
                 override val kind = "fake"
 
                 override fun enclosing(root: Path): Path? =
-                    root.toAbsolutePath().normalize().takeIf { it.startsWith(this@WorkspaceClonesTest.root) && it != this@WorkspaceClonesTest.root }
+                    root.toAbsolutePath().normalize().takeIf {
+                        it.startsWith(this@WorkspaceClonesTest.root) &&
+                            it != this@WorkspaceClonesTest.root
+                    }
 
                 override fun wrap(
                     command: SandboxCommand,

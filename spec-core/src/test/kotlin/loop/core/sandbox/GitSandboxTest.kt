@@ -171,7 +171,13 @@ class GitSandboxTest {
         repository(workspace)
         val git = GitSandboxes.of(gitSandbox())
 
-        CoreChecks.diffPolicy(CheckConfig.DiffPolicy(protect = emptyList(), base = "HEAD"), workspace, hostEnv, CloneRoots.NONE, sandboxes = git)
+        CoreChecks.diffPolicy(
+            CheckConfig.DiffPolicy(protect = emptyList(), base = "HEAD"),
+            workspace,
+            hostEnv,
+            CloneRoots.NONE,
+            sandboxes = git,
+        )
 
         assertTrue(wrappedIn().isNotEmpty() && wrappedIn().all { it == workspace.toString() }, "${wrappedIn()}")
     }
@@ -181,7 +187,10 @@ class GitSandboxTest {
         repository(workspace)
         val started = AtomicInteger()
         val git =
-            WorkspaceGit(hostEnv, startProcess = { started.incrementAndGet(); it.start() })
+            WorkspaceGit(hostEnv, startProcess = {
+                started.incrementAndGet()
+                it.start()
+            })
                 .withSandbox(GitSandboxes.of(gitSandbox(FakeSandbox(refuse = true))))
 
         val error = assertFailsWith<IOException> { git.hasCommit(workspace, "HEAD") }
@@ -199,7 +208,11 @@ class GitSandboxTest {
         val fake = FakeSandbox()
         // Loop's keychain file inside the workspace: the git profile refuses to open it.
         val sandbox = gitSandbox(fake, hostPaths(keychain = workspace.resolve("loop.keychain-db")))
-        val git = WorkspaceGit(hostEnv, startProcess = { started.incrementAndGet(); it.start() }).withSandbox(GitSandboxes.of(sandbox))
+        val git =
+            WorkspaceGit(hostEnv, startProcess = {
+                started.incrementAndGet()
+                it.start()
+            }).withSandbox(GitSandboxes.of(sandbox))
 
         val error = assertFailsWith<IOException> { git.run(workspace, "status") }
 

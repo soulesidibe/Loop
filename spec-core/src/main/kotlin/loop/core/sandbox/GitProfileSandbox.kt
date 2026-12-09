@@ -133,8 +133,14 @@ class GitProfileSandbox(
                 )
             val profile =
                 Profiles
-                    .git(config, deny, attempt, paths, place.writable + place.writableFor(workspace), place.readable + place.readableFor(workspace))
-                    .getOrElse { throw IOException("the git profile cannot be built: ${it.message ?: it}", it) }
+                    .git(
+                        config,
+                        deny,
+                        attempt,
+                        paths,
+                        place.writable + place.writableFor(workspace),
+                        place.readable + place.readableFor(workspace),
+                    ).getOrElse { throw IOException("the git profile cannot be built: ${it.message ?: it}", it) }
             val argv = listOf(gitBinary(command.argv.first(), paths)) + command.argv.drop(1)
             // Git writes its own temporary files under TMPDIR, which the profile makes writable; nothing else is added.
             val environment = command.environment + (TMPDIR to temp.toString())
@@ -184,30 +190,30 @@ class GitProfileSandbox(
         private fun read(): Pair<List<SandboxDenial>, DenialsGap?> {
             val asked = CompletableFuture.supplyAsync { runCatching { wrapped.denials() } }
             return try {
-                    val read = asked.get(denialsTimeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
-                    read.fold(
-                        onSuccess = { denials ->
-                            if (denials.size <= CheckSandbox.MAX_DENIALS) {
-                                denials to null
-                            } else {
-                                val reason = "the sandbox handed back ${denials.size} denials, more than the ${CheckSandbox.MAX_DENIALS} kept"
-                                denials.take(CheckSandbox.MAX_DENIALS) to DenialsGap(denials.size - CheckSandbox.MAX_DENIALS, reason)
-                            }
-                        },
-                        onFailure = { e ->
-                            if (e is IncompleteDenialsException) {
-                                e.denials.take(CheckSandbox.MAX_DENIALS) to
-                                    DenialsGap(null, "the $kind sandbox read only some of its denials: ${e.message}")
-                            } else {
-                                emptyList<SandboxDenial>() to
-                                    DenialsGap(null, "the $kind sandbox could not hand back its denials: ${e.message ?: e}")
-                            }
-                        },
-                    )
-                } catch (e: TimeoutException) {
-                    asked.cancel(true)
-                    emptyList<SandboxDenial>() to DenialsGap(null, "the $kind sandbox did not hand back its denials within $denialsTimeout")
-                }
+                val read = asked.get(denialsTimeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+                read.fold(
+                    onSuccess = { denials ->
+                        if (denials.size <= CheckSandbox.MAX_DENIALS) {
+                            denials to null
+                        } else {
+                            val reason = "the sandbox handed back ${denials.size} denials, more than the ${CheckSandbox.MAX_DENIALS} kept"
+                            denials.take(CheckSandbox.MAX_DENIALS) to DenialsGap(denials.size - CheckSandbox.MAX_DENIALS, reason)
+                        }
+                    },
+                    onFailure = { e ->
+                        if (e is IncompleteDenialsException) {
+                            e.denials.take(CheckSandbox.MAX_DENIALS) to
+                                DenialsGap(null, "the $kind sandbox read only some of its denials: ${e.message}")
+                        } else {
+                            emptyList<SandboxDenial>() to
+                                DenialsGap(null, "the $kind sandbox could not hand back its denials: ${e.message ?: e}")
+                        }
+                    },
+                )
+            } catch (e: TimeoutException) {
+                asked.cancel(true)
+                emptyList<SandboxDenial>() to DenialsGap(null, "the $kind sandbox did not hand back its denials within $denialsTimeout")
+            }
         }
 
         override fun close() {

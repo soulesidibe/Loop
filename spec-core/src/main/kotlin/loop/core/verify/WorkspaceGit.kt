@@ -26,7 +26,11 @@ import kotlin.time.Duration.Companion.minutes
  * signature check, no gpg program, no automatic gc or maintenance, no replace refs), only `PATH`,
  * `HOME` and the locale of [env] ([minimal]: no token, no Anthropic key, no `GIT_` variable that could point git at
  * another repository) plus `GIT_TERMINAL_PROMPT=0` and, last, [NO_LAZY_FETCH] (bl-246), and is stopped with what it started after [timeout]. Filters and
- * merge drivers a `.gitattributes` names can still run as Loop's user: bl-55 and M5 own that cure.
+ * merge drivers the workspace's config names run with it: under `sandbox.kind: none` as Loop's user, under any other
+ * kind in the git profile (Loop-302), since every process starts through [GitStart] with [sandboxes], read per call.
+ * A root that is, or is inside, a workspace then starts wrapped, the enclosing workspace as the profile's workspace,
+ * and a sandbox failure fails the call with an [IOException], never a host side git. Git in the project and in a
+ * temporary repository stays host side.
  *
  * bl-253: in a clone workspace, a root [clones] covers in `workspace.git: clone`, every git process first passes
  * [CloneLayout] (a refusal runs no git and fails the call with an [IOException] naming the path or the key), then
@@ -48,7 +52,8 @@ class WorkspaceGit(
     fun withClones(roots: CloneRoots): WorkspaceGit = WorkspaceGit(env, git, timeout, startProcess, workTreeLimits, roots, sandboxes)
 
     /** This git with [sandboxes] as the sandbox of git in a workspace, every other setting kept (Loop-302). */
-    fun withSandbox(sandboxes: GitSandboxes): WorkspaceGit = WorkspaceGit(env, git, timeout, startProcess, workTreeLimits, clones, sandboxes)
+    fun withSandbox(sandboxes: GitSandboxes): WorkspaceGit =
+        WorkspaceGit(env, git, timeout, startProcess, workTreeLimits, clones, sandboxes)
 
     private val gitStart = GitStart(sandboxes)
 
