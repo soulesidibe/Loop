@@ -442,7 +442,7 @@ class MergeCheckOrchestratorTest {
         frozen: FakeFrozenCommands = FakeFrozenCommands(),
         clones: WorkspaceClones? = null,
         channel: HumanChannel? = null,
-        audits: AttemptAudits = AttemptAudits(),
+        audits: AttemptAudits = AttemptAudits.ofEmptyHome(),
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -629,7 +629,7 @@ class MergeCheckOrchestratorTest {
             val sink = FakeSink()
             val asked = mutableListOf<String>()
             val audits =
-                AttemptAudits(reviewedOpen = { key ->
+                AttemptAudits.ofEmptyHome(reviewedOpen = { key ->
                     asked += key
                     true
                 })

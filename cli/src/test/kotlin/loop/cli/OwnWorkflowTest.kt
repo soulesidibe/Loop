@@ -232,12 +232,16 @@ class OwnWorkflowTest {
     }
 
     @Test
-    fun `each attempt gets its own Gradle daemon pool, the caches stay in the shared Gradle home`() {
+    fun `each attempt gets its own Gradle daemon pool and Claude Code sends no nonessential traffic`() {
         val config = loaded().config
 
-        // bl-01: the end of an attempt kills the daemons it started, so no other build may share them.
         assertEquals(
-            mapOf("GRADLE_OPTS" to "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons"),
+            mapOf(
+                // bl-01: the end of an attempt kills the daemons it started, so no other build may share them.
+                "GRADLE_OPTS" to "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons",
+                // Loop-323 (#323): a workaround for Claude Code's telemetry, which the network proxy refuses.
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "1",
+            ),
             config.agent.env,
         )
     }
