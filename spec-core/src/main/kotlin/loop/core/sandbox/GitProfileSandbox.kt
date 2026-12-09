@@ -24,13 +24,15 @@ import kotlin.time.Duration
  * the folder of a `loop replay` site. A git whose root is [root] itself stays host side; one in a folder inside it runs
  * with that folder, the first level below [root], as its workspace. A replay site also needs [writable] and [readable]
  * beside it: the folder its worktree is checked out in, and the git folder of the repository it is a worktree of.
- * [writableFor] adds what one workspace of it needs written, the worktree record of a replay site, read at each call.
+ * [writableFor] and [readableFor] add what one workspace of it needs written and read, read at each call: the worktree
+ * record of a replay site, and the git folder of the repository it is a worktree of.
  */
 data class GitPlace(
     val root: Path,
     val writable: List<Path> = emptyList(),
     val readable: List<Path> = emptyList(),
     val writableFor: (workspace: Path) -> List<Path> = { emptyList() },
+    val readableFor: (workspace: Path) -> List<Path> = { emptyList() },
 )
 
 /** What the sandbox denied one git process Loop ran in [workspace], and the [gap] it knows of, null when none. */
@@ -131,7 +133,7 @@ class GitProfileSandbox(
                 )
             val profile =
                 Profiles
-                    .git(config, deny, attempt, paths, place.writable + place.writableFor(workspace), place.readable)
+                    .git(config, deny, attempt, paths, place.writable + place.writableFor(workspace), place.readable + place.readableFor(workspace))
                     .getOrElse { throw IOException("the git profile cannot be built: ${it.message ?: it}", it) }
             val argv = listOf(gitBinary(command.argv.first(), paths)) + command.argv.drop(1)
             // Git writes its own temporary files under TMPDIR, which the profile makes writable; nothing else is added.

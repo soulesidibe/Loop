@@ -231,7 +231,7 @@ fun runnerSandboxFor(
  * may name for a profile to read it; null in `hooks` mode, where a workspace borrows no objects, or when git cannot name
  * it, where a clone's git then fails loudly in the sandbox rather than reading more.
  */
-private fun projectObjects(
+internal fun projectObjects(
     workflow: WorkflowFile,
     hostEnv: Map<String, String>,
 ): Path? = WorkspaceClones.of(workflow, hostEnv)?.let { runCatching { it.projectObjects() }.getOrNull() }
