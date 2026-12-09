@@ -177,6 +177,8 @@ import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
 import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
+import loop.core.verify.GitSandbox
+import loop.core.verify.GitSandboxes
 import loop.core.verify.PlainWorkspace
 import loop.core.verify.ResultFile
 import loop.core.verify.SubmittedResult
@@ -433,6 +435,11 @@ class Orchestrator(
      */
     workspaceGit: WorkspaceGit = WorkspaceGit(),
     /**
+     * Loop-302: the sandbox of the git Loop runs in a workspace under a workflow, null under `kind: none` or with no
+     * `sandbox:` block, a failure when it cannot be had. Read on the workflow in effect at each git call.
+     */
+    private val gitSandboxFor: (WorkflowFile) -> Result<GitSandbox>? = { null },
+    /**
      * Every event of an attempt (m2-28), read by the auto merge gate for the verdict and `diff_base_unpinned`. The
      * default cannot read them, which fails those conditions: no auto merge without the proof.
      */
@@ -487,14 +494,17 @@ class Orchestrator(
     private val cloneRoots = CloneRoots { CloneScope.of(effective) }
 
     /** The git of the merge check and every other read of a workspace, under [cloneRoots] (bl-253). */
-    private val scopedGit: WorkspaceGit = workspaceGit.withClones(cloneRoots)
+    /** Loop-302: the sandbox of git in a workspace under the workflow in effect, read at each git call. */
+    private val gitSandboxes = GitSandboxes { gitSandboxFor(effective) }
+
+    private val scopedGit: WorkspaceGit = workspaceGit.withClones(cloneRoots).withSandbox(gitSandboxes)
 
     /**
      * The fingerprint of a workspace, its git under [cloneRoots] (bl-253), its restore on the workspace held aside while
      * the workflow in effect has a sandbox (m5-23).
      */
     private val scopedFingerprinter: Fingerprinter =
-        fingerprinter.withClones(cloneRoots).withHold { WorkspaceHold.appliesTo(effective.config.sandbox) }
+        fingerprinter.withClones(cloneRoots).withSandbox(gitSandboxes).withHold { WorkspaceHold.appliesTo(effective.config.sandbox) }
 
     /** The HEAD and working tree reads for the progress between rotations (bl-136), bounded and cancellable (bl-149). */
     private val workspaceFacts = WorkspaceFacts(scopedGit)

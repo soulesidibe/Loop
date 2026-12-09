@@ -4,6 +4,7 @@ import loop.core.sandbox.CheckSandbox
 import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
 import loop.core.verify.CoreCheckRunner
+import loop.core.verify.GitSandboxes
 import loop.core.workflow.WorkflowFile
 
 /**
@@ -12,9 +13,11 @@ import loop.core.workflow.WorkflowFile
  * to the clone, the same rule as `WorkspaceGit`. In `hooks` mode it is today's runner.
  *
  * m5-23: [sandbox] is the sandbox of the checks of [workflow] ([checkSandboxFor]), null with no `sandbox:` block or
- * `kind: none`, where every check runs as before.
+ * `kind: none`, where every check runs as before. Loop-302: [gitSandboxes] is the sandbox of the git of `diff_policy`
+ * and `changed_line_coverage`, which runs in the git profile under a sandbox kind other than `none`.
  */
 internal fun coreCheckRunnerOf(
     workflow: WorkflowFile,
     sandbox: Result<CheckSandbox>? = null,
-): CoreCheckRunner = CoreCheckRunner(clones = CloneRoots.of(CloneScope.of(workflow)), sandbox = sandbox)
+    gitSandboxes: GitSandboxes = GitSandboxes.NONE,
+): CoreCheckRunner = CoreCheckRunner(clones = CloneRoots.of(CloneScope.of(workflow)), sandbox = sandbox, gitSandboxes = gitSandboxes)
