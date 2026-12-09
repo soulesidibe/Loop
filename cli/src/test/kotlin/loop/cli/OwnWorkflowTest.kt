@@ -237,7 +237,11 @@ class OwnWorkflowTest {
 
         // bl-01: the end of an attempt kills the daemons it started, so no other build may share them.
         assertEquals(
-            mapOf("GRADLE_OPTS" to "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons"),
+            // Loop-323: Claude Code's nonessential traffic is off, its Datadog calls are refused by the network proxy.
+            mapOf(
+                "GRADLE_OPTS" to "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "1",
+            ),
             config.agent.env,
         )
     }
