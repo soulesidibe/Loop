@@ -12,8 +12,9 @@ import loop.api.SandboxProfile
  *
  * 1. Every write denied, then the [SandboxProfile.silentWrite] paths denied silently, then writes allowed under
  *    [SandboxProfile.writable].
- * 2. The [SandboxProfile.closed] folders unreadable, then the [SandboxProfile.silentRead] paths denied silently, then
- *    their allow list readable again: the writable, readable and read only paths.
+ * 2. The [SandboxProfile.closed] folders unreadable, then the [SandboxProfile.silentRead] paths that a closed folder
+ *    also matches denied silently (`require-all`, so a silent read outside every closed folder, or with none closed,
+ *    denies nothing), then their allow list readable again: the writable, readable and read only paths.
  * 3. The [SandboxProfile.denied] folders unreadable and unwritable, then the [SandboxProfile.exceptions] readable again,
  *    and writable again when also writable.
  * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
@@ -92,8 +93,14 @@ internal object SeatbeltRender {
         silent("file-write*", filters(profile.silentWrite))
         allow("file-write*", writable)
 
-        deny("file-read*", filters(profile.closed))
-        silent("file-read*", filters(profile.silentRead))
+        val closed = filters(profile.closed)
+        deny("file-read*", closed)
+        val silentRead = filters(profile.silentRead)
+        if (closed.isNotEmpty() &&
+            silentRead.isNotEmpty()
+        ) {
+            silent("file-read*", "(require-all (require-any $closed) (require-any $silentRead))")
+        }
         allow("file-read*", filters(profile.writable + profile.readable + profile.readOnly))
 
         deny("file-read* file-write*", filters(profile.denied))
@@ -114,8 +121,8 @@ internal object SeatbeltRender {
         deny("process-exec*", filters(profile.deniedExecutables))
         if (profile.deniedOperations.isNotEmpty()) rules += "(deny ${profile.deniedOperations.joinToString(" ") { operation(it) }} $with)"
         rules += "(deny mach-lookup $with)"
-        silent("mach-lookup", profile.silentMachServices.joinToString(" ") { "(global-name ${string(it)})" })
-        allow("mach-lookup", profile.machServices.joinToString(" ") { "(global-name ${string(it)})" })
+        silent("mach-lookup", globalNames(profile.silentMachServices))
+        allow("mach-lookup", globalNames(profile.machServices))
         rules += "(deny signal $with)"
         rules += "(allow signal (target same-sandbox))"
         rules += "(deny process-info* $with)"
@@ -158,6 +165,9 @@ internal object SeatbeltRender {
                 }
             "($kind ${string(path.path)})"
         }
+
+    /** The SBPL filters of the mach services [names], in order, separated by a space; empty for none. */
+    private fun globalNames(names: List<String>): String = names.joinToString(" ") { "(global-name ${string(it)})" }
 
     /** [text] as an SBPL string: a quote and a backslash escaped, a control character refused. */
     fun string(text: String): String {

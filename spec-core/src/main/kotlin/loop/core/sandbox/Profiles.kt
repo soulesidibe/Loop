@@ -210,9 +210,11 @@ object Profiles {
     /**
      * The fixed system noise every profile denies silently (gh:334): blocked as before, never reported, so it no longer
      * fills the denial cap of a process. The counts are those measured on 2026-12-10, a real agent run's window and a
-     * `CheckBuildSeatbeltTest` run, in which each entry showed in both or at least 10 times in one. Nothing under
-     * `Library/Keychains`, a secret, the holdout folder, Loop's keychain file or `sandbox.deny_read`: those stay reported
-     * (the profiles' test checks it), and a later rule of the profile wins over a silent one anyway.
+     * `CheckBuildSeatbeltTest` run: only high volume entries, at least 100 in the run's window or in the test. The low
+     * count lookups every process makes about once, `analyticsd`, `notification_center` and `opendirectoryd.libinfo`,
+     * stay reported, as the issue asked. Nothing under `Library/Keychains`, a secret, the holdout folder, Loop's keychain
+     * file or `sandbox.deny_read`: those stay reported (the profiles' test checks it), and a later rule of the profile wins
+     * over a silent one anyway.
      */
     internal val SILENT: Silent =
         Silent(
@@ -246,12 +248,6 @@ object Profiles {
                     "com.apple.DiskArbitration.diskarbitrationd",
                     // simctl (228), java (140): the core services, LaunchServices among them.
                     "com.apple.CoreServices.coreservicesd",
-                    // security (42): the analytics.
-                    "com.apple.analyticsd",
-                    // bash (45), git (12), java (10): the notifications.
-                    "com.apple.system.notification_center",
-                    // java (52), bash (45), git (24): the user and group lookups.
-                    "com.apple.system.opendirectoryd.libinfo",
                 ),
         )
 
@@ -265,17 +261,24 @@ object Profiles {
         val machServices: List<String>,
     )
 
-    /** The silent reads of [SILENT] under the [home] folder, each by its real path like the profiles' other home paths. */
-    private fun silentRead(home: Path): List<SandboxPath> =
-        SILENT.read.map { (relative, match) ->
-            // A silent literal is resolved like every other home literal, following a link; no Loop process can write the home folder, and the silent rule sits right after the closed home deny, so it never denies a path the profile allowed.
-            val path = home.resolve(relative)
-            when (match) {
-                Match.Literal -> literal(path)
-                Match.Subpath -> subpath(path)
-                Match.Prefix -> prefix(path)
-            }
-        }
+    /**
+     * The silent reads of [SILENT] under the [home] folder, each by its real path like the profiles' other home paths. A
+     * silent literal follows a link like every other home literal, so an entry whose link leads out of the real home, a
+     * `.CFUserTextEncoding` linked elsewhere for example, is dropped (review of #338): a silent rule never denies a path
+     * outside the closed home, which `(allow default)` leaves readable. The render bounds it by the closed folders too.
+     */
+    private fun silentRead(home: Path): List<SandboxPath> {
+        val realHome = real(home)
+        return SILENT.read
+            .map { (relative, match) ->
+                val path = home.resolve(relative)
+                when (match) {
+                    Match.Literal -> literal(path)
+                    Match.Subpath -> subpath(path)
+                    Match.Prefix -> prefix(path)
+                }
+            }.filter { Path.of(it.path).startsWith(realHome) && Path.of(it.path) != realHome }
+    }
 
     private const val GIT_CREDENTIAL = "git-credential-"
     private const val GRADLE_DAEMON = "daemon"
