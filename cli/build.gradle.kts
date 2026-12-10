@@ -56,6 +56,7 @@ abstract class GitVersionSource : ValueSource<GitVersion.Result, GitVersionSourc
         repo: File,
         vararg args: String,
     ): String {
+        val canonicalRepo = repo.canonicalPath
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         val result =
@@ -70,7 +71,7 @@ abstract class GitVersionSource : ValueSource<GitVersion.Result, GitVersionSourc
                     listOf(
                         "git",
                         "-c",
-                        "safe.directory=${repo.canonicalPath}",
+                        "safe.directory=$canonicalRepo",
                         "-c",
                         "core.excludesFile=/dev/null",
                         "-c",
@@ -83,7 +84,7 @@ abstract class GitVersionSource : ValueSource<GitVersion.Result, GitVersionSourc
             }
         if (result.exitValue != 0) {
             val detail = err.toString(Charsets.UTF_8).trim().ifEmpty { out.toString(Charsets.UTF_8).trim() }
-            throw GradleException("git ${args.joinToString(" ")} in $repo failed (exit ${result.exitValue}): $detail")
+            throw GradleException("git ${args.joinToString(" ")} in $canonicalRepo failed (exit ${result.exitValue}): $detail")
         }
         return out.toString(Charsets.UTF_8).trim()
     }

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -36,8 +37,11 @@ import kotlin.test.assertTrue
  * second check reuses the configuration cache after the first check's `TMPDIR` has been deleted.
  *
  * Opt in by setting `LOOP_SEATBELT_GRADLE=1` (used by the nightly `seatbelt-gradle` job in `seatbelt-simulator.yml`),
- * so local macOS `./gradlew build` runs stay fast. Also skipped when `LOOP_SEATBELT_EXCLUDE_GRADLE=1` is set, off
- * macOS, or inside an outer sandbox like the other real Seatbelt tests.
+ * so local macOS `./gradlew build` runs stay fast. Always run it as its own invocation
+ * (`LOOP_SEATBELT_GRADLE=1 ./gradlew :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest'`) rather than under a
+ * parallel `./gradlew build`, so other modules do not compile and test alongside the nested Gradle build. Also skipped
+ * when `LOOP_SEATBELT_EXCLUDE_GRADLE=1` is set, off macOS, or inside an outer sandbox like the other real Seatbelt
+ * tests.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith(FailuresOnConsole::class)
@@ -145,7 +149,7 @@ class CheckBuildSeatbeltTest {
     fun `representative Loop Gradle build slice passes in the check profile across configuration cache reuse with closed git config`() {
         val gradleCommand =
             buildString {
-                append("./gradlew --no-daemon --offline ")
+                append("./gradlew --no-daemon --offline --console=plain ")
                 append("-Dorg.gradle.java.home='$javaHome' ")
                 append("-Pkotlin.compiler.execution.strategy=in-process ")
                 append(":cli:generateBuildInfo ")
@@ -156,17 +160,17 @@ class CheckBuildSeatbeltTest {
             }.trim()
 
         // Check 1 stores the configuration cache under its own loop-check-* TMPDIR, which CoreCheckRunner deletes at exit.
-        val first = runCheck(gradleCommand)
-        assertNull(first.couldNotRun, describe(first))
-        assertTrue(first.passed, "first check (cold configuration cache) failed: ${describe(first)}")
+        val first = runCheck("first", gradleCommand)
+        assertNull(first.result.couldNotRun, describe(first))
+        assertTrue(first.result.passed, "first check (cold configuration cache) failed: ${describe(first)}")
         assertAllTargetsPassed("first check", first)
         val buildInfo = workspace.resolve("cli/build/build-info/build-info.properties").readText()
         assertFalse("version=unknown" in buildInfo, "GitVersionSource fell back to unknown: $buildInfo")
 
         // Check 2 reuses the configuration cache under a new TMPDIR after check 1's TMPDIR is gone.
-        val second = runCheck(gradleCommand)
-        assertNull(second.couldNotRun, describe(second))
-        assertTrue(second.passed, "second check (reused configuration cache) failed: ${describe(second)}")
+        val second = runCheck("second", gradleCommand)
+        assertNull(second.result.couldNotRun, describe(second))
+        assertTrue(second.result.passed, "second check (reused configuration cache) failed: ${describe(second)}")
         assertAllTargetsPassed("second check", second)
         assertTrue(
             "Reusing configuration cache." in second.output || "Configuration cache entry reused." in second.output,
@@ -176,29 +180,64 @@ class CheckBuildSeatbeltTest {
 
     private fun assertAllTargetsPassed(
         label: String,
-        result: CheckResult,
+        run: LoggedCheck,
     ) {
         SLICE_TARGETS.forEach { target ->
             assertTrue(
-                target.expectedOutput in result.output,
-                "$label did not run expected test '${target.expectedOutput}' (filter '${target.filter}'): ${describe(result)}",
+                target.matchedIn(run.output),
+                "$label did not run expected test '${target.expectedDescription}' (filter '${target.filter}'): ${describe(run)}",
             )
         }
     }
 
-    private fun runCheck(script: String): CheckResult =
-        runBlocking {
-            runner.run(CheckConfig.Command(script, timeoutMs = TIMEOUT_MS), workspace, env, CheckProcess.CHECK)
-        }
+    private fun runCheck(
+        label: String,
+        script: String,
+    ): LoggedCheck {
+        // Redirect Gradle's plain-console stream to a gitignored log file inside the workspace so a timeout still
+        // leaves the live tail on disk for diagnosis.
+        val logFile = workspace.resolve("build").createDirectories().resolve("check-guard-$label.log")
+        Files.deleteIfExists(logFile)
+        val loggedScript = "$script > '$logFile' 2>&1"
+        val result =
+            runBlocking {
+                runner.run(CheckConfig.Command(loggedScript, timeoutMs = TIMEOUT_MS), workspace, env, CheckProcess.CHECK)
+            }
+        val output = if (logFile.exists()) logFile.readText() else result.output
+        return LoggedCheck(result, output)
+    }
 
-    private fun describe(result: CheckResult): String =
-        "exit ${result.exitCode}, could not run: ${result.couldNotRun}, output tail:\n${result.output.takeLast(MAX_SHOWN)}"
+    private fun describe(run: LoggedCheck): String =
+        "exit ${run.result.exitCode}, could not run: ${run.result.couldNotRun}, output tail:\n${run.output.takeLast(MAX_SHOWN)}"
+
+    private data class LoggedCheck(
+        val result: CheckResult,
+        val output: String,
+    )
 
     private data class SliceTarget(
         val task: String,
-        val filter: String,
-        val expectedOutput: String,
-    )
+        val className: String,
+        val methodName: String? = null,
+    ) {
+        val filter: String
+            get() = if (methodName == null) className else "$className.$methodName"
+
+        val expectedDescription: String
+            get() {
+                val simpleClass = className.substringAfterLast('.')
+                return if (methodName == null) "$simpleClass > *() PASSED" else "$simpleClass > $methodName() PASSED"
+            }
+
+        fun matchedIn(output: String): Boolean {
+            val simpleClass = className.substringAfterLast('.')
+            return if (methodName == null) {
+                output.lineSequence().any { it.startsWith("$simpleClass > ") && it.endsWith("() PASSED") }
+            } else {
+                "$simpleClass > $methodName() PASSED" in output
+            }
+        }
+    }
 
     private companion object {
         const val TIMEOUT_MS = 600_000L
@@ -206,63 +245,51 @@ class CheckBuildSeatbeltTest {
 
         /**
          * Representative targets across all three modules that failed inside the check profile. Each entry declares the
-         * Gradle `--tests` filter alongside an expected `PASSED` output marker so a renamed test fails explicitly.
+         * class and optional method once; both the Gradle `--tests` filter and the `PASSED` check derive from it so a
+         * rename fails explicitly without repeating test names. `ProtectedRootsCheckTest` runs as a whole class so its
+         * default-env cases exercise the closed Seatbelt `HOME` directly.
          */
         val SLICE_TARGETS: List<SliceTarget> =
             listOf(
                 SliceTarget(
                     task = ":spec-core:test",
-                    filter = "loop.core.verify.WorkspaceGitTest.bl-136 the work tree fingerprint*",
-                    expectedOutput =
-                        "WorkspaceGitTest > bl-136 the work tree fingerprint follows tracked and untracked files and " +
-                            "ignores what git ignores() PASSED",
+                    className = "loop.core.verify.WorkspaceGitTest",
+                    methodName = "bl-136 the work tree fingerprint follows tracked and untracked files and ignores what git ignores",
                 ),
                 SliceTarget(
                     task = ":spec-core:test",
-                    filter = "loop.core.delivery.PullRequestDeliveryTest.the fingerprint of a clean git work tree*",
-                    expectedOutput =
-                        "PullRequestDeliveryTest > the fingerprint of a clean git work tree names its commit, " +
-                            "any uncommitted change does not() PASSED",
+                    className = "loop.core.delivery.PullRequestDeliveryTest",
+                    methodName = "the fingerprint of a clean git work tree names its commit, any uncommitted change does not",
                 ),
                 SliceTarget(
                     task = ":plugins:runner-acp:test",
-                    filter = "loop.runner.acp.ProtectedRootsCheckTest.minimalGitEnv and GIT_PINS*",
-                    expectedOutput =
-                        "ProtectedRootsCheckTest > minimalGitEnv and GIT_PINS isolate git from global and system " +
-                            "config even when HOME holds unreadable config files() PASSED",
+                    className = "loop.runner.acp.ProtectedRootsCheckTest",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.BuildInfoTest.a run through the installed launcher*",
-                    expectedOutput =
-                        "BuildInfoTest > a run through the installed launcher records the installed version on " +
-                            "its attempt() PASSED",
+                    className = "loop.cli.BuildInfoTest",
+                    methodName = "a run through the installed launcher records the installed version on its attempt",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.OwnWorkflowTest.git ignores the result file*",
-                    expectedOutput =
-                        "OwnWorkflowTest > git ignores the result file and nothing else under the loop folder " +
-                            "(m2-15)() PASSED",
+                    className = "loop.cli.OwnWorkflowTest",
+                    methodName = "git ignores the result file and nothing else under the loop folder (m2-15)",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.LoopFixtureTest",
-                    expectedOutput =
-                        "LoopFixtureTest > LoopFixture passes java io tmpdir as TMPDIR to spawned processes and " +
-                            "honors explicit overrides() PASSED",
+                    className = "loop.cli.LoopFixtureTest",
+                    methodName = "LoopFixture passes java io tmpdir as TMPDIR to spawned processes and honors explicit overrides",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.RunCommandTest.store lives under LOOP_HOME*",
-                    expectedOutput = "RunCommandTest > store lives under LOOP_HOME and every row has a project id() PASSED",
+                    className = "loop.cli.RunCommandTest",
+                    methodName = "store lives under LOOP_HOME and every row has a project id",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.ClaudeCodeRunCommandTest.m3-12 two hard limit rotations*",
-                    expectedOutput =
-                        "ClaudeCodeRunCommandTest > m3-12 two hard limit rotations in a row without a new commit park " +
-                            "the issue with split_issue and say so() PASSED",
+                    className = "loop.cli.ClaudeCodeRunCommandTest",
+                    methodName =
+                        "m3-12 two hard limit rotations in a row without a new commit park the issue with split_issue and say so",
                 ),
             )
     }

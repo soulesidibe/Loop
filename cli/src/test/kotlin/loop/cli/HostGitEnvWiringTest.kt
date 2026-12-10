@@ -29,7 +29,8 @@ class HostGitEnvWiringTest {
     ): Path {
         val dir = root.resolve(name).createDirectories()
         val ignoreFile = dir.resolve("global-ignore").also { it.writeText("$pattern\n") }
-        dir.resolve(".gitconfig").writeText("[core]\n\texcludesFile = $ignoreFile\n")
+        val escapedIgnore = ignoreFile.toString().replace("\\", "\\\\").replace("\"", "\\\"")
+        dir.resolve(".gitconfig").writeText("[core]\n\texcludesFile = \"$escapedIgnore\"\n")
         return dir
     }
 

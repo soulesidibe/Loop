@@ -769,7 +769,7 @@ class ProtectedRootsCheckTest {
     }
 
     @Test
-    fun `minimalGitEnv and GIT_PINS isolate git from global and system config even when HOME holds unreadable config files`() {
+    fun `minimalGitEnv and GIT_PINS isolate git from global and system config even when HOME holds invalid config files`() {
         val env = ProtectedRootsCheck.minimalGitEnv(mapOf("PATH" to "/usr/bin:/bin", "HOME" to scratch.toString()))
         assertEquals("/dev/null", env["GIT_CONFIG_GLOBAL"])
         assertEquals("/dev/null", env["GIT_CONFIG_SYSTEM"])
@@ -777,7 +777,7 @@ class ProtectedRootsCheckTest {
         assertTrue("core.excludesFile=/dev/null" in ProtectedRootsCheck.GIT_PINS)
         assertTrue("core.attributesFile=/dev/null" in ProtectedRootsCheck.GIT_PINS)
 
-        val repo = scratch.resolve("unreadable-home-repo").createDirectories()
+        val repo = scratch.resolve("poisoned-home-repo").createDirectories()
         initGitRepo(repo)
         repo.resolve("README.md").writeText("hello\n")
         val hooks = repo.resolve(".agents").createDirectories().resolve("hooks.json")
@@ -786,27 +786,32 @@ class ProtectedRootsCheckTest {
         git(repo, "commit", "-m", "base")
         val baseSha = git(repo, "rev-parse", "HEAD").trim()
 
-        val closedHome = scratch.resolve("closed-home").createDirectories()
-        val gitconfig = closedHome.resolve(".gitconfig").also { it.writeText("[user]\n\tname = Owner\n") }
-        val gitConfigDir = closedHome.resolve(".config/git").createDirectories()
-        val ignore = gitConfigDir.resolve("ignore").also { it.writeText("*.tmp\n") }
-        val attributes = gitConfigDir.resolve("attributes").also { it.writeText("*.json text\n") }
-        gitconfig.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
-        ignore.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
-        attributes.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
-        try {
-            val closedEnv = mapOf("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"), "HOME" to closedHome.toString())
-            // With a committed protected root, refusal exercises ls-tree, ls-files, and hash-object under closedEnv.
-            assertNull(ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = closedEnv))
+        // Malformed global config files fail git fatally (unlike chmod 000, which git treats as a non-fatal EACCES).
+        val poisonedHome = scratch.resolve("poisoned-home").createDirectories()
+        poisonedHome.resolve(".gitconfig").writeText("[broken\n")
+        val gitConfigDir = poisonedHome.resolve(".config/git").createDirectories()
+        gitConfigDir.resolve("config").writeText("[broken\n")
+        gitConfigDir.resolve("ignore").writeText("*.tmp\n")
+        gitConfigDir.resolve("attributes").writeText("*.json text\n")
 
-            hooks.writeText("""{"hooks":[{"cmd":"edited"}]}""")
-            val edited = ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = closedEnv)
-            assertTrue(edited != null && ".agents/hooks.json" in edited, "$edited")
-        } finally {
-            gitconfig.setPosixFilePermissions(PosixFilePermissions.fromString("rw-r--r--"))
-            ignore.setPosixFilePermissions(PosixFilePermissions.fromString("rw-r--r--"))
-            attributes.setPosixFilePermissions(PosixFilePermissions.fromString("rw-r--r--"))
-        }
+        val poisonedEnv = mapOf("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"), "HOME" to poisonedHome.toString())
+        val unisolated =
+            ProcessBuilder("git", "rev-parse", "--verify", "HEAD")
+                .directory(repo.toFile())
+                .redirectErrorStream(true)
+                .apply {
+                    environment().clear()
+                    environment().putAll(poisonedEnv)
+                }.start()
+        val unisolatedOut = unisolated.inputStream.bufferedReader().readText()
+        assertTrue(unisolated.waitFor() != 0, "expected unisolated git to fail on malformed .gitconfig: $unisolatedOut")
+
+        // With a committed protected root, refusal exercises rev-parse, ls-tree, and hash-object under poisonedEnv.
+        assertNull(ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = poisonedEnv))
+
+        hooks.writeText("""{"hooks":[{"cmd":"edited"}]}""")
+        val edited = ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = poisonedEnv)
+        assertTrue(edited != null && ".agents/hooks.json" in edited, "$edited")
     }
 
     /** git in [dir] with no user or system config and no `GIT_` variable, so lazy fetch stays on. */
