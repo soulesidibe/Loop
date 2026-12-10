@@ -433,7 +433,11 @@ class GitSandboxTest {
         val sandboxes = GitSandboxes.of(gitSandbox(fake))
 
         WorkspaceFingerprinter(WorkspaceGit(hostEnv)).restore(inPlace).getOrThrow()
-        WorkspaceFingerprinter(WorkspaceGit(hostEnv)).withSandbox(sandboxes).withHold { true }.restore(workspace).getOrThrow()
+        WorkspaceFingerprinter(WorkspaceGit(hostEnv))
+            .withSandbox(sandboxes)
+            .withHold { true }
+            .restore(workspace)
+            .getOrThrow()
 
         assertEquals(tree(inPlace), tree(workspace))
         assertFalse(workspace.resolve("dir").exists())
