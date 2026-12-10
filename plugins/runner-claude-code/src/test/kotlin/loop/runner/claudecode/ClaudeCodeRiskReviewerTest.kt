@@ -18,6 +18,7 @@ import loop.api.RunnerSandbox
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxPath
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.runner.process.DeniedCommands
@@ -323,6 +324,82 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
             val settings = seen.readText()
             assertTrue("Bash(make deploy:*)" in settings, settings)
             assertTrue("Bash(git stash:*)" in settings, settings)
+        }
+
+    @Test
+    fun `the reviewer's settings omit the holdout folder only when the sandbox profile denies it`() =
+        runBlocking {
+            val holdout = Files.createDirectories(folder.resolve("holdout"))
+            val unsandboxedSeen = folder.resolve("settings-unsandboxed")
+            val unsandboxedClaude =
+                fakeClaude(
+                    "cat > /dev/null\n" +
+                        "while [ \$# -gt 0 ]; do if [ \"\$1\" = --settings ]; then cat \"\$2\" > '$unsandboxedSeen'; fi; shift; done\n" +
+                        "echo '{\"result\":\"ok\"}'",
+                )
+
+            ClaudeCodeRiskReviewer(unsandboxedClaude.toString(), host, holdoutDir = holdout).review(request()).getOrThrow()
+
+            val unsandboxedSettings = unsandboxedSeen.readText()
+            assertTrue("\"Read(/$holdout/**)\"" in unsandboxedSettings, unsandboxedSettings)
+            assertTrue("\"Edit(/$holdout/**)\"" in unsandboxedSettings, unsandboxedSettings)
+            assertTrue("\"Bash(git push:*)\"" in unsandboxedSettings, unsandboxedSettings)
+
+            val loopHome = Files.createDirectories(folder.resolve("loop-home"))
+            val denyingSeen = folder.resolve("settings-denying")
+            val denyingClaude =
+                fakeClaude(
+                    "cat > /dev/null\n" +
+                        "while [ \$# -gt 0 ]; do if [ \"\$1\" = --settings ]; then cat \"\$2\" > '$denyingSeen'; fi; shift; done\n" +
+                        "echo '{\"result\":\"ok\"}'",
+                )
+            val baseFake = FakeRunnerSandbox(loopHome)
+            val denyingSandbox =
+                object : RunnerSandbox by baseFake {
+                    override fun reviewer(
+                        workspace: Path,
+                        process: RunnerProcess,
+                    ): SandboxProfile =
+                        baseFake.reviewer(workspace, process).copy(
+                            secrets = listOf(SandboxPath(holdout.toRealPath().toString(), SandboxPath.Match.Subpath)),
+                        )
+                }
+            val denyingReviewer =
+                ClaudeCodeRiskReviewer(
+                    denyingClaude.toString(),
+                    host,
+                    emptySet(),
+                    holdout,
+                    DeniedCommands.ENTRIES,
+                    ClaudeSandbox(denyingSandbox, host, prepareHome = { Result.success(Unit) }),
+                )
+
+            denyingReviewer.review(request()).getOrThrow()
+
+            val denyingSettings = denyingSeen.readText()
+            assertEquals(ClaudeSettingsFile.json(DeniedCommands.ENTRIES, hiddenDirs = emptyList()), denyingSettings)
+            assertTrue("\"Bash(git push:*)\"" in denyingSettings, denyingSettings)
+
+            val uncoveredSeen = folder.resolve("settings-uncovered")
+            val uncoveredClaude =
+                fakeClaude(
+                    "cat > /dev/null\n" +
+                        "while [ \$# -gt 0 ]; do if [ \"\$1\" = --settings ]; then cat \"\$2\" > '$uncoveredSeen'; fi; shift; done\n" +
+                        "echo '{\"result\":\"ok\"}'",
+                )
+            val uncoveredReviewer =
+                ClaudeCodeRiskReviewer(
+                    uncoveredClaude.toString(),
+                    host,
+                    emptySet(),
+                    holdout,
+                    DeniedCommands.ENTRIES,
+                    ClaudeSandbox(FakeRunnerSandbox(loopHome), host, prepareHome = { Result.success(Unit) }),
+                )
+
+            uncoveredReviewer.review(request()).getOrThrow()
+
+            assertEquals(ClaudeSettingsFile.json(DeniedCommands.ENTRIES, hiddenDirs = listOf(holdout)), uncoveredSeen.readText())
         }
 
     /** The arguments of the first run [log] recorded. */
