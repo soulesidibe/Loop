@@ -61,8 +61,9 @@ class ClaudeSandboxTest {
         sandbox: FakeRunnerSandbox,
         prepareHome: (ClaudeAgentHome) -> Result<Unit> = { Result.success(Unit) },
         tempRoot: Path = root.resolve("tmp").createDirectories(),
+        holdoutDir: Path? = null,
     ) = ClaudeCodeRunner(
-        ClaudeCodeSettings(command = claude.script.toString(), strictMcp = false),
+        ClaudeCodeSettings(command = claude.script.toString(), holdoutDir = holdoutDir, strictMcp = false),
         hostEnv = host,
         allowedEnvNames = emptySet(),
         launchProcess = ProcessGroupLauncher()::launch,
@@ -119,6 +120,20 @@ class ClaudeSandboxTest {
                 .single()
                 .command.cwd,
         )
+    }
+
+    @Test
+    fun `under a sandbox the settings file leaves out the holdout folder while keeping the Bash deny rules`() {
+        val claude = FakeClaude(root.resolve("claude-holdout").createDirectories())
+        val holdout = loopHome.resolve("holdout").createDirectories()
+
+        val events = run(runner(claude, FakeRunnerSandbox(loopHome), holdoutDir = holdout))
+
+        assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
+        val settings = claude.settings.orEmpty()
+        assertEquals(ClaudeSettingsFile.json(hiddenDirs = emptyList()), settings)
+        assertFalse(holdout.toString() in settings, settings)
+        assertTrue("\"Bash(git push:*)\"" in settings, settings)
     }
 
     @Test

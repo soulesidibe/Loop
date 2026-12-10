@@ -29,8 +29,10 @@ import kotlin.io.path.writeText
 /**
  * The merge risk reviewer of Claude Code (m2-28): one headless, read only invocation, `<command> -p --output-format json
  * --model <reviewer> --permission-mode plan --allowedTools Read,Grep,Glob --disallowedTools <writers> --settings <file>`
- * in the workspace, the prompt on stdin. Plan mode and the tool lists keep it from writing; the generated settings deny
- * reads under the holdout folder and state the workflow's [denyList], like an agent's (Loop-163). It is isolated from the workspace it judges: `--setting-sources user`
+ * in the workspace, the prompt on stdin. Plan mode and the tool lists keep it from writing; the generated settings state
+ * the workflow's [denyList], like an agent's (Loop-163), and deny reads under the holdout folder when no sandbox wraps
+ * the process (under a sandbox, the profile denies the holdout folder at the kernel level, so leaving it out of
+ * `--settings` keeps Claude Code from probing it at startup). It is isolated from the workspace it judges: `--setting-sources user`
  * loads no project or local settings, `--strict-mcp-config` with an empty `--mcp-config` starts no MCP server,
  * `--disable-slash-commands` loads no skill, and the env turns off CLAUDE.md and the auto memory. Its env is the agent
  * env policy, of [hostEnv] only the basic names, [allowedEnvNames] and [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11),
@@ -71,7 +73,10 @@ class ClaudeCodeRiskReviewer internal constructor(
             val session = box?.reviewSession(settingsDir)
             session?.let { box.prepare(it) }?.let { return Result.failure(RiskReviewError.Crashed(it)) }
             val settings = settingsDir.resolve("settings.json")
-            settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
+            // Under a sandbox, the profile denies the holdout folder at the kernel level; naming it in `--settings`
+            // leaks its path and makes Claude Code stat and read it at startup, causing a false audit violation.
+            val hiddenDirs = if (box == null) holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty() else emptyList()
+            settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = hiddenDirs))
             val mcp = settingsDir.resolve("mcp.json")
             mcp.writeText(EMPTY_MCP_CONFIG)
             val argv =

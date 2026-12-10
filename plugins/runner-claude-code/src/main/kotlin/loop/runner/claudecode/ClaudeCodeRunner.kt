@@ -58,7 +58,8 @@ import kotlin.time.TimeSource
 /**
  * The settings of the Claude Code runner, from `runners.claude-code` ([of], m3-04): [command] is the
  * executable, [model] is passed as `--model` when set. [holdoutDir] is Loop's holdout folder
- * (m2-14), whose reads and edits the generated settings deny; null denies none. [strictMcp]
+ * (m2-14), whose reads and edits the generated settings deny when no sandbox wraps the process; under a sandbox the
+ * profile already denies the folder at the kernel level, so the settings leave it out; null denies none. [strictMcp]
  * (`strict_mcp`, bl-72) passes `--strict-mcp-config`, so the agent gets Loop's MCP server and no
  * other: none of the operator's, the project's or the claude.ai connectors. [denyList] is the deny list the core
  * hands over (m5-08), which the generated settings state and each `policy_denied` event names an entry of; the shared
@@ -722,11 +723,14 @@ class ClaudeCodeRunner internal constructor(
                 // Outside the workspace, so the agent cannot edit its own guardrail; kept until the process is gone.
                 val process = LiveProcess(events, stdin, newSettingsDir(), idleLineBound).also { current = it }
                 val dir = checkNotNull(process.settingsDir)
+                // Under a sandbox, the profile denies the holdout folder at the kernel level; naming it in `--settings`
+                // leaks its path and makes Claude Code stat and read it at startup, causing a false audit violation.
+                val settingsHiddenDirs = if (box == null) hiddenDirs() else emptyList()
                 val settingsFile =
                     dir
                         .resolve(
                             SETTINGS_FILE,
-                        ).apply { writeText(ClaudeSettingsFile.json(settings.denyList, hiddenDirs(), ctx.env[ENV_LAUNCHER])) }
+                        ).apply { writeText(ClaudeSettingsFile.json(settings.denyList, settingsHiddenDirs, ctx.env[ENV_LAUNCHER])) }
                 val turnEnv = mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
                 // m2-16: Loop's MCP server, beside the settings, with the ids of the turn that spawns the process.
                 val mcpConfig = ClaudeMcpConfig.json(ctx.env + turnEnv)?.let { dir.resolve(MCP_CONFIG_FILE).apply { writeText(it) } }
