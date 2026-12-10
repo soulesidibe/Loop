@@ -95,9 +95,10 @@ object CoreChecks {
         env: Map<String, String>,
         clones: CloneRoots = CloneRoots.NONE,
         startProcess: (ProcessBuilder) -> Process = { it.start() },
+        sandboxes: GitSandboxes = GitSandboxes.NONE,
     ): CheckResult =
         timed {
-            val git = Git.open(workspace, env, clones, startProcess)
+            val git = Git.open(workspace, env, clones, startProcess, sandboxes)
             val mergeBase = git.mergeBase(check.base).getOrElse { return@timed couldNotRun(it.message!!) }
             val flags = git.run("ls-files", "-v", "-z")
             if (flags.code != 0) return@timed couldNotRun("git ls-files exited with code ${flags.code}")
@@ -200,9 +201,10 @@ object CoreChecks {
         env: Map<String, String>,
         clones: CloneRoots = CloneRoots.NONE,
         startProcess: (ProcessBuilder) -> Process = { it.start() },
+        sandboxes: GitSandboxes = GitSandboxes.NONE,
     ): CheckResult =
         timed {
-            val git = Git.open(workspace, env, clones, startProcess)
+            val git = Git.open(workspace, env, clones, startProcess, sandboxes)
             val mergeBase = git.mergeBase(check.base).getOrElse { return@timed couldNotRun(it.message!!) }
             val found = ChangedLineCoverage.find(git.root, check.reports)
             found.missing?.let { return@timed couldNotRun("no coverage report matches $it") }
@@ -662,6 +664,7 @@ object CoreChecks {
         private val env: Map<String, String>,
         private val startProcess: (ProcessBuilder) -> Process,
         val clone: Boolean = false,
+        private val gitStart: GitStart = GitStart(),
     ) {
         /** Reads `extensions.refStorage` of the clone's config outside the workspace, for [CloneLayout]. */
         private val layoutGit by lazy { WorkspaceGit(env) }
@@ -683,19 +686,32 @@ object CoreChecks {
             val processEnv = builder.environment()
             processEnv.clear()
             processEnv.putAll(gitEnvironment(env, pins))
-            val process = startProcess(builder)
-            val written =
-                CompletableFuture.runAsync {
-                    process.outputStream.use { stdin -> input?.let { stdin.write(it.toByteArray(Charsets.UTF_8)) } }
+            // Loop-302: in a workspace under the sandbox, this git starts in the git profile, through the start of WorkspaceGit.
+            val wrap = gitStart.wrap(builder, root)
+            try {
+                val process = startProcess(builder)
+                val written =
+                    CompletableFuture.runAsync {
+                        process.outputStream.use { stdin -> input?.let { stdin.write(it.toByteArray(Charsets.UTF_8)) } }
+                    }
+                val out = CompletableFuture.supplyAsync { process.inputStream.use(::readAll) }
+                val err = CompletableFuture.supplyAsync { process.errorStream.use(::readAll) }
+                if (!process.waitFor(GIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    // What git started, a filter or a wrapper's child, stops with it.
+                    process.descendants().forEach { it.destroyForcibly() }
+                    process.destroyForcibly()
+                    throw IOException("git ${args.first()} did not finish in ${GIT_TIMEOUT_MS / 1000} s")
                 }
-            val out = CompletableFuture.supplyAsync { process.inputStream.use(::readAll) }
-            val err = CompletableFuture.supplyAsync { process.errorStream.use(::readAll) }
-            if (!process.waitFor(GIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly()
-                throw IOException("git ${args.first()} did not finish in ${GIT_TIMEOUT_MS / 1000} s")
+                runCatching { written.get() }
+                val run = Run(process.exitValue(), out.get(), err.get())
+                if (wrap != null) {
+                    GitStart.check(run.code, run.err)
+                    wrap.ended(GitStart.readsDenials(args.toList(), run.code))
+                }
+                return run
+            } finally {
+                wrap?.close()
             }
-            runCatching { written.get() }
-            return Run(process.exitValue(), out.get(), err.get())
         }
 
         /** The raw content of the blob [spec], such as `<commit>:<path>` or `:<path>` for the index, null when there is none. */
@@ -723,6 +739,7 @@ object CoreChecks {
                 env: Map<String, String>,
                 clones: CloneRoots,
                 startProcess: (ProcessBuilder) -> Process,
+                sandboxes: GitSandboxes = GitSandboxes.NONE,
             ): Git {
                 val scope = clones.current()?.takeIf { it.covers(workspace) }
                 if (scope != null) {
@@ -732,7 +749,7 @@ object CoreChecks {
                 }
                 // m5-23: a workspace a check swapped for a link gets no git, which would run in the link's target.
                 LinkedWorkspace.reason(workspace)?.let { throw IOException(it) }
-                return Git(workspace.toRealPath(), env, startProcess, scope != null)
+                return Git(workspace.toRealPath(), env, startProcess, scope != null, GitStart(sandboxes))
             }
 
             private fun refuseLayout(

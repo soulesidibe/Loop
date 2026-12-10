@@ -16,13 +16,17 @@ object SandboxDenied : EventDefinition("sandbox_denied") {
     const val TARGET = "target"
     const val PROCESS = "process"
 
-    /** The process kinds: the agent, a merge risk reviewer, a check, a holdout check and a hook. */
+    /**
+     * The process kinds: the agent, a merge risk reviewer, a check, a holdout check, a hook, and a git Loop runs for itself
+     * in a workspace (Loop-302), recorded as an event of the run.
+     */
     const val AGENT = "agent"
     const val REVIEWER = "reviewer"
     const val CHECK = "check"
     const val HOLDOUT = "holdout"
     const val HOOK = "hook"
-    val PROCESSES: List<String> = listOf(AGENT, REVIEWER, CHECK, HOLDOUT, HOOK)
+    const val GIT = "git"
+    val PROCESSES: List<String> = listOf(AGENT, REVIEWER, CHECK, HOLDOUT, HOOK, GIT)
 
     /** The longest [TARGET] kept, like a denied command. */
     const val TARGET_MAX = PolicyDenied.COMMAND_MAX

@@ -156,12 +156,17 @@ fun interface CheckRunner {
  * check profile or, for a holdout, the holdout profile, with a temporary folder of its own as `TMPDIR`, and its result
  * carries the denials the sandbox handed back once it ended ([CheckResult.sandbox]). A sandbox that could not be built,
  * a profile that cannot be built or a wrap the sandbox refuses is a check that could not run: it never runs outside the
- * sandbox. The in process checks run no code of the agent's and stay in Loop's process, their git pinned as above.
+ * sandbox. The in process checks stay in Loop's process, their git pinned as above.
+ *
+ * Loop-302: their git does run what the workspace's config names, a filter or a `process` filter, so under
+ * [gitSandboxes], the sandbox of the workflow in effect, it starts in the git profile through [GitStart], as every git
+ * [WorkspaceGit] runs in a workspace. A sandbox failure there is a check that could not run, never a host side git.
  */
 class CoreCheckRunner(
     private val shell: ShellRun = ShellRun(start = { command, cwd, env -> SessionProcess.start(command, cwd, env, inheritEnv = false) }),
     private val clones: CloneRoots = CloneRoots.NONE,
     private val sandbox: Result<CheckSandbox>? = null,
+    private val gitSandboxes: GitSandboxes = GitSandboxes.NONE,
 ) : CheckRunner {
     override suspend fun run(
         check: CheckConfig,
@@ -184,8 +189,8 @@ class CoreCheckRunner(
                 }
             is CheckConfig.FileExists -> CoreChecks.fileExists(check, cwd)
             is CheckConfig.FileMatches -> CoreChecks.fileMatches(check, cwd)
-            is CheckConfig.DiffPolicy -> CoreChecks.diffPolicy(check, cwd, env, clones)
-            is CheckConfig.ChangedLineCoverage -> CoreChecks.changedLineCoverage(check, cwd, env, clones)
+            is CheckConfig.DiffPolicy -> CoreChecks.diffPolicy(check, cwd, env, clones, sandboxes = gitSandboxes)
+            is CheckConfig.ChangedLineCoverage -> CoreChecks.changedLineCoverage(check, cwd, env, clones, sandboxes = gitSandboxes)
             is CheckConfig.AcceptanceCommands -> CheckResult(null, false, 0, startError = "acceptance commands run as command checks")
         }
 

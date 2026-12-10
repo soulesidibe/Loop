@@ -45,6 +45,12 @@ fun interface Fingerprinter {
     fun withHold(hold: () -> Boolean): Fingerprinter = this
 
     /**
+     * This fingerprinter with its git started through [sandboxes] (Loop-302): in a workspace under the sandbox in effect,
+     * in the git profile. Itself by default, for a fingerprinter that runs no git of its own.
+     */
+    fun withSandbox(sandboxes: GitSandboxes): Fingerprinter = this
+
+    /**
      * Puts the work tree of [workspace] back to its commit (m2-25): the tracked files a check rewrote, and the untracked
      * files a check created, so a later verification does not refute the agent for them. Ignored files and the result
      * file stay. Nothing by default, for a fingerprinter that cannot tell.
@@ -86,6 +92,8 @@ open class WorkspaceFingerprinter(
     override fun withClones(roots: CloneRoots): Fingerprinter = WorkspaceFingerprinter(workspaceGit.withClones(roots), hold)
 
     override fun withHold(hold: () -> Boolean): Fingerprinter = WorkspaceFingerprinter(workspaceGit, hold)
+
+    override fun withSandbox(sandboxes: GitSandboxes): Fingerprinter = WorkspaceFingerprinter(workspaceGit.withSandbox(sandboxes), hold)
 
     override fun of(workspace: Path): Result<String> =
         try {
