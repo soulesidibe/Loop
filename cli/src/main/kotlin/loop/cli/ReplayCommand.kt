@@ -37,7 +37,7 @@ import loop.core.trackers.NamespacedId
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
 import loop.core.verify.GitSandboxes
-import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.PromptVariables
@@ -195,9 +195,9 @@ class ReplayCommand(
         val gitSandbox = gitSandboxFor(workflow, host, places = { replayPlaces(workflow.workspaceRoot, siteParent.get(), objects) })
         gitSandboxRefusal(workflow, gitSandbox) { it.canary(host.rawEnv) }?.let { fail(it, EXIT_NOT_REPLAYABLE) }
         val gitSandboxes = GitSandboxes { gitSandbox }
+        val workspaceGit = WorkspaceGit(host.rawEnv).withSandbox(gitSandboxes)
         // m5-23: under a sandbox the restore after the checks runs on the site held aside, as in a run.
-        val fingerprinter =
-            WorkspaceFingerprint.withSandbox(gitSandboxes).withHold { WorkspaceHold.appliesTo(workflow.config.sandbox) }
+        val fingerprinter = WorkspaceFingerprinter(workspaceGit).withHold { WorkspaceHold.appliesTo(workflow.config.sandbox) }
         val replay =
             VerificationReplay(
                 projectId,
@@ -210,7 +210,7 @@ class ReplayCommand(
         val sites =
             ReplaySites(
                 fingerprinter = fingerprinter,
-                git = WorkspaceGit().withSandbox(gitSandboxes),
+                git = workspaceGit,
                 tempParent = { Files.createTempDirectory("loop-replay-").also { siteParent.set(it.toRealPath()) } },
                 warn = { echo(redact("loop replay: $it."), err = true) },
             )

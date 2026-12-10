@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import loop.api.IsolatedGit
 import loop.tracker.github.GitSmartHttp
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
@@ -392,12 +393,10 @@ class CheckResourceTest {
     /** The exit code of git with [args] in the bare repository. */
     private fun bareGit(vararg args: String): Int {
         val process =
-            ProcessBuilder(listOf("git", "--git-dir", bare.toString()) + args)
+            IsolatedGit
+                .apply(ProcessBuilder(listOf("git", "--git-dir", bare.toString()) + args))
                 .redirectErrorStream(true)
-                .apply {
-                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
-                }.start()
+                .start()
         process.inputStream.readAllBytes()
         return process.waitFor()
     }
@@ -437,12 +436,10 @@ class CheckResourceTest {
     /** The commit [ref] is at in the bare repository, null when it has none. */
     private fun bareRev(ref: String): String? {
         val process =
-            ProcessBuilder("git", "--git-dir", bare.toString(), "rev-parse", "--verify", "-q", ref)
+            IsolatedGit
+                .apply(ProcessBuilder("git", "--git-dir", bare.toString(), "rev-parse", "--verify", "-q", ref))
                 .redirectErrorStream(true)
-                .apply {
-                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                    environment()["GIT_CONFIG_SYSTEM"] = "/dev/null"
-                }.start()
+                .start()
         val out =
             process.inputStream
                 .bufferedReader()

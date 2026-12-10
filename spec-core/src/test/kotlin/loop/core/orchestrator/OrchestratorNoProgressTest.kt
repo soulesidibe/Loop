@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import loop.api.IsolatedGit
 import loop.api.IssueComment
 import loop.api.ParkReason
 import loop.api.ParkedIssue
@@ -23,6 +24,7 @@ import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.core.log.KeyValueLog
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.RetriesConfig
 import loop.core.workflow.WorkflowConfig
@@ -31,7 +33,6 @@ import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -105,6 +106,7 @@ class OrchestratorNoProgressTest {
             parked = parked,
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
+            workspaceGit = WorkspaceGit(IsolatedGit.env()),
         )
     }
 
@@ -442,13 +444,7 @@ class OrchestratorNoProgressTest {
         workspace: Path,
         vararg args: String,
     ) {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(workspace.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        IsolatedGit.run(workspace, *args)
     }
 
     @Test

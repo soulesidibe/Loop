@@ -1,6 +1,7 @@
 package loop.cli
 
 import kotlinx.coroutines.runBlocking
+import loop.api.IsolatedGit
 import loop.api.MergeMethod
 import loop.core.template.TemplateEngine
 import loop.core.workflow.AutoMergeConfig
@@ -174,8 +175,8 @@ class OwnWorkflowTest {
     @Test
     fun `git ignores the result file and nothing else under the loop folder (m2-15)`() {
         fun ignored(path: String): Boolean {
-            val builder = ProcessBuilder("git", "-C", repoRoot.toString(), "check-ignore", "-q", "--no-index", path)
-            builder.environment().keys.removeIf { it.startsWith("GIT_") }
+            val builder =
+                IsolatedGit.apply(ProcessBuilder("git", "-C", repoRoot.toString(), "check-ignore", "-q", "--no-index", path))
             val process = builder.redirectErrorStream(true).start()
             process.inputStream.readAllBytes()
             return when (val code = process.waitFor()) {
@@ -232,12 +233,16 @@ class OwnWorkflowTest {
     }
 
     @Test
-    fun `each attempt gets its own Gradle daemon pool, the caches stay in the shared Gradle home`() {
+    fun `each attempt gets its own Gradle daemon pool and Claude Code sends no nonessential traffic`() {
         val config = loaded().config
 
-        // bl-01: the end of an attempt kills the daemons it started, so no other build may share them.
         assertEquals(
-            mapOf("GRADLE_OPTS" to "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons"),
+            mapOf(
+                // bl-01: the end of an attempt kills the daemons it started, so no other build may share them.
+                "GRADLE_OPTS" to "-Dorg.gradle.daemon.registry.base={workspace}/.scratch/gradle-daemons",
+                // Loop-323 (#323): a workaround for Claude Code's telemetry, which the network proxy refuses.
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "1",
+            ),
             config.agent.env,
         )
     }

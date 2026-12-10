@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.PullRequestState
@@ -25,6 +26,8 @@ import loop.core.verify.CoreCheckRunner
 import loop.core.verify.Fingerprinter
 import loop.core.verify.UncommittedFiles
 import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
@@ -42,7 +45,6 @@ import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Files.createDirectories
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -205,6 +207,7 @@ class PullRequestDeliveryOrchestratorTest {
             waiting = waiting,
             fingerprinter = fingerprinter,
             deliveryFor = { remote },
+            workspaceGit = WorkspaceGit(IsolatedGit.env()),
         )
     }
 
@@ -558,20 +561,13 @@ class PullRequestDeliveryOrchestratorTest {
             assertEquals(emptyMap(), waiting.records)
         }
 
+    private val realFingerprinter = WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env()))
+
     /** Runs git in [dir] as the agent would; fails the test on a non zero exit. Returns stdout, trimmed. */
     private fun git(
         dir: Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=Loop agent", "-c", "user.email=agent@example.com") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
-        return output.trim()
-    }
+    ): String = IsolatedGit.run(dir, *args)
 
     /** The real command checks, on a real dispatcher so their timeout runs in real time, not the test's virtual time. */
     private val realChecks = CheckRunner { check, cwd, env -> withContext(Dispatchers.IO) { CoreCheckRunner().run(check, cwd, env) } }
@@ -624,7 +620,7 @@ class PullRequestDeliveryOrchestratorTest {
                     workflow(DeliveryPolicy.Auto, checks = checks),
                     runner,
                     checks = realChecks,
-                    fingerprinter = WorkspaceFingerprint,
+                    fingerprinter = realFingerprinter,
                 )
 
             orchestrator.tick()
@@ -664,7 +660,7 @@ class PullRequestDeliveryOrchestratorTest {
                 workflow(DeliveryPolicy.Auto, pullRequest = null, checks = checks),
                 submitting(),
                 checks = realChecks,
-                fingerprinter = WorkspaceFingerprint,
+                fingerprinter = realFingerprinter,
             ).tick()
             testScheduler.advanceUntilIdle()
 
@@ -758,7 +754,7 @@ class PullRequestDeliveryOrchestratorTest {
                     workflow(checks = checks, holdout = holdout),
                     shortcutting(moveBase = true),
                     checks = recording,
-                    fingerprinter = WorkspaceFingerprint,
+                    fingerprinter = realFingerprinter,
                 ).tick()
                 testScheduler.advanceUntilIdle()
 
@@ -814,7 +810,7 @@ class PullRequestDeliveryOrchestratorTest {
                 sink,
                 workflow(checks = listOf(guard)),
                 checks = recording,
-                fingerprinter = WorkspaceFingerprint,
+                fingerprinter = realFingerprinter,
             ).tick()
             testScheduler.advanceUntilIdle()
 
@@ -847,7 +843,7 @@ class PullRequestDeliveryOrchestratorTest {
                 workflow(checks = listOf(guard)),
                 shortcutting(moveBase = false),
                 checks = recording,
-                fingerprinter = WorkspaceFingerprint,
+                fingerprinter = realFingerprinter,
             ).tick()
             testScheduler.advanceUntilIdle()
 
@@ -882,7 +878,7 @@ class PullRequestDeliveryOrchestratorTest {
                 workflow(pullRequest = null, checks = listOf(guard)),
                 shortcutting(moveBase = false),
                 checks = recording,
-                fingerprinter = WorkspaceFingerprint,
+                fingerprinter = realFingerprinter,
             ).tick()
             testScheduler.advanceUntilIdle()
 

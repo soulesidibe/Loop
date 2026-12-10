@@ -8,6 +8,7 @@ import loop.api.FakeSandbox
 import loop.api.FrozenAcceptanceCommands
 import loop.api.FrozenCommands
 import loop.api.IncompleteDenialsException
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
@@ -50,7 +51,6 @@ import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -343,7 +343,7 @@ class CheckSandboxDeniedTest {
             val pullRequest = DeliveryConfig(DeliveryPolicy.Human, PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN"))
             val kind = KindConfig(listOf(CheckConfig.Command(swap)), delivery = pullRequest)
 
-            val verified = verification(kind, runner(FakeSandbox()), WorkspaceFingerprint).verify()
+            val verified = verification(kind, runner(FakeSandbox()), WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env()))).verify()
 
             assertFalse(verified, recorded.toString())
             val verdict = recorded.last { it.first == Verdict.name }.second
@@ -357,13 +357,7 @@ class CheckSandboxDeniedTest {
         dir: Path,
         vararg args: String,
     ) {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        IsolatedGit.run(dir, *args)
     }
 
     /** Whether a process under [profile] reads the holdout folder: it is an exception, and not a secret. */

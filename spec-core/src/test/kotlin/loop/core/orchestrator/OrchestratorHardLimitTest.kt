@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
+import loop.api.IsolatedGit
 import loop.api.LedgerTurn
 import loop.api.ProjectId
 import loop.api.RecordedEvent
@@ -17,6 +18,7 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.api.TurnLedger
 import loop.core.log.KeyValueLog
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CodexConfig
 import loop.core.workflow.ContextConfig
@@ -26,7 +28,6 @@ import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
@@ -100,6 +101,7 @@ class OrchestratorHardLimitTest {
                     ledgerLines += it
                     Result.success(Unit)
                 },
+            workspaceGit = WorkspaceGit(IsolatedGit.env()),
         )
     }
 
@@ -164,13 +166,7 @@ class OrchestratorHardLimitTest {
         workspace: Path,
         vararg args: String,
     ) {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(workspace.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        IsolatedGit.run(workspace, *args)
     }
 
     @Test
