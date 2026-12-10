@@ -13,11 +13,13 @@ import loop.api.ProjectId
 import loop.api.RiskReviewRequest
 import loop.api.RunId
 import loop.api.RunnerEvent
+import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
+import loop.api.SandboxPath
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.runner.process.DeniedCommands
@@ -58,11 +60,12 @@ class ClaudeSandboxTest {
 
     private fun runner(
         claude: FakeClaude,
-        sandbox: FakeRunnerSandbox,
+        sandbox: RunnerSandbox,
         prepareHome: (ClaudeAgentHome) -> Result<Unit> = { Result.success(Unit) },
         tempRoot: Path = root.resolve("tmp").createDirectories(),
+        holdoutDir: Path? = null,
     ) = ClaudeCodeRunner(
-        ClaudeCodeSettings(command = claude.script.toString(), strictMcp = false),
+        ClaudeCodeSettings(command = claude.script.toString(), holdoutDir = holdoutDir, strictMcp = false),
         hostEnv = host,
         allowedEnvNames = emptySet(),
         launchProcess = ProcessGroupLauncher()::launch,
@@ -119,6 +122,70 @@ class ClaudeSandboxTest {
                 .single()
                 .command.cwd,
         )
+    }
+
+    @Test
+    fun `under a sandbox whose profile denies the holdout folder the settings leave it out, and keep it otherwise`() {
+        val holdout = loopHome.resolve("holdout").createDirectories()
+        val fake = FakeRunnerSandbox(loopHome)
+        val denying =
+            object : RunnerSandbox by fake {
+                override fun agent(
+                    ctx: AttemptContext,
+                    process: RunnerProcess,
+                ): SandboxProfile =
+                    fake.agent(ctx, process).copy(
+                        secrets = listOf(SandboxPath(holdout.toRealPath().toString(), SandboxPath.Match.Subpath)),
+                    )
+            }
+        val deniedClaude = FakeClaude(root.resolve("claude-holdout-denied").createDirectories())
+
+        val deniedEvents = run(runner(deniedClaude, denying, holdoutDir = holdout))
+
+        assertIs<RunnerEvent.TurnCompleted>(deniedEvents.last(), "$deniedEvents")
+        val deniedSettings = deniedClaude.settings.orEmpty()
+        assertEquals(ClaudeSettingsFile.json(hiddenDirs = emptyList()), deniedSettings)
+        assertTrue("\"Bash(git push:*)\"" in deniedSettings, deniedSettings)
+
+        val uncoveredClaude = FakeClaude(root.resolve("claude-holdout-uncovered").createDirectories())
+        val uncoveredEvents = run(runner(uncoveredClaude, FakeRunnerSandbox(loopHome), holdoutDir = holdout))
+
+        assertIs<RunnerEvent.TurnCompleted>(uncoveredEvents.last(), "$uncoveredEvents")
+        assertEquals(ClaudeSettingsFile.json(hiddenDirs = listOf(holdout)), uncoveredClaude.settings)
+    }
+
+    @Test
+    fun `under a sandbox hiddenFolders still classifies a permission denial on the holdout as holdout_read`() {
+        val holdout = loopHome.resolve("holdout").createDirectories()
+        val secretFile = holdout.resolve("acceptance.sh")
+        val stream =
+            root.resolve("holdout-denial.jsonl").apply {
+                writeText(
+                    """{"type":"system","subtype":"init","session_id":"claude-session-holdout"}""" + "\n" +
+                        """{"type":"result","subtype":"success","is_error":false,"duration_ms":100,""" +
+                        """"num_turns":1,"result":"denied","stop_reason":"end_turn","session_id":"claude-session-holdout",""" +
+                        """"permission_denials":[{"tool_name":"Read","tool_use_id":"toolu_1",""" +
+                        """"tool_input":{"file_path":"$secretFile"}}]}""" + "\n",
+                )
+            }
+        val claude = FakeClaude(root.resolve("claude-holdout-classify").createDirectories(), fixture = null, after = "cat '$stream'")
+        val fake = FakeRunnerSandbox(loopHome)
+        val denying =
+            object : RunnerSandbox by fake {
+                override fun agent(
+                    ctx: AttemptContext,
+                    process: RunnerProcess,
+                ): SandboxProfile =
+                    fake.agent(ctx, process).copy(
+                        secrets = listOf(SandboxPath(holdout.toRealPath().toString(), SandboxPath.Match.Subpath)),
+                    )
+            }
+
+        val events = run(runner(claude, denying, holdoutDir = holdout))
+
+        val denied = events.filterIsInstance<RunnerEvent.PolicyDenied>()
+        assertEquals(listOf("holdout_read"), denied.map { it.id }, "$events")
+        assertTrue(secretFile.toString() in denied.single().command, "${denied.single()}")
     }
 
     @Test

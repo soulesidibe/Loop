@@ -4,9 +4,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import loop.api.DenyEntry
+import loop.api.SandboxPath
+import loop.api.SandboxProfile
 import loop.runner.process.DeniedCommands
 import loop.runner.process.DenyMatcher
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 
 /**
@@ -91,6 +95,54 @@ internal object ClaudeSettingsFile {
         val files = hiddenDirs.flatMap { dir -> listOf("Read(/$dir/**)", "Edit(/$dir/**)") }
         val deny = JsonArray((bash + files).map { JsonPrimitive(it) })
         return JsonObject(mapOf("permissions" to JsonObject(mapOf("deny" to deny)))).toString()
+    }
+
+    /**
+     * The paths to deny in `--settings` for [holdoutDir]: empty when [holdoutDir] is null or when [profile]'s
+     * `secrets` already deny [holdoutDir] and everything under it by real path, else [pathsOf] [holdoutDir].
+     */
+    fun settingsHiddenDirs(
+        holdoutDir: Path?,
+        profile: SandboxProfile?,
+    ): List<Path> {
+        val dir = holdoutDir ?: return emptyList()
+        if (profile != null && deniedByProfile(dir, profile)) return emptyList()
+        return pathsOf(dir)
+    }
+
+    /**
+     * True when [profile]'s `secrets` cover [dir] and everything under it by real path, so the sandbox already denies
+     * reads and writes under [dir] at the kernel level. Fails closed (returns false) if the real path cannot be
+     * resolved.
+     */
+    internal fun deniedByProfile(
+        dir: Path,
+        profile: SandboxProfile,
+    ): Boolean {
+        val real = realPath(dir) ?: return false
+        return profile.secrets.any { secret ->
+            secret.match == SandboxPath.Match.Subpath && real.startsWith(Path.of(secret.path).normalize())
+        }
+    }
+
+    /**
+     * Resolves [path] to its real path by walking up to the nearest existing ancestor (matching `Profiles.real`), or
+     * null on an I/O error such as a broken symlink.
+     */
+    private fun realPath(path: Path): Path? {
+        var existing: Path? = path.toAbsolutePath().normalize()
+        val missing = ArrayDeque<Path>()
+        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            missing.addFirst(existing.fileName)
+            existing = existing.parent
+        }
+        val base =
+            try {
+                existing?.toRealPath() ?: return null
+            } catch (_: IOException) {
+                return null
+            }
+        return missing.fold(base) { acc, part -> acc.resolve(part) }
     }
 
     /**
