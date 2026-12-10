@@ -1018,10 +1018,8 @@ class ProfilesTest {
 
     @Test
     fun `Gradle's daemon, client and workers talk over the IPv6 loopback address, unless the workflow names another`() {
-        // Loop-319: Loop names no bind address any more, so an IPv4 only JVM keeps Gradle's default 127.0.0.1. The name
-        // is kept because the deleted_tests guard counts a rename as a deletion. The maintainer renames it after the merge.
         val merged = Profiles.environment(sandbox, mapOf("PATH" to "/usr/bin"), workspace, attemptTemp)
-        assertFalse("GRADLE_DAEMON_BIND_ADDRESS" in merged, "$merged")
+        assertEquals("::1", merged["GRADLE_DAEMON_BIND_ADDRESS"])
 
         val named = Profiles.environment(sandbox, mapOf("GRADLE_DAEMON_BIND_ADDRESS" to "127.0.0.1"), workspace, attemptTemp)
         assertEquals("127.0.0.1", named["GRADLE_DAEMON_BIND_ADDRESS"])
@@ -1049,8 +1047,6 @@ class ProfilesTest {
 
     @Test
     fun `Loop's GRADLE_OPTS options are appended to a GRADLE_OPTS of sandbox env, whose bind address wins over Loop's`() {
-        // Loop-319: Loop sets no bind address any more, so the workflow's one passes as it is. The name is kept because
-        // the deleted_tests guard counts a rename as a deletion. The maintainer renames it after the merge.
         val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
         val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
         val config = sandbox.copy(env = mapOf("GRADLE_OPTS" to "-Xmx2g", "GRADLE_DAEMON_BIND_ADDRESS" to "127.0.0.1"))
