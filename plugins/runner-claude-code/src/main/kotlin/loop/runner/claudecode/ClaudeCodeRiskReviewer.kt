@@ -29,10 +29,12 @@ import kotlin.io.path.writeText
 /**
  * The merge risk reviewer of Claude Code (m2-28): one headless, read only invocation, `<command> -p --output-format json
  * --model <reviewer> --permission-mode plan --allowedTools Read,Grep,Glob --disallowedTools <writers> --settings <file>`
- * in the workspace, the prompt on stdin. Plan mode and the tool lists keep it from writing; the generated settings deny
- * reads under the holdout folder and state the workflow's [denyList], like an agent's (Loop-163). It is isolated from the workspace it judges: `--setting-sources user`
- * loads no project or local settings, `--strict-mcp-config` with an empty `--mcp-config` starts no MCP server,
- * `--disable-slash-commands` loads no skill, and the env turns off CLAUDE.md and the auto memory. Its env is the agent
+ * in the workspace, the prompt on stdin. Plan mode and the tool lists keep it from writing. The generated settings state
+ * the workflow's [denyList], like an agent's (Loop-163), and deny reads under the holdout folder unless the sandbox
+ * profile already denies it at the kernel level (leaving it out keeps Claude Code from probing it at startup). It is
+ * isolated from the workspace it judges: `--setting-sources user` loads no project or local settings,
+ * `--strict-mcp-config` with an empty `--mcp-config` starts no MCP server, `--disable-slash-commands` loads no skill,
+ * and the env turns off CLAUDE.md and the auto memory. Its env is the agent
  * env policy, of [hostEnv] only the basic names, [allowedEnvNames] and [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11),
  * always without the Anthropic keys. The answer is the `result` text of
  * the JSON line Claude Code prints, with its tokens, read like the runner's (bl-71), and `total_cost_usd`. A run past
@@ -71,7 +73,6 @@ class ClaudeCodeRiskReviewer internal constructor(
             val session = box?.reviewSession(settingsDir)
             session?.let { box.prepare(it) }?.let { return Result.failure(RiskReviewError.Crashed(it)) }
             val settings = settingsDir.resolve("settings.json")
-            settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = holdoutDir?.let { ClaudeSettingsFile.pathsOf(it) }.orEmpty()))
             val mcp = settingsDir.resolve("mcp.json")
             mcp.writeText(EMPTY_MCP_CONFIG)
             val argv =
@@ -86,8 +87,12 @@ class ClaudeCodeRiskReviewer internal constructor(
                         val processEnv = box.environment(null, base, session)
                         val executables = resolveExecutable(command, processEnv, request.workspace)
                         val launch = box.reviewer(request.workspace, session, listOf(settings, mcp), executables)
+                        val hiddenDirs = ClaudeSettingsFile.settingsHiddenDirs(holdoutDir, launch.profile)
+                        settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = hiddenDirs))
                         launch.sandbox.wrap(SandboxCommand(argv, request.workspace, processEnv), launch.profile)
                     } else {
+                        val hiddenDirs = ClaudeSettingsFile.settingsHiddenDirs(holdoutDir, profile = null)
+                        settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = hiddenDirs))
                         null
                     }
                 } catch (e: Exception) {
