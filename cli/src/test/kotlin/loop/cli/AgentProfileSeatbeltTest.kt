@@ -859,6 +859,22 @@ class AgentProfileSeatbeltTest {
         assertTrue("gradle ipv6 loopback reached" in run.output, run.describe())
     }
 
+    @Test
+    fun `a JVM reaches IPv4 loopback on an IPv4 only socket, as Loop's proxy tests do`() {
+        // Loop-319, per push: on macOS 26 a dual stack JVM socket to 127.0.0.1 is refused with a network-outbound denial
+        // of remote:*, which failed NetworkProxyTest and NetworkProxyBrokerTest inside the agent's and a check's profile.
+        // Their clients now open an AF_INET socket, a plain IPv4 connection that Seatbelt's localhost matches. The server
+        // stays a dual stack ServerSocket at 127.0.0.1, as the proxy's and the fake upstream's are.
+        val source = workspace.resolve("InetProbe.java")
+        source.writeText(INET_PROBE)
+        val run = probe("\"${'$'}JAVA_HOME/bin/java\" '$source'", 120)
+
+        println("inet probe: ${run.describe()}")
+        run.assertSucceeded()
+        assertTrue("ipv4 only socket reached 127.0.0.1" in run.output, run.describe())
+        assertTrue(run.denials.none { it.operation == "network-outbound" }, run.describe())
+    }
+
     /** What a probe command did: its exit code, its output and error merged, and what Seatbelt denied it. */
     private data class Outcome(
         val exit: Int,
@@ -1064,6 +1080,29 @@ class AgentProfileSeatbeltTest {
                         reach("ipv4", InetAddress.getByName("127.0.0.1"));
                     } catch (Exception e) {
                         System.out.println("ipv4 loopback not reached: " + e);
+                    }
+                }
+            }
+            """.trimIndent()
+
+        /**
+         * Binds a dual stack server at 127.0.0.1, connects to it on an AF_INET socket, sends a byte and reads it back.
+         */
+        val INET_PROBE =
+            """
+            import java.net.*;
+            import java.nio.channels.SocketChannel;
+            public class InetProbe {
+                public static void main(String[] args) throws Exception {
+                    InetAddress ipv4 = InetAddress.getByName("127.0.0.1");
+                    try (ServerSocket server = new ServerSocket(0, 5, ipv4);
+                         Socket client = SocketChannel.open(StandardProtocolFamily.INET).socket()) {
+                        client.connect(new InetSocketAddress(ipv4, server.getLocalPort()), 5000);
+                        try (Socket accepted = server.accept()) {
+                            client.getOutputStream().write(7);
+                            if (accepted.getInputStream().read() != 7) throw new IllegalStateException("byte lost");
+                        }
+                        System.out.println("ipv4 only socket reached 127.0.0.1");
                     }
                 }
             }

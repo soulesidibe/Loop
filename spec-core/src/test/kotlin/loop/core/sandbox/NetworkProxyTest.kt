@@ -3,7 +3,6 @@ package loop.core.sandbox
 import loop.core.events.EventDefinition
 import loop.core.events.NetworkRefused
 import java.io.InputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -29,7 +28,7 @@ import kotlin.test.assertTrue
  * approved in the middle of the run passes from then on.
  */
 class NetworkProxyTest {
-    private val loopback = InetAddress.getLoopbackAddress()
+    private val loopback = NetworkProxy.LOOPBACK
     private val upstream = ServerSocket(0, 50, loopback)
     private val recorded: MutableList<Pair<String, Map<String, String>>> = Collections.synchronizedList(mutableListOf())
     private val connected: MutableList<String> = Collections.synchronizedList(mutableListOf())
@@ -62,7 +61,7 @@ class NetworkProxyTest {
     private val fake =
         Upstream { host, port, _ ->
             connected += "$host:$port"
-            Socket(loopback, upstream.localPort)
+            ipv4Socket(loopback, upstream.localPort)
         }
 
     private fun proxy(
@@ -348,7 +347,7 @@ class NetworkProxyTest {
             )
         val strangers =
             List(12) {
-                Socket().apply {
+                ipv4Socket().apply {
                     soTimeout = TIMEOUT_MS
                     connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
                     getOutputStream().write("CONNECT registry.example.com:443 HTTP/1.1\r\n".toByteArray())
@@ -381,12 +380,12 @@ class NetworkProxyTest {
     fun `a flood of new connections never closes one that waited less than a short floor for its head`() {
         // Review round 3 of #277: a client that waited a little before its head was closed by a flood of strangers.
         val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(unauthenticated = 4))
-        val client = Socket()
+        val client = ipv4Socket()
         client.soTimeout = TIMEOUT_MS
         client.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
         val strangers =
             List(12) {
-                Socket().apply {
+                ipv4Socket().apply {
                     soTimeout = TIMEOUT_MS
                     connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
                 }
@@ -415,7 +414,7 @@ class NetworkProxyTest {
         val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(unauthenticated = 4, headFloorMs = 30))
         val strangers =
             List(4) {
-                Socket().apply {
+                ipv4Socket().apply {
                     soTimeout = TIMEOUT_MS
                     connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
                 }
@@ -438,7 +437,7 @@ class NetworkProxyTest {
     fun `a head still incomplete at the deadline is closed, however it trickles`() {
         val proxy = proxy(allow = listOf("registry.example.com"), limits = ProxyLimits(headTimeoutMs = 300))
 
-        Socket().use { socket ->
+        ipv4Socket().use { socket ->
             socket.soTimeout = TIMEOUT_MS
             socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
             val started = System.nanoTime()
@@ -667,7 +666,7 @@ class NetworkProxyTest {
         proxy: NetworkProxy,
         target: String,
     ): Socket {
-        val socket = Socket()
+        val socket = ipv4Socket()
         socket.soTimeout = TIMEOUT_MS
         socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
         socket.getOutputStream().write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n${auth(SECRET)}\r\n".toByteArray())
@@ -686,7 +685,7 @@ class NetworkProxyTest {
         target: String,
         secret: String? = SECRET,
     ): String =
-        Socket().use { socket ->
+        ipv4Socket().use { socket ->
             socket.soTimeout = TIMEOUT_MS
             socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
             val out = socket.getOutputStream()
@@ -710,7 +709,7 @@ class NetworkProxyTest {
         secret: String? = SECRET,
         host: String = url.removePrefix("http://").substringBefore('/'),
     ): String =
-        Socket().use { socket ->
+        ipv4Socket().use { socket ->
             socket.soTimeout = TIMEOUT_MS
             socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
             socket.getOutputStream().write(
