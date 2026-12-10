@@ -13,6 +13,7 @@ import loop.api.AgentEnvPolicy
 import loop.api.AttemptContext
 import loop.api.AttemptId
 import loop.api.DenyEntry
+import loop.api.IsolatedGit
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
@@ -372,16 +373,7 @@ class AcpGuardsRunnerTest {
     private fun runGit(
         dir: Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val out = process.inputStream.readAllBytes().toString(Charsets.UTF_8)
-        check(process.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $out" }
-        return out
-    }
+    ): String = IsolatedGit.run(dir, *args)
 
     @Test
     fun `m5-10 each refusal is a policy_denied naming its id before the end, and the turn goes on to complete`() {

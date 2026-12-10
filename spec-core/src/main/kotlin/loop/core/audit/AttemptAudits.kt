@@ -10,6 +10,7 @@ import loop.core.delivery.PullRequestDelivery
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.EventDefinition
+import loop.core.sandbox.DenyList
 import loop.core.secrets.KeychainSecrets
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.WorkflowFile
@@ -21,15 +22,16 @@ import kotlin.coroutines.CoroutineContext
  * The audits of a run (m5-27): one [AttemptAudit] per attempt ([of]), all reading the run's events through one
  * [AuditTrail]. Every sink the run records into goes through [watching], the orchestrator's and the tool broker's, so a
  * `policy_denied` event reaches the audit whoever records it. [home] and [keychainFile] are the host's, whose secret
- * paths are deny list paths; the defaults read the process env, as the cli does. [networkAudited] tells what the audit
+ * paths are deny list paths; they are always given: `loop run` (`RunCommand`) passes the owner's, and
+ * [ofEmptyHome], the orchestrator's default for tests, an empty home (Loop-324). [networkAudited] tells what the audit
  * can say of the network of an attempt (m5-33, [loop.core.broker.NetworkProxyBroker.networkAudit]). [reviewedOpen] is
  * true for a workspace key once a merge risk reviewer ran there in this run with open outbound, for its model API,
  * outside any proxy (review round 2 of #277): the network of that workspace is then incomplete, at the merge check and
  * in the audits of its later attempts ([networkOf]).
  */
 class AttemptAudits(
-    private val home: Path = defaultHome(),
-    private val keychainFile: Path = KeychainSecrets.fileOf(System.getenv()),
+    internal val home: Path,
+    private val keychainFile: Path,
     private val trail: AuditTrail = AuditTrail(),
     private val networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
     private val reviewedOpen: (key: String) -> Boolean = { false },
@@ -82,7 +84,7 @@ class AttemptAudits(
             key = key,
             branchAudited = clones,
             deny = deny,
-            denyPaths = DenyPaths.of(loopHome, home, keychainFile, deny, denyRead),
+            denyPaths = denyPaths(loopHome, deny, denyRead),
             sandboxed = sandboxed,
             trail = trail,
             git = git,
@@ -97,6 +99,13 @@ class AttemptAudits(
             issueId = issueId,
         )
     }
+
+    /** The deny paths of an attempt under [loopHome]: the secrets of [home], [keychainFile], [denyRead] and [deny]. */
+    internal fun denyPaths(
+        loopHome: Path,
+        deny: DenyList,
+        denyRead: List<Path> = emptyList(),
+    ): DenyPaths = DenyPaths.of(loopHome, home, keychainFile, deny, denyRead)
 
     /** Per issue, the head whose merge check last recorded the remote part not audited, so a repeat is recorded once. */
     private val notAuditedAt = ConcurrentHashMap<String, String>()
@@ -189,6 +198,23 @@ class AttemptAudits(
                 ?.pullRequest
                 ?.base
 
-        private fun defaultHome(): Path = Path.of(System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
+        /** A home folder that holds nothing, so no secret path of the owner is a deny path of [ofEmptyHome] (Loop-324). */
+        val EMPTY_HOME: Path = Path.of("/var/empty")
+
+        /**
+         * The audits on [EMPTY_HOME] and the keychain file under it, the orchestrator's default, for tests (Loop-324). No
+         * deny path sits under the owner's home, so a test never stats the owner's secrets, which the check sandbox
+         * denies. `loop run` always passes the owner's home and keychain file instead.
+         */
+        fun ofEmptyHome(
+            networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
+            reviewedOpen: (key: String) -> Boolean = { false },
+        ): AttemptAudits =
+            AttemptAudits(
+                home = EMPTY_HOME,
+                keychainFile = KeychainSecrets.fileOf(mapOf("HOME" to EMPTY_HOME.toString())),
+                networkAudited = networkAudited,
+                reviewedOpen = reviewedOpen,
+            )
     }
 }
