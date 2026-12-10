@@ -2,12 +2,15 @@ package loop.cli
 
 import loop.api.AttemptId
 import loop.api.AttemptRecord
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.core.orchestrator.attemptFile
 import loop.core.replay.ReplaySites
 import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
 import loop.store.GzipAttemptRecords
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -183,7 +186,7 @@ class ReplayCommandTest {
         fixture.issue("t-1")
         val workspace = fixture.workspace("t-1").createDirectories()
         workspace.resolve("hello.txt").writeText("hello\n")
-        val fingerprint = WorkspaceFingerprint.of(workspace).getOrThrow()
+        val fingerprint = fingerprinter.of(workspace).getOrThrow()
         seedVerdict("verified", fingerprint)
         val issue = fixture.issueFile("t-1").readText()
         val events = fixture.query("SELECT kind, attempt_id, data FROM events")
@@ -202,7 +205,7 @@ class ReplayCommandTest {
         assertContains(result.stdout, "Recorded verdict: verified, on $fingerprint.\nNew verdict: refuted, on $fingerprint.\n")
         assertEquals("", result.stderr)
         assertFalse(workspace.resolve("written.txt").exists(), "the checks ran on a copy")
-        assertEquals(fingerprint, WorkspaceFingerprint.of(workspace).getOrThrow(), "the workspace is unchanged")
+        assertEquals(fingerprint, fingerprinter.of(workspace).getOrThrow(), "the workspace is unchanged")
         assertEquals(issue, fixture.issueFile("t-1").readText(), "the tracker is not written")
         assertFalse(attemptFile(fixture.loopHome, ProjectId(fixture.projectId()), AttemptId(A1)).exists(), "no attempt record")
         val after = fixture.query("SELECT kind, attempt_id, data FROM events")
@@ -261,7 +264,7 @@ class ReplayCommandTest {
         val result = fixture.inProcess("replay", A1, "--verify")
 
         assertEquals(4, result.exitCode, result.toString())
-        val current = WorkspaceFingerprint.of(workspace).getOrThrow()
+        val current = fingerprinter.of(workspace).getOrThrow()
         assertContains(result.stderr, "the workspace changed since the verdict")
         assertContains(result.stderr, "recorded fingerprint $recorded, current fingerprint $current")
         assertFalse("New verdict" in result.stdout, result.stdout)
@@ -304,7 +307,7 @@ class ReplayCommandTest {
         git("init", "-q", "-b", "main", dir = workspace)
         git("add", ".", dir = workspace)
         git("commit", "-q", "-m", "agent", dir = workspace)
-        val fingerprint = WorkspaceFingerprint.of(workspace).getOrThrow()
+        val fingerprint = fingerprinter.of(workspace).getOrThrow()
         seedVerdict("verified", fingerprint)
         val worktrees = git("worktree", "list", "--porcelain", dir = workspace)
 
@@ -342,7 +345,7 @@ class ReplayCommandTest {
         fixture.issue("t-1")
         val workspace = fixture.workspace("t-1").createDirectories()
         workspace.resolve("hello.txt").writeText("hello\n")
-        val fingerprint = WorkspaceFingerprint.of(workspace).getOrThrow()
+        val fingerprint = fingerprinter.of(workspace).getOrThrow()
         seedVerdict("verified", fingerprint)
 
         val result = fixture.inProcess("replay", A1, "--verify")
@@ -406,19 +409,12 @@ class ReplayCommandTest {
 
     private fun Path.readOrEmpty(): String = if (exists()) readText() else ""
 
+    private val fingerprinter by lazy { WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env())) }
+
     private fun git(
         vararg args: String,
         dir: Path = fixture.projectDir,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
-        return output
-    }
+    ): String = IsolatedGit.run(dir, *args)
 
     private fun onlyAttempt(): String =
         fixture.query("SELECT DISTINCT attempt_id FROM events WHERE attempt_id IS NOT NULL").single()["attempt_id"]!!

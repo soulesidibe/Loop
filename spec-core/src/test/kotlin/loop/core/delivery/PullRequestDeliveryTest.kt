@@ -3,6 +3,7 @@ package loop.core.delivery
 import kotlinx.coroutines.test.runTest
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.IsolatedGit
 import loop.api.PullRequest
 import loop.api.PullRequestState
 import loop.api.TrackerError
@@ -10,7 +11,8 @@ import loop.core.orchestrator.FakeTracker
 import loop.core.orchestrator.FixedClock
 import loop.core.orchestrator.issue
 import loop.core.verify.WorkspaceFingerprint
-import java.util.concurrent.TimeUnit
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -367,39 +369,20 @@ class PullRequestDeliveryTest {
         git(repo, "commit", "-q", "-m", "first")
         val head = git(repo, "rev-parse", "HEAD").trim()
 
-        assertEquals(head, WorkspaceFingerprint.committedHead(WorkspaceFingerprint.of(repo).getOrThrow()))
+        val fingerprinter = WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env()))
+        assertEquals(head, WorkspaceFingerprint.committedHead(fingerprinter.of(repo).getOrThrow()))
         repo.resolve("a.txt").writeText("b\n")
-        assertNull(WorkspaceFingerprint.committedHead(WorkspaceFingerprint.of(repo).getOrThrow()))
+        assertNull(WorkspaceFingerprint.committedHead(fingerprinter.of(repo).getOrThrow()))
         git(repo, "checkout", "-q", "a.txt")
         repo.resolve("new.txt").writeText("new\n")
-        assertNull(WorkspaceFingerprint.committedHead(WorkspaceFingerprint.of(repo).getOrThrow()))
+        assertNull(WorkspaceFingerprint.committedHead(fingerprinter.of(repo).getOrThrow()))
     }
 
     /** Runs git in [dir] with the user's and the system's config left out, so the host never matters. */
     private fun git(
         dir: java.nio.file.Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", *args))
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .apply {
-                    environment() +=
-                        mapOf(
-                            "GIT_CONFIG_GLOBAL" to "/dev/null",
-                            "GIT_CONFIG_SYSTEM" to "/dev/null",
-                            "GIT_TERMINAL_PROMPT" to "0",
-                            "GIT_AUTHOR_NAME" to "Loop test",
-                            "GIT_AUTHOR_EMAIL" to "loop@example.com",
-                            "GIT_COMMITTER_NAME" to "Loop test",
-                            "GIT_COMMITTER_EMAIL" to "loop@example.com",
-                        )
-                }.start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.joinToString(" ")} failed: $output" }
-        return output
-    }
+    ): String = IsolatedGit.run(dir, *args)
 
     private class FakeExecutor : DeliveryExecutor {
         override val repository: String = "acme/widgets"

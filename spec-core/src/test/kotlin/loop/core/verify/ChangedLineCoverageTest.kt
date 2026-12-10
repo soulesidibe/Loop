@@ -1,9 +1,9 @@
 package loop.core.verify
 
 import kotlinx.coroutines.runBlocking
+import loop.api.IsolatedGit
 import loop.core.workflow.CheckConfig
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 class ChangedLineCoverageTest {
     private val workspace: Path = createTempDirectory("loop-coverage-check").toRealPath()
     private val runner = CoreCheckRunner()
-    private val env = mapOf("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM" to "1")
+    private val env = IsolatedGit.env()
 
     private val report = "build/reports/kover/report.xml"
 
@@ -36,17 +36,7 @@ class ChangedLineCoverageTest {
         workspace.resolve(name).also { it.parent.createDirectories() }.writeText(text)
     }
 
-    private fun git(vararg args: String): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(workspace.toFile())
-                .redirectErrorStream(true)
-                .apply { environment()["GIT_CONFIG_NOSYSTEM"] = "1" }
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
-        return output
-    }
+    private fun git(vararg args: String): String = IsolatedGit.run(workspace, *args)
 
     private fun commitAll(message: String) {
         git("add", "-A")

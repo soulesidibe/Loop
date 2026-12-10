@@ -49,6 +49,7 @@ jobs:
     env:
       LOOP_SEATBELT_REQUIRED: "1"
       LOOP_SEATBELT_EXCLUDE_SIMULATOR: "1"
+      LOOP_SEATBELT_GRADLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,3 +71,11 @@ jobs:
 
       # Omit -PseatbeltTests so isFailOnNoMatchingTests stays true and a renamed method fails instead of passing with 0 tests.
       - run: ./gradlew :cli:test --tests 'loop.cli.AgentProfileSeatbeltTest.*Gradle*' -x :cli:installDist -x :cli:generateTestCdsArchive
+
+      # Pre-resolve test runtime classpaths for all three modules exercised by CheckBuildSeatbeltTest (`:spec-core`,
+      # `:plugins:runner-acp`, and `:cli`), build the distribution/CDS archive, and populate the local Gradle build cache
+      # before the offline nested check runs. Keeping this in its own step avoids parallel contention and ensures jars and
+      # cache entries are ready before CheckBuildSeatbeltTest starts, independent of earlier steps.
+      - run: ./gradlew :spec-core:test --tests 'loop.core.sandbox.ProfilesTest' :plugins:runner-acp:test --tests 'loop.runner.acp.AgyVersionTest' :cli:test --tests 'loop.cli.AgentEnvRemovedNamesTest' :cli:installDist :cli:generateTestCdsArchive
+
+      - run: ./gradlew :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest'

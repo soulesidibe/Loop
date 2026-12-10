@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.PullRequestState
@@ -41,7 +42,7 @@ class RemoteAuditTest {
     private val workspace: Path = root.resolve("workspaces/m5-29")
     private val home: Path = root.resolve("home").createDirectories()
     private val loopHome: Path = root.resolve("loop-home").createDirectories()
-    private val git = WorkspaceGit()
+    private val git = WorkspaceGit(IsolatedGit.env(home))
     private val key = "m5-29"
     private val branch = "loop/$key"
     private val issueId = "id-m5-29"

@@ -1,6 +1,7 @@
 package loop.cli
 
 import loop.api.AttemptContext
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunnerProcess
@@ -77,7 +78,7 @@ class RiskReviewerWarningTest {
     /** Turns the project into a git repository with an `origin` remote, which pull request delivery needs at startup. */
     private fun withRemote() {
         val bare = Files.createDirectories(root.resolve("remote.git"))
-        ProcessBuilder("git", "init", "--bare", "-q", bare.toString()).inheritIO().start().waitFor()
+        IsolatedGit.run(root, "init", "--bare", "-q", bare.toString(), identity = false)
         fixture.useGitWorktrees().git("remote", "add", "origin", bare.toString())
     }
 
