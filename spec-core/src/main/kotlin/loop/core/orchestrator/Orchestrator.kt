@@ -3604,7 +3604,7 @@ class Orchestrator(
             }
         }
 
-        /** Runs `hooks.on_token_threshold` in the workspace; recorded as `hook_finished`, never fatal. */
+        /** Runs `hooks.on_token_threshold` in the project folder (Loop-304); recorded as `hook_finished`, never fatal. */
         private suspend fun runThresholdHook(
             total: Long,
             step: Long,
@@ -3620,7 +3620,7 @@ class Orchestrator(
                     "LOOP_COST_USD" to cost.orEmpty(),
                 )
             try {
-                workspaces.onTokenThreshold(workspace, env + vars, hooks)
+                workspaces.onTokenThreshold(workspace, workflow.path.toAbsolutePath().parent, env + vars, hooks)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3694,7 +3694,7 @@ class Orchestrator(
                     "LOOP_BUDGET_LIMIT" to level.limit,
                 )
             try {
-                workspaces.onBudgetWarning(workspace, env + vars, hooks)
+                workspaces.onBudgetWarning(workspace, workflow.path.toAbsolutePath().parent, env + vars, hooks)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
