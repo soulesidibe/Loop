@@ -206,6 +206,77 @@ object Profiles {
     internal val SECRET_FILES = listOf(".git-credentials", ".config/git/credentials", ".netrc", ".docker/config.json")
 
     private const val KEYCHAINS = "Library/Keychains"
+
+    /**
+     * The fixed system noise every profile denies silently (gh:334): blocked as before, never reported, so it no longer
+     * fills the denial cap of a process. The counts are those measured on 2026-12-10, a real agent run's window and a
+     * `CheckBuildSeatbeltTest` run, in which each entry showed in both or at least 10 times in one. Nothing under
+     * `Library/Keychains`, a secret, the holdout folder, Loop's keychain file or `sandbox.deny_read`: those stay reported
+     * (the profiles' test checks it), and a later rule of the profile wins over a silent one anyway.
+     */
+    internal val SILENT: Silent =
+        Silent(
+            read =
+                listOf(
+                    // git (96,205), java (312), security (86): the text encoding every CoreFoundation process reads.
+                    ".CFUserTextEncoding" to Match.Literal,
+                    // xcodebuild (2,077), java (755), simctl (228), git-remote-http (102): the global preferences.
+                    "Library/Preferences/.GlobalPreferences.plist" to Match.Literal,
+                    // The same processes, the managed global preferences.
+                    "Library/Preferences/.GlobalPreferences_m.plist" to Match.Literal,
+                    // The same processes, the global preferences of this host, `.GlobalPreferences.<uuid>.plist`.
+                    "Library/Preferences/ByHost/.GlobalPreferences." to Match.Prefix,
+                    // xcodebuild (2,077): Xcode's preferences.
+                    "Library/Preferences/com.apple.dt.Xcode.plist" to Match.Literal,
+                    // xcodebuild (2,077): xcodebuild's preferences.
+                    "Library/Preferences/com.apple.dt.xcodebuild.plist" to Match.Literal,
+                    // java (140, its metadata): the JVM looks for the browser plug-ins folder.
+                    "Library/Internet Plug-Ins" to Match.Literal,
+                ),
+            write =
+                listOf(
+                    // bash (844), zsh (54): a shell opens the terminal device as it starts, with no controlling terminal.
+                    SandboxPath(DEVICE_TTY, Match.Literal),
+                ),
+            machServices =
+                listOf(
+                    // java (616), git-remote-http (102): the network configuration.
+                    "com.apple.SystemConfiguration.configd",
+                    // simctl (684), java (280), java_home (34): the disk arbitration.
+                    "com.apple.DiskArbitration.diskarbitrationd",
+                    // simctl (228), java (140): the core services, LaunchServices among them.
+                    "com.apple.CoreServices.coreservicesd",
+                    // security (42): the analytics.
+                    "com.apple.analyticsd",
+                    // bash (45), git (12), java (10): the notifications.
+                    "com.apple.system.notification_center",
+                    // java (52), bash (45), git (24): the user and group lookups.
+                    "com.apple.system.opendirectoryd.libinfo",
+                ),
+        )
+
+    /**
+     * The silent lists of [SILENT]: the [read] paths relative to the home folder with how each matches, the [write] paths
+     * as real paths, the [machServices] by name.
+     */
+    internal data class Silent(
+        val read: List<Pair<String, Match>>,
+        val write: List<SandboxPath>,
+        val machServices: List<String>,
+    )
+
+    /** The silent reads of [SILENT] under the [home] folder, each by its real path like the profiles' other home paths. */
+    private fun silentRead(home: Path): List<SandboxPath> =
+        SILENT.read.map { (relative, match) ->
+            // A silent literal is resolved like every other home literal, following a link; no Loop process can write the home folder, and the silent rule sits right after the closed home deny, so it never denies a path the profile allowed.
+            val path = home.resolve(relative)
+            when (match) {
+                Match.Literal -> literal(path)
+                Match.Subpath -> subpath(path)
+                Match.Prefix -> prefix(path)
+            }
+        }
+
     private const val GIT_CREDENTIAL = "git-credential-"
     private const val GRADLE_DAEMON = "daemon"
     private const val SCRATCH = ".scratch"
@@ -370,6 +441,10 @@ object Profiles {
                 machServices = GIT_MACH_SERVICES,
                 network = SandboxNetwork.CLOSED,
                 pinned = listOf(SandboxPath(workspace.toString(), Match.Literal)),
+                // gh:334: the fixed system noise, denied silently as in every profile.
+                silentRead = silentRead(home),
+                silentWrite = SILENT.write,
+                silentMachServices = SILENT.machServices,
             ),
         )
     }
@@ -573,6 +648,10 @@ object Profiles {
                 unixSockets = needs.unixSockets.map { real(it).toString() }.distinct(),
                 // Loop-252: no process renames, deletes or replaces a state folder it writes.
                 pinned = needs.stateFolders.map(::node).distinct(),
+                // gh:334: the fixed system noise, denied silently as in every profile.
+                silentRead = silentRead(home),
+                silentWrite = SILENT.write,
+                silentMachServices = SILENT.machServices,
             ),
         )
     }
@@ -831,6 +910,10 @@ object Profiles {
                 // name, so no process moves one away and leaves a link for the next profile; a check's own temporary folder
                 // too (m5-40).
                 pinned = pinned.map { SandboxPath(it.toString(), Match.Literal) }.distinct(),
+                // gh:334: the fixed system noise, denied silently; a check's or a hook's /dev/tty allow above still wins.
+                silentRead = silentRead(home),
+                silentWrite = SILENT.write,
+                silentMachServices = SILENT.machServices,
             ),
         )
     }

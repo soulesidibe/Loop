@@ -10,9 +10,10 @@ import loop.api.SandboxProfile
  * A [SandboxProfile] in SBPL, the language of `sandbox-exec -f` (m5-38). The profile starts from `(allow default)` and
  * adds its rules in order, since in SBPL the last rule that matches an operation wins:
  *
- * 1. Every write denied, then allowed under [SandboxProfile.writable].
- * 2. The [SandboxProfile.closed] folders unreadable, then their allow list readable again: the writable, readable and
- *    read only paths.
+ * 1. Every write denied, then the [SandboxProfile.silentWrite] paths denied silently, then writes allowed under
+ *    [SandboxProfile.writable].
+ * 2. The [SandboxProfile.closed] folders unreadable, then the [SandboxProfile.silentRead] paths denied silently, then
+ *    their allow list readable again: the writable, readable and read only paths.
  * 3. The [SandboxProfile.denied] folders unreadable and unwritable, then the [SandboxProfile.exceptions] readable again,
  *    and writable again when also writable.
  * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
@@ -22,7 +23,8 @@ import loop.api.SandboxProfile
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
  *    (`file-write-unlink` and `file-write-create` on their literal path), so a writable workspace stays in its place,
  *    then of the [SandboxProfile.locks] only the making, removal, renaming and dates allowed (Loop-300).
- * 7. The denied executables, the denied operations, every mach lookup but the listed services, every signal but to
+ * 7. The denied executables, the denied operations, every mach lookup but the listed services (the
+ *    [SandboxProfile.silentMachServices] denied silently in between), every signal but to
  *    the same sandbox, and the information of every process outside the same sandbox, so `lsof` lists no listener of
  *    the machine (#202). The arguments and environment of a process are a sysctl read (`KERN_PROCARGS2`), not a
  *    `process-info` one, so `kern.procargs` is denied too (review round 2 of #277): a process cannot read another
@@ -33,9 +35,12 @@ import loop.api.SandboxProfile
  *    outbound connection to an IP address denied but to the loopback interface, where the proxy listens, an allow of
  *    `network-outbound` last; loopback allowed; and of the Unix sockets only the listed ones.
  *
- * Every deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the unified log,
- * so the provider finds the denials of one wrapped process among those of every other sandbox of the machine. A rule
- * with an empty list is left out: an SBPL rule with no filter applies to every path.
+ * Every reported deny rule carries `(with message "<tag>")`, which Seatbelt appends to each denial it writes to the
+ * unified log, so the provider finds the denials of one wrapped process among those of every other sandbox of the
+ * machine. A silent rule carries `(with no-report)` and no tag instead (gh:334): Seatbelt blocks the operation and writes
+ * nothing to the log. Each sits right after the broad deny it quiets and before every allow, so a later allow or a later
+ * reported deny, the secrets' for example, still wins (last rule wins, checked with `sandbox-exec` on macOS 27,
+ * 2026-12-10). A rule with an empty list is left out: an SBPL rule with no filter applies to every path.
  */
 internal object SeatbeltRender {
     private val OPERATION = Regex("[a-z][a-z0-9*-]*")
@@ -76,10 +81,19 @@ internal object SeatbeltRender {
             if (filters.isNotEmpty()) rules += "(deny $operations $filters $with)"
         }
 
+        fun silent(
+            operations: String,
+            filters: String,
+        ) {
+            if (filters.isNotEmpty()) rules += "(deny $operations $filters (with no-report))"
+        }
+
         rules += "(deny file-write* $with)"
+        silent("file-write*", filters(profile.silentWrite))
         allow("file-write*", writable)
 
         deny("file-read*", filters(profile.closed))
+        silent("file-read*", filters(profile.silentRead))
         allow("file-read*", filters(profile.writable + profile.readable + profile.readOnly))
 
         deny("file-read* file-write*", filters(profile.denied))
@@ -100,6 +114,7 @@ internal object SeatbeltRender {
         deny("process-exec*", filters(profile.deniedExecutables))
         if (profile.deniedOperations.isNotEmpty()) rules += "(deny ${profile.deniedOperations.joinToString(" ") { operation(it) }} $with)"
         rules += "(deny mach-lookup $with)"
+        silent("mach-lookup", profile.silentMachServices.joinToString(" ") { "(global-name ${string(it)})" })
         allow("mach-lookup", profile.machServices.joinToString(" ") { "(global-name ${string(it)})" })
         rules += "(deny signal $with)"
         rules += "(allow signal (target same-sandbox))"
