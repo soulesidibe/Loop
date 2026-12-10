@@ -718,11 +718,21 @@ class AgentProfileSeatbeltTest {
 
     @Test
     fun `opening the terminal is denied`() {
-        val run = probe("exec 3<>/dev/tty")
+        val control = outside.resolve("tty-control-" + UUID.randomUUID())
+        val run = probe("echo x > '$control'; exec 3<>/dev/tty")
 
-        // The shell's own start is denied /dev/tty in every probe, so the error of this open is checked too.
-        run.assertDenied("/dev/tty") { it.operation.startsWith("file-write") && it.target == "/dev/tty" }
-        assertTrue("/dev/tty: Operation not permitted" in run.output, run.describe())
+        // gh:334: /dev/tty is a silent denial, blocked and never reported, as the shell's own start opens it in every probe.
+        // The write outside the workspace is a reported control in the same probe, so a missing /dev/tty denial is the
+        // silent rule at work, never a lost log line.
+        val outcome = run.withDenial { it.operation == "file-write-create" && it.target == control.toString() }
+        assertTrue(outcome.exit != 0, "opening the terminal succeeded: ${outcome.describe()}")
+        assertTrue(
+            outcome.denials.any { it.operation == "file-write-create" && it.target == control.toString() },
+            "the control write is not reported: ${outcome.describe()}",
+        )
+        assertTrue("/dev/tty: Operation not permitted" in outcome.output, outcome.describe())
+        assertTrue(outcome.denials.none { it.target == "/dev/tty" }, "a denial targets /dev/tty: ${outcome.describe()}")
+        assertFalse(control.exists())
     }
 
     @Test

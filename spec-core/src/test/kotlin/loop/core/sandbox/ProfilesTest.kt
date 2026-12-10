@@ -8,6 +8,7 @@ import loop.api.SandboxNetwork
 import loop.api.SandboxPath
 import loop.api.SandboxPath.Match
 import loop.api.SandboxProfile
+import loop.core.audit.DenyPaths
 import loop.core.workflow.WorkflowError
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -217,6 +218,100 @@ class ProfilesTest {
             assertContains(profile.unwritable, subpath(documents), "the $name profile")
             assertFalse(covers(profile.readOnly + profile.readable, documents), "the $name profile opens the config path to reading")
             unwritableInHome.forEach { assertFalse(writable(profile, it), "the $name profile writes $it") }
+        }
+    }
+
+    /** Every kind of profile, built with [deny]: agent, reviewer, check, holdout, hook (through `build`), git and agent home. */
+    private fun everyProfile(deny: DenyList): List<Pair<String, SandboxProfile>> {
+        val project = root.resolve("project").createDirectories()
+        return listOf(
+            "agent" to Profiles.agent(sandbox, deny, claudeNeeds, claudeAttempt, host),
+            "reviewer" to Profiles.reviewer(sandbox, deny, claudeNeeds, claudeAttempt, host),
+            "check" to Profiles.check(sandbox, deny, attempt, host),
+            "holdout" to Profiles.holdout(sandbox, deny, attempt, host),
+            "hook" to Profiles.hook(sandbox, deny, attempt, host, project),
+            "git" to Profiles.git(sandbox, deny, attempt, host),
+            "agent home" to Profiles.agentHome(sandbox, deny, signInNeeds, loopHome, signInTemp, host),
+        ).map { (name, built) -> name to built.getOrThrow() }
+    }
+
+    @Test
+    fun `gh-334 no silent path of any profile matches DenyPaths, holds a deny path or sits under Library Keychains`() {
+        val deploy = bin.resolve("deploy").toString()
+        val deny = DenyList(DenyList.BUILT_IN + DenyEntry("deploy", DenyClass.Violation, listOf("deploy"), listOf(deploy)))
+        val denyPaths = DenyPaths.of(loopHome, home, host.keychainFile, deny, sandbox.denyRead)
+        val keychains = home.resolve("Library/Keychains")
+        for ((name, profile) in everyProfile(deny)) {
+            val silent = profile.silentRead + profile.silentWrite
+            assertTrue(profile.silentRead.isNotEmpty() && profile.silentWrite.isNotEmpty(), "the $name profile has no silent path")
+            for (entry in silent) {
+                assertFalse(denyPaths.matches(entry.path), "the $name profile silences ${entry.path}, a deny path")
+                assertFalse(Path.of(entry.path).startsWith(keychains), "the $name profile silences ${entry.path} in Library/Keychains")
+                assertFalse(keychains.toString().startsWith(entry.path), "the $name profile silences a path that covers Library/Keychains")
+                if (entry.match != Match.Literal) {
+                    val held =
+                        denyPaths.entryPaths.filter {
+                            if (entry.match == Match.Prefix) it.toString().startsWith(entry.path) else it.startsWith(Path.of(entry.path))
+                        }
+                    assertEquals(emptyList(), held, "the $name profile silences ${entry.path}, which holds a deny path")
+                }
+            }
+            for (entry in profile.silentRead) {
+                assertTrue(covers(profile.closed, Path.of(entry.path)), "the $name profile silences ${entry.path}, outside a closed folder")
+            }
+        }
+    }
+
+    @Test
+    fun `gh-334 every builder carries the same silent lists`() {
+        val profiles = everyProfile(DenyList())
+        val expectedRead =
+            listOf(
+                literal(home.resolve(".CFUserTextEncoding")),
+                literal(home.resolve("Library/Preferences/.GlobalPreferences.plist")),
+                literal(home.resolve("Library/Preferences/.GlobalPreferences_m.plist")),
+                SandboxPath(home.resolve("Library/Preferences/ByHost").toString() + "/.GlobalPreferences.", Match.Prefix),
+                literal(home.resolve("Library/Preferences/com.apple.dt.Xcode.plist")),
+                literal(home.resolve("Library/Preferences/com.apple.dt.xcodebuild.plist")),
+                literal(home.resolve("Library/Internet Plug-Ins")),
+            )
+        val expectedMach =
+            listOf(
+                "com.apple.SystemConfiguration.configd",
+                "com.apple.DiskArbitration.diskarbitrationd",
+                "com.apple.CoreServices.coreservicesd",
+                "com.apple.analyticsd",
+                "com.apple.system.notification_center",
+                "com.apple.system.opendirectoryd.libinfo",
+            )
+        for ((name, profile) in profiles) {
+            assertEquals(expectedRead, profile.silentRead, "the $name profile's silent reads")
+            assertEquals(listOf(SandboxPath("/dev/tty", Match.Literal)), profile.silentWrite, "the $name profile's silent writes")
+            assertEquals(expectedMach, profile.silentMachServices, "the $name profile's silent mach services")
+        }
+    }
+
+    @Test
+    fun `gh-334 a home folder given through a link keeps every silent read under the real home`() {
+        val link = root.resolve("alias")
+        Files.createSymbolicLink(link, home)
+        val linked = host.copy(home = link)
+        val profiles =
+            listOf(
+                "agent" to Profiles.agent(sandbox, DenyList(), claudeNeeds, claudeAttempt, linked),
+                "agent home" to Profiles.agentHome(sandbox, DenyList(), signInNeeds, loopHome, signInTemp, linked),
+            )
+        for ((name, built) in profiles) {
+            val profile = built.getOrThrow()
+            assertTrue(profile.silentRead.isNotEmpty(), "the $name profile has no silent read")
+            for (entry in profile.silentRead) {
+                assertTrue(entry.path.startsWith(home.toString()), "the $name profile silences ${entry.path}, outside the real home")
+                assertFalse(entry.path.startsWith(link.toString()), "the $name profile silences ${entry.path} through the link")
+            }
+            assertTrue(
+                profile.silentRead.any { it.match == Match.Prefix && it.path.startsWith(home.resolve("Library/Preferences/ByHost").toString()) },
+                "the $name profile has no ByHost prefix under the real home",
+            )
         }
     }
 
