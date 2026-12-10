@@ -65,8 +65,10 @@ internal interface DenialReader {
  * times out within [markTimeout], [DenialReader.finish] fails fast with [IncompleteDenialsException] and whatever a
  * single read finds. Otherwise the store is read again, each pause twice the last from half a second up to 8 seconds,
  * until both markers show within [readTimeout] (2 minutes by default). Once both markers show, a bounded settle re-read
- * runs only on a burst of at least [settleMinDenials] denials (16 by default, a heuristic measured on one arm64 Mac
- * where every small read was complete on the first read and every short first read came from a burst of 30 or more).
+ * runs once the read holds at least [settleMinDenials] denials, 0 by default since gh:334, so every read settles. It was
+ * 16, measured on one arm64 Mac where every small read was complete on the first read, but once the silent rules took
+ * away the noise that pushed nearly every run past 16, the macOS 26 CI runner lost 2 of a hook's 3 denials, then the one
+ * denial of an agent turn whose first complete read showed none.
  * When it runs, it pauses [settlePause] (1 second, doubling up to [settleMaxPause]) until two reads in a row return the
  * same denials, for at most [settleTimeout] (10 seconds) and within [readTimeout], keeping the read with the most
  * denials (so a shorter or failed re-read never drops earlier denials). Detected incomplete reads (a missing or failed
@@ -163,8 +165,8 @@ internal class UnifiedLog(
                         last = result.read
                         problem = ""
                         if (START in result.read.markers && END in result.read.markers) {
-                            val burst = result.read.denials.size + result.read.overflow >= settleMinDenials
-                            return complete(if (burst) settle(result.read, deadline) else result.read)
+                            val denied = result.read.denials.size + result.read.overflow >= settleMinDenials
+                            return complete(if (denied) settle(result.read, deadline) else result.read)
                         }
                     }
                     is Shown.Failed -> problem = result.why
@@ -196,9 +198,9 @@ internal class UnifiedLog(
         }
 
         /**
-         * Bounded settle after both markers appear on a burst: pauses [settlePause], doubling up to [settleMaxPause],
-         * and re-reads until two reads in a row return the same denials, staying strictly within [settleTimeout] and
-         * [readDeadline]. Always returns the read with the most denials seen; if a re-read fails or is unrunnable,
+         * Bounded settle after both markers appear on a read of at least [settleMinDenials] denials: pauses
+         * [settlePause], doubling up to [settleMaxPause], and re-reads until two reads in a row return the same denials,
+         * staying strictly within [settleTimeout] and [readDeadline]. Always returns the read with the most denials seen; if a re-read fails or is unrunnable,
          * stops settling and returns the best read already obtained rather than discarding it.
          */
         private fun settle(
@@ -335,8 +337,8 @@ internal class UnifiedLog(
         /** Longest total settle window after both markers appear. */
         val SETTLE_TIMEOUT: Duration = 10.seconds
 
-        /** Minimum denial count on the first complete marker read that triggers the settle re-read (heuristic). */
-        const val SETTLE_MIN_DENIALS: Int = 16
+        /** Minimum denial count on the first complete marker read that triggers the settle re-read: none, so always (gh:334). */
+        const val SETTLE_MIN_DENIALS: Int = 0
 
         /** The longest one `log show` may run: a read once took over 100 seconds on macOS 27, over hours of log. */
         val MAX_CALL: Duration = 60.seconds

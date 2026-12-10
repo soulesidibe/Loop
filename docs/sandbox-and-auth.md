@@ -26,7 +26,7 @@ Because the sandbox blocks opening a browser automatically, open the URL printed
 Useful options (verified with `loop sign-in <runtime> --help`):
 
 - `--status`: check whether a login is present without starting sign-in (exits 0 if signed in, 1 if not).
-- `--show-denials`: print Seatbelt sandbox denials even when sign-in succeeds (denials are printed automatically on failure).
+- `--show-denials`: print Seatbelt sandbox denials even when sign-in succeeds (denials are printed automatically on failure). A [silent denial](plugins/sandbox-seatbelt.md#silent-denials), fixed macOS noise, is never printed: when a runtime fails to start and no printed denial explains it, check that list, since a runtime that needs one of its entries fails with nothing to point at.
 - `--command=<text>`: use a non-default binary path or name instead of looking up `claude`, `codex`, or `agy` on `PATH`.
 - `--device-auth` (Codex only): sign in with a device code instead of the browser callback on `localhost:1455`.
 
