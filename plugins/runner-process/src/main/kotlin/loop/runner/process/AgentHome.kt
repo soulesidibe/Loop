@@ -5,9 +5,11 @@ import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
@@ -15,6 +17,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
@@ -122,6 +125,36 @@ interface AgentHome {
      */
     fun checkStateFolders(needs: SandboxNeeds) =
         needs.stateFolders.filter { it != root && it.startsWith(root) }.forEach { AgentKeychain.checkFolder(it, root) }
+
+    companion object {
+        private val CONFIG_LOCKS = ConcurrentHashMap<Path, Any>()
+
+        /**
+         * Runs [block] holding the per-home config lock for [root], against other threads of this JVM (a monitor keyed
+         * on the canonical lock path, since a second `FileChannel.lock` in one JVM throws
+         * `OverlappingFileLockException`) and other `loop` processes (an exclusive file lock on
+         * `<parent>/.<folder>.lock` in `LOOP_HOME`, outside the sandboxed agent home, opened with `NOFOLLOW_LINKS` and
+         * mode 0600).
+         */
+        fun <T> withConfigLock(
+            root: Path,
+            block: () -> T,
+        ): T {
+            val normalized = root.toAbsolutePath().normalize()
+            val parent = checkNotNull(normalized.parent) { "agent home $normalized has no parent folder" }
+            parent.createDirectories()
+            val lockFile = parent.toRealPath().resolve(".${normalized.fileName}.lock")
+            val guard = CONFIG_LOCKS.computeIfAbsent(lockFile) { Any() }
+            return synchronized(guard) {
+                FileChannel
+                    .open(
+                        lockFile,
+                        setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
+                        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(AgentKeychain.FILE_MODE)),
+                    ).use { channel -> channel.lock().use { block() } }
+            }
+        }
+    }
 }
 
 /**
