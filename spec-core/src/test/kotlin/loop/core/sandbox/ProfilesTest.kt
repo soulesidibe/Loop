@@ -280,14 +280,31 @@ class ProfilesTest {
                 "com.apple.SystemConfiguration.configd",
                 "com.apple.DiskArbitration.diskarbitrationd",
                 "com.apple.CoreServices.coreservicesd",
-                "com.apple.analyticsd",
-                "com.apple.system.notification_center",
-                "com.apple.system.opendirectoryd.libinfo",
             )
+        // The low count lookups every process makes about once stay reported (review of #338).
+        val reported = listOf("com.apple.analyticsd", "com.apple.system.notification_center", "com.apple.system.opendirectoryd.libinfo")
         for ((name, profile) in profiles) {
             assertEquals(expectedRead, profile.silentRead, "the $name profile's silent reads")
             assertEquals(listOf(SandboxPath("/dev/tty", Match.Literal)), profile.silentWrite, "the $name profile's silent writes")
             assertEquals(expectedMach, profile.silentMachServices, "the $name profile's silent mach services")
+            assertTrue(reported.none { it in profile.silentMachServices }, "the $name profile silences a low count lookup")
+        }
+    }
+
+    @Test
+    fun `review of 338 a silent entry linked out of the home is dropped, in every builder, the git one included`() {
+        val outside = root.resolve("outside").createDirectories().toRealPath()
+        val encoding = outside.resolve("encoding").also { it.writeText("0:0") }
+        val plugIns = outside.resolve("plug-ins").createDirectories()
+        Files.createSymbolicLink(home.resolve(".CFUserTextEncoding"), encoding)
+        Files.createSymbolicLink(home.resolve("Library").createDirectories().resolve("Internet Plug-Ins"), plugIns)
+        val realHome = home.toRealPath()
+        for ((name, profile) in everyProfile(DenyList())) {
+            assertEquals(5, profile.silentRead.size, "the $name profile keeps the 5 silent reads that stay in the home")
+            for (entry in profile.silentRead) {
+                assertTrue(Path.of(entry.path).startsWith(realHome), "the $name profile silences ${entry.path}, outside the home")
+                assertFalse(Path.of(entry.path).startsWith(outside), "the $name profile silences ${entry.path}, a link's target")
+            }
         }
     }
 

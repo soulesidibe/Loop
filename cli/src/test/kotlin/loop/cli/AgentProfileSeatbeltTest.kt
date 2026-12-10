@@ -724,12 +724,8 @@ class AgentProfileSeatbeltTest {
         // gh:334: /dev/tty is a silent denial, blocked and never reported, as the shell's own start opens it in every probe.
         // The write outside the workspace is a reported control in the same probe, so a missing /dev/tty denial is the
         // silent rule at work, never a lost log line.
-        val outcome = run.withDenial { it.operation == "file-write-create" && it.target == control.toString() }
-        assertTrue(outcome.exit != 0, "opening the terminal succeeded: ${outcome.describe()}")
-        assertTrue(
-            outcome.denials.any { it.operation == "file-write-create" && it.target == control.toString() },
-            "the control write is not reported: ${outcome.describe()}",
-        )
+        val outcome =
+            run.assertDenied("opening the terminal") { it.operation == "file-write-create" && it.target == control.toString() }
         assertTrue("/dev/tty: Operation not permitted" in outcome.output, outcome.describe())
         assertTrue(outcome.denials.none { it.target == "/dev/tty" }, "a denial targets /dev/tty: ${outcome.describe()}")
         assertFalse(control.exists())
@@ -914,14 +910,18 @@ class AgentProfileSeatbeltTest {
             return outcome
         }
 
-        /** The command failed and Seatbelt denied it at least one operation that [expected] accepts, see [withDenial]. */
+        /**
+         * The command failed and Seatbelt denied it at least one operation that [expected] accepts, see [withDenial]; hands
+         * back that run.
+         */
         fun assertDenied(
             what: String,
             expected: (SandboxDenial) -> Boolean,
-        ) {
+        ): Outcome {
             val outcome = withDenial(expected)
             assertTrue(outcome.exit != 0, "$what succeeded: ${outcome.describe()}")
             assertTrue(outcome.denials.any(expected), "$what failed without the expected denial: ${outcome.describe()}")
+            return outcome
         }
 
         fun assertSucceeded() = assertEquals(0, exit, describe())
@@ -1051,10 +1051,10 @@ class AgentProfileSeatbeltTest {
         const val GRADLE_PROBE_LOCK = "agent-profile-gradle-probe"
 
         /**
-         * Extra margin before checking that a denied `open` or `launchctl submit` created no marker file. Small probes
-         * do not run the burst settle, so `probe()` waits for process exit plus one `log show` read (about 0.8 seconds
-         * on arm64 and 1.5 seconds on x64 CI); 2 seconds here keeps about 3 seconds total after exit while overlapping
-         * with the other concurrent cases.
+         * Extra margin before checking that a denied `open` or `launchctl submit` created no marker file. `probe()`
+         * waits for process exit, one `log show` read (about 0.8 seconds on arm64 and 1.5 seconds on x64 CI) and, since
+         * gh:334, a settle re-read for any denial; 2 seconds here keeps at least 3 seconds total after exit while
+         * overlapping with the other concurrent cases.
          */
         const val SETTLE_MILLIS = 2_000L
         const val GRADLE_SECONDS = 300L

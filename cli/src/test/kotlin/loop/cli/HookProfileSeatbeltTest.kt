@@ -54,7 +54,7 @@ import kotlin.test.assertTrue
  * makes nothing. In a project of its own, a hook plants links at and inside the hook lock and cannot plant one under
  * the issue branches: writing through them fails, Loop's own import of the issue branch writes only the project, and
  * the next hook is refused before it starts, its stand in targets unchanged.
- * Each case causes a few denials, far below a burst, which the provider reads back (m5-38), and the cases run at once; a case
+ * Each case causes a few denials, which the provider reads back with a settle re-read (m5-38, gh:334), and the cases run at once; a case
  * whose expected denial is missing runs its hook again, at most twice, since a line can reach the stored log after its
  * read. No hook prints the denial of a login profile, since a sandboxed hook runs `sh -c`. The class holds the unified log from the end of its setup to its end ([RealSeatbelt.holdLog]), so it never runs
  * beside another real Seatbelt class of the cli.

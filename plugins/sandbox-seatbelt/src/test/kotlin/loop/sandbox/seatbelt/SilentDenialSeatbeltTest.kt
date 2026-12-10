@@ -5,13 +5,18 @@ import loop.api.SandboxDenial
 import loop.api.SandboxPath
 import loop.api.SandboxPath.Match
 import loop.api.SandboxProfile
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
@@ -26,31 +31,48 @@ class SilentDenialSeatbeltTest {
     fun realSeatbelt() = RealSeatbelt.require()
 
     private val workspace: Path = Files.createTempDirectory("silent-workspace").toRealPath()
+    private val closed: Path = Files.createTempDirectory("silent-closed").toRealPath()
 
-    /** Runs [argv] in the workspace under [profile], and hands back its output, standard error included, and its denials. */
+    @OptIn(ExperimentalPathApi::class)
+    @AfterEach
+    fun cleanUp() {
+        workspace.deleteRecursively()
+        closed.deleteRecursively()
+    }
+
+    /**
+     * Runs [argv] in the workspace under [profile], and hands back its output, standard error included, and its denials.
+     * The process is stopped past [TIMEOUT_SECONDS], failing the case, and the wrap is released whatever happens.
+     */
     private fun run(
         argv: List<String>,
         profile: SandboxProfile,
     ): Pair<String, List<SandboxDenial>> {
         val wrapped =
             SeatbeltProvider().create().wrap(SandboxCommand(argv, workspace, mapOf("PATH" to "/usr/bin:/bin")), profile)
-        val process =
-            ProcessBuilder(wrapped.argv)
-                .directory(workspace.toFile())
-                .redirectErrorStream(true)
-                .also {
-                    it.environment().clear()
-                    it.environment().putAll(wrapped.environment)
-                }.start()
-        val output = process.inputStream.readAllBytes().decodeToString()
-        process.waitFor()
-        // Throws IncompleteDenialsException, failing the case, when the read is incomplete.
-        return output to wrapped.denials()
+        try {
+            val process =
+                ProcessBuilder(wrapped.argv)
+                    .directory(workspace.toFile())
+                    .redirectErrorStream(true)
+                    .also {
+                        it.environment().clear()
+                        it.environment().putAll(wrapped.environment)
+                    }.start()
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                throw AssertionError("$argv did not end within $TIMEOUT_SECONDS seconds")
+            }
+            val output = process.inputStream.readAllBytes().decodeToString()
+            // Throws IncompleteDenialsException, failing the case, when the read is incomplete.
+            return output to wrapped.denials()
+        } finally {
+            wrapped.release()
+        }
     }
 
     @Test
     fun `a silent path is blocked and not reported, a path both silent and secret is blocked and still reported`() {
-        val closed = Files.createTempDirectory("silent-closed").toRealPath()
         val names = listOf("controlA", "silent", "silentAndSecret", "controlB")
         val (controlA, silent, silentAndSecret, controlB) =
             names.map { closed.resolve(it).also { file -> file.writeText(CONTENT) } }
@@ -78,6 +100,30 @@ class SilentDenialSeatbeltTest {
     }
 
     @Test
+    fun `a denial after a silent one in the same process is still reported`() {
+        // Review of #338: on macOS 26 git's reported write of a ref lock went missing, and git reads its silent
+        // .CFUserTextEncoding first. `read` and `echo` are builtins of the shell, so both are one process's own.
+        val silent = closed.resolve("silent").also { it.writeText(CONTENT) }
+        val after = closed.resolve("after-silent")
+        val profile =
+            SandboxProfile(
+                writable = listOf(SandboxPath(workspace.toString())),
+                closed = listOf(SandboxPath(closed.toString())),
+                silentRead = listOf(SandboxPath(silent.toString(), Match.Literal)),
+            )
+        val script = "read line < '$silent'; echo \"${'$'}line\"; echo x > '$after'; exit 0"
+
+        val (output, denials) =
+            runUntilReported(listOf("/bin/sh", "-c", script), profile) { found -> found.any { it.target == after.toString() } }
+
+        assertEquals(2, Regex("Operation not permitted").findAll(output).count(), output)
+        assertTrue(CONTENT !in output, "the silent file was read: $output")
+        val targets = denials.map { it.target }
+        assertTrue(after.toString() in targets, "the write after the silent read is not reported: $denials")
+        assertTrue(silent.toString() !in targets, "the silent path is reported: $denials")
+    }
+
+    @Test
     fun `a silent mach service lookup is refused and not reported, another lookup still is`() {
         val profile =
             SandboxProfile(
@@ -85,16 +131,22 @@ class SilentDenialSeatbeltTest {
                 silentMachServices = listOf(LIBINFO),
             )
 
-        val (_, denials) = runUntilReported(ID, profile) { NOTIFICATION_CENTER in lookups(it) }
+        val (output, denials) = runUntilReported(ID, profile) { NOTIFICATION_CENTER in lookups(it) }
 
+        // Refused: without libinfo `id -un` cannot find the user's name and prints the user id instead.
+        val printed = output.trim()
+        assertTrue(printed.isNotEmpty() && printed.all(Char::isDigit), "id found a name, so libinfo was not refused: $output")
+        assertNotEquals(System.getProperty("user.name"), printed, "id found the user's name")
         val lookups = lookups(denials)
         assertTrue(NOTIFICATION_CENTER in lookups, "the control lookup is not reported: $denials")
         assertTrue(lookups.none { LIBINFO in it }, "the silent lookup is reported: $denials")
 
-        // The same command with libinfo not silent proves `id` looks it up on this macOS, so the absence above is not vacuous.
+        // The same command with libinfo not silent proves `id` looks it up on this macOS, so the absence above is not vacuous,
+        // and the reported refusal prints the same.
         val reported = SandboxProfile(writable = listOf(SandboxPath(workspace.toString())))
-        val (_, reportedDenials) = runUntilReported(ID, reported) { found -> lookups(found).any { LIBINFO in it } }
+        val (reportedOutput, reportedDenials) = runUntilReported(ID, reported) { found -> lookups(found).any { LIBINFO in it } }
         assertTrue(lookups(reportedDenials).any { LIBINFO in it }, "id did not look up libinfo, or it is not reported: $reportedDenials")
+        assertEquals(printed, reportedOutput.trim(), "a silent refusal behaves as a reported one")
     }
 
     private fun lookups(denials: List<SandboxDenial>): List<String> = denials.filter { it.operation == "mach-lookup" }.map { it.target }
@@ -119,6 +171,7 @@ class SilentDenialSeatbeltTest {
 
     private companion object {
         const val MAX_RERUNS = 2
+        const val TIMEOUT_SECONDS = 60L
         val ID = listOf("/usr/bin/id", "-un")
         const val CONTENT = "not for the sandbox"
         const val LIBINFO = "com.apple.system.opendirectoryd.libinfo"

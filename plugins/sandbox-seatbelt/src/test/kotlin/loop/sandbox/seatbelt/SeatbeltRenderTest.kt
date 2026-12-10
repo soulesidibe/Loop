@@ -298,8 +298,9 @@ class SeatbeltRenderTest {
         val closed = lines.indexOfRule("(deny file-read* (subpath \"/Users/me\") $with)")
         val silentRead =
             lines.indexOfRule(
-                "(deny file-read* (literal \"/Users/me/.CFUserTextEncoding\") " +
-                    "(prefix \"/Users/me/Library/Preferences/ByHost/.GlobalPreferences.\") (with no-report))",
+                "(deny file-read* (require-all (require-any (subpath \"/Users/me\")) " +
+                    "(require-any (literal \"/Users/me/.CFUserTextEncoding\") " +
+                    "(prefix \"/Users/me/Library/Preferences/ByHost/.GlobalPreferences.\"))) (with no-report))",
             )
         val allowReads =
             lines.indexOfRule("(allow file-read* (subpath \"/w\") (literal \"/dev/tty\") (subpath \"/Users/me/.m2\"))")
@@ -330,9 +331,30 @@ class SeatbeltRenderTest {
             )
 
         val silent =
-            lines.indexOfRule("(deny file-read* (literal \"/Users/me/Library/Preferences/.GlobalPreferences.plist\") (with no-report))")
+            lines.indexOfRule(
+                "(deny file-read* (require-all (require-any (subpath \"/Users/me\")) " +
+                    "(require-any (literal \"/Users/me/Library/Preferences/.GlobalPreferences.plist\"))) (with no-report))",
+            )
         val secret = lines.indexOfRule("(deny file-read* file-write* (subpath \"/Users/me/Library/Preferences\") $with)")
         assertTrue(silent < secret, "the reported secrets deny must win over the silent one")
+    }
+
+    @Test
+    fun `review of 338 a silent read applies only where a closed folder matches, and with none closed it renders nothing`() {
+        val silent = listOf(SandboxPath("/Users/me/.CFUserTextEncoding", Match.Literal))
+        val open = render(SandboxProfile(silentRead = silent, silentWrite = listOf(SandboxPath("/dev/tty", Match.Literal))))
+        assertTrue(open.none { it.startsWith("(deny file-read*") && "no-report" in it }, "a silent read with nothing closed: $open")
+        assertTrue(open.any { it == "(deny file-write* (literal \"/dev/tty\") (with no-report))" }, "the silent write stays")
+
+        val closed = render(SandboxProfile(closed = listOf(SandboxPath("/Users/other")), silentRead = silent))
+        assertEquals(
+            listOf(
+                "(deny file-read* (require-all (require-any (subpath \"/Users/other\")) " +
+                    "(require-any (literal \"/Users/me/.CFUserTextEncoding\"))) (with no-report))",
+            ),
+            closed.filter { "no-report" in it },
+            "Seatbelt matches the silent read only where the closed folder matches too",
+        )
     }
 
     @Test
