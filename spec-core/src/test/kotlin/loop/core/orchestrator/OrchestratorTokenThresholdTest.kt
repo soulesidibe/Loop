@@ -290,7 +290,9 @@ class OrchestratorTokenThresholdTest {
                 assertEquals("3.38", call.env["LOOP_COST_USD"])
                 assertEquals("notify \"\$LOOP_THRESHOLD\"", call.script)
                 assertEquals(4_000, call.timeoutMs)
-                assertEquals(root.resolve("workspaces/m1-38"), call.cwd)
+                // Loop-304: in the project folder, never in the agent's workspace, which it names in LOOP_WORKSPACE.
+                assertEquals(root, call.cwd)
+                assertEquals(root.resolve("workspaces/m1-38").toString(), call.env["LOOP_WORKSPACE"])
             }
             val finished = sink.ofKind("hook_finished").filter { it.data["hook"] == "on_token_threshold" }
             assertEquals(3, finished.size)

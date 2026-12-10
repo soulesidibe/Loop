@@ -176,6 +176,9 @@ class OrchestratorBudgetTest {
             assertEquals("per_attempt_usd", hook.env["LOOP_BUDGET"])
             assertEquals("8.5", hook.env["LOOP_BUDGET_USED"])
             assertEquals("10", hook.env["LOOP_BUDGET_LIMIT"])
+            // Loop-304: in the project folder, never in the agent's workspace, which it names in LOOP_WORKSPACE.
+            assertEquals(root, hook.cwd)
+            assertEquals(root.resolve("workspaces/m2-20").toString(), hook.env["LOOP_WORKSPACE"])
             assertTrue(sink.ofKind("hook_finished").any { it.data["hook"] == "on_budget_warning" })
             assertTrue(sink.ofKind("budget_reached").isEmpty())
             assertTrue(sink.ofKind("issue_parked").isEmpty())
