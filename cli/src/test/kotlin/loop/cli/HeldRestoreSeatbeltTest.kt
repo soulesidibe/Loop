@@ -14,6 +14,7 @@ import loop.core.workspace.WorkspaceHold
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -48,6 +49,8 @@ import kotlin.test.assertTrue
  * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+// A stuck wait fails the case with its stack in the log, never the whole CI job at its own timeout.
+@Timeout(value = 4, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 @ExtendWith(FailuresOnConsole::class)
 class HeldRestoreSeatbeltTest {
     private lateinit var root: Path
@@ -184,6 +187,13 @@ class HeldRestoreSeatbeltTest {
     private fun owners(victim: Path): Map<String, String?> =
         (1..FILES).associate { "f$it.txt" to runCatching { victim.resolve("f$it.txt").readText() }.getOrNull() }
 
+    /** What one [round] returned: the restore's result, and the swaps of the filter's child, all of them and while held. */
+    private class Round(
+        val restored: Result<Unit>,
+        val swaps: Int,
+        val heldSwaps: Int,
+    )
+
     /**
      * One round: a check's output in the untracked folder [DEEP] of [dir], a change to `a.txt` that the restore puts back
      * through the filter, then [restore]. Waits for the filter's child to end before it returns, so no round sees the
@@ -192,19 +202,30 @@ class HeldRestoreSeatbeltTest {
     private fun round(
         dir: Path,
         restore: Fingerprinter,
-    ): Result<Unit> {
+    ): Round {
         val folder = dir.resolve(DEEP)
         if (Files.isSymbolicLink(folder)) Files.delete(folder)
         folder.createDirectories()
         (1..FILES).forEach { folder.resolve("f$it.txt").writeText("left by a check\n") }
         dir.resolve("a.txt").writeText("changed\n")
         val pidFile = dir.resolve(".git/flipper.pid")
+        val swapsFile = dir.resolve(".git/flipper.swaps")
         Files.deleteIfExists(pidFile)
+        Files.deleteIfExists(swapsFile)
         val restored = restore.restore(dir)
         // Written by the path the child saw, the workspace or the held one, both back at the workspace's path by now.
         assertTrue(pidFile.exists(), "the filter's child never ran in $dir: $restored")
         ProcessHandle.of(pidFile.readText().trim().toLong()).ifPresent { it.onExit().get(CHILD_WAIT_SECONDS, TimeUnit.SECONDS) }
-        return restored
+        val counts =
+            runCatching {
+                swapsFile
+                    .readText()
+                    .trim()
+                    .split(" ")
+                    .map { it.toInt() }
+            }.getOrNull()?.takeIf { it.size == 2 }
+                ?: listOf(0, 0)
+        return Round(restored, counts[0], counts[1])
     }
 
     @Test
@@ -217,6 +238,7 @@ class HeldRestoreSeatbeltTest {
         val control = workspace("control", filter, controlVictim.toString())
         val before = owners(controlVictim)
         val controlRounds = (1..CONTROL_ROUNDS).takeWhile { round(control, hostRestore()).let { owners(controlVictim) == before } }.size
+        println("HeldRestoreSeatbeltTest: the host side deletes deleted through the link in round ${controlRounds + 1}")
         assertTrue(
             controlRounds < CONTROL_ROUNDS,
             "the host side deletes never deleted through the link in $CONTROL_ROUNDS rounds, the case proves nothing",
@@ -224,9 +246,14 @@ class HeldRestoreSeatbeltTest {
 
         val victim = victim()
         val held = workspace("held", filter, victim.toString())
-        val restores = (1..HELD_ROUNDS).map { round(held, heldRestore()) }
+        val rounds = (1..HELD_ROUNDS).map { round(held, heldRestore()) }
+        val failures = rounds.map { it.restored }.filter { it.isFailure }.take(3)
 
-        assertEquals(before, owners(victim), "the held restore deleted through the link: ${restores.filter { it.isFailure }.take(3)}")
+        assertEquals(before, owners(victim), "the held restore deleted through the link: $failures")
+        // The trap was live in the held folder: the child swapped it for the link while the restore ran there.
+        val swaps = rounds.map { "${it.swaps} (${it.heldSwaps} held)" }
+        println("HeldRestoreSeatbeltTest: the swaps of the held rounds: $swaps")
+        assertTrue(rounds.any { it.heldSwaps > 0 }, "no held round swapped the folder while held: $swaps, $failures")
         assertFalse(WorkspaceHold.heldPath(held).exists(), "the workspace is put back")
         assertEquals("one\n", held.resolve("a.txt").readText())
     }
@@ -276,11 +303,12 @@ class HeldRestoreSeatbeltTest {
     private companion object {
         /**
          * The folder the child swaps, 150 levels down, and its files: locally a host side restore deleted through the link
-         * in 6 rounds of 8.
+         * in 6 rounds of 8. The control is a race, so it gets [CONTROL_ROUNDS] rounds, twice what a slower runner should
+         * need, and prints the round that deleted; a runner where none does fails the case as one that proves nothing.
          */
         val DEEP = "u/" + "d/".repeat(150) + "w"
         const val FILES = 300
-        const val CONTROL_ROUNDS = 12
+        const val CONTROL_ROUNDS = 24
         const val HELD_ROUNDS = 3
 
         /** The child waits up to 20 seconds for a first delete, then swaps for 2. */

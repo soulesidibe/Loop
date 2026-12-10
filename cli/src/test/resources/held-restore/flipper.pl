@@ -3,9 +3,12 @@
 # filter in, the workspace or the held one), the number of files in it, and a marker that names the process.
 # It leaves its session and its parent, so it outlives git and its process group, writes its pid in the git folder,
 # waits until the restore deleted a first file of the folder, then swaps the folder for a link to the outside folder and
-# back, by its path, for two seconds.
+# back, by its path, for two seconds. Last it writes in .git/flipper.swaps the number of swaps it made, then the number
+# it made while the folder it runs in was the held one (its name starts with .loop-held-), in a file it opens at its
+# start, while the sandbox still lets it write there.
 use strict;
 use warnings;
+use Cwd ();
 use POSIX ();
 use Time::HiRes qw(time sleep);
 
@@ -18,6 +21,10 @@ exit if fork;
 open(STDIN, '<', '/dev/null');
 open(STDOUT, '>', '/dev/null');
 open(STDERR, '>', '/dev/null');
+open(my $swaps, '>', '.git/flipper.swaps');
+# The held path the filter ran in, if it did: it is gone once the workspace is put back.
+my $start = Cwd::getcwd() // '';
+my $heldPath = $start =~ m{/\.loop-held-[^/]*$} ? $start : '';
 if (open(my $pid, '>', '.git/flipper.pid')) {
     print $pid $$;
     close($pid);
@@ -40,15 +47,24 @@ while (time < $end) {
     sleep(0.0005);
 }
 
+my $swapped = 0;
+my $held = 0;
 $end = time + 2;
 while (time < $end) {
     if (!rename($folder, $aside)) {
         sleep(0.001);
         next;
     }
-    symlink($victim, $folder);
+    if (symlink($victim, $folder)) {
+        $swapped++;
+        $held++ if $heldPath && -d $heldPath;
+    }
     sleep(0.0002);
     unlink($folder) if -l $folder;
     rename($aside, $folder);
     sleep(0.0002);
+}
+if ($swaps) {
+    print $swaps "$swapped $held";
+    close($swaps);
 }
