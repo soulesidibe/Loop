@@ -11,9 +11,9 @@
 # worktree-lock.sh. The lock is taken after worktree-after-create.sh returns,
 # never around it: that hook takes the same lock.
 #
-# A workspace Loop made a clone of the project (workspace.git: clone) is done once
-# worktree-after-create.sh returns: that hook checks a clone out on the branch and
-# hides .loop/issues/, with the clone's git pinned, so this hook stops there.
+# A workspace Loop made a clone of the project (workspace.git: clone) is left as it
+# is: Loop's own git checks it out on the branch and hides .loop/issues/ before
+# every attempt (Loop-304), so this hook stops there and runs no git in it.
 set -eu
 
 : "${LOOP_WORKFLOW:?LOOP_WORKFLOW is not set}"
