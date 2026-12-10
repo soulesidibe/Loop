@@ -140,33 +140,49 @@ open class WorkspaceFingerprinter(
      * folders their deletion left empty. A nested repository stays. A failure when it is not the top of a git work
      * tree with a commit, or git fails.
      *
-     * Git and the deletes act by path, unsandboxed (m5-23). Under a sandbox ([withHold]) the restore runs on the
-     * workspace held aside ([WorkspaceHold]): renamed under a name every profile denies, so a process a check left, one
-     * that escaped its process group, can swap no folder of it for a link while git writes or Loop deletes. A link it
-     * left before the hold is one git replaces with the committed folder, and one the deletes skip, never deleted
-     * through. Under the sandbox kind `none` the restore runs in place, where such a process can write anywhere anyway.
-     * Either way, before each delete the folder must still be the one the restore began on, by its file key, else the
-     * restore fails with nothing more deleted.
+     * Under a sandbox ([withHold]) the restore runs on the workspace held aside ([WorkspaceHold]): renamed under a name
+     * the agent's, the reviewer's, the check and the holdout profiles deny, so a process a check left, one that escaped
+     * its process group, can swap no folder of it for a link while Loop acts. Loop's git there runs in the git profile
+     * (Loop-302), which writes the held folder, and a process a filter of git's leaves running there can still swap a
+     * folder; so the deletes run in that git too ([cleanIn], Loop-303), never host side by path, and nothing outside the
+     * workspace can be deleted through a link. Under the sandbox kind `none` the restore runs in place and Loop deletes
+     * host side, where such a process can write anywhere anyway: a file under a folder that is a link is skipped, never
+     * deleted through it. Either way, the folder must still be the one the restore began on, by its file key, before
+     * each delete and at the end, else the restore fails with nothing more deleted.
      */
     override fun restore(workspace: Path): Result<Unit> =
         try {
             val root = realWorkspace(workspace)
-            if (hold()) WorkspaceHold.hold(root, ::restoreIn) else restoreIn(root)
+            if (hold()) WorkspaceHold.hold(root) { restoreIn(it, inGit = true) } else restoreIn(root, inGit = false)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }
 
-    /** The restore of [restore] in the folder [root], the workspace's real path or the held one. */
-    private fun restoreIn(root: Path) {
+    /**
+     * The restore of [restore] in the folder [root], the workspace's real path or the held one. [inGit] on the held one:
+     * the deletes run in git ([cleanIn]), never host side.
+     */
+    private fun restoreIn(
+        root: Path,
+        inGit: Boolean,
+    ) {
         val key = fileKey(root)
         if (!isGitTop(root)) throw IOException("$root is not the top of a git work tree")
         if (gitText(root, "rev-parse", "--verify", "-q", "HEAD").first != 0) throw IOException("$root has no commit")
         gitInto(root, digest(), "restore", "--source=HEAD", "--staged", "--worktree", "--quiet", *PATHS)
-        names(root, "ls-files", "--others", "--exclude-standard", "-z", *PATHS)
-            .filterNot { it.endsWith("/") }
+        val untracked =
+            names(root, "ls-files", "--others", "--exclude-standard", "-z", *PATHS)
+                .filterNot { it.endsWith("/") }
+                .filter { root.resolve(it).normalize().let { file -> file.startsWith(root) && file != root } }
+        if (inGit) {
+            requireSameFolder(root, key)
+            cleanIn(root, untracked)
+            requireSameFolder(root, key)
+            return
+        }
+        untracked
             .map { root.resolve(it).normalize() }
-            .filter { it.startsWith(root) && it != root }
             .forEach { file ->
                 requireSameFolder(root, key)
                 if (inLink(root, file)) return@forEach
@@ -180,6 +196,74 @@ open class WorkspaceFingerprinter(
             }
         requireSameFolder(root, key)
     }
+
+    /**
+     * Deletes the untracked [files] of the workspace held aside at [root], paths relative to it, and the folders their
+     * deletion left empty, in git (Loop-303): `git clean` of each file by its literal path, then `git clean -d` of each
+     * top folder that now holds nothing but folders the same deletes emptied. Under a sandbox that git runs in the git
+     * profile, so when a process left running in the workspace swaps a folder of it for a link, nothing outside the
+     * workspace is deleted: the profile writes the workspace only. Git deletes a link itself, never what it points to.
+     * Loop reads the folders to tell which are empty, and deletes nothing itself.
+     */
+    private fun cleanIn(
+        root: Path,
+        files: List<String>,
+    ) {
+        if (files.isEmpty()) return
+        clean(root, files, folders = false)
+        clean(root, emptiedFolders(root, files), folders = true)
+    }
+
+    /** Runs `git clean` on [paths] of [root], each a literal path, in batches that keep the command line short. */
+    private fun clean(
+        root: Path,
+        paths: List<String>,
+        folders: Boolean,
+    ) {
+        val options = if (folders) listOf("clean", "-f", "-d", "-q", "--") else listOf("clean", "-f", "-q", "--")
+        var batch = mutableListOf<String>()
+        var chars = 0
+        fun flush() {
+            if (batch.isEmpty()) return
+            gitInto(root, digest(), *(options + batch).toTypedArray())
+            batch = mutableListOf()
+            chars = 0
+        }
+        for (path in paths) {
+            val spec = LITERAL + path
+            if (batch.size >= CLEAN_BATCH || chars + spec.length > CLEAN_BATCH_CHARS) flush()
+            batch += spec
+            chars += spec.length
+        }
+        flush()
+    }
+
+    /**
+     * The top folders, relative to [root], among those holding the deleted [files] that now hold nothing but folders that
+     * themselves hold nothing, the same ones an in place restore deletes; deepest first, so a folder sees its subfolders'
+     * answers. A folder that held something else before, an empty folder of the work tree's own, stays.
+     */
+    private fun emptiedFolders(
+        root: Path,
+        files: List<String>,
+    ): List<String> {
+        val candidates =
+            files
+                .flatMap { file -> generateSequence(parentOf(file)) { parentOf(it) }.toList() }
+                .distinct()
+                .sortedByDescending { dir -> dir.count { it == '/' } }
+        val emptied = mutableSetOf<String>()
+        for (dir in candidates) {
+            val folder = root.resolve(dir)
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
+            val empty = Files.list(folder).use { entries -> entries.allMatch { "$dir/${it.fileName}" in emptied } }
+            if (empty) emptied += dir
+        }
+        return emptied.filter { dir -> parentOf(dir)?.let { it in emptied } != true }.sorted()
+    }
+
+    /** The parent of the relative git path [path], null at the top. */
+    private fun parentOf(path: String): String? = path.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }
 
     /** The file key of the folder [root] itself, its device and inode, never through a link. */
     private fun fileKey(root: Path): Any? = Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
@@ -366,6 +450,13 @@ open class WorkspaceFingerprinter(
         /** Every path of the work tree but the result file (m2-15), as a literal path so no glob widens it. */
         val PATHS = arrayOf("--", ".", ":(exclude,literal)${ResultFile.PATH}")
         const val NO_HEAD = "none"
+
+        /** The magic of a pathspec git takes as the path itself, no glob. */
+        const val LITERAL = ":(literal)"
+
+        /** The most paths, and the most of their characters, one `git clean` of the held restore takes (Loop-303). */
+        const val CLEAN_BATCH = 1_000
+        const val CLEAN_BATCH_CHARS = 100_000
 
         /** Git's own state at the top of a folder, left out of a `tree:` hash (m4-20): a read only git command can change it. */
         const val GIT_DIR = ".git"

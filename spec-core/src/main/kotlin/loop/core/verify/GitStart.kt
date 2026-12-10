@@ -2,7 +2,9 @@ package loop.core.verify
 
 import loop.api.SandboxCommand
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 /**
  * The sandbox of the git Loop runs for itself in a workspace (Loop-302): the workflow's sandbox provider, with the git
@@ -83,11 +85,15 @@ class GitStart(
      * Wraps [builder], the start of git with `-C` [root], in place: its command and its environment become the wrap's.
      * Its folder becomes [root], the folder the sandbox was told. Returns the wrap, or null when git in [root] stays host
      * side and [builder] is left as it is.
+     *
+     * Loop-303: the wrapped command starts as the leader of a process group of its own ([GROUP_LAUNCHER]), and
+     * [Started.close] kills that whole group, whether git is still alive or not. A filter's child that git left running
+     * is then stopped before the caller acts on the workspace, though git, its parent, ended long before.
      */
     fun wrap(
         builder: ProcessBuilder,
         root: Path,
-    ): GitWrap? {
+    ): Started? {
         val current = sandboxes.current() ?: return null
         val sandbox = current.getOrElse { throw IOException("the sandbox of Loop's git cannot be had: ${it.message ?: it}", it) }
         val workspace =
@@ -103,14 +109,92 @@ class GitStart(
             } catch (e: Exception) {
                 throw IOException("the ${sandbox.kind} sandbox cannot wrap Loop's git in $workspace: ${e.message ?: e}", e)
             }
-        builder.command(wrapped.argv)
+        val grouped = groupLauncher != null
+        builder.command(groupLauncher.orEmpty() + wrapped.argv)
         builder.directory(root.toFile())
         builder.environment().clear()
         builder.environment().putAll(wrapped.environment)
-        return wrapped
+        return Started(wrapped, grouped)
+    }
+
+    /**
+     * A git [wrap] started (Loop-303): the sandbox's [GitWrap], and, once [started] is told the process, the process
+     * group it leads when [grouped]. [close] stops that group, then frees the wrap.
+     */
+    class Started internal constructor(
+        private val wrap: GitWrap,
+        private val grouped: Boolean,
+    ) {
+        @Volatile
+        private var leader: Long? = null
+
+        /** The wrapped command started as [process], the leader of its group when [grouped]. */
+        fun started(process: Process) {
+            leader = process.pid()
+        }
+
+        /** The process ended: what is left in its group is killed first, then [GitWrap.ended]. */
+        fun ended(readDenials: Boolean) {
+            stopGroup()
+            wrap.ended(readDenials)
+        }
+
+        /**
+         * Kills every process left in the group of the wrapped command, git or what it started, alive or not, then frees
+         * the wrap ([GitWrap.close]). Called once the process ended or was stopped, whatever happened. Never throws.
+         */
+        fun close() {
+            try {
+                stopGroup()
+            } finally {
+                wrap.close()
+            }
+        }
+
+        /** Kills the group once: a later call finds no leader. */
+        private fun stopGroup() {
+            val pid = synchronized(this) { leader.also { leader = null } } ?: return
+            if (grouped) killGroup(pid)
+        }
     }
 
     companion object {
+        /**
+         * Loop-303: the program that starts a wrapped git as the leader of a new process group, then execs it, so every
+         * process it starts, a filter and what the filter put in the background, stays in that group unless it leaves it
+         * itself. Perl ships with macOS, the one host of a sandbox kind. A failure to make the group or to exec is
+         * printed as a `sandbox-exec:` line with the exit 71, so [check] fails the call as a wrapper failure. Null, and no
+         * group, where `/usr/bin/perl` is missing.
+         */
+        private val groupLauncher: List<String>? =
+            PERL.takeIf { Files.isExecutable(Path.of(it)) }?.let {
+                listOf(
+                    it,
+                    "-e",
+                    "setpgrp(0, 0) or do { print STDERR \"$SANDBOX_LINE loop cannot make a process group: \$!\\n\"; exit 71 };" +
+                        " exec { \$ARGV[0] } @ARGV;" +
+                        " print STDERR \"$SANDBOX_LINE loop cannot exec \$ARGV[0]: \$!\\n\"; exit 71",
+                    "--",
+                )
+            }
+
+        /** Sends `SIGKILL` to the process group [leader] leads, through `kill`; a group already empty is nothing to do. */
+        private fun killGroup(leader: Long) {
+            runCatching {
+                val kill =
+                    ProcessBuilder(KILL, "-KILL", "--", "-$leader")
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                kill.outputStream.close()
+                if (!kill.waitFor(KILL_WAIT_SECONDS, TimeUnit.SECONDS)) kill.destroyForcibly()
+            }
+        }
+
+        private const val PERL = "/usr/bin/perl"
+        private const val KILL = "/bin/kill"
+        private const val KILL_WAIT_SECONDS = 10L
+
         /** The exits of `sandbox-exec` when it cannot read or parse the profile, 65, or cannot exec the command, 71. */
         val SANDBOX_EXITS: Set<Int> = setOf(65, 71)
 

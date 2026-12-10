@@ -690,6 +690,7 @@ object CoreChecks {
             val wrap = gitStart.wrap(builder, root)
             try {
                 val process = startProcess(builder)
+                wrap?.started(process)
                 val written =
                     CompletableFuture.runAsync {
                         process.outputStream.use { stdin -> input?.let { stdin.write(it.toByteArray(Charsets.UTF_8)) } }
