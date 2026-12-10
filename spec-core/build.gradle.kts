@@ -20,9 +20,13 @@ dependencies {
 val githubRecordedDir = layout.projectDirectory.dir("../plugins/tracker-github/src/test/resources/github/recorded")
 
 tasks.test {
-    setEnvironment(environment.filterKeys { !it.startsWith("GIT_") })
-    // A fixed host variable for the hook environment test.
-    environment("HOOK_TEST_HOST_VAR", "x")
+    // Strip GIT_* at execution time so the configuration cache does not snapshot the host environment (including TMPDIR).
+    doFirst {
+        val testTask = this as Test
+        testTask.environment.keys.removeIf { it.startsWith("GIT_") }
+        // A fixed host variable for the hook environment test.
+        testTask.environment("HOOK_TEST_HOST_VAR", "x")
+    }
     inputs
         .dir(githubRecordedDir)
         .withPropertyName("githubRecorded")

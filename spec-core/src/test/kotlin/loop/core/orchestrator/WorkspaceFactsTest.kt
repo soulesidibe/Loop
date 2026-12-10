@@ -5,11 +5,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import loop.api.IsolatedGit
 import loop.core.verify.WorkspaceGit
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
@@ -47,23 +47,19 @@ class WorkspaceFactsTest {
         }
     }
 
+    private val workspaceGit = WorkspaceGit(IsolatedGit.env())
+
     private fun git(
         dir: Path,
         vararg args: String,
     ) {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
+        IsolatedGit.run(dir, *args)
     }
 
     @Test
     fun `bl-149 a read that blocks past its budget gives no facts and a failure without waiting for it`() =
         runBlocking {
-            val facts = WorkspaceFacts(WorkspaceGit(), budget = 300.milliseconds) { _, _ -> blockUninterruptibly() }
+            val facts = WorkspaceFacts(workspaceGit, budget = 300.milliseconds) { _, _ -> blockUninterruptibly() }
             val started = System.nanoTime()
 
             val read = facts.of(root)
@@ -81,7 +77,7 @@ class WorkspaceFactsTest {
         runBlocking {
             val started = CompletableDeferred<WorkspaceGit.Cancellation>()
             val facts =
-                WorkspaceFacts(WorkspaceGit(), budget = 60.seconds) { _, cancellation ->
+                WorkspaceFacts(workspaceGit, budget = 60.seconds) { _, cancellation ->
                     started.complete(cancellation)
                     blockUninterruptibly()
                 }
@@ -102,7 +98,7 @@ class WorkspaceFactsTest {
             repo.resolve("a.txt").writeText("one\n")
             git(repo, "add", "a.txt")
             git(repo, "commit", "-q", "-m", "first")
-            val facts = WorkspaceFacts(WorkspaceGit())
+            val facts = WorkspaceFacts(workspaceGit)
 
             val read = facts.of(repo)
             assertNotNull(read.head)
@@ -119,7 +115,7 @@ class WorkspaceFactsTest {
             val repo = Files.createDirectories(root.resolve("unborn"))
             git(repo, "init", "-q")
 
-            val read = WorkspaceFacts(WorkspaceGit()).of(repo)
+            val read = WorkspaceFacts(workspaceGit).of(repo)
 
             assertNull(read.head)
             assertNotNull(read.tree)

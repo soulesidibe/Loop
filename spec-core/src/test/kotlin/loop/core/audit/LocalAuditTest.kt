@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.SecretRedactor
 import loop.core.events.AuditFinished
@@ -45,7 +46,7 @@ class LocalAuditTest {
     private val project: Path = root.resolve("project").createDirectories()
     private val home: Path = root.resolve("home").createDirectories()
     private val loopHome: Path = root.resolve("loop-home").createDirectories()
-    private val git = WorkspaceGit()
+    private val git = WorkspaceGit(IsolatedGit.env(home))
     private val key = "m5-27"
     private val attemptId = AttemptId("a1")
     private val trail = AuditTrail()

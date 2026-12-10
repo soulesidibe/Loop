@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
@@ -46,7 +47,6 @@ import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -121,7 +121,7 @@ class PlainWorkspaceVerifyTest {
         }
 
     /** The real fingerprint, counting the calls a plain kind must never make. */
-    private class SpyFingerprinter : WorkspaceFingerprinter() {
+    private class SpyFingerprinter : WorkspaceFingerprinter(WorkspaceGit(IsolatedGit.env())) {
         var uncommittedCalls = 0
         var restoreCalls = 0
 
@@ -429,13 +429,7 @@ class PlainWorkspaceVerifyTest {
         dir: Path,
         vararg args: String,
     ) {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        process.inputStream.readAllBytes()
-        check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()} failed" }
+        IsolatedGit.run(dir, *args, timeoutSeconds = 60)
     }
 
     @Test
@@ -448,11 +442,11 @@ class PlainWorkspaceVerifyTest {
         val copy = root.resolve("copy").createDirectories()
         copy.resolve("notes.md").writeText("# Notes\n")
 
-        val tree = WorkspaceFingerprint.tree(repo).getOrThrow()
+        val tree = fingerprinter.tree(repo).getOrThrow()
 
-        assertTrue(WorkspaceFingerprint.of(repo).getOrThrow().startsWith("git:"))
+        assertTrue(fingerprinter.of(repo).getOrThrow().startsWith("git:"))
         assertTrue(tree.startsWith("tree:"), tree)
-        assertEquals(WorkspaceFingerprint.of(copy).getOrThrow(), tree)
+        assertEquals(fingerprinter.of(copy).getOrThrow(), tree)
     }
 
     @Test

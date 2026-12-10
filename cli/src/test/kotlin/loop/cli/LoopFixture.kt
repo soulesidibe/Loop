@@ -528,6 +528,7 @@ class LoopFixture(
         processEnv["LOOP_HOME"] = loopHome.toString()
         processEnv["HOME"] = homeDir.toString()
         processEnv["JAVA_HOME"] = System.getProperty("java.home")
+        processEnv["TMPDIR"] = System.getProperty("java.io.tmpdir")
         env.forEach { (key, value) -> if (value == null) processEnv.remove(key) else processEnv[key] = value }
         val host =
             Host(
@@ -660,6 +661,7 @@ class LoopFixture(
         processEnv["LOOP_HOME"] = loopHome.toString()
         processEnv["HOME"] = homeDir.toString()
         processEnv["JAVA_HOME"] = System.getProperty("java.home")
+        processEnv["TMPDIR"] = System.getProperty("java.io.tmpdir")
         val cdsOpt =
             System
                 .getProperty("loop.cdsArchive")

@@ -7,8 +7,10 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * bl-254: a copy of spec-core's `loop.core.verify.CloneLayout` (bl-253), since this plugin does not depend on spec-core,
- * as [ProtectedRootsCheck.minimalGitEnv] copies `WorkspaceGit.minimal`. Keep the two in step. The layout Loop requires
+ * bl-254: a copy of spec-core's `loop.core.verify.CloneLayout` (bl-253), since this plugin does not depend on spec-core.
+ * Keep the layout rules in step with `CloneLayout`. [ProtectedRootsCheck.minimalGitEnv] intentionally differs from
+ * `WorkspaceGit.minimal` by disabling global and system git config (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
+ * `GIT_CONFIG_NOSYSTEM`) so the check never reads the owner's closed `~/.gitconfig` inside the check sandbox. The layout Loop requires
  * of the `.git` of a clone workspace before any git it runs there: git finds the repository, the ref store and the
  * work tree from files in that folder, which the agent owns, and some of them send Loop's git to the operator's
  * project: a `commondir` entry, a symbolic link at the top level or under `refs/` or `logs/`, a hard linked file at the
