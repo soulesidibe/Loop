@@ -1053,7 +1053,7 @@ class AgentProfileSeatbeltTest {
         /**
          * Extra margin before checking that a denied `open` or `launchctl submit` created no marker file. `probe()`
          * waits for process exit, one `log show` read (about 0.8 seconds on arm64 and 1.5 seconds on x64 CI) and, since
-         * gh:334, a settle re-read for any denial; 2 seconds here keeps at least 3 seconds total after exit while
+         * gh:334, a settle re-read; 2 seconds here keeps at least 3 seconds total after exit while
          * overlapping with the other concurrent cases.
          */
         const val SETTLE_MILLIS = 2_000L

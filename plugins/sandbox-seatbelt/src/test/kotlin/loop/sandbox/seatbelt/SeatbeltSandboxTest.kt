@@ -465,8 +465,8 @@ class SeatbeltSandboxTest {
     }
 
     @Test
-    fun `gh-334 by default one denial is enough to settle, so a small read is read again`() {
-        assertEquals(1, UnifiedLog.SETTLE_MIN_DENIALS)
+    fun `gh-334 by default every read settles, so a small read is read again`() {
+        assertEquals(0, UnifiedLog.SETTLE_MIN_DENIALS)
         val log =
             UnifiedLog(
                 logCommand = recordedLog("complete"),
