@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
@@ -24,6 +25,7 @@ import loop.core.verify.Evidence
 import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
 import loop.core.verify.VerifyFindings
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.ContextConfig
@@ -157,6 +159,7 @@ class LoopModeDrainTest {
             checkRunnerFor = { checks },
             evidence = evidence,
             fingerprinter = fingerprints,
+            workspaceGit = WorkspaceGit(IsolatedGit.env()),
         )
     }
 
@@ -1129,13 +1132,7 @@ class LoopModeDrainTest {
     private suspend fun TestScope.splittingRun(checks: ScriptedChecks): FakeSink {
         val workspace = root.resolve("workspaces").resolve("m3-12").createDirectories()
         listOf(listOf("init", "-q"), listOf("commit", "-q", "--allow-empty", "-m", "first")).forEach { args ->
-            val process =
-                ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                    .directory(workspace.toFile())
-                    .redirectErrorStream(true)
-                    .start()
-            val output = process.inputStream.bufferedReader().readText()
-            check(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) { output }
+            IsolatedGit.run(workspace, *args.toTypedArray())
         }
         val tracker = FakeTracker(listOf(issue("m3-12")))
         val runner = FakeRunner()

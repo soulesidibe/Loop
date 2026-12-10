@@ -23,7 +23,11 @@ val testSources =
 
 tasks.test {
     // Hook tests run real git in temporary repositories: no GIT_* variable from the host.
-    setEnvironment(environment.filterKeys { !it.startsWith("GIT_") })
+    // Strip at execution time so the configuration cache does not snapshot the host environment (including TMPDIR).
+    doFirst {
+        val testTask = this as Test
+        testTask.environment.keys.removeIf { it.startsWith("GIT_") }
+    }
     inputs
         .file(specDecisions)
         .withPropertyName("specDecisions")

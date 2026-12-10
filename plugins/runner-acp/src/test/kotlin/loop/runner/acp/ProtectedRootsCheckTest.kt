@@ -1,5 +1,6 @@
 package loop.runner.acp
 
+import loop.api.IsolatedGit
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -435,23 +436,7 @@ class ProtectedRootsCheckTest {
     private fun plainGit(
         dir: Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git", "-C", dir.toString(), "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .redirectErrorStream(true)
-                .apply {
-                    environment().keys.removeIf { it.startsWith("GIT_") }
-                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                    environment()["GIT_CONFIG_NOSYSTEM"] = "1"
-                }.start()
-        val out =
-            process.inputStream
-                .readAllBytes()
-                .toString(Charsets.UTF_8)
-                .trim()
-        check(process.waitFor() == 0) { "git ${args.toList()} in $dir failed: $out" }
-        return out
-    }
+    ): String = IsolatedGit.run(dir, *args)
 
     private fun sha256(path: Path): String =
         java.util.HexFormat
@@ -783,20 +768,62 @@ class ProtectedRootsCheckTest {
         assertEquals(noBase, blank)
     }
 
+    @Test
+    fun `minimalGitEnv and GIT_PINS isolate git from global and system config even when HOME holds invalid config files`() {
+        val env = ProtectedRootsCheck.minimalGitEnv(mapOf("PATH" to "/usr/bin:/bin", "HOME" to scratch.toString()))
+        assertEquals("/dev/null", env["GIT_CONFIG_GLOBAL"])
+        assertEquals("/dev/null", env["GIT_CONFIG_SYSTEM"])
+        assertEquals("1", env["GIT_CONFIG_NOSYSTEM"])
+        assertTrue("core.excludesFile=/dev/null" in ProtectedRootsCheck.GIT_PINS)
+        assertTrue("core.attributesFile=/dev/null" in ProtectedRootsCheck.GIT_PINS)
+
+        val repo = scratch.resolve("poisoned-home-repo").createDirectories()
+        initGitRepo(repo)
+        repo.resolve("README.md").writeText("hello\n")
+        val hooks = repo.resolve(".agents").createDirectories().resolve("hooks.json")
+        hooks.writeText("""{"hooks":[]}""")
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "base")
+        val baseSha = git(repo, "rev-parse", "HEAD").trim()
+
+        // Malformed global config files fail git fatally (unlike chmod 000, which git treats as a non-fatal EACCES).
+        val poisonedHome = scratch.resolve("poisoned-home").createDirectories()
+        poisonedHome.resolve(".gitconfig").writeText("[broken\n")
+        val gitConfigDir = poisonedHome.resolve(".config/git").createDirectories()
+        gitConfigDir.resolve("config").writeText("[broken\n")
+        gitConfigDir.resolve("ignore").writeText("*.tmp\n")
+        gitConfigDir.resolve("attributes").writeText("*.json text\n")
+
+        val poisonedEnv = mapOf("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"), "HOME" to poisonedHome.toString())
+        val unisolated =
+            ProcessBuilder("git", "rev-parse", "--verify", "HEAD")
+                .directory(repo.toFile())
+                .redirectErrorStream(true)
+                .apply {
+                    environment().clear()
+                    environment().putAll(poisonedEnv)
+                }.start()
+        val unisolatedOut = unisolated.inputStream.bufferedReader().readText()
+        assertTrue(unisolated.waitFor() != 0, "expected unisolated git to fail on malformed .gitconfig: $unisolatedOut")
+
+        // With a committed protected root, refusal exercises rev-parse, ls-tree, and hash-object under poisonedEnv.
+        assertNull(ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = poisonedEnv))
+
+        hooks.writeText("""{"hooks":[{"cmd":"edited"}]}""")
+        val edited = ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = poisonedEnv)
+        assertTrue(edited != null && ".agents/hooks.json" in edited, "$edited")
+    }
+
     /** git in [dir] with no user or system config and no `GIT_` variable, so lazy fetch stays on. */
     private fun unguardedGit(
         dir: Path,
         args: List<String>,
     ) {
         val process =
-            ProcessBuilder(listOf("git") + args)
-                .directory(dir.toFile())
+            IsolatedGit
+                .process(dir, *args.toTypedArray(), identity = false)
                 .redirectErrorStream(true)
-                .apply {
-                    environment().keys.removeIf { it.startsWith("GIT_") }
-                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
-                    environment()["GIT_CONFIG_NOSYSTEM"] = "1"
-                }.start()
+                .start()
         process.inputStream.readAllBytes()
         process.waitFor()
     }
@@ -811,14 +838,5 @@ class ProtectedRootsCheckTest {
     private fun git(
         dir: Path,
         vararg args: String,
-    ): String {
-        val process =
-            ProcessBuilder(listOf("git") + args)
-                .directory(dir.toFile())
-                .redirectErrorStream(true)
-                .start()
-        val out = process.inputStream.readAllBytes().toString(Charsets.UTF_8)
-        check(process.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $out" }
-        return out
-    }
+    ): String = IsolatedGit.run(dir, *args, identity = false)
 }

@@ -63,6 +63,22 @@ tasks.withType<Test>().configureEach {
                 .orEmpty()
         },
     )
+    // Refresh TMPDIR in the forked test JVM's environment at execution time so reusing Gradle's configuration cache
+    // across agent and check runs never hands a deleted TMPDIR to test subprocesses such as `loop run`.
+    doFirst {
+        val testTask = this as Test
+        val rawTmp = System.getenv("TMPDIR")
+        if (rawTmp != null) {
+            if (rawTmp.isNotBlank() && File(rawTmp).isDirectory) {
+                testTask.environment("TMPDIR", rawTmp)
+            } else {
+                testTask.logger.warn(
+                    "TMPDIR is set to '{}' which is not an existing directory; keeping test task TMPDIR unchanged",
+                    rawTmp,
+                )
+            }
+        }
+    }
     testLogging {
         events("passed", "skipped", "failed")
     }

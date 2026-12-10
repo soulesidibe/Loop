@@ -1,6 +1,7 @@
 package loop.cli
 
 import kotlinx.coroutines.runBlocking
+import loop.api.IsolatedGit
 import loop.api.MergeMethod
 import loop.core.template.TemplateEngine
 import loop.core.workflow.AutoMergeConfig
@@ -174,8 +175,8 @@ class OwnWorkflowTest {
     @Test
     fun `git ignores the result file and nothing else under the loop folder (m2-15)`() {
         fun ignored(path: String): Boolean {
-            val builder = ProcessBuilder("git", "-C", repoRoot.toString(), "check-ignore", "-q", "--no-index", path)
-            builder.environment().keys.removeIf { it.startsWith("GIT_") }
+            val builder =
+                IsolatedGit.apply(ProcessBuilder("git", "-C", repoRoot.toString(), "check-ignore", "-q", "--no-index", path))
             val process = builder.redirectErrorStream(true).start()
             process.inputStream.readAllBytes()
             return when (val code = process.waitFor()) {
