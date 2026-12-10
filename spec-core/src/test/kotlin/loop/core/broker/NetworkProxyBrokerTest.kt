@@ -13,12 +13,12 @@ import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.NetworkRefused
 import loop.core.sandbox.HostPattern
 import loop.core.sandbox.NetworkConfig
+import loop.core.sandbox.NetworkProxy
 import loop.core.sandbox.NetworkProxyEnv
 import loop.core.sandbox.Upstream
-import java.net.InetAddress
+import loop.core.sandbox.ipv4Socket
 import java.net.InetSocketAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.nio.file.Path
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
@@ -38,7 +38,7 @@ import kotlin.time.Instant
  * approved for that attempt, and tells the audit whether it ran throughout. Every name reaches a local fake upstream.
  */
 class NetworkProxyBrokerTest {
-    private val loopback = InetAddress.getLoopbackAddress()
+    private val loopback = NetworkProxy.LOOPBACK
     private val upstream = ServerSocket(0, 50, loopback)
     private val recorded = CopyOnWriteArrayList<RecordedEvent>()
     private val history = CopyOnWriteArrayList<RecordedEvent>()
@@ -85,7 +85,7 @@ class NetworkProxyBrokerTest {
             clock = Clock.System,
             redactor = Redactor { it },
             history = { Result.success(history.toList()) },
-            upstream = Upstream { _, _, _ -> Socket(loopback, upstream.localPort) },
+            upstream = Upstream { _, _, _ -> ipv4Socket(loopback, upstream.localPort) },
             newSecret = { SECRET },
         )
 
@@ -223,7 +223,7 @@ class NetworkProxyBrokerTest {
         target: String,
         secret: String = SECRET,
     ): String =
-        Socket().use { socket ->
+        ipv4Socket().use { socket ->
             socket.soTimeout = 10_000
             socket.connect(InetSocketAddress(loopback, address.substringAfterLast(':').toInt()), 10_000)
             val auth = Base64.getEncoder().encodeToString("loop:$secret".toByteArray())
