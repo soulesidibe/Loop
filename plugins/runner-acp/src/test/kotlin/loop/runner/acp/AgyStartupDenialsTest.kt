@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeout
 import loop.api.AttemptContext
 import loop.api.AttemptId
 import loop.api.FakeRunnerSandbox
+import loop.api.IsolatedGit
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
@@ -397,13 +398,7 @@ class AgyStartupDenialsTest {
         if (repo.resolve(".git").toFile().exists()) return
 
         fun git(vararg args: String) {
-            val p =
-                ProcessBuilder(listOf("git") + args)
-                    .directory(repo.toFile())
-                    .redirectErrorStream(true)
-                    .start()
-            val out = p.inputStream.bufferedReader().readText()
-            check(p.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $out" }
+            IsolatedGit.run(repo, *args)
         }
         git("init", "-b", "main")
         git("config", "user.name", "Test")

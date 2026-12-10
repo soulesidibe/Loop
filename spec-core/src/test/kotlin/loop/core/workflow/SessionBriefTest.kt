@@ -3,6 +3,7 @@ package loop.core.workflow
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.AttemptLedger
+import loop.api.IsolatedGit
 import loop.api.Issue
 import loop.api.LedgerAttempt
 import loop.api.LedgerRow
@@ -33,7 +34,7 @@ class SessionBriefTest {
     private val project = ProjectId("p1")
     private val root: Path = createTempDirectory("loop-session-brief").toRealPath()
     private val workspace: Path = root.resolve("m3-10").createDirectories()
-    private val git = WorkspaceGit()
+    private val git = WorkspaceGit(IsolatedGit.env())
 
     private val issue =
         Issue(
@@ -242,7 +243,7 @@ class SessionBriefTest {
             val text =
                 brief(
                     rows = Result.failure(IOException("the store is locked")),
-                    git = WorkspaceGit(git = root.resolve("no-such-git").toString()),
+                    git = WorkspaceGit(IsolatedGit.env(), git = root.resolve("no-such-git").toString()),
                 ).build(project, issue, workspace, base = "main", findings = null)
 
             assertInOrder(

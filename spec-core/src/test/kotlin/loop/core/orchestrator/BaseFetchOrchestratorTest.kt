@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.Redactor
@@ -370,6 +371,7 @@ class BaseFetchOrchestratorTest {
                     redactor = SecretRedactor(),
                     secretsOf = { emptyMap() },
                     deliveryFor = { null },
+                    workspaceGit = WorkspaceGit(IsolatedGit.env(root.resolve("home"))),
                 )
 
             bareOrchestrator.tick()

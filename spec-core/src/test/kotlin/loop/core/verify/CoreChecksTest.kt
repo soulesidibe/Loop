@@ -1,13 +1,13 @@
 package loop.core.verify
 
 import kotlinx.coroutines.runBlocking
+import loop.api.IsolatedGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.TestLanguage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.deleteExisting
@@ -36,7 +36,7 @@ class CoreChecksTest {
      * config unless a test sets a [home].
      */
     private fun env(): Map<String, String> =
-        mapOf("PATH" to path, "GIT_CONFIG_NOSYSTEM" to "1") + (home?.let { mapOf("HOME" to it.toString()) } ?: emptyMap())
+        IsolatedGit.env(home = home ?: IsolatedGit.emptyHome, ignoreGlobalConfig = home == null, extra = mapOf("PATH" to path))
 
     private fun run(check: CheckConfig): CheckResult = runBlocking { runner.run(check, workspace, env()) }
 
@@ -141,22 +141,8 @@ class CoreChecksTest {
 
     // diff_policy
 
-    private fun git(vararg args: String): String {
-        val process =
-            ProcessBuilder(listOf("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args)
-                .directory(workspace.toFile())
-                .redirectErrorStream(true)
-                .apply {
-                    home?.let { home ->
-                        environment().keys.removeIf { it.startsWith("GIT_") || it == "XDG_CONFIG_HOME" }
-                        environment()["HOME"] = home.toString()
-                    }
-                    environment()["GIT_CONFIG_NOSYSTEM"] = "1"
-                }.start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "git ${args.toList()}: $output" }
-        return output
-    }
+    private fun git(vararg args: String): String =
+        IsolatedGit.run(workspace, *args, home = home ?: IsolatedGit.emptyHome, ignoreGlobalConfig = home == null)
 
     /** A repository whose `main` holds a protected `scripts/` and `WORKFLOW.md`, and a work branch checked out from it. */
     private fun repo() {
@@ -551,9 +537,9 @@ class CoreChecksTest {
     fun `a nested repository covers every path under it`() {
         repo()
         write("scripts/vendor/tool.sh", "echo nested\n")
-        ProcessBuilder("git", "init", "-q").directory(workspace.resolve("scripts/vendor").toFile()).start().waitFor()
+        IsolatedGit.run(workspace.resolve("scripts/vendor"), "init", "-q", identity = false)
         write("other/repo/file.txt", "unprotected\n")
-        ProcessBuilder("git", "init", "-q").directory(workspace.resolve("other/repo").toFile()).start().waitFor()
+        IsolatedGit.run(workspace.resolve("other/repo"), "init", "-q", identity = false)
 
         val result = diffPolicy()
 
@@ -685,7 +671,7 @@ class CoreChecksTest {
         write(".gitignore", "build/\n.build/\nscripts/cache/\n")
         commitAll("ignore")
         write(".build/checkouts/dep/Package.swift", "// a dependency\n")
-        ProcessBuilder("git", "init", "-q").directory(workspace.resolve(".build/checkouts/dep").toFile()).start().waitFor()
+        IsolatedGit.run(workspace.resolve(".build/checkouts/dep"), "init", "-q", identity = false)
         val packages = CheckConfig.DiffPolicy(listOf("**/Package.swift"))
 
         val ignored = run(packages)
@@ -693,7 +679,7 @@ class CoreChecksTest {
         assertTrue(ignored.passed, ignored.toString())
 
         write("scripts/cache/tool/run.sh", "echo nested\n")
-        ProcessBuilder("git", "init", "-q").directory(workspace.resolve("scripts/cache/tool").toFile()).start().waitFor()
+        IsolatedGit.run(workspace.resolve("scripts/cache/tool"), "init", "-q", identity = false)
 
         val folder = diffPolicy()
 

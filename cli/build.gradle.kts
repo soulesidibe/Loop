@@ -26,8 +26,9 @@ application {
 
 /**
  * The build's version and full commit from git (bl-159), parsed by [GitVersion]: `0.1.0` on a tag, `0.1.0-5-g<hex>`
- * after it, the 12 hex commit with no tag reachable, each with `-dirty` for tracked changes, or `unknown` without git.
- * Never fails the build. [GenerateBuildInfo] reads it at execution time; the distribution archives name themselves
+ * after it, the 12 hex commit with no tag reachable, each with `-dirty` for tracked changes, or `unknown` on a source
+ * tree with no `.git` entry. When `.git` is present, a git failure fails loudly with stderr instead of silently
+ * falling back to `unknown`. [GenerateBuildInfo] reads it at execution time; the distribution archives name themselves
  * after the version, so a build that includes them also runs git while configuring, and a new commit or a dirty tree
  * reconfigures it. Nothing compiled or tested depends on the version.
  */
@@ -39,29 +40,53 @@ abstract class GitVersionSource : ValueSource<GitVersion.Result, GitVersionSourc
     @get:Inject
     abstract val exec: ExecOperations
 
-    override fun obtain(): GitVersion.Result =
-        try {
-            GitVersion.parse(
-                describe = git("describe", "--tags", "--match", "[0-9]*", "--abbrev=12", "--always", "--dirty"),
-                fullSha = git("rev-parse", "HEAD"),
-            )
-        } catch (e: GradleException) {
-            // git is missing or cannot start (an exec failure): the build goes on without a version.
-            GitVersion.parse(null, null)
+    override fun obtain(): GitVersion.Result {
+        val repo = parameters.repository.get().asFile
+        if (!File(repo, ".git").exists()) {
+            return GitVersion.parse(null, null)
         }
+        return GitVersion.parse(
+            describe = git(repo, "describe", "--tags", "--match", "[0-9]*", "--abbrev=12", "--always", "--dirty"),
+            fullSha = git(repo, "rev-parse", "HEAD"),
+        )
+    }
 
-    /** The trimmed output of a git command, null when it exits non zero. */
-    private fun git(vararg args: String): String? {
+    /** The trimmed output of a git command in [repo]; throws [GradleException] with stderr on non-zero exit. */
+    private fun git(
+        repo: File,
+        vararg args: String,
+    ): String {
+        val canonicalRepo = repo.canonicalPath
         val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
         val result =
             exec.exec {
-                workingDir = parameters.repository.get().asFile
-                commandLine(listOf("git") + args)
+                workingDir = repo
+                // Isolate git from the owner's global and system config, which Loop's check sandbox denies, while
+                // explicitly trusting this repository path in case the checkout is owned by another user.
+                environment("GIT_CONFIG_GLOBAL", "/dev/null")
+                environment("GIT_CONFIG_SYSTEM", "/dev/null")
+                environment("GIT_CONFIG_NOSYSTEM", "1")
+                commandLine(
+                    listOf(
+                        "git",
+                        "-c",
+                        "safe.directory=$canonicalRepo",
+                        "-c",
+                        "core.excludesFile=/dev/null",
+                        "-c",
+                        "core.attributesFile=/dev/null",
+                    ) + args,
+                )
                 standardOutput = out
-                errorOutput = OutputStream.nullOutputStream()
+                errorOutput = err
                 isIgnoreExitValue = true
             }
-        return if (result.exitValue == 0) out.toString(Charsets.UTF_8).trim() else null
+        if (result.exitValue != 0) {
+            val detail = err.toString(Charsets.UTF_8).trim().ifEmpty { out.toString(Charsets.UTF_8).trim() }
+            throw GradleException("git ${args.joinToString(" ")} in $canonicalRepo failed (exit ${result.exitValue}): $detail")
+        }
+        return out.toString(Charsets.UTF_8).trim()
     }
 }
 
@@ -131,6 +156,8 @@ dependencies {
     implementation(libs.clikt)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
+    // Shared isolated test fixtures (such as IsolatedGit).
+    testImplementation(testFixtures(project(":plugin-api")))
     // m2-25: the git smart HTTP server the pull request delivery test pushes to.
     testImplementation(testFixtures(project(":plugins:tracker-github")))
 }
@@ -240,7 +267,11 @@ val rootGitignore = layout.projectDirectory.file("../.gitignore")
 
 tasks.test {
     // Hook tests run real git in temporary repositories: no GIT_* variable from the host.
-    setEnvironment(environment.filterKeys { !it.startsWith("GIT_") })
+    // Strip at execution time so the configuration cache does not snapshot the host environment (including TMPDIR).
+    doFirst {
+        val testTask = this as Test
+        testTask.environment.keys.removeIf { it.startsWith("GIT_") }
+    }
     // The cli tests spawn the installed launcher end to end.
     dependsOn(tasks.installDist, generateTestCdsArchive)
     val cdsArchivePath = cdsArchiveFile.map { it.asFile.absolutePath }
