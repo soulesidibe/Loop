@@ -88,9 +88,10 @@ class GitStart(
      * Its folder becomes [root], the folder the sandbox was told. Returns the wrap, or null when git in [root] stays host
      * side and [builder] is left as it is.
      *
-     * Loop-303: the wrapped command starts as the leader of a process group of its own ([GROUP_LAUNCHER]), and
-     * [Started.close] kills that whole group, whether git is still alive or not. A filter's child that git left running
-     * is then stopped before the caller acts on the workspace, though git, its parent, ended long before.
+     * Loop-303: the wrapped command starts as the leader of a process group of its own ([groupLauncher]), and that whole
+     * group is killed as soon as git exits ([Started.started]), or at [Started.close] whether git is still alive or not.
+     * A filter's child that git left running is then stopped before the caller acts on the workspace, though git, its
+     * parent, ended long before, and lets go of any pipe of git's it held.
      */
     fun wrap(
         builder: ProcessBuilder,
