@@ -226,7 +226,9 @@ open class WorkspaceFingerprinter(
 
         fun flush() {
             if (batch.isEmpty()) return
-            gitInto(root, digest(), *(options + batch).toTypedArray())
+            // Through run, so a failure names what the wrapped git printed first, not only its exit code.
+            val outcome = workspaceGit.run(root, *(options + batch).toTypedArray(), extra = mapOf("GIT_OPTIONAL_LOCKS" to "0"))
+            if (outcome.code != 0) throw IOException("git clean exited with code ${outcome.code}: ${outcome.firstLine()}")
             batch = mutableListOf()
             chars = 0
         }
