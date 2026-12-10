@@ -6,12 +6,20 @@ import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -148,6 +156,56 @@ class AgentKeychainTest {
         assertFalse(recordedFlag.get(), "AgentHomeSecurity should disable denial recording")
         assertEquals(0, denialsCalled.get(), "AgentHomeSecurity should never read denials")
         assertEquals(1, released.get(), "AgentHomeSecurity should release wrapped command")
+    }
+
+    @Test
+    fun `Loop-340 withConfigLock serializes callers on the same agent home and keeps the lock file beside it`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val error = AtomicReference<Throwable?>()
+        val first =
+            Thread {
+                runCatching {
+                    AgentHome.withConfigLock(root) {
+                        entered.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS), "first holder timed out waiting for release")
+                    }
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        val second =
+            Thread {
+                runCatching {
+                    AgentHome.withConfigLock(root.resolve("../agent-home")) {
+                        secondEntered.countDown()
+                    }
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        first.start()
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "first holder did not enter lock")
+            second.start()
+            assertFalse(secondEntered.await(150, TimeUnit.MILLISECONDS), "second caller entered while first held the lock")
+        } finally {
+            release.countDown()
+            first.join(10_000)
+            second.join(10_000)
+        }
+        error.get()?.let { throw it }
+        assertTrue(secondEntered.await(10, TimeUnit.SECONDS), "second caller did not enter after release")
+        val lockFile = base.resolve(".agent-home.lock")
+        assertTrue(lockFile.exists(), "lock file should be created in LOOP_HOME beside the agent home")
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(lockFile, LinkOption.NOFOLLOW_LINKS)))
+        assertFalse(root.exists(), "withConfigLock should not create files inside the agent home")
+    }
+
+    @Test
+    fun `Loop-340 withConfigLock refuses a symlink at the lock path and never follows it`() {
+        val lockFile = base.resolve(".agent-home.lock")
+        Files.createSymbolicLink(lockFile, documents.resolve("keep"))
+
+        assertFailsWith<IOException> { AgentHome.withConfigLock(root) { Unit } }
+        assertEquals("keep", documents.resolve("keep").readText())
     }
 
     private fun home(): AgentHome =
