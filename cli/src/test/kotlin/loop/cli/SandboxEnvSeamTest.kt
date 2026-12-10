@@ -6,9 +6,11 @@ import loop.api.AttemptId
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
+import loop.api.RunnerProcess
 import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
+import loop.api.SandboxPath
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.sandbox.CheckSandbox
@@ -17,6 +19,7 @@ import loop.core.sandbox.HostPaths
 import loop.core.sandbox.SandboxConfig
 import loop.core.verify.CheckProcess
 import loop.core.verify.CoreCheckRunner
+import loop.core.verify.Holdouts
 import loop.core.workflow.CheckConfig
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -25,6 +28,7 @@ import kotlin.io.path.createDirectories
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * m5-39: the variables of `sandbox.env` reach the agent of a runner ([HostRunnerSandbox.environment]) and a check started
@@ -110,6 +114,33 @@ class SandboxEnvSeamTest {
                 .filter { '=' in it }
                 .associate { it.substringBefore('=') to it.substringAfter('=') }
         assertEquals("/opt/gradle-loop", got["GRADLE_USER_HOME"], result.output)
+    }
+
+    @Test
+    fun `the host runner sandbox denies Holdouts dir of loopHome in both agent and reviewer profiles`() {
+        val home = root.resolve("home-holdout").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        val workspaceRoot = root.resolve("workspaces-holdout").createDirectories()
+        val workspace = workspaceRoot.resolve("t-1").createDirectories()
+        val temp = root.resolve("agent-temp-holdout").createDirectories()
+        val ctx =
+            AttemptContext(
+                runId = RunId("run-1"),
+                projectId = ProjectId("p"),
+                issue = Issue("t-1", "t-1", "Probe", "todo", null, emptyList(), emptyList(), null, null),
+                attemptId = AttemptId("attempt-1"),
+                workspace = workspace,
+                env = emptyMap(),
+            )
+        val box = HostRunnerSandbox(unwrapped, config, DenyList(), loopHome, workspaceRoot, host(home))
+        val holdout = Holdouts.dir(loopHome.toRealPath())
+        val expected = SandboxPath(holdout.toString(), SandboxPath.Match.Subpath)
+
+        val agentProfile = box.agent(ctx, RunnerProcess(temp))
+        val reviewerProfile = box.reviewer(workspace, RunnerProcess(temp))
+
+        assertTrue(expected in agentProfile.secrets, "agent secrets: ${agentProfile.secrets}")
+        assertTrue(expected in reviewerProfile.secrets, "reviewer secrets: ${reviewerProfile.secrets}")
     }
 
     private companion object {
