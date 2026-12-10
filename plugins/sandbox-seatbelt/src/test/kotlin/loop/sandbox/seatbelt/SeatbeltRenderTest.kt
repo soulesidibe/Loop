@@ -272,6 +272,99 @@ class SeatbeltRenderTest {
     }
 
     @Test
+    fun `silent reads, writes and mach services render as no-report denies right after their broad deny and before the allows`() {
+        val lines =
+            render(
+                SandboxProfile(
+                    writable = listOf(SandboxPath("/w"), SandboxPath("/dev/tty", Match.Literal)),
+                    readable = listOf(SandboxPath("/Users/me/.m2")),
+                    closed = listOf(SandboxPath("/Users/me")),
+                    machServices = listOf("com.apple.system.notification_center"),
+                    silentRead =
+                        listOf(
+                            SandboxPath("/Users/me/.CFUserTextEncoding", Match.Literal),
+                            SandboxPath("/Users/me/Library/Preferences/ByHost/.GlobalPreferences.", Match.Prefix),
+                        ),
+                    silentWrite = listOf(SandboxPath("/dev/tty", Match.Literal)),
+                    silentMachServices = listOf("com.apple.system.notification_center", "com.apple.analyticsd"),
+                ),
+            )
+
+        val denyWrites = lines.indexOfRule("(deny file-write* $with)")
+        val silentWrite = lines.indexOfRule("(deny file-write* (literal \"/dev/tty\") (with no-report))")
+        val allowWrites = lines.indexOfRule("(allow file-write* (subpath \"/w\") (literal \"/dev/tty\"))")
+        assertEquals(listOf(denyWrites + 1, denyWrites + 2), listOf(silentWrite, allowWrites), "silent write order")
+
+        val closed = lines.indexOfRule("(deny file-read* (subpath \"/Users/me\") $with)")
+        val silentRead =
+            lines.indexOfRule(
+                "(deny file-read* (require-all (require-any (subpath \"/Users/me\")) " +
+                    "(require-any (literal \"/Users/me/.CFUserTextEncoding\") " +
+                    "(prefix \"/Users/me/Library/Preferences/ByHost/.GlobalPreferences.\"))) (with no-report))",
+            )
+        val allowReads =
+            lines.indexOfRule("(allow file-read* (subpath \"/w\") (literal \"/dev/tty\") (subpath \"/Users/me/.m2\"))")
+        assertEquals(listOf(closed + 1, closed + 2), listOf(silentRead, allowReads), "silent read order")
+        assertTrue(allowWrites < closed)
+
+        val denyMach = lines.indexOfRule("(deny mach-lookup $with)")
+        val silentMach =
+            lines.indexOfRule(
+                "(deny mach-lookup (global-name \"com.apple.system.notification_center\") " +
+                    "(global-name \"com.apple.analyticsd\") (with no-report))",
+            )
+        val allowMach = lines.indexOfRule("(allow mach-lookup (global-name \"com.apple.system.notification_center\"))")
+        assertEquals(listOf(denyMach + 1, denyMach + 2), listOf(silentMach, allowMach), "silent mach order")
+        assertTrue(lines.filter { "no-report" in it }.none { "message" in it }, "a silent rule carries no tag")
+    }
+
+    @Test
+    fun `a path both silent and secret is denied with the tag later, so it stays reported`() {
+        val path = SandboxPath("/Users/me/Library/Preferences", Match.Subpath)
+        val lines =
+            render(
+                SandboxProfile(
+                    closed = listOf(SandboxPath("/Users/me")),
+                    silentRead = listOf(SandboxPath("/Users/me/Library/Preferences/.GlobalPreferences.plist", Match.Literal)),
+                    secrets = listOf(path),
+                ),
+            )
+
+        val silent =
+            lines.indexOfRule(
+                "(deny file-read* (require-all (require-any (subpath \"/Users/me\")) " +
+                    "(require-any (literal \"/Users/me/Library/Preferences/.GlobalPreferences.plist\"))) (with no-report))",
+            )
+        val secret = lines.indexOfRule("(deny file-read* file-write* (subpath \"/Users/me/Library/Preferences\") $with)")
+        assertTrue(silent < secret, "the reported secrets deny must win over the silent one")
+    }
+
+    @Test
+    fun `review of 338 a silent read applies only where a closed folder matches, and with none closed it renders nothing`() {
+        val silent = listOf(SandboxPath("/Users/me/.CFUserTextEncoding", Match.Literal))
+        val open = render(SandboxProfile(silentRead = silent, silentWrite = listOf(SandboxPath("/dev/tty", Match.Literal))))
+        assertTrue(open.none { it.startsWith("(deny file-read*") && "no-report" in it }, "a silent read with nothing closed: $open")
+        assertTrue(open.any { it == "(deny file-write* (literal \"/dev/tty\") (with no-report))" }, "the silent write stays")
+
+        val closed = render(SandboxProfile(closed = listOf(SandboxPath("/Users/other")), silentRead = silent))
+        assertEquals(
+            listOf(
+                "(deny file-read* (require-all (require-any (subpath \"/Users/other\")) " +
+                    "(require-any (literal \"/Users/me/.CFUserTextEncoding\"))) (with no-report))",
+            ),
+            closed.filter { "no-report" in it },
+            "Seatbelt matches the silent read only where the closed folder matches too",
+        )
+    }
+
+    @Test
+    fun `empty silent lists render no no-report rule`() {
+        val lines = render(SandboxProfile(closed = listOf(SandboxPath("/Users/me")), machServices = listOf("com.apple.logd")))
+
+        assertTrue(lines.none { "no-report" in it }, lines.joinToString("\n"))
+    }
+
+    @Test
     fun `a quote or a backslash in a path is escaped`() {
         val lines = render(SandboxProfile(writable = listOf(SandboxPath("/w/a \"b\" \\c"))))
 

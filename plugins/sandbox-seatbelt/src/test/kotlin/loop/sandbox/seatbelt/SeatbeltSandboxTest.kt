@@ -424,7 +424,13 @@ class SeatbeltSandboxTest {
 
     @Test
     fun `log show reads from a few seconds before the start, for the sandbox's lines of the tag, in ndjson`() {
-        val log = UnifiedLog(logCommand = recordedLog("complete"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settleMinDenials = NO_SETTLE,
+            )
         val opened = Instant.now()
 
         val denials = log.open(recordedTag, marker()).finish()
@@ -443,13 +449,36 @@ class SeatbeltSandboxTest {
     }
 
     @Test
-    fun `a small read below the burst threshold skips the settle and makes a single log call`() {
-        val log = UnifiedLog(logCommand = recordedLog("complete"), sandboxExec = countingMarker(marks()), readTimeout = 20.seconds)
+    fun `a read below the settle threshold skips the settle and makes a single log call`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settleMinDenials = recordedDenials.size + 1,
+            )
 
         val denials = log.open(recordedTag, marker()).finish()
 
         assertEquals(recordedDenials, denials)
         assertEquals(1, calls())
+    }
+
+    @Test
+    fun `gh-334 by default every read settles, so a small read is read again`() {
+        assertEquals(0, UnifiedLog.SETTLE_MIN_DENIALS)
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settlePause = 100.milliseconds,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(2, calls(), "the first read and one settle re-read that agrees")
     }
 
     @Test
@@ -559,6 +588,7 @@ class SeatbeltSandboxTest {
                 logCommand = recordedLog("no-end", "no-end", "complete"),
                 sandboxExec = countingMarker(marks()),
                 readTimeout = 20.seconds,
+                settleMinDenials = NO_SETTLE,
             )
         val reader = log.open(recordedTag, marker())
         val started = System.nanoTime()
@@ -604,6 +634,7 @@ class SeatbeltSandboxTest {
                 logCommand = recordedLog("no-start", "complete"),
                 sandboxExec = countingMarker(marks()),
                 readTimeout = 20.seconds,
+                settleMinDenials = NO_SETTLE,
             )
 
         val denials = log.open(recordedTag, marker()).finish()
@@ -725,3 +756,6 @@ class SeatbeltSandboxTest {
         )
     }
 }
+
+/** A settle threshold no recorded read reaches, for the cases about the markers, not the settle (gh:334). */
+private const val NO_SETTLE = Int.MAX_VALUE
