@@ -68,11 +68,13 @@ public interface SandboxedCommand {
 
     /**
      * The denials the sandbox recorded for the process, in order, called once after the process ended and its group was
-     * cleaned up. A provider that reads them from a system log, such as Seatbelt, returns a best effort lower bound
-     * after a short settle window: its markers bound the process in the log, but bursts can arrive late or be dropped
-     * by the kernel without a loss event, so an empty or complete looking list is never proof that nothing was denied
-     * (m5-27). Throws [IncompleteDenialsException] with those it read when it detects an incomplete read (for example a
-     * missing or failed marker, an unreadable log, or denials past its cap).
+     * cleaned up. A silent denial of the profile ([SandboxProfile.silentRead], [SandboxProfile.silentWrite],
+     * [SandboxProfile.silentMachServices]) is blocked but never recorded, so it is never among them. A provider that
+     * reads them from a system log, such as Seatbelt, returns a best effort lower bound after a short settle window: its
+     * markers bound the process in the log, but bursts can arrive late or be dropped by the kernel without a loss event,
+     * so an empty or complete looking list is never proof that nothing was denied (m5-27). Throws
+     * [IncompleteDenialsException] with those it read when it detects an incomplete read (for example a missing or failed
+     * marker, an unreadable log, or denials past its cap).
      */
     public fun denials(): List<SandboxDenial>
 
@@ -182,6 +184,13 @@ public data class SandboxNetwork(
  * - [otherProcesses] lets the process inspect and signal every process outside its sandbox too (m5-26): `xcodebuild
  *   test` watches the test host a simulator started, and stops it. Only a check that holds a resource whose provider
  *   asks for it gets it, an iOS simulator, whose checks already run host commands outside the profile (open question 11).
+ * - [silentRead], [silentWrite] and [silentMachServices] are fixed system noise (gh:334): reads under a [closed] folder,
+ *   writes and mach lookups the rules above deny anyway, which macOS frameworks, the JVM or a shell try on every run. A
+ *   silent denial is blocked, never reported, so it never shows in [SandboxedCommand.denials]. A silent entry never
+ *   opens or closes anything: a silent read applies only where a [closed] folder matches too (review of #338), it sits
+ *   right after the broad deny it quiets, and every later rule still wins, so an
+ *   allow opens it as before, and a path also in [secrets] or [denied], a `sandbox.deny_read` path for example, stays
+ *   denied and reported. A provider may ignore the three fields: it then still denies those operations and reports them.
  */
 public data class SandboxProfile(
     public val writable: List<SandboxPath> = emptyList(),
@@ -202,6 +211,9 @@ public data class SandboxProfile(
     public val otherProcesses: Boolean = false,
     public val unwritable: List<SandboxPath> = emptyList(),
     public val locks: List<SandboxPath> = emptyList(),
+    public val silentRead: List<SandboxPath> = emptyList(),
+    public val silentWrite: List<SandboxPath> = emptyList(),
+    public val silentMachServices: List<String> = emptyList(),
 )
 
 /**
