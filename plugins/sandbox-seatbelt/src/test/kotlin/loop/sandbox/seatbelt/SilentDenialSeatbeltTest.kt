@@ -64,10 +64,11 @@ class SilentDenialSeatbeltTest {
         val script = listOf(controlA, silent, silentAndSecret, controlB).joinToString("; ") { "cat '$it'" } + "; exit 0"
 
         val controls = listOf(controlA, controlB, silentAndSecret).map { it.toString() }
-        val (output, denials) = runUntilReported(listOf("/bin/sh", "-c", script), profile) { found ->
-            val targets = found.map { it.target }
-            controls.all { it in targets }
-        }
+        val (output, denials) =
+            runUntilReported(listOf("/bin/sh", "-c", script), profile) { found ->
+                val targets = found.map { it.target }
+                controls.all { it in targets }
+            }
 
         assertEquals(4, Regex("Operation not permitted").findAll(output).count(), output)
         assertTrue(CONTENT !in output, "a blocked file was read: $output")

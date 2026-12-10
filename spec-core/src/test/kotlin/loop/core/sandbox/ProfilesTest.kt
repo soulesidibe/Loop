@@ -309,7 +309,10 @@ class ProfilesTest {
                 assertFalse(entry.path.startsWith(link.toString()), "the $name profile silences ${entry.path} through the link")
             }
             assertTrue(
-                profile.silentRead.any { it.match == Match.Prefix && it.path.startsWith(home.resolve("Library/Preferences/ByHost").toString()) },
+                profile.silentRead.any {
+                    it.match == Match.Prefix &&
+                        it.path.startsWith(home.resolve("Library/Preferences/ByHost").toString())
+                },
                 "the $name profile has no ByHost prefix under the real home",
             )
         }
