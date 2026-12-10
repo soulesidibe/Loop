@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import loop.core.verify.CloneRoots
+import loop.core.verify.CloneScope
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.HooksConfig
 import loop.core.workspace.HookListener
@@ -58,13 +60,23 @@ class WorktreeHooksTest {
 
     private fun prepare(): Workspace = runBlocking { manager.prepare(key, env) }.getOrThrow()
 
-    /** bl-28: the manager of `workspace.git: clone`, which makes each workspace a clone of the project before the hooks. */
+    /**
+     * bl-28: the manager of `workspace.git: clone`, which makes each workspace a clone of the project before the hooks.
+     * Its git is pinned to the clone workspaces as `WorkspaceClones.of` pins it (bl-253): since Loop-304 it checks a
+     * reused clone out again in a clone whose config the test plants.
+     */
     private val cloneManager =
         WorkspaceManager(
             Workspaces(repo.dir.resolve("workspaces")),
             hooks,
             ShellHookRunner(),
-            WorkspaceClones(repo.dir, WorkspaceGit(repo.env + ("PATH" to System.getenv("PATH").orEmpty()))),
+            WorkspaceClones(
+                repo.dir,
+                WorkspaceGit(
+                    repo.env + ("PATH" to System.getenv("PATH").orEmpty()),
+                    clones = CloneRoots.of(CloneScope(repo.dir.resolve("workspaces"), repo.dir)),
+                ),
+            ),
         )
 
     private fun prepareClone(): Workspace = runBlocking { cloneManager.prepare(key, env) }.getOrThrow()
@@ -452,7 +464,7 @@ class WorktreeHooksTest {
     }
 
     @Test
-    fun `in a clone before_run checks the branch out again, sets the pattern again and is idempotent`() {
+    fun `in a clone a new attempt's prepare checks the branch out again and sets the pattern again, before_run changes nothing`() {
         val workspace = prepareClone()
         workspace.path.resolve("work.txt").writeText("agent work\n")
         repo.git("add", "work.txt", cwd = workspace.path)
@@ -461,23 +473,29 @@ class WorktreeHooksTest {
         repo.git("checkout", "--quiet", "-b", "elsewhere", "main", cwd = workspace.path)
         repo.git("sparse-checkout", "disable", cwd = workspace.path)
 
-        val first = runBlocking { cloneManager.beforeRun(workspace, env)!! }
-        assertTrue(first.ok, first.output)
-        val before = state(workspace)
-        val second = runBlocking { cloneManager.beforeRun(workspace, env)!! }
+        // Loop-304: before_run runs no git in a clone, so it leaves it as it is.
+        val hook = runBlocking { cloneManager.beforeRun(workspace, env)!! }
+        assertTrue(hook.ok, hook.output)
+        assertEquals("elsewhere", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
+        val again = prepareClone()
+        val before = state(again)
+        val first = runBlocking { cloneManager.beforeRun(again, env)!! }
+        prepareClone()
+        val second = runBlocking { cloneManager.beforeRun(again, env)!! }
 
+        assertTrue(first.ok, first.output)
         assertTrue(second.ok, second.output)
-        assertEquals(before, state(workspace))
-        assertEquals("loop/m1-04", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
-        assertEquals("/*\n!/.loop/issues/", repo.git("sparse-checkout", "list", cwd = workspace.path))
-        assertFalse(workspace.path.resolve(".loop/issues").exists())
-        assertEquals(tip, repo.git("rev-parse", "HEAD", cwd = workspace.path))
-        assertEquals("agent work\n", workspace.path.resolve("work.txt").readText())
+        assertEquals(before, state(again))
+        assertEquals("loop/m1-04", repo.git("symbolic-ref", "--short", "HEAD", cwd = again.path))
+        assertEquals("/*\n!/.loop/issues/", repo.git("sparse-checkout", "list", cwd = again.path))
+        assertFalse(again.path.resolve(".loop/issues").exists())
+        assertEquals(tip, repo.git("rev-parse", "HEAD", cwd = again.path))
+        assertEquals("agent work\n", again.path.resolve("work.txt").readText())
         assertEquals(listOf(repo.dir.toString()), repo.worktrees())
     }
 
     @Test
-    fun `in a clone before_run fails on a branch switch that would lose local changes`() {
+    fun `in a clone a new attempt's prepare fails on a branch switch that would lose local changes`() {
         val workspace = prepareClone()
         repo.git("checkout", "--quiet", "-b", "elsewhere", cwd = workspace.path)
         workspace.path.resolve("README.md").writeText("Elsewhere.\n")
@@ -485,26 +503,27 @@ class WorktreeHooksTest {
         repo.commit("elsewhere", cwd = workspace.path)
         workspace.path.resolve("README.md").writeText("Not committed.\n")
 
-        val result = runBlocking { cloneManager.beforeRun(workspace, env)!! }
+        val result = runBlocking { cloneManager.prepare(key, env) }
 
-        assertFalse(result.ok, result.output)
+        val error = result.exceptionOrNull()
+        assertTrue(error is WorkspaceError.Clone, error.toString())
+        assertTrue("check out loop/m1-04" in error.message.orEmpty(), error.message)
         assertEquals("elsewhere", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
         assertEquals("Not committed.\n", workspace.path.resolve("README.md").readText())
     }
 
     @Test
-    fun `before_run heals a clone that never got after_create`() {
+    fun `a clone Loop makes leaves the issues folder out before any hook runs`() {
         workspacePath.parent.createDirectories()
         cloneManager.clones!!.create(workspacePath, key, null)
-        assertTrue(workspacePath.resolve(".loop/issues").exists())
+
+        assertFalse(workspacePath.resolve(".loop/issues").exists())
+        assertEquals("/*\n!/.loop/issues/", repo.git("sparse-checkout", "list", cwd = workspacePath))
+        assertEquals("loop/m1-04", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspacePath))
         val workspace = prepareClone()
         assertFalse(workspace.createdNow)
-
         val result = runBlocking { cloneManager.beforeRun(workspace, env)!! }
-
         assertTrue(result.ok, result.output)
-        assertFalse(workspace.path.resolve(".loop/issues").exists())
-        assertEquals("loop/m1-04", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
     }
 
     @Test
@@ -547,7 +566,7 @@ class WorktreeHooksTest {
     }
 
     @Test
-    fun `a core worktree written in the clone cannot point the hooks at the project`() {
+    fun `a core worktree written in the clone points neither the hooks nor Loop's checkout at the project`() {
         val workspace = prepareClone()
         workspace.path.resolve("README.md").writeText("Agent.\n")
         workspace.path.resolve("planted.txt").writeText("planted\n")
@@ -559,6 +578,7 @@ class WorktreeHooksTest {
         repo.git("config", "core.worktree", repo.dir.toString(), cwd = workspace.path)
 
         val created = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, env, 30_000) }
+        prepareClone()
         val run = runBlocking { cloneManager.beforeRun(workspace, env)!! }
 
         assertTrue(created.ok, created.output)
@@ -569,7 +589,7 @@ class WorktreeHooksTest {
         assertEquals("", repo.git("status", "--porcelain", "--untracked-files=no"))
         assertEquals("main", repo.git("symbolic-ref", "--short", "HEAD"))
         assertEquals(config, repo.dir.resolve(".git/config").readText())
-        // The hooks worked on the clone itself.
+        // Loop's checkout worked on the clone itself.
         assertEquals("Agent.\n", workspace.path.resolve("README.md").readText())
         assertFalse(workspace.path.resolve(".loop/issues").exists())
     }
@@ -590,6 +610,8 @@ class WorktreeHooksTest {
 
         assertFalse(created.ok, created.output)
         assertTrue("is neither a worktree nor a clone of" in created.output, created.output)
+        // Loop-304: is_clone says why it refused.
+        assertTrue("is not a clone of ${repo.dir}: it has a .git/commondir" in created.output, created.output)
         assertFalse(run.ok, run.output)
         assertFalse(remove.ok, remove.output)
         assertTrue("is not a clone of" in remove.output, remove.output)
@@ -824,19 +846,30 @@ class WorktreeHooksTest {
                 )
             }
 
-        // A hook and an fsmonitor: the hooks switch the branch back and set the pattern again, and run neither.
+        // Loop-304: a hook, an fsmonitor and a smudge filter. The hooks run no git in the clone, so none of them runs and
+        // the clone stays where the agent left it.
         repo.git("checkout", "--quiet", "-b", "elsewhere", cwd = workspace.path)
         repo.git("sparse-checkout", "disable", cwd = workspace.path)
         repo.git("config", "core.hooksPath", planted.toString(), cwd = workspace.path)
         repo.git("config", "core.fsmonitor", program.toString(), cwd = workspace.path)
+        repo.git("config", "filter.trap.smudge", "sh $program", cwd = workspace.path)
+        workspace.path.resolve(".git/info/attributes").writeText("* filter=trap\n")
         val first = hooks()
         first.forEach { assertTrue(it.ok, "${it.hook.id}: ${it.output}") }
+        assertFalse(marker.exists(), first.joinToString("\n") { it.output })
+        assertEquals("elsewhere", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
+
+        // Loop's own git of the next attempt switches the branch back and sets the pattern again, and runs neither the
+        // hook nor the fsmonitor (the filter, which Loop's git runs in the git profile, is left out here).
+        repo.git("config", "--unset", "filter.trap.smudge", cwd = workspace.path)
+        prepareClone()
         assertEquals("loop/m1-04", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
         assertFalse(workspace.path.resolve(".loop/issues").exists())
-        assertFalse(marker.exists(), first.joinToString("\n") { it.output })
+        assertFalse(marker.exists())
 
-        // A partial clone promisor on an ext:: URL and loop/m1-04 at an object the clone lacks: the checkout of the
-        // branch would fetch it lazily and run the program. Both hooks fail on the missing object instead.
+        // A partial clone promisor on an ext:: URL and loop/m1-04 at an object the clone lacks: a checkout of the
+        // branch would fetch it lazily and run the program. Loop's reuse fails on the missing object instead, and the
+        // hooks run no git there at all.
         repo.git("config", "--unset", "core.hooksPath", cwd = workspace.path)
         repo.git("config", "--unset", "core.fsmonitor", cwd = workspace.path)
         repo.git("checkout", "--quiet", "elsewhere", cwd = workspace.path)
@@ -844,9 +877,11 @@ class WorktreeHooksTest {
         repo.git("config", "core.repositoryFormatVersion", "1", cwd = workspace.path)
         repo.git("config", "extensions.partialClone", "ext::sh -c touch% $marker", cwd = workspace.path)
         repo.git("config", "protocol.ext.allow", "always", cwd = workspace.path)
+        val reused = runBlocking { cloneManager.prepare(key, env) }
         val second = hooks()
         assertFalse(marker.exists(), second.joinToString("\n") { it.output })
-        second.forEach { assertFalse(it.ok, "${it.hook.id}: ${it.output}") }
+        assertTrue(reused.isFailure, reused.toString())
+        second.forEach { assertTrue(it.ok, "${it.hook.id}: ${it.output}") }
     }
 
     @Test
@@ -858,8 +893,9 @@ class WorktreeHooksTest {
 
         val result = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, env, 30_000) }
 
+        // Taken for a clone: no refusal, and the hook leaves the clone to Loop's git (Loop-304).
         assertTrue(result.ok, result.output)
-        assertFalse(workspace.path.resolve(".loop/issues").exists())
+        assertFalse("is not a clone of" in result.output, result.output)
     }
 
     @Test
