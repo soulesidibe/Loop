@@ -4,7 +4,9 @@ import loop.api.SandboxCommand
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The sandbox of the git Loop runs for itself in a workspace (Loop-302): the workflow's sandbox provider, with the git
@@ -109,12 +111,17 @@ class GitStart(
             } catch (e: Exception) {
                 throw IOException("the ${sandbox.kind} sandbox cannot wrap Loop's git in $workspace: ${e.message ?: e}", e)
             }
-        val grouped = groupLauncher != null
-        builder.command(groupLauncher.orEmpty() + wrapped.argv)
+        val launcher = groupLauncher
+        if (launcher == null) warnOnce(noPerlWarned, "loop: $PERL is missing, a wrapped git and what it starts share Loop's process group")
+        // The locale of the wrapped environment may be one macOS lacks: perl then stays quiet, so stderr stays git's.
+        val quiet = BADLANG !in wrapped.environment
+        val prefix = launcher?.let { it + (if (quiet) "1" else "0") }.orEmpty()
+        builder.command(prefix + wrapped.argv)
         builder.directory(root.toFile())
         builder.environment().clear()
         builder.environment().putAll(wrapped.environment)
-        return Started(wrapped, grouped)
+        if (launcher != null && quiet) builder.environment()[BADLANG] = "0"
+        return Started(wrapped, launcher != null)
     }
 
     /**
@@ -128,9 +135,17 @@ class GitStart(
         @Volatile
         private var leader: Long? = null
 
-        /** The wrapped command started as [process], the leader of its group when [grouped]. */
+        private val stopping = AtomicBoolean(false)
+        private val stopped = CompletableFuture<Unit>()
+
+        /**
+         * The wrapped command started as [process], the leader of its group when [grouped]. The group is killed as soon
+         * as the leader exits, on a thread of its own: a child that holds git's stdout or stderr then lets go of it, so
+         * no caller's read to the end of a pipe waits for it.
+         */
         fun started(process: Process) {
             leader = process.pid()
+            if (grouped) process.onExit().thenRunAsync { stopGroup() }
         }
 
         /** The process ended: what is left in its group is killed first, then [GitWrap.ended]. */
@@ -151,10 +166,19 @@ class GitStart(
             }
         }
 
-        /** Kills the group once: a later call finds no leader. */
+        /** Kills the group once; a later call, from the leader's exit or from the caller, waits for that kill to end. */
         private fun stopGroup() {
-            val pid = synchronized(this) { leader.also { leader = null } } ?: return
-            if (grouped) killGroup(pid)
+            val pid = leader ?: return
+            if (!grouped) return
+            if (stopping.compareAndSet(false, true)) {
+                try {
+                    killGroup(pid)
+                } finally {
+                    stopped.complete(Unit)
+                }
+            } else {
+                runCatching { stopped.get(KILL_WAIT_SECONDS + 1, TimeUnit.SECONDS) }
+            }
         }
     }
 
@@ -163,35 +187,58 @@ class GitStart(
          * Loop-303: the program that starts a wrapped git as the leader of a new process group, then execs it, so every
          * process it starts, a filter and what the filter put in the background, stays in that group unless it leaves it
          * itself. Perl ships with macOS, the one host of a sandbox kind. A failure to make the group or to exec is
-         * printed as a `sandbox-exec:` line with the exit 71, so [check] fails the call as a wrapper failure. Null, and no
-         * group, where `/usr/bin/perl` is missing.
+         * printed as a `sandbox-exec:` line with the exit 71, so [check] fails the call as a wrapper failure. Its first
+         * argument after `--` is `1` when [wrap] set `PERL_BADLANG=0` for perl alone, which it removes before the exec.
+         * Null, and no group, where `/usr/bin/perl` is missing.
          */
         private val groupLauncher: List<String>? =
             PERL.takeIf { Files.isExecutable(Path.of(it)) }?.let {
                 listOf(
                     it,
                     "-e",
-                    "setpgrp(0, 0) or do { print STDERR \"$SANDBOX_LINE loop cannot make a process group: \$!\\n\"; exit 71 };" +
+                    "delete \$ENV{$BADLANG} if shift(@ARGV);" +
+                        " setpgrp(0, 0) or do { print STDERR \"$SANDBOX_LINE loop cannot make a process group: \$!\\n\"; exit 71 };" +
                         " exec { \$ARGV[0] } @ARGV;" +
                         " print STDERR \"$SANDBOX_LINE loop cannot exec \$ARGV[0]: \$!\\n\"; exit 71",
                     "--",
                 )
             }
 
+        private val noPerlWarned = AtomicBoolean(false)
+        private val killStartWarned = AtomicBoolean(false)
+        private val killWaitWarned = AtomicBoolean(false)
+
+        /** Prints [line] on stderr the first time [flag] is seen unset, never again in this process. */
+        private fun warnOnce(
+            flag: AtomicBoolean,
+            line: String,
+        ) {
+            if (flag.compareAndSet(false, true)) System.err.println(line)
+        }
+
         /** Sends `SIGKILL` to the process group [leader] leads, through `kill`; a group already empty is nothing to do. */
         private fun killGroup(leader: Long) {
-            runCatching {
-                val kill =
+            val kill =
+                try {
+                    // The leader's pid stays the group's id while any process of the group lives, so no other process gets
+                    // it; once the group is empty the kill finds no group, unless the pid went to a new group leader since.
                     ProcessBuilder(KILL, "-KILL", "--", "-$leader")
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                         .redirectError(ProcessBuilder.Redirect.DISCARD)
                         .start()
-                kill.outputStream.close()
-                if (!kill.waitFor(KILL_WAIT_SECONDS, TimeUnit.SECONDS)) kill.destroyForcibly()
+                } catch (e: Exception) {
+                    warnOnce(killStartWarned, "loop: cannot start $KILL to stop what a wrapped git left: ${e.message ?: e}")
+                    return
+                }
+            runCatching { kill.outputStream.close() }
+            if (!kill.waitFor(KILL_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                kill.destroyForcibly()
+                warnOnce(killWaitWarned, "loop: $KILL did not stop what a wrapped git left within $KILL_WAIT_SECONDS s")
             }
         }
 
         private const val PERL = "/usr/bin/perl"
+        private const val BADLANG = "PERL_BADLANG"
         private const val KILL = "/bin/kill"
         private const val KILL_WAIT_SECONDS = 10L
 

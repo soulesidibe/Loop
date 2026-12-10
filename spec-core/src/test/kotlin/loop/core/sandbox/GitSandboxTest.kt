@@ -407,6 +407,56 @@ class GitSandboxTest {
     }
 
     @Test
+    fun `a child a wrapped git left with its stdout and stderr open is stopped once git exits, the call returns on time (Loop-303)`() {
+        repository(workspace)
+        val pid = root.resolve("holder.pid")
+        // The child keeps git's stdout and stderr: a read to the end of either waits for it, unless its group is killed.
+        val fake =
+            FakeSandbox(argvOf = { listOf("sh", "-c", "sleep 30 & echo \$! > '$pid'; exec \"\$@\"", "sh") + it.argv })
+        val git = WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(gitSandbox(fake)))
+
+        fun timed(
+            what: String,
+            call: () -> Unit,
+        ) {
+            if (pid.exists()) Files.delete(pid)
+            val start = System.nanoTime()
+            call()
+            val took = (System.nanoTime() - start) / 1_000_000_000.0
+            assertTrue(took < 10, "$what returned after $took s, the child kept its pipe")
+            assertTrue(pid.exists(), "$what never ran the wrapped command")
+            assertFalse(aliveNow(pid), "the child of $what still runs")
+        }
+
+        timed("run") { assertEquals(0, git.run(workspace, "status", "--porcelain").code) }
+        timed("stream") { assertEquals(0, git.stream(workspace, listOf("ls-files", "-z")) { it.readAllBytes() }) }
+        timed("diff_policy") {
+            CoreChecks.diffPolicy(
+                CheckConfig.DiffPolicy(protect = emptyList(), base = "HEAD"),
+                workspace,
+                hostEnv,
+                CloneRoots.NONE,
+                sandboxes = GitSandboxes.of(gitSandbox(fake)),
+            )
+        }
+    }
+
+    @Test
+    fun `a locale the host lacks leaves the first stderr line git's, the group launcher stays quiet (Loop-303)`() {
+        repository(workspace)
+        val env = hostEnv + ("LC_ALL" to "zz_ZZ.UTF-8")
+        // The wrapped command tells on stdout whether perl's variable reached it: it must not.
+        val shows = listOf("sh", "-c", "echo \"badlang=\${PERL_BADLANG-unset}\"; exec \"\$@\"", "sh")
+        val git = WorkspaceGit(env).withSandbox(GitSandboxes.of(gitSandbox(FakeSandbox(argvOf = { shows + it.argv }))))
+
+        val failed = git.run(workspace, "rev-parse", "--verify", "--quiet", "no-such-ref")
+
+        assertTrue(failed.code != 0)
+        assertEquals("", failed.stderr, "perl spoke on git's stderr")
+        assertEquals("badlang=unset", failed.stdout.trim())
+    }
+
+    @Test
     fun `the restore on the workspace held aside deletes in the wrapped git, with the result of an in place restore (Loop-303)`() {
         val inPlace = workspaceRoot.resolve("v-2").createDirectories()
         for (dir in listOf(workspace, inPlace)) {
@@ -448,6 +498,24 @@ class GitSandboxTest {
         val held = WorkspaceHold.heldPath(workspace)
         assertTrue(cleans.all { it.cwd == held }, "${cleans.map { it.cwd }}")
         assertFalse(held.exists())
+    }
+
+    @Test
+    fun `a failed delete of the held restore names the first stderr line of the wrapped git (Loop-303)`() {
+        repository(workspace)
+        workspace.resolve("new.txt").writeText("untracked\n")
+        val failing = listOf("sh", "-c", "echo 'fatal: the clean failed here' >&2; exit 1")
+        val fake = FakeSandbox(argvOf = { if ("clean" in it.argv) failing else listOf(wrapper.toString()) + it.argv })
+
+        val failure =
+            WorkspaceFingerprinter(WorkspaceGit(hostEnv))
+                .withSandbox(GitSandboxes.of(gitSandbox(fake)))
+                .withHold { true }
+                .restore(workspace)
+                .exceptionOrNull()
+
+        val message = failure?.message.orEmpty()
+        assertTrue("git clean exited with code 1" in message && "fatal: the clean failed here" in message, message)
     }
 
     /** Every path under [dir] but git's own folders, with the text of each file, never through a link. */
