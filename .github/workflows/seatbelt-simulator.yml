@@ -49,6 +49,7 @@ jobs:
     env:
       LOOP_SEATBELT_REQUIRED: "1"
       LOOP_SEATBELT_EXCLUDE_SIMULATOR: "1"
+      LOOP_SEATBELT_GRADLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,5 +72,5 @@ jobs:
       # Omit -PseatbeltTests so isFailOnNoMatchingTests stays true and a renamed method fails instead of passing with 0 tests.
       - run: ./gradlew :cli:test --tests 'loop.cli.AgentProfileSeatbeltTest.*Gradle*' -x :cli:installDist -x :cli:generateTestCdsArchive
 
-      # Pre-resolve test dependencies so the offline nested Gradle check-profile guard has every jar in GRADLE_USER_HOME.
-      - run: ./gradlew :spec-core:testClasses :plugins:runner-acp:testClasses :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest' -x :cli:installDist -x :cli:generateTestCdsArchive
+      # Pre-resolve every module and distribution artifact the offline nested Gradle check-profile guard needs in GRADLE_USER_HOME.
+      - run: ./gradlew :spec-core:testClasses :plugins:runner-acp:testClasses :cli:installDist :cli:generateTestCdsArchive :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest'

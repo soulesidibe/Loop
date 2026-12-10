@@ -67,9 +67,16 @@ tasks.withType<Test>().configureEach {
     // across agent and check runs never hands a deleted TMPDIR to test subprocesses such as `loop run`.
     doFirst {
         val testTask = this as Test
-        val liveTmp = System.getenv("TMPDIR")?.takeIf { it.isNotBlank() && File(it).isDirectory }
-        if (liveTmp != null) {
-            testTask.environment("TMPDIR", liveTmp)
+        val rawTmp = System.getenv("TMPDIR")
+        if (rawTmp != null) {
+            if (rawTmp.isNotBlank() && File(rawTmp).isDirectory) {
+                testTask.environment("TMPDIR", rawTmp)
+            } else {
+                testTask.logger.warn(
+                    "TMPDIR is set to '{}' which is not an existing directory; keeping test task TMPDIR unchanged",
+                    rawTmp,
+                )
+            }
         }
     }
     testLogging {

@@ -780,26 +780,32 @@ class ProtectedRootsCheckTest {
         val repo = scratch.resolve("unreadable-home-repo").createDirectories()
         initGitRepo(repo)
         repo.resolve("README.md").writeText("hello\n")
+        val hooks = repo.resolve(".agents").createDirectories().resolve("hooks.json")
+        hooks.writeText("""{"hooks":[]}""")
         git(repo, "add", ".")
         git(repo, "commit", "-m", "base")
         val baseSha = git(repo, "rev-parse", "HEAD").trim()
 
         val closedHome = scratch.resolve("closed-home").createDirectories()
         val gitconfig = closedHome.resolve(".gitconfig").also { it.writeText("[user]\n\tname = Owner\n") }
-        val ignore =
-            closedHome
-                .resolve(".config/git")
-                .createDirectories()
-                .resolve("ignore")
-                .also { it.writeText("*.tmp\n") }
+        val gitConfigDir = closedHome.resolve(".config/git").createDirectories()
+        val ignore = gitConfigDir.resolve("ignore").also { it.writeText("*.tmp\n") }
+        val attributes = gitConfigDir.resolve("attributes").also { it.writeText("*.json text\n") }
         gitconfig.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
         ignore.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
+        attributes.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
         try {
             val closedEnv = mapOf("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"), "HOME" to closedHome.toString())
+            // With a committed protected root, refusal exercises ls-tree, ls-files, and hash-object under closedEnv.
             assertNull(ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = closedEnv))
+
+            hooks.writeText("""{"hooks":[{"cmd":"edited"}]}""")
+            val edited = ProtectedRootsCheck.refusal(repo, baseSha, baseEnv = closedEnv)
+            assertTrue(edited != null && ".agents/hooks.json" in edited, "$edited")
         } finally {
             gitconfig.setPosixFilePermissions(PosixFilePermissions.fromString("rw-r--r--"))
             ignore.setPosixFilePermissions(PosixFilePermissions.fromString("rw-r--r--"))
+            attributes.setPosixFilePermissions(PosixFilePermissions.fromString("rw-r--r--"))
         }
     }
 

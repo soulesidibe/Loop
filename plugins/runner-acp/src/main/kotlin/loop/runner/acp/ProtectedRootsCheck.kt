@@ -45,9 +45,12 @@ internal object ProtectedRootsCheck {
     private val KEPT_ENV: Set<String> = setOf("PATH", "HOME", "LANG", "LANGUAGE")
 
     /**
-     * Safe git command-line pins matching `WorkspaceGit.PINS` + `WorkspaceGit.MORE_PINS`, placed
+     * Safe git command-line pins based on `WorkspaceGit.PINS` + `WorkspaceGit.MORE_PINS`, placed
      * before every git subcommand so agent-writable `.git/config` or `refs/replace/` cannot alter
-     * what Loop executes or reads.
+     * what Loop executes or reads. Intentionally adds `core.excludesFile=/dev/null` and
+     * `core.attributesFile=/dev/null` (unlike `WorkspaceGit`, which keeps host-side global ignores
+     * for workspace status) so this check never reads the owner's closed `~/.config/git/ignore` or
+     * `~/.config/git/attributes` under the check sandbox.
      */
     internal val GIT_PINS: List<String> =
         listOf(
@@ -66,8 +69,13 @@ internal object ProtectedRootsCheck {
         ).flatMap { listOf("-c", it) } + "--no-replace-objects"
 
     /**
-     * `PATH`, `HOME` and the locale of [baseEnv], no prompt, no grafts, and lazy fetch off (bl-246): a promisor the
-     * agent sets in the workspace's config, with a ref at a missing object, would otherwise run its program here.
+     * `PATH`, `HOME` and the locale of [baseEnv], no prompt, no grafts, lazy fetch off (bl-246),
+     * and global and system git config disabled (`GIT_CONFIG_GLOBAL=/dev/null`,
+     * `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`). Unlike `WorkspaceGit.minimal`, this
+     * intentionally ignores user and system git config so the check never touches the owner's closed
+     * `~/.gitconfig` inside the check sandbox. Because global and system `safe.directory` entries do
+     * not apply, a workspace owned by another user fails closed; Loop creates its own workspaces, so
+     * that case is rare.
      */
     internal fun minimalGitEnv(
         baseEnv: Map<String, String>,
