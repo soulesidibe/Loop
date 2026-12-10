@@ -76,6 +76,6 @@ jobs:
       # `:plugins:runner-acp`, and `:cli`), build the distribution/CDS archive, and populate the local Gradle build cache
       # before the offline nested check runs. Keeping this in its own step avoids parallel contention and ensures jars and
       # cache entries are ready before CheckBuildSeatbeltTest starts, independent of earlier steps.
-      - run: ./gradlew :spec-core:test --tests 'loop.core.sandbox.ProfilesTest' :plugins:runner-acp:test --tests 'loop.runner.acp.AgyVersionTest' :cli:test --tests 'loop.cli.AgentEnvAllowListTest' :cli:installDist :cli:generateTestCdsArchive
+      - run: ./gradlew :spec-core:test --tests 'loop.core.sandbox.ProfilesTest' :plugins:runner-acp:test --tests 'loop.runner.acp.AgyVersionTest' :cli:test --tests 'loop.cli.AgentEnvRemovedNamesTest' :cli:installDist :cli:generateTestCdsArchive
 
       - run: ./gradlew :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest'
