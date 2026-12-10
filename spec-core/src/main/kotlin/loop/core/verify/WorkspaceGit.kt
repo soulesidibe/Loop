@@ -26,7 +26,11 @@ import kotlin.time.Duration.Companion.minutes
  * signature check, no gpg program, no automatic gc or maintenance, no replace refs), only `PATH`,
  * `HOME` and the locale of [env] ([minimal]: no token, no Anthropic key, no `GIT_` variable that could point git at
  * another repository) plus `GIT_TERMINAL_PROMPT=0` and, last, [NO_LAZY_FETCH] (bl-246), and is stopped with what it started after [timeout]. Filters and
- * merge drivers a `.gitattributes` names can still run as Loop's user: bl-55 and M5 own that cure.
+ * merge drivers the workspace's config names run with it: under `sandbox.kind: none` as Loop's user, under any other
+ * kind in the git profile (Loop-302), since every process starts through [GitStart] with [sandboxes], read per call.
+ * A root that is, or is inside, a workspace then starts wrapped, the enclosing workspace as the profile's workspace,
+ * and a sandbox failure fails the call with an [IOException], never a host side git. Git in the project and in a
+ * temporary repository stays host side.
  *
  * bl-253: in a clone workspace, a root [clones] covers in `workspace.git: clone`, every git process first passes
  * [CloneLayout] (a refusal runs no git and fails the call with an [IOException] naming the path or the key), then
@@ -41,9 +45,17 @@ class WorkspaceGit(
     private val workTreeLimits: WorkTreeLimits = WorkTreeLimits(),
     /** bl-253: the clone workspaces of the workflow in effect, none by default (`hooks` mode). */
     private val clones: CloneRoots = CloneRoots.NONE,
+    /** Loop-302: the sandbox of git in a workspace under the workflow in effect, none by default. */
+    private val sandboxes: GitSandboxes = GitSandboxes.NONE,
 ) {
     /** This git with [roots] as its clone workspaces, every other setting kept (bl-253). */
-    fun withClones(roots: CloneRoots): WorkspaceGit = WorkspaceGit(env, git, timeout, startProcess, workTreeLimits, roots)
+    fun withClones(roots: CloneRoots): WorkspaceGit = WorkspaceGit(env, git, timeout, startProcess, workTreeLimits, roots, sandboxes)
+
+    /** This git with [sandboxes] as the sandbox of git in a workspace, every other setting kept (Loop-302). */
+    fun withSandbox(sandboxes: GitSandboxes): WorkspaceGit =
+        WorkspaceGit(env, git, timeout, startProcess, workTreeLimits, clones, sandboxes)
+
+    private val gitStart = GitStart(sandboxes)
 
     /**
      * A switch that stops the git commands and the hashing of one read, such as [workTree], from another thread (bl-149):
@@ -111,7 +123,7 @@ class WorkspaceGit(
         read: (InputStream) -> Unit,
     ): Int {
         val builder = ProcessBuilder(command(root, args)).redirectError(ProcessBuilder.Redirect.DISCARD)
-        return start(builder, extra, cancellation, pinsFor(root, cancellation)) { process ->
+        return start(builder, extra, cancellation, pinsFor(root, cancellation), root, args, stderrOf = null) { process ->
             process.inputStream.use(read)
             process.waitFor()
         }
@@ -128,7 +140,7 @@ class WorkspaceGit(
         cancellation: Cancellation? = null,
     ): Outcome {
         val builder = ProcessBuilder(command(root, args.toList()))
-        return start(builder, extra, cancellation, pinsFor(root, cancellation)) { process ->
+        return start(builder, extra, cancellation, pinsFor(root, cancellation), root, args.toList(), stderrOf = { it.stderr }) { process ->
             collect(process)
         }
     }
@@ -158,7 +170,8 @@ class WorkspaceGit(
     fun refStorage(config: Path): List<String> {
         val outside = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath()
         val args = listOf("config", "--file", config.toString(), "--no-includes", "--get-all", "extensions.refstorage")
-        val outcome = start(ProcessBuilder(command(outside, args)), emptyMap(), null, pins = null, ::collect)
+        // Loop-302: the temporary folder is in no workspace, so this git stays host side, as the layout check needs.
+        val outcome = start(ProcessBuilder(command(outside, args)), emptyMap(), null, pins = null, outside, args, { it.stderr }, ::collect)
         return when (outcome.code) {
             0 ->
                 outcome.stdout
@@ -615,11 +628,20 @@ class WorkspaceGit(
         args: List<String>,
     ): List<String> = listOf(git) + PINS + listOf("-C", root.toString()) + MORE_PINS + args
 
+    /**
+     * Starts git as [builder] says in [root], running [args], and hands it to [body]. Loop-302: through [GitStart], so a
+     * root in a workspace under the sandbox in effect starts wrapped in the git profile; [stderrOf] reads the stderr of
+     * [body]'s result, null when [body] does not read it, whose stderr is then read here. A wrapper failure fails the
+     * call before [body]'s result is handed back.
+     */
     private fun <T> start(
         builder: ProcessBuilder,
         extra: Map<String, String>,
         cancellation: Cancellation?,
         pins: Map<String, String>?,
+        root: Path,
+        args: List<String>,
+        stderrOf: ((T) -> String)?,
         body: (Process) -> T,
     ): T {
         cancellation?.check()
@@ -631,7 +653,33 @@ class WorkspaceGit(
         pins?.let { builder.environment().putAll(it) }
         // bl-246: last, so no extra turns it back on. A promisor the agent configures never runs as the operator.
         builder.environment()[NO_LAZY_FETCH] = "1"
+        // Loop-302: the environment stays this minimal one with its pins last; the wrap only adds what the sandbox needs.
+        val wrap = gitStart.wrap(builder, root)
+        if (wrap == null) return started(builder, cancellation, body = body)
+        try {
+            val drained = if (stderrOf == null) StderrTail() else null
+            if (drained != null) builder.redirectError(ProcessBuilder.Redirect.PIPE)
+            var code = -1
+            val result =
+                started(builder, cancellation, drained) { process ->
+                    body(process).also { code = process.waitFor() }
+                }
+            GitStart.check(code, stderrOf?.invoke(result) ?: drained?.text().orEmpty())
+            wrap.ended(GitStart.readsDenials(args, code))
+            return result
+        } finally {
+            wrap.close()
+        }
+    }
+
+    private fun <T> started(
+        builder: ProcessBuilder,
+        cancellation: Cancellation?,
+        drained: StderrTail? = null,
+        body: (Process) -> T,
+    ): T {
         val process = startProcess(builder)
+        drained?.drain(process)
         cancellation?.started(process)
         val timedOut = AtomicBoolean(false)
         val watchdog =
@@ -658,6 +706,42 @@ class WorkspaceGit(
         } finally {
             watchdog.cancel(false)
             if (process.isAlive) stop(process)
+        }
+    }
+
+    /**
+     * The first [STDERR_MAX] bytes of the stderr of a wrapped git whose caller discards it (Loop-302), read on a thread of
+     * its own so a full pipe never blocks git: enough to tell a `sandbox-exec:` line from git's own.
+     */
+    private class StderrTail {
+        private val kept = ByteArrayOutputStream()
+        private var reader: Thread? = null
+
+        fun drain(process: Process) {
+            reader =
+                Thread {
+                    runCatching {
+                        process.errorStream.use { input ->
+                            val buffer = ByteArray(STDERR_MAX)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                synchronized(kept) {
+                                    val room = STDERR_MAX - kept.size()
+                                    if (room > 0) kept.write(buffer, 0, minOf(read, room))
+                                }
+                            }
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+        }
+
+        fun text(): String {
+            reader?.join(STDERR_WAIT_MS)
+            return synchronized(kept) { kept.toString(Charsets.UTF_8) }
         }
     }
 
@@ -753,6 +837,10 @@ class WorkspaceGit(
         private const val MAX_PATH_CHARS = 100
 
         private const val CANCELLED = "the git read was cancelled"
+
+        /** The most of a wrapped git's discarded stderr kept, and the longest wait for its end once git exited (Loop-302). */
+        private const val STDERR_MAX = 8 * 1024
+        private const val STDERR_WAIT_MS = 5_000L
 
         /** Stops [process] and what it started. */
         private fun stop(process: Process) {
