@@ -65,9 +65,10 @@ internal interface DenialReader {
  * times out within [markTimeout], [DenialReader.finish] fails fast with [IncompleteDenialsException] and whatever a
  * single read finds. Otherwise the store is read again, each pause twice the last from half a second up to 8 seconds,
  * until both markers show within [readTimeout] (2 minutes by default). Once both markers show, a bounded settle re-read
- * runs once the read holds at least [settleMinDenials] denials (1 by default since gh:334: it was 16, measured on one
- * arm64 Mac where every small read was complete on the first read, but a run of 3 denials lost 2 of them on the macOS 26
- * CI runner once the silent rules took away the noise that used to push nearly every run past 16).
+ * runs once the read holds at least [settleMinDenials] denials, 0 by default since gh:334, so every read settles. It was
+ * 16, measured on one arm64 Mac where every small read was complete on the first read, but once the silent rules took
+ * away the noise that pushed nearly every run past 16, the macOS 26 CI runner lost 2 of a hook's 3 denials, then the one
+ * denial of an agent turn whose first complete read showed none.
  * When it runs, it pauses [settlePause] (1 second, doubling up to [settleMaxPause]) until two reads in a row return the
  * same denials, for at most [settleTimeout] (10 seconds) and within [readTimeout], keeping the read with the most
  * denials (so a shorter or failed re-read never drops earlier denials). Detected incomplete reads (a missing or failed
@@ -336,8 +337,8 @@ internal class UnifiedLog(
         /** Longest total settle window after both markers appear. */
         val SETTLE_TIMEOUT: Duration = 10.seconds
 
-        /** Minimum denial count on the first complete marker read that triggers the settle re-read: any denial (gh:334). */
-        const val SETTLE_MIN_DENIALS: Int = 1
+        /** Minimum denial count on the first complete marker read that triggers the settle re-read: none, so always (gh:334). */
+        const val SETTLE_MIN_DENIALS: Int = 0
 
         /** The longest one `log show` may run: a read once took over 100 seconds on macOS 27, over hours of log. */
         val MAX_CALL: Duration = 60.seconds

@@ -54,7 +54,7 @@ Each sandboxed hook gets a temporary folder `loop-hook-p<pid>-*` in the user tem
 
 A hook script that writes anywhere else, a file of the project or a folder of the home, fails under the sandbox. Each denial is a `sandbox_denied` event of the process kind `hook` after the hook's `hook_finished`. `sh` and the tools it starts look up `com.apple.system.notification_center` and `com.apple.system.opendirectoryd.libinfo` as they start, and the hook does without them. They stay reported: #334 (2026-12-10) made only high volume noise a [silent denial](plugins/sandbox-seatbelt.md#silent-denials). A hook may write `/dev/tty`, as a check may: it runs in a session of its own, with no terminal, so that open reaches none. With `kind: none`, or no `sandbox:` block, the hooks run as before. The notice hooks, `on_human_needed` (which runs `terminal-notifier`), `on_token_threshold` and `on_budget_warning`, always run on the host.
 
-**What it costs.** Seatbelt hands back a hook's denials from the unified log once the hook exits, so each sandboxed hook takes about 1 to 2 seconds more, and up to about 10 more only when it trips 16 or more denials. An Attempt runs `before_run` and `after_run`, and a new Workspace `after_create`, so an Attempt pays about 2 to 4 seconds.
+**What it costs.** Seatbelt hands back a hook's denials from the unified log once the hook exits, so each sandboxed hook takes about 1 to 2 seconds more, and since #334 (2026-12-10) about 1 to 2 more for a second read of the log, up to about 10 more while its denials keep arriving. An Attempt runs `before_run` and `after_run`, and a new Workspace `after_create`, so an Attempt pays about 4 to 8 seconds.
 
 ## Branch
 

@@ -13,6 +13,7 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,17 +28,22 @@ import kotlin.test.assertTrue
  */
 @ExtendWith(FailuresOnConsole::class)
 class SilentDenialSeatbeltTest {
-    @BeforeEach
-    fun realSeatbelt() = RealSeatbelt.require()
+    private lateinit var workspace: Path
+    private lateinit var closed: Path
 
-    private val workspace: Path = Files.createTempDirectory("silent-workspace").toRealPath()
-    private val closed: Path = Files.createTempDirectory("silent-closed").toRealPath()
+    /** Skips before any folder is made; the folders are made only for a case that runs. */
+    @BeforeEach
+    fun realSeatbelt() {
+        RealSeatbelt.require()
+        workspace = Files.createTempDirectory("silent-workspace").toRealPath()
+        closed = Files.createTempDirectory("silent-closed").toRealPath()
+    }
 
     @OptIn(ExperimentalPathApi::class)
     @AfterEach
     fun cleanUp() {
-        workspace.deleteRecursively()
-        closed.deleteRecursively()
+        if (::workspace.isInitialized) workspace.deleteRecursively()
+        if (::closed.isInitialized) closed.deleteRecursively()
     }
 
     /**
@@ -50,20 +56,23 @@ class SilentDenialSeatbeltTest {
     ): Pair<String, List<SandboxDenial>> {
         val wrapped =
             SeatbeltProvider().create().wrap(SandboxCommand(argv, workspace, mapOf("PATH" to "/usr/bin:/bin")), profile)
+        // The output goes to a file, so a full pipe can never hold the process while the case waits for it.
+        val log = Files.createTempFile(workspace, "output", ".txt")
         try {
             val process =
                 ProcessBuilder(wrapped.argv)
                     .directory(workspace.toFile())
                     .redirectErrorStream(true)
+                    .redirectOutput(log.toFile())
                     .also {
                         it.environment().clear()
                         it.environment().putAll(wrapped.environment)
                     }.start()
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
+                process.destroyForcibly().waitFor(STOP_SECONDS, TimeUnit.SECONDS)
                 throw AssertionError("$argv did not end within $TIMEOUT_SECONDS seconds")
             }
-            val output = process.inputStream.readAllBytes().decodeToString()
+            val output = log.readText()
             // Throws IncompleteDenialsException, failing the case, when the read is incomplete.
             return output to wrapped.denials()
         } finally {
@@ -172,6 +181,7 @@ class SilentDenialSeatbeltTest {
     private companion object {
         const val MAX_RERUNS = 2
         const val TIMEOUT_SECONDS = 60L
+        const val STOP_SECONDS = 5L
         val ID = listOf("/usr/bin/id", "-un")
         const val CONTENT = "not for the sandbox"
         const val LIBINFO = "com.apple.system.opendirectoryd.libinfo"
