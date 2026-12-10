@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.Path
@@ -24,17 +25,27 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Guard that runs a representative slice of Loop's own Gradle build inside the real Seatbelt check profile built by
- * [checkSandboxFor] from a workflow matching Loop's own sandbox configuration.
+ * Opt-in guard that runs a representative slice of Loop's own Gradle build inside the real Seatbelt check profile built
+ * by [checkSandboxFor] from a workflow matching Loop's own sandbox configuration.
+ *
+ * Note: this test clones committed `HEAD` of the repository into an isolated workspace so the nested Gradle build never
+ * writes to the outer checkout's `.gradle/` or `build/` folders. Local uncommitted changes are not tested by it.
  *
  * The test home intentionally contains `.gitconfig`, `.config/git/config`, `.config/git/ignore`, and
  * `.config/git/attributes` (all denied by the check profile), and the slice runs twice in separate checks so the
- * second check reuses the configuration cache after the first check's `TMPDIR` has been deleted. Skipped per push when
- * `LOOP_SEATBELT_EXCLUDE_GRADLE=1` is set and run nightly in `seatbelt-simulator.yml`, and skipped off macOS or inside
- * an outer sandbox like the other real Seatbelt tests.
+ * second check reuses the configuration cache after the first check's `TMPDIR` has been deleted.
+ *
+ * Opt in by setting `LOOP_SEATBELT_GRADLE=1` (used by the nightly `seatbelt-gradle` job in `seatbelt-simulator.yml`),
+ * so local macOS `./gradlew build` runs stay fast. Also skipped when `LOOP_SEATBELT_EXCLUDE_GRADLE=1` is set, off
+ * macOS, or inside an outer sandbox like the other real Seatbelt tests.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith(FailuresOnConsole::class)
+@EnabledIfEnvironmentVariable(
+    named = "LOOP_SEATBELT_GRADLE",
+    matches = "1",
+    disabledReason = "Opt-in nested Gradle check-profile guard; set LOOP_SEATBELT_GRADLE=1 or run seatbelt-simulator.yml",
+)
 @DisabledIfEnvironmentVariable(
     named = "LOOP_SEATBELT_EXCLUDE_GRADLE",
     matches = "1",
@@ -70,6 +81,7 @@ class CheckBuildSeatbeltTest {
         val project = root.resolve("project").createDirectories()
         val workspaces = project.resolve("workspaces").createDirectories()
         workspace = workspaces.resolve("Check-1")
+        println("CheckBuildSeatbeltTest: cloning committed HEAD of $repoRoot (uncommitted changes are not included)")
         IsolatedGit.run(workspaces, "clone", "-q", repoRoot.toString(), workspace.toString(), identity = false, timeoutSeconds = 120)
 
         val workflowFile =
@@ -132,21 +144,22 @@ class CheckBuildSeatbeltTest {
     @Test
     fun `representative Loop Gradle build slice passes in the check profile across configuration cache reuse with closed git config`() {
         val gradleCommand =
-            "./gradlew --no-daemon --offline " +
-                "-Dorg.gradle.java.home='$javaHome' " +
-                "-Pkotlin.compiler.execution.strategy=in-process " +
-                ":cli:generateBuildInfo " +
-                ":spec-core:test --rerun --tests 'loop.core.verify.WorkspaceGitTest' " +
-                "--tests 'loop.core.delivery.PullRequestDeliveryTest' " +
-                ":plugins:runner-acp:test --rerun --tests 'loop.runner.acp.ProtectedRootsCheckTest' " +
-                ":cli:test --rerun --tests 'loop.cli.BuildInfoTest' --tests 'loop.cli.OwnWorkflowTest' " +
-                "--tests 'loop.cli.RunCommandTest.store lives under LOOP_HOME*' " +
-                "--tests 'loop.cli.ClaudeCodeRunCommandTest.m3-12 two hard limit rotations*'"
+            buildString {
+                append("./gradlew --no-daemon --offline ")
+                append("-Dorg.gradle.java.home='$javaHome' ")
+                append("-Pkotlin.compiler.execution.strategy=in-process ")
+                append(":cli:generateBuildInfo ")
+                SLICE_TARGETS.groupBy { it.task }.forEach { (task, targets) ->
+                    append("$task --rerun ")
+                    targets.forEach { target -> append("--tests '${target.filter}' ") }
+                }
+            }.trim()
 
         // Check 1 stores the configuration cache under its own loop-check-* TMPDIR, which CoreCheckRunner deletes at exit.
         val first = runCheck(gradleCommand)
         assertNull(first.couldNotRun, describe(first))
         assertTrue(first.passed, "first check (cold configuration cache) failed: ${describe(first)}")
+        assertAllTargetsPassed("first check", first)
         val buildInfo = workspace.resolve("cli/build/build-info/build-info.properties").readText()
         assertFalse("version=unknown" in buildInfo, "GitVersionSource fell back to unknown: $buildInfo")
 
@@ -154,10 +167,23 @@ class CheckBuildSeatbeltTest {
         val second = runCheck(gradleCommand)
         assertNull(second.couldNotRun, describe(second))
         assertTrue(second.passed, "second check (reused configuration cache) failed: ${describe(second)}")
+        assertAllTargetsPassed("second check", second)
         assertTrue(
             "Reusing configuration cache." in second.output || "Configuration cache entry reused." in second.output,
             "second check did not reuse the configuration cache: ${describe(second)}",
         )
+    }
+
+    private fun assertAllTargetsPassed(
+        label: String,
+        result: CheckResult,
+    ) {
+        SLICE_TARGETS.forEach { target ->
+            assertTrue(
+                target.expectedOutput in result.output,
+                "$label did not run expected test '${target.expectedOutput}' (filter '${target.filter}'): ${describe(result)}",
+            )
+        }
     }
 
     private fun runCheck(script: String): CheckResult =
@@ -168,8 +194,64 @@ class CheckBuildSeatbeltTest {
     private fun describe(result: CheckResult): String =
         "exit ${result.exitCode}, could not run: ${result.couldNotRun}, output tail:\n${result.output.takeLast(MAX_SHOWN)}"
 
+    private data class SliceTarget(
+        val task: String,
+        val filter: String,
+        val expectedOutput: String,
+    )
+
     private companion object {
         const val TIMEOUT_MS = 600_000L
         const val MAX_SHOWN = 4_000
+
+        /**
+         * Representative targets across all three modules that failed inside the check profile. Each entry declares the
+         * Gradle `--tests` filter alongside an expected `PASSED` output marker so a renamed test fails explicitly.
+         */
+        val SLICE_TARGETS: List<SliceTarget> =
+            listOf(
+                SliceTarget(
+                    task = ":spec-core:test",
+                    filter = "loop.core.verify.WorkspaceGitTest",
+                    expectedOutput = "WorkspaceGitTest > ",
+                ),
+                SliceTarget(
+                    task = ":spec-core:test",
+                    filter = "loop.core.delivery.PullRequestDeliveryTest",
+                    expectedOutput = "PullRequestDeliveryTest > ",
+                ),
+                SliceTarget(
+                    task = ":plugins:runner-acp:test",
+                    filter = "loop.runner.acp.ProtectedRootsCheckTest",
+                    expectedOutput = "ProtectedRootsCheckTest > ",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    filter = "loop.cli.BuildInfoTest",
+                    expectedOutput = "BuildInfoTest > ",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    filter = "loop.cli.OwnWorkflowTest",
+                    expectedOutput = "OwnWorkflowTest > ",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    filter = "loop.cli.LoopFixtureTest",
+                    expectedOutput = "LoopFixtureTest > ",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    filter = "loop.cli.RunCommandTest.store lives under LOOP_HOME*",
+                    expectedOutput = "RunCommandTest > store lives under LOOP_HOME and every row has a project id() PASSED",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    filter = "loop.cli.ClaudeCodeRunCommandTest.m3-12 two hard limit rotations*",
+                    expectedOutput =
+                        "ClaudeCodeRunCommandTest > m3-12 two hard limit rotations in a row without a new commit park " +
+                            "the issue with split_issue and say so() PASSED",
+                ),
+            )
     }
 }
