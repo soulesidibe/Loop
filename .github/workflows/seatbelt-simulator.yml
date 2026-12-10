@@ -72,5 +72,6 @@ jobs:
       # Omit -PseatbeltTests so isFailOnNoMatchingTests stays true and a renamed method fails instead of passing with 0 tests.
       - run: ./gradlew :cli:test --tests 'loop.cli.AgentProfileSeatbeltTest.*Gradle*' -x :cli:installDist -x :cli:generateTestCdsArchive
 
-      # Pre-resolve every module and distribution artifact the offline nested Gradle check-profile guard needs in GRADLE_USER_HOME.
-      - run: ./gradlew :spec-core:testClasses :plugins:runner-acp:testClasses :cli:installDist :cli:generateTestCdsArchive :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest'
+      # Pre-resolve every runtime classpath and distribution artifact the offline nested Gradle check-profile guard needs
+      # (`testClasses` resolves only compile classpaths, missing runtime transitive jars such as okio-jvm).
+      - run: ./gradlew :spec-core:test --tests 'loop.core.delivery.PullRequestDeliveryTest' :plugins:runner-acp:test --tests 'loop.runner.acp.ProtectedRootsCheckTest' :cli:installDist :cli:generateTestCdsArchive :cli:test --tests 'loop.cli.CheckBuildSeatbeltTest'
