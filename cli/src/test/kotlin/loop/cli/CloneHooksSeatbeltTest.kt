@@ -134,7 +134,8 @@ class CloneHooksSeatbeltTest {
         val git =
             WorkspaceGit(hostEnv, clones = CloneRoots.of(CloneScope(workflow.workspaceRoot, repo.dir)))
                 .withSandbox(GitSandboxes.of(gitSandbox))
-        val hooks = HooksConfig(afterCreate = hook("worktree-after-create.sh"), beforeRun = hook("worktree-before-run.sh"), timeoutMs = 60_000)
+        val hooks =
+            HooksConfig(afterCreate = hook("worktree-after-create.sh"), beforeRun = hook("worktree-before-run.sh"), timeoutMs = 60_000)
         manager = WorkspaceManager(Workspaces(workflow.workspaceRoot), hooks, runner, WorkspaceClones(repo.dir, git))
         logHold = RealSeatbelt.holdLog(CloneHooksSeatbeltTest::class.java)
     }
@@ -208,7 +209,10 @@ class CloneHooksSeatbeltTest {
                 "git -C \"\$PWD\" -c core.hooksPath=/dev/null -c core.fsmonitor=false checkout --quiet loop/${controlKey.value}"
         val old = runBlocking { runner.run(HookName.BEFORE_RUN, oldCheckout, control.path, env(controlKey), 60_000) }
         assertTrue(old.ok, describe(old))
-        assertTrue(control.path.resolve(".git/smudge-ran").exists(), "the control's filter never ran, the case proves nothing: ${describe(old)}")
+        assertTrue(
+            control.path.resolve(".git/smudge-ran").exists(),
+            "the control's filter never ran, the case proves nothing: ${describe(old)}",
+        )
         assertEquals(
             listOf(control.path.resolve(".git/stolen")),
             leaks(control.path),
