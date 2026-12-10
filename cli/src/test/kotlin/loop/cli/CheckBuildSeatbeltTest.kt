@@ -212,33 +212,45 @@ class CheckBuildSeatbeltTest {
             listOf(
                 SliceTarget(
                     task = ":spec-core:test",
-                    filter = "loop.core.verify.WorkspaceGitTest",
-                    expectedOutput = "WorkspaceGitTest > ",
+                    filter = "loop.core.verify.WorkspaceGitTest.bl-136 the work tree fingerprint*",
+                    expectedOutput =
+                        "WorkspaceGitTest > bl-136 the work tree fingerprint follows tracked and untracked files and " +
+                            "ignores what git ignores() PASSED",
                 ),
                 SliceTarget(
                     task = ":spec-core:test",
-                    filter = "loop.core.delivery.PullRequestDeliveryTest",
-                    expectedOutput = "PullRequestDeliveryTest > ",
+                    filter = "loop.core.delivery.PullRequestDeliveryTest.the fingerprint of a clean git work tree*",
+                    expectedOutput =
+                        "PullRequestDeliveryTest > the fingerprint of a clean git work tree names its commit, " +
+                            "any uncommitted change does not() PASSED",
                 ),
                 SliceTarget(
                     task = ":plugins:runner-acp:test",
-                    filter = "loop.runner.acp.ProtectedRootsCheckTest",
-                    expectedOutput = "ProtectedRootsCheckTest > ",
+                    filter = "loop.runner.acp.ProtectedRootsCheckTest.minimalGitEnv and GIT_PINS*",
+                    expectedOutput =
+                        "ProtectedRootsCheckTest > minimalGitEnv and GIT_PINS isolate git from global and system " +
+                            "config even when HOME holds unreadable config files() PASSED",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.BuildInfoTest",
-                    expectedOutput = "BuildInfoTest > ",
+                    filter = "loop.cli.BuildInfoTest.a run through the installed launcher*",
+                    expectedOutput =
+                        "BuildInfoTest > a run through the installed launcher records the installed version on " +
+                            "its attempt() PASSED",
                 ),
                 SliceTarget(
                     task = ":cli:test",
-                    filter = "loop.cli.OwnWorkflowTest",
-                    expectedOutput = "OwnWorkflowTest > ",
+                    filter = "loop.cli.OwnWorkflowTest.git ignores the result file*",
+                    expectedOutput =
+                        "OwnWorkflowTest > git ignores the result file and nothing else under the loop folder " +
+                            "(m2-15)() PASSED",
                 ),
                 SliceTarget(
                     task = ":cli:test",
                     filter = "loop.cli.LoopFixtureTest",
-                    expectedOutput = "LoopFixtureTest > ",
+                    expectedOutput =
+                        "LoopFixtureTest > LoopFixture passes java io tmpdir as TMPDIR to spawned processes and " +
+                            "honors explicit overrides() PASSED",
                 ),
                 SliceTarget(
                     task = ":cli:test",
