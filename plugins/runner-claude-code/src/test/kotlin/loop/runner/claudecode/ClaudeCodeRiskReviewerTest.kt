@@ -325,6 +325,52 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
             assertTrue("Bash(git stash:*)" in settings, settings)
         }
 
+    @Test
+    fun `the reviewer's settings deny the holdout folder without a sandbox and omit it under a sandbox`() =
+        runBlocking {
+            val holdout = Files.createDirectories(folder.resolve("holdout"))
+            val unsandboxedSeen = folder.resolve("settings-unsandboxed")
+            val unsandboxedClaude =
+                fakeClaude(
+                    "cat > /dev/null\n" +
+                        "while [ \$# -gt 0 ]; do if [ \"\$1\" = --settings ]; then cat \"\$2\" > '$unsandboxedSeen'; fi; shift; done\n" +
+                        "echo '{\"result\":\"ok\"}'",
+                )
+
+            ClaudeCodeRiskReviewer(unsandboxedClaude.toString(), host, holdoutDir = holdout).review(request()).getOrThrow()
+
+            val unsandboxedSettings = unsandboxedSeen.readText()
+            assertTrue("\"Read(/$holdout/**)\"" in unsandboxedSettings, unsandboxedSettings)
+            assertTrue("\"Edit(/$holdout/**)\"" in unsandboxedSettings, unsandboxedSettings)
+            assertTrue("\"Bash(git push:*)\"" in unsandboxedSettings, unsandboxedSettings)
+
+            val sandboxedSeen = folder.resolve("settings-sandboxed")
+            val sandboxedClaude =
+                fakeClaude(
+                    "cat > /dev/null\n" +
+                        "while [ \$# -gt 0 ]; do if [ \"\$1\" = --settings ]; then cat \"\$2\" > '$sandboxedSeen'; fi; shift; done\n" +
+                        "echo '{\"result\":\"ok\"}'",
+                )
+            val loopHome = Files.createDirectories(folder.resolve("loop-home"))
+            val sandbox = FakeRunnerSandbox(loopHome)
+            val reviewer =
+                ClaudeCodeRiskReviewer(
+                    sandboxedClaude.toString(),
+                    host,
+                    emptySet(),
+                    holdout,
+                    DeniedCommands.ENTRIES,
+                    ClaudeSandbox(sandbox, host, prepareHome = { Result.success(Unit) }),
+                )
+
+            reviewer.review(request()).getOrThrow()
+
+            val sandboxedSettings = sandboxedSeen.readText()
+            assertEquals(ClaudeSettingsFile.json(DeniedCommands.ENTRIES, hiddenDirs = emptyList()), sandboxedSettings)
+            assertFalse(holdout.toString() in sandboxedSettings, sandboxedSettings)
+            assertTrue("\"Bash(git push:*)\"" in sandboxedSettings, sandboxedSettings)
+        }
+
     /** The arguments of the first run [log] recorded. */
     private fun loggedArgs(): List<String> =
         log
