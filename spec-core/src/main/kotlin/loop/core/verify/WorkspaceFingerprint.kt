@@ -223,6 +223,7 @@ open class WorkspaceFingerprinter(
         val options = if (folders) listOf("clean", "-f", "-d", "-q", "--") else listOf("clean", "-f", "-q", "--")
         var batch = mutableListOf<String>()
         var chars = 0
+
         fun flush() {
             if (batch.isEmpty()) return
             gitInto(root, digest(), *(options + batch).toTypedArray())
