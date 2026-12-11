@@ -1,4 +1,4 @@
-package loop.runner.acp
+package loop.api
 
 import java.io.IOException
 import java.nio.file.Files
@@ -7,21 +7,23 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * bl-254: a copy of spec-core's `loop.core.verify.CloneLayout` (bl-253), since this plugin does not depend on spec-core.
- * Keep the layout rules in step with `CloneLayout`. [ProtectedRootsCheck.minimalGitEnv] intentionally differs from
- * `WorkspaceGit.minimal` by disabling global and system git config (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
- * `GIT_CONFIG_NOSYSTEM`) so the check never reads the owner's closed `~/.gitconfig` inside the check sandbox. The layout Loop requires
- * of the `.git` of a clone workspace before any git it runs there: git finds the repository, the ref store and the
- * work tree from files in that folder, which the agent owns, and some of them send Loop's git to the operator's
- * project: a `commondir` entry, a symbolic link at the top level or under `refs/`, `logs/` or `info/`, a hard linked file at the
- * top level or under `logs/`, and an `extensions.refStorage` naming a path. Links under `objects/` are allowed.
+ * bl-253: the layout Loop requires of the `.git` of a clone workspace before any git it runs there. Git finds the
+ * repository, the ref store and the work tree from files in that folder, which the agent owns, and some of them send
+ * Loop's git to the operator's project: a `commondir` entry, a symbolic link at the top level or under `refs/`,
+ * `logs/` or `info/` (git writes through it, `sparse-checkout set` writes `info/sparse-checkout` since Loop-304), a
+ * hard linked file at the top level or under `logs/` (git rewrites some of those in place, such as `MERGE_MSG`), and an
+ * `extensions.refStorage` naming a path, which moves every ref read and write there whatever `GIT_DIR` says. Links
+ * under `objects/` are allowed: they only add objects the clone sees.
+ *
+ * Loop-345: the one copy of the check, here so spec-core (`WorkspaceGit`, the core checks, the clone reuse) and the ACP
+ * runner plugin, which does not depend on spec-core, both call it. `CloneLayoutContract` runs it as each of them does.
  */
-internal object CloneLayoutCopy {
+public object CloneLayout {
     /**
      * Why the `.git` of [workspace] is not a layout Loop runs git in, naming the path or the key, null when it is.
      * [refStorage] reads every `extensions.refStorage` value of a config file, run outside the workspace.
      */
-    fun refusal(
+    public fun refusal(
         workspace: Path,
         refStorage: (Path) -> List<String>,
     ): String? {
@@ -59,6 +61,20 @@ internal object CloneLayoutCopy {
             }
         }
         return null
+    }
+
+    /**
+     * The variables that pin git to the clone [realWorkspace], a real path, once its layout passed: `GIT_DIR` and
+     * `GIT_COMMON_DIR` at its `.git`, `GIT_WORK_TREE` at it. Spec-core's `WorkspaceGit` and the core checks set them
+     * after any caller supplied variable (bl-253, bl-254).
+     */
+    public fun pins(realWorkspace: Path): Map<String, String> {
+        val dotGit = realWorkspace.resolve(".git").toString()
+        return mapOf(
+            "GIT_DIR" to dotGit,
+            "GIT_COMMON_DIR" to dotGit,
+            "GIT_WORK_TREE" to realWorkspace.toString(),
+        )
     }
 
     /** Why [entry] is refused: a symbolic link, or, with [hardLinks], a regular file with more than one link. */
