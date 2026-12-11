@@ -90,6 +90,15 @@ data class ClaudeCodeSettings(
          */
         val RUNTIME_ENV_NAMES: Set<String> = setOf("CLAUDE_CONFIG_DIR")
 
+        /**
+         * Loop-323: what the runner sets in the env of every Claude Code process, the agent's and the merge risk
+         * reviewer's, with any `sandbox.kind`, after `agent.env` and the host names so that neither turns it back on.
+         * `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` stops telemetry, error reporting and the auto updater: the attempt's
+         * network proxy refuses their hosts and the audit counts each refusal as a violation, and with no sandbox an
+         * unattended attempt has no use for them either.
+         */
+        val LOOP_ENV: Map<String, String> = mapOf("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "1")
+
         /** The longest `turn_timeout_ms` and `read_timeout_ms`, one day (m3-05). */
         const val MAX_TIMEOUT_MS: Long = 86_400_000
 
@@ -216,7 +225,7 @@ data class ClaudeCodeSettings(
  * Env: the shared [agentEnvironment] policy, of [hostEnv] only the basic names, [allowedEnvNames] and the runtime's
  * [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11), plus [addedEnv] (`agent.env`, each `{workspace}` replaced by the
  * attempt's workspace), plus the context env and `LOOP_SESSION_ID` and `LOOP_TURN_ID` (Loop's own names win), always
- * minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. The env and the
+ * minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, then [ClaudeCodeSettings.LOOP_ENV] over all of it. The env and the
  * MCP config are fixed when the process spawns, so they carry the ids of the turn that spawned it.
  * MCP: when the context env has the launcher and the tool config snapshot, the process gets `--mcp-config` with
  * Loop's MCP server, `loop tool mcp` ([ClaudeMcpConfig], m2-16), so the agent can call `submit_result`, `move` and
@@ -733,7 +742,7 @@ class ClaudeCodeRunner internal constructor(
                         allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES,
                         hostEnv,
                         resolveAddedEnv(addedEnv, ctx.workspace),
-                    )
+                    ) + ClaudeCodeSettings.LOOP_ENV
                 // m5-19: in the sandbox, the process runs in the agent home with the issue's own config and temporary folders.
                 val (processEnv, launch) =
                     try {
