@@ -27,6 +27,7 @@ Every issue has a namespaced id, `<tracker>:<id>`: `gh:12` for GitHub issue #12,
 
 - **Delivery.** The pull request says `Refs <identifier>`, and Loop moves the issue to `done` once it is merged.
 - **Shrinking only.** A backlog issue is worked, closed or moved to GitHub by hand, never added to.
+- **Notes reach `main` in batches.** Moves, comments and follow ups of a file issue, Loop's and the owner's, are written into the main checkout. Since m5-34 `main` takes no direct push, the owner's included, so they reach it through one pull request per batch of notes, made from a separate clone while the main checkout keeps its branch. The steps are in [backlog notes in batches](../self-hosting.md#backlog-notes-in-batches).
 
 The conventions of a file issue:
 
