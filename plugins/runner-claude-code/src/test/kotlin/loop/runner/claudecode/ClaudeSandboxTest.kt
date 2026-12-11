@@ -64,11 +64,13 @@ class ClaudeSandboxTest {
         prepareHome: (ClaudeAgentHome) -> Result<Unit> = { Result.success(Unit) },
         tempRoot: Path = root.resolve("tmp").createDirectories(),
         holdoutDir: Path? = null,
+        addedEnv: Map<String, String> = emptyMap(),
     ) = ClaudeCodeRunner(
         ClaudeCodeSettings(command = claude.script.toString(), holdoutDir = holdoutDir, strictMcp = false),
         hostEnv = host,
         allowedEnvNames = emptySet(),
         launchProcess = ProcessGroupLauncher()::launch,
+        addedEnv = addedEnv,
         sandbox = ClaudeSandbox(sandbox, host, prepareHome, tempRoot),
     )
 
@@ -84,6 +86,21 @@ class ClaudeSandboxTest {
             workspace = workspace,
             env = emptyMap(),
         )
+
+    @Test
+    fun `Loop-323 the agent in the sandbox runs with nonessential traffic off, Loop's value over an agent env one`() {
+        val claude = FakeClaude(root.resolve("claude").createDirectories())
+
+        val events = run(runner(claude, FakeRunnerSandbox(loopHome), addedEnv = mapOf("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "0")))
+
+        assertIs<RunnerEvent.TurnCompleted>(events.last(), "$events")
+        val env =
+            claude.record
+                .resolve("env")
+                .readLines()
+                .associate { it.substringBefore("=") to it.substringAfter("=") }
+        assertEquals("1", env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "agent.env cannot turn the telemetry the proxy refuses back on")
+    }
 
     @Test
     fun `the process starts wrapped in the agent home with its own temporary folder, the owner's tool homes and a strict MCP config`() {
