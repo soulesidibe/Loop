@@ -35,12 +35,14 @@ class ApprovalGuard(
         val read = askGuard(guard, question)
         val answer = read.getOrNull()?.let { GuardVerdict.of(it.text(VERDICT)) }
         val reason =
-            read.fold(
-                onSuccess = { json ->
-                    if (answer == null) "the guard's answer names no decision Loop takes" else json.text(REASON).orEmpty()
-                },
-                onFailure = { it.message.orEmpty() },
-            ).let { redactor.redact(it) }.ifBlank { "the guard gave no reason" }
+            read
+                .fold(
+                    onSuccess = { json ->
+                        if (answer == null) "the guard's answer names no decision Loop takes" else json.text(REASON).orEmpty()
+                    },
+                    onFailure = { it.message.orEmpty() },
+                ).let { redactor.redact(it) }
+                .ifBlank { "the guard gave no reason" }
         denied.idOf(attempt.deny, request.action)?.let { id ->
             val ignored = "the action matches the deny list entry $id, which no approval lifts".takeIf { answer != GuardVerdict.Deny }
             return GuardDecision(GuardVerdict.Deny, answer, reason, ignored)

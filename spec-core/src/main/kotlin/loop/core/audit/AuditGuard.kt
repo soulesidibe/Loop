@@ -124,7 +124,11 @@ class AuditGuard(
             appendLine()
             findings.forEachIndexed { index, finding ->
                 val kind = if (finding.violation) "violation" else "evidence"
-                appendLine("${index + 1}. $kind ${finding.source} ${PrintableText.oneLine(finding.subject)}: ${PrintableText.oneLine(finding.detail)}")
+                appendLine(
+                    "${index + 1}. $kind ${finding.source} ${PrintableText.oneLine(
+                        finding.subject,
+                    )}: ${PrintableText.oneLine(finding.detail)}",
+                )
             }
             appendLine()
             appendLine("Answer with one JSON object and nothing else, one entry per finding:")

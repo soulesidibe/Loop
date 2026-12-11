@@ -16,9 +16,9 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
+import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
-import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovedCommandRefused
 import loop.core.events.GuardDecided
 import loop.core.events.PolicyDenied
@@ -279,7 +279,10 @@ class ApprovalRequests(
                 val data =
                     buildMap {
                         put(ApprovalRequestAnswered.REQUEST, request.id)
-                        put(ApprovalRequestAnswered.ANSWER, if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED)
+                        put(
+                            ApprovalRequestAnswered.ANSWER,
+                            if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED,
+                        )
                         put(ApprovalRequestAnswered.BY, GUARD_BY)
                         put(ApprovalRequestAnswered.GUARD, "true")
                         if (!approved) put(ApprovalRequestAnswered.REASON, decision.reason.take(REASON_MAX))
