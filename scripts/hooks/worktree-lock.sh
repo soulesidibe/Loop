@@ -130,22 +130,15 @@ is_clone() {
     loop_clone_storage=$(git -C "$2" config --file "$1/.git/config" --no-includes --get-all extensions.refStorage && printf .) || loop_clone_status=$?
     case $loop_clone_status in
         0)
-            loop_clone_storage=${loop_clone_storage%.}
-            if [ -z "$loop_clone_storage" ]; then
-                loop_clone_refuse "$1" "$2" "extensions.refStorage is empty, not files or reftable"
-                return 1
-            fi
-            if ! printf '%s' "$loop_clone_storage" | while IFS= read -r loop_clone_value; do
-                case $loop_clone_value in
-                    files | reftable) ;;
-                    *)
-                        loop_clone_refuse "$1" "$2" "extensions.refStorage is not files or reftable"
-                        exit 1
-                        ;;
-                esac
-            done; then
-                return 1
-            fi
+            loop_clone_nl='
+'
+            case $loop_clone_storage in
+                "files${loop_clone_nl}." | "reftable${loop_clone_nl}.") ;;
+                *)
+                    loop_clone_refuse "$1" "$2" "extensions.refStorage is not files or reftable"
+                    return 1
+                    ;;
+            esac
             ;;
         1) ;;
         *)

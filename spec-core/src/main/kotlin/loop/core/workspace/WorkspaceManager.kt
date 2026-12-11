@@ -243,7 +243,15 @@ class WorkspaceManager(
     ): HookResult? {
         if (script.isNullOrBlank()) return null
         listener.started(hook, script)
-        val result = runner.runStoppable(hook, script, cwd, env, timeoutMs, listener)
+        // Loop-304: tell the workspace hooks when clone mode is in effect so they skip git and .git inspection in the
+        // clone instead of depending on what .git looks like at that instant.
+        val effectiveEnv =
+            if (clones != null) {
+                env + (WORKSPACE_GIT_VARIABLE to WORKSPACE_GIT_CLONE)
+            } else {
+                env - WORKSPACE_GIT_VARIABLE
+            }
+        val result = runner.runStoppable(hook, script, cwd, effectiveEnv, timeoutMs, listener)
         listener.finished(script, result)
         return result
     }
@@ -251,6 +259,10 @@ class WorkspaceManager(
     companion object {
         /** Loop-304: the variable that names the workspace to `on_token_threshold` and `on_budget_warning`. */
         const val WORKSPACE_VARIABLE: String = "LOOP_WORKSPACE"
+
+        /** Loop-304: set to [WORKSPACE_GIT_CLONE] on hooks in clone mode, unset in `hooks` mode. */
+        const val WORKSPACE_GIT_VARIABLE: String = "LOOP_WORKSPACE_GIT"
+        const val WORKSPACE_GIT_CLONE: String = "clone"
 
         /** m5-17: what a failed `after_create` says in clone mode, before the hook's own reason. */
         private const val CLONE_HOOK_HINT =

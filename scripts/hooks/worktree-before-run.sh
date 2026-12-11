@@ -19,12 +19,29 @@ set -eu
 : "${LOOP_WORKFLOW:?LOOP_WORKFLOW is not set}"
 : "${LOOP_WORKSPACE_KEY:?LOOP_WORKSPACE_KEY is not set}"
 
+# Loop-304: in clone mode Loop's own git puts the clone on loop/<key> with the
+# sparse pattern before this hook, and sets LOOP_WORKSPACE_GIT=clone. Exit here
+# without inspecting .git or running git in the workspace.
+if [ "${LOOP_WORKSPACE_GIT:-}" = clone ]; then
+    exit 0
+fi
+
 sh "$(dirname "$0")/worktree-after-create.sh"
 
 . "$(dirname "$0")/worktree-lock.sh"
 
-if is_clone "$(pwd -P)" "$(cd "$(dirname "$LOOP_WORKFLOW")" && pwd -P)"; then
+workspace=$(pwd -P)
+repo=$(cd "$(dirname "$LOOP_WORKFLOW")" && pwd -P)
+if is_clone "$workspace" "$repo"; then
     exit 0
+fi
+
+# Defense in depth when invoked without LOOP_WORKSPACE_GIT: never fall through
+# to the worktree checkout on a folder or symlink .git (for example a clone that
+# is_clone refused between worktree-after-create.sh and this check).
+if [ ! -f "$workspace/.git" ] || [ -L "$workspace/.git" ]; then
+    echo "loop: $workspace has no worktree .git file and is not a clone of $repo" >&2
+    exit 1
 fi
 
 branch="loop/$LOOP_WORKSPACE_KEY"
