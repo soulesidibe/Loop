@@ -3,6 +3,7 @@ package loop.runner.codex
 import loop.api.SandboxNeeds
 import loop.api.SandboxPath
 import loop.api.SandboxProfile
+import loop.runner.process.AgentHome
 import loop.runner.process.BackupExclusion
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -49,11 +50,12 @@ class CodexAgentHome(
      * sign in and before each start of Codex in the sandbox. Throws when the agent home is a link or not a folder, which
      * Loop never follows.
      */
-    fun writeConfig() {
-        root.parent.createDirectories()
-        HostFolders.own(root)
-        HostFolders.replace(configFile, CodexSandbox.CONFIG_TOML)
-    }
+    fun writeConfig() =
+        AgentHome.withConfigLock(root) {
+            root.parent.createDirectories()
+            HostFolders.own(root)
+            HostFolders.replace(configFile, CodexSandbox.CONFIG_TOML)
+        }
 
     /** Throws when the agent home is a link, missing, or not a folder. */
     fun check() = HostFolders.check(root)

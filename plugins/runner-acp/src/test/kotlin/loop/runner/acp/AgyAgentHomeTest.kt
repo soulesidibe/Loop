@@ -6,11 +6,15 @@ import loop.api.FakeRunnerSandbox
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
+import loop.runner.process.AgentHome
 import loop.runner.process.SecurityOutcome
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
@@ -204,6 +208,43 @@ class AgyAgentHomeTest {
         val refusal = box.prepare().orEmpty()
 
         assertTrue(refusal.contains("loop sign-in agy") && refusal.contains("does not exist"), refusal)
+    }
+
+    @Test
+    fun `Loop-340 writeConfig waits while another caller holds the agent home config lock`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val error = AtomicReference<Throwable?>()
+        val holder =
+            Thread {
+                runCatching {
+                    AgentHome.withConfigLock(home.root) {
+                        entered.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS), "lock holder timed out")
+                    }
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        val writer =
+            Thread {
+                runCatching {
+                    home.writeConfig()
+                    done.countDown()
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        holder.start()
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "lock holder did not acquire lock")
+            writer.start()
+            assertFalse(done.await(150, TimeUnit.MILLISECONDS), "writeConfig completed while the config lock was held")
+        } finally {
+            release.countDown()
+            holder.join(10_000)
+            writer.join(10_000)
+        }
+        error.get()?.let { throw it }
+        assertTrue(done.await(10, TimeUnit.SECONDS), "writeConfig did not finish after lock release")
+        assertTrue(home.defaultGeminiDir.resolve("antigravity-cli/settings.json").exists())
     }
 
     private fun mode(path: Path): String =
