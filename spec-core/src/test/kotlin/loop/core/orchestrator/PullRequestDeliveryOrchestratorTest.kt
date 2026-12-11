@@ -19,6 +19,7 @@ import loop.api.SecretRedactor
 import loop.api.TrackerError
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -208,6 +209,7 @@ class PullRequestDeliveryOrchestratorTest {
             fingerprinter = fingerprinter,
             deliveryFor = { remote },
             workspaceGit = WorkspaceGit(IsolatedGit.env()),
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

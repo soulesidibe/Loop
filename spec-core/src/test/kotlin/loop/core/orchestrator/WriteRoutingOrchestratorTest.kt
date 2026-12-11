@@ -10,6 +10,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerPoll
@@ -137,6 +138,7 @@ class WriteRoutingOrchestratorTest {
                     snapshots[target.parent.fileName.toString()] = tracker.id to states
                     target.writeText("{}")
                 },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

@@ -14,6 +14,7 @@ import loop.api.ResourceLockUpdate
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
@@ -135,6 +136,7 @@ class AttemptBrokerOrchestratorTest {
             resourceLockStore = locks,
             broker = broker,
             io = io,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

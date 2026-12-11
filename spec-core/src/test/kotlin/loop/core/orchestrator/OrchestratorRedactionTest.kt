@@ -12,6 +12,7 @@ import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.PreflightCheck
@@ -82,6 +83,7 @@ class OrchestratorRedactionTest {
             parked = FakeParkedIssues(),
             redactor = redactor,
             secretsOf = secretsOf,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

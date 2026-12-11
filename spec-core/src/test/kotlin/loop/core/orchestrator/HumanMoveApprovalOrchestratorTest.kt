@@ -21,6 +21,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -176,6 +177,7 @@ class HumanMoveApprovalOrchestratorTest {
             waiting = waiting,
             fingerprinter = Fingerprinter { Result.success(clean) },
             deliveryFor = { remote },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

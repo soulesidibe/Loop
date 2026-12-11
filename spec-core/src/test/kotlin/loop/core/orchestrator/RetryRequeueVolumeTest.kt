@@ -15,6 +15,7 @@ import loop.api.RetryStates
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.machine.MachineLimits
 import loop.core.workflow.AgentConfig
@@ -91,6 +92,7 @@ class RetryRequeueVolumeTest {
             secretsOf = { emptyMap() },
             retryStates = retryStates,
             machine = machine,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

@@ -10,6 +10,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.WorkflowConfig
@@ -70,6 +71,7 @@ class OrchestratorRateLimitTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

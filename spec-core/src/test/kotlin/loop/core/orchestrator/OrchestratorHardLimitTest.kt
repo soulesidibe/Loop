@@ -17,6 +17,7 @@ import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.api.TurnLedger
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
@@ -102,6 +103,7 @@ class OrchestratorHardLimitTest {
                     Result.success(Unit)
                 },
             workspaceGit = WorkspaceGit(IsolatedGit.env()),
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

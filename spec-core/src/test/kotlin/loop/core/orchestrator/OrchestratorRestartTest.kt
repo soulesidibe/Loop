@@ -23,6 +23,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckRunner
 import loop.core.workflow.AgentConfig
@@ -116,6 +117,7 @@ class OrchestratorRestartTest {
             claims = claims,
             checkRunnerFor = { checks },
             waiting = waiting,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
