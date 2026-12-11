@@ -55,6 +55,8 @@ class ClaudeCodeRiskReviewer internal constructor(
     private val holdoutDir: Path?,
     private val denyList: List<DenyEntry>,
     private val sandbox: ClaudeSandbox?,
+    /** Loop-330: where a `loop:` line the review has no answer for goes, a holdout rule kept under a sandbox; stderr by default. */
+    private val warn: (String) -> Unit = { System.err.println(it) },
 ) : RiskReviewer {
     constructor(
         command: String,
@@ -81,19 +83,32 @@ class ClaudeCodeRiskReviewer internal constructor(
                     listOf("--setting-sources", "user", "--strict-mcp-config", "--mcp-config", mcp.toString(), "--disable-slash-commands")
             val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
             val base = agentEnvironment(allowed = allowed, host = hostEnv) + ISOLATION_ENV
-            val wrapped =
+            // Under a sandbox, the process's env and its launch, whose profile decides the holdout rule; null without one.
+            val launched =
                 try {
                     if (box != null && session != null) {
                         val processEnv = box.environment(null, base, session)
                         val executables = resolveExecutable(command, processEnv, request.workspace)
-                        val launch = box.reviewer(request.workspace, session, listOf(settings, mcp), executables)
-                        val hiddenDirs = ClaudeSettingsFile.settingsHiddenDirs(holdoutDir, launch.profile)
-                        settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = hiddenDirs))
-                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, processEnv), launch.profile)
+                        processEnv to box.reviewer(request.workspace, session, listOf(settings, mcp), executables)
                     } else {
-                        val hiddenDirs = ClaudeSettingsFile.settingsHiddenDirs(holdoutDir, profile = null)
-                        settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = hiddenDirs))
                         null
+                    }
+                } catch (e: Exception) {
+                    return Result.failure(RiskReviewError.Crashed("the sandbox cannot wrap $command: ${e.message}", e))
+                }
+            val profile = launched?.second?.profile
+            val hiddenDirs = ClaudeSettingsFile.settingsHiddenDirs(holdoutDir, profile)
+            ClaudeSettingsFile.keptUnderSandbox(holdoutDir, profile, hiddenDirs)?.let { warn("loop: $it") }
+            // Loop-330: a failed write is its own failure, with or without a sandbox, never a wrap one.
+            try {
+                settings.writeText(ClaudeSettingsFile.json(denyList, hiddenDirs = hiddenDirs))
+            } catch (e: Exception) {
+                return Result.failure(RiskReviewError.Crashed("cannot write the settings file $settings of $command: ${e.message}", e))
+            }
+            val wrapped =
+                try {
+                    launched?.let { (processEnv, launch) ->
+                        launch.sandbox.wrap(SandboxCommand(argv, request.workspace, processEnv), launch.profile)
                     }
                 } catch (e: Exception) {
                     return Result.failure(RiskReviewError.Crashed("the sandbox cannot wrap $command: ${e.message}", e))
