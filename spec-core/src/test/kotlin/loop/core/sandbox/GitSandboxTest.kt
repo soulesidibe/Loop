@@ -9,12 +9,17 @@ import loop.core.verify.CloneRoots
 import loop.core.verify.CoreChecks
 import loop.core.verify.GitSandbox
 import loop.core.verify.GitSandboxes
+import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
+import loop.core.workspace.WorkspaceHold
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createDirectories
@@ -361,4 +366,208 @@ class GitSandboxTest {
         assertTrue(reason != null && "exit 71" in reason, reason)
         assertEquals(listOf("v-1"), workspaceRoot.toFile().list()!!.toList(), "the canary leaves no folder")
     }
+
+    /** Whether the process whose pid [pid] holds still runs, right when the call returned: no wait for it to end. */
+    private fun aliveNow(pid: Path): Boolean = ProcessHandle.of(pid.readText().trim().toLong()).map { it.isAlive }.orElse(false)
+
+    @Test
+    fun `a child a smudge filter put in the background is stopped when the wrapped git ends on its own (Loop-303)`() {
+        repository(workspace)
+        val pid = root.resolve("filter-child.pid")
+        // The agent's filter: a child in the background, out of every pipe of git's, so git ends with it still running.
+        git(workspace, "config", "filter.bg.smudge", "sh -c 'sleep 60 </dev/null >/dev/null 2>&1 & echo \$! > \"$pid\"; cat'")
+        workspace.resolve(".git/info/attributes").writeText("* filter=bg\n")
+        workspace.resolve("a.txt").writeText("changed\n")
+        val git = WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(gitSandbox()))
+
+        val restore = git.run(workspace, "restore", "--source=HEAD", "--staged", "--worktree", "--", ".")
+
+        assertEquals(0, restore.code, restore.stderr)
+        assertTrue(pid.exists(), "the filter never ran")
+        assertFalse(aliveNow(pid), "the filter's child still runs once the restore returned")
+    }
+
+    @Test
+    fun `a child a wrapped git left is stopped when it exits 0, a streamed read and a check's git alike (Loop-303)`() {
+        repository(workspace)
+        val pid = root.resolve("left.pid")
+        val fake = FakeSandbox(argvOf = { listOf("sh", "-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo \$! > '$pid'; exit 0") })
+        val git = WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(gitSandbox(fake)))
+
+        assertEquals(0, git.stream(workspace, listOf("ls-files", "-z")) { it.readAllBytes() })
+        assertFalse(aliveNow(pid), "the child of a streamed read still runs")
+
+        Files.delete(pid)
+        CoreChecks.diffPolicy(
+            CheckConfig.DiffPolicy(protect = emptyList(), base = "HEAD"),
+            workspace,
+            hostEnv,
+            CloneRoots.NONE,
+            sandboxes = GitSandboxes.of(gitSandbox(fake)),
+        )
+        assertTrue(pid.exists(), "the check's git never ran")
+        assertFalse(aliveNow(pid), "the child of a check's git still runs")
+    }
+
+    @Test
+    fun `a child a wrapped git left with its stdout and stderr open is stopped once git exits, the call returns on time (Loop-303)`() {
+        val held = maxOf(0, ForkJoinPool.getCommonPoolParallelism() - 2)
+        withCommonPoolHeld(held) {
+            assertPipeHolderStoppedOnTime()
+        }
+    }
+
+    @Test
+    fun `a wrapped git stops a child holding its pipes and finishes even when the whole common pool is busy (Loop-303)`() {
+        withCommonPoolHeld(ForkJoinPool.getCommonPoolParallelism()) {
+            assertPipeHolderStoppedOnTime()
+        }
+    }
+
+    private fun assertPipeHolderStoppedOnTime() {
+        repository(workspace)
+        val pid = root.resolve("holder.pid")
+        // The child keeps git's stdout and stderr: a read to the end of either waits for it, unless its group is killed.
+        val fake =
+            FakeSandbox(argvOf = { listOf("sh", "-c", "sleep 30 & echo \$! > '$pid'; exec \"\$@\"", "sh") + it.argv })
+        val git = WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(gitSandbox(fake)))
+
+        fun timed(
+            what: String,
+            call: () -> Unit,
+        ) {
+            if (pid.exists()) Files.delete(pid)
+            val start = System.nanoTime()
+            call()
+            val took = (System.nanoTime() - start) / 1_000_000_000.0
+            assertTrue(took < 10, "$what returned after $took s, the child kept its pipe")
+            assertTrue(pid.exists(), "$what never ran the wrapped command")
+            assertFalse(aliveNow(pid), "the child of $what still runs")
+        }
+
+        timed("run") { assertEquals(0, git.run(workspace, "status", "--porcelain").code) }
+        timed("stream") { assertEquals(0, git.stream(workspace, listOf("ls-files", "-z")) { it.readAllBytes() }) }
+        timed("diff_policy") {
+            CoreChecks.diffPolicy(
+                CheckConfig.DiffPolicy(protect = emptyList(), base = "HEAD"),
+                workspace,
+                hostEnv,
+                CloneRoots.NONE,
+                sandboxes = GitSandboxes.of(gitSandbox(fake)),
+            )
+        }
+    }
+
+    /** Holds [count] threads of [ForkJoinPool.commonPool] on a latch for the duration of [block]. */
+    private fun withCommonPoolHeld(
+        count: Int,
+        block: () -> Unit,
+    ) {
+        if (count <= 0) {
+            block()
+            return
+        }
+        val entered = CountDownLatch(count)
+        val release = CountDownLatch(1)
+        val tasks =
+            List(count) {
+                ForkJoinPool.commonPool().submit {
+                    entered.countDown()
+                    release.await()
+                }
+            }
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "could not hold $count common pool threads")
+            block()
+        } finally {
+            release.countDown()
+            tasks.forEach { runCatching { it.get(10, TimeUnit.SECONDS) } }
+        }
+    }
+
+    @Test
+    fun `a locale the host lacks leaves the first stderr line git's, the group launcher stays quiet (Loop-303)`() {
+        repository(workspace)
+        val env = hostEnv + ("LC_ALL" to "zz_ZZ.UTF-8")
+        // The wrapped command tells on stdout whether perl's variable reached it: it must not.
+        val shows = listOf("sh", "-c", "echo \"badlang=\${PERL_BADLANG-unset}\"; exec \"\$@\"", "sh")
+        val git = WorkspaceGit(env).withSandbox(GitSandboxes.of(gitSandbox(FakeSandbox(argvOf = { shows + it.argv }))))
+
+        val failed = git.run(workspace, "rev-parse", "--verify", "--quiet", "no-such-ref")
+
+        assertTrue(failed.code != 0)
+        assertEquals("", failed.stderr, "perl spoke on git's stderr")
+        assertEquals("badlang=unset", failed.stdout.trim())
+    }
+
+    @Test
+    fun `the restore on the workspace held aside deletes in the wrapped git, with the result of an in place restore (Loop-303)`() {
+        val inPlace = workspaceRoot.resolve("v-2").createDirectories()
+        for (dir in listOf(workspace, inPlace)) {
+            repository(dir)
+            dir.resolve(".gitignore").writeText("build/\n")
+            git(dir, "add", ".gitignore")
+            git(dir, "commit", "-q", "-m", "ignore")
+            dir.resolve("a.txt").writeText("regenerated by a check\n")
+            dir.resolve("staged.txt").writeText("staged\n")
+            git(dir, "add", "staged.txt")
+            dir.resolve("dir/deep/er").createDirectories()
+            dir.resolve("dir/deep/er/new file.txt").writeText("untracked\n")
+            dir.resolve("dir/other.txt").writeText("untracked\n")
+            dir.resolve("kept/empty").createDirectories()
+            dir.resolve("kept/new.txt").writeText("untracked\n")
+            dir.resolve("build").createDirectories()
+            dir.resolve("build/out.txt").writeText("ignored\n")
+            dir.resolve(".loop").createDirectories()
+            dir.resolve(".loop/result.json").writeText("{}")
+            dir.resolve(".loop/other.txt").writeText("untracked\n")
+            repository(dir.resolve("nested").createDirectories())
+        }
+        val fake = FakeSandbox()
+        val sandboxes = GitSandboxes.of(gitSandbox(fake))
+
+        WorkspaceFingerprinter(WorkspaceGit(hostEnv)).restore(inPlace).getOrThrow()
+        WorkspaceFingerprinter(WorkspaceGit(hostEnv))
+            .withSandbox(sandboxes)
+            .withHold { true }
+            .restore(workspace)
+            .getOrThrow()
+
+        assertEquals(tree(inPlace), tree(workspace))
+        assertFalse(workspace.resolve("dir").exists())
+        assertTrue(workspace.resolve("kept/empty").exists(), "a folder the deletes did not empty stays")
+        assertEquals("{}", workspace.resolve(".loop/result.json").readText())
+        val cleans = fake.commands.filter { "clean" in it.argv }
+        assertTrue(cleans.isNotEmpty(), "no delete ran in the wrapped git: ${fake.commands.map { it.argv.takeLast(4) }}")
+        val held = WorkspaceHold.heldPath(workspace)
+        assertTrue(cleans.all { it.cwd == held }, "${cleans.map { it.cwd }}")
+        assertFalse(held.exists())
+    }
+
+    @Test
+    fun `a failed delete of the held restore names the first stderr line of the wrapped git (Loop-303)`() {
+        repository(workspace)
+        workspace.resolve("new.txt").writeText("untracked\n")
+        val failing = listOf("sh", "-c", "echo 'fatal: the clean failed here' >&2; exit 1")
+        val fake = FakeSandbox(argvOf = { if ("clean" in it.argv) failing else listOf(wrapper.toString()) + it.argv })
+
+        val failure =
+            WorkspaceFingerprinter(WorkspaceGit(hostEnv))
+                .withSandbox(GitSandboxes.of(gitSandbox(fake)))
+                .withHold { true }
+                .restore(workspace)
+                .exceptionOrNull()
+
+        val message = failure?.message.orEmpty()
+        assertTrue("git clean exited with code 1" in message && "fatal: the clean failed here" in message, message)
+    }
+
+    /** Every path under [dir] but git's own folders, with the text of each file, never through a link. */
+    private fun tree(dir: Path): Map<String, String?> =
+        Files.walk(dir).use { paths ->
+            paths
+                .filter { it != dir && ".git" !in dir.relativize(it).map(Path::toString) }
+                .toList()
+                .associate { dir.relativize(it).toString() to if (Files.isRegularFile(it)) it.readText() else null }
+        }
 }
