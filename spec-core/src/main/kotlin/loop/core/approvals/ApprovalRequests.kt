@@ -16,7 +16,6 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
-import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
 import loop.core.events.ApprovedCommandRefused
@@ -126,9 +125,23 @@ class ApprovalRequests(
     private val guards: GuardModels? = null,
     /** Redacts what the guard answered before it is recorded or shown (m5-36). */
     private val redactor: Redactor = Redactor.NONE,
+    /**
+     * The store transaction an operator's answer runs in ([RequestAnswers]), which the guard's answer runs in too
+     * (m5-36); null reads [history] and records through [sink], which only a store of one process may use.
+     */
+    transaction: ApprovalTransaction? = null,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
+
+    /** The guard's answers, in the transaction of an operator's (m5-36). */
+    private val answers =
+        RequestAnswers(
+            transaction ?: ApprovalTransaction { projectId, decide ->
+                history(projectId).mapCatching { events -> decide(events).forEach { sink.record(it).getOrThrow() } }
+            },
+            clock,
+        )
 
     /**
      * One `request_approval` of [action] for [reason] by [attempt], both already redacted, its records through [gate].
@@ -221,9 +234,10 @@ class ApprovalRequests(
 
     /**
      * What happens to [request] of [attempt] once recorded (m5-36): with no guard the human is told at once. With one,
-     * the guard judges it first ([ApprovalGuard]) and its decision is recorded as `guard_decided` through [gate]. An
-     * `approve` or a `deny` answers the request as the guard, with no notice, unless an operator answered first; an
-     * `ask_human`, a guard whose runtime cannot run, and an answer the store could not keep tell the human.
+     * the guard judges it first ([ApprovalGuard]). An `approve` or a `deny` answers the request as the guard, with no
+     * notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate], after
+     * the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer the
+     * store could not keep tell the human.
      */
     private suspend fun settle(
         request: ApprovalRequest,
@@ -242,17 +256,24 @@ class ApprovalRequests(
             } catch (e: Exception) {
                 GuardDecision(GuardVerdict.AskHuman, null, "the guard failed: ${describe(e)}")
             }
+        // The answer first, then its guard_decided, so the event says what the store kept.
+        val taken =
+            when (if (decision.verdict == GuardVerdict.AskHuman) GuardAnswer.Recorded else answerAsGuard(request, decision, gate)) {
+                GuardAnswer.Recorded -> decision
+                GuardAnswer.Settled -> decision.copy(ignored = decision.ignored ?: SETTLED_FIRST)
+                GuardAnswer.Failed ->
+                    decision.copy(
+                        verdict = GuardVerdict.AskHuman,
+                        ignored = decision.ignored ?: "the store did not keep the guard's answer",
+                    )
+            }
         val data =
-            guard?.data(request, decision)
-                ?: GuardDecided.data(model, GuardDecided.APPROVAL_REQUEST, request.id, null, decision.verdict.wire, decision.reason)
+            guard?.data(request, taken)
+                ?: GuardDecided.data(model, GuardDecided.APPROVAL_REQUEST, request.id, null, taken.verdict.wire, taken.reason)
         recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
             warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
         }
-        if (decision.verdict == GuardVerdict.AskHuman) return tell(request)
-        when (answerAsGuard(request, decision, gate)) {
-            GuardAnswer.Recorded, GuardAnswer.Settled -> Unit
-            GuardAnswer.Failed -> tell(request)
-        }
+        if (taken.verdict == GuardVerdict.AskHuman) tell(request)
     }
 
     /** What became of the guard's answer to a request. */
@@ -260,9 +281,9 @@ class ApprovalRequests(
 
     /**
      * Records the guard's answer to [request], [decision] `approve` or `deny`, through [gate], under the lock every request
-     * takes: `approval_request_answered` by [GUARD_BY] marked [ApprovalRequestAnswered.GUARD], with no `human_touch`,
-     * since no human answered. [GuardAnswer.Settled] when the request is no longer pending or its deadline passed, or the
-     * attempt ended: nothing is recorded and no one is told.
+     * takes, in the store transaction of an operator's answer ([RequestAnswers.answerAsGuard]), so of the guard's answer
+     * and an operator's at once exactly one is recorded. [GuardAnswer.Settled] when the request is no longer pending or
+     * its deadline passed, or the attempt ended: nothing is recorded and no one is told.
      */
     private suspend fun answerAsGuard(
         request: ApprovalRequest,
@@ -271,24 +292,12 @@ class ApprovalRequests(
     ): GuardAnswer =
         serial.withLock {
             gate.write {
-                val events = history(request.projectId).getOrElse { return@write GuardAnswer.Failed }
-                val now = clock.now()
-                val current = ApprovalLog.requests(events).firstOrNull { it.id == request.id }
-                if (current == null || !current.pending || current.timedOut(now)) return@write GuardAnswer.Settled
-                val approved = decision.verdict == GuardVerdict.Approve
-                val data =
-                    buildMap {
-                        put(ApprovalRequestAnswered.REQUEST, request.id)
-                        put(
-                            ApprovalRequestAnswered.ANSWER,
-                            if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED,
-                        )
-                        put(ApprovalRequestAnswered.BY, GUARD_BY)
-                        put(ApprovalRequestAnswered.GUARD, "true")
-                        if (!approved) put(ApprovalRequestAnswered.REASON, decision.reason.take(REASON_MAX))
-                    }
-                val event = ApprovalRequestAnswered.event(ts = now, projectId = request.projectId, data = data).of(request)
-                if (record(event) == null) GuardAnswer.Recorded else GuardAnswer.Failed
+                answers
+                    .answerAsGuard(request.projectId, request.id, decision.verdict == GuardVerdict.Approve, decision.reason)
+                    .fold(
+                        onSuccess = { recorded -> if (recorded) GuardAnswer.Recorded else GuardAnswer.Settled },
+                        onFailure = { GuardAnswer.Failed },
+                    )
             } ?: GuardAnswer.Settled
         }
 
@@ -776,6 +785,9 @@ class ApprovalRequests(
 
         /** Who an answer of the guard model is by (m5-36). */
         const val GUARD_BY = "guard"
+
+        /** Why the guard's answer to a request was not recorded: an operator answered first, or the deadline passed. */
+        const val SETTLED_FIRST = "the request was answered, timed out or its attempt ended before the guard answered"
 
         /** The fields of a timed out denial and of an approved command's run (m5-31). */
         const val TIMED_OUT = "timed_out"

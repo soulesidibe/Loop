@@ -76,6 +76,7 @@ object GuardDecided : EventDefinition("guard_decided") {
         add(ANSWER, event.data[ANSWER])
         add(DECISION, event.data[DECISION])
         add(IGNORED, event.data[IGNORED])
+        add(REASON, event.data[REASON])
     }
 
     /** `the guard claude-haiku-4-5 decided approve for approval request 3f9a1c2e`, with `, its answer ignored` when it was. */

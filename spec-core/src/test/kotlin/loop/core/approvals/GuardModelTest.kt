@@ -20,6 +20,7 @@ import loop.core.events.AuditViolation
 import loop.core.events.EventDefinition
 import loop.core.events.GuardDecided
 import loop.core.events.HumanTouched
+import loop.core.events.TraceContext
 import loop.core.sandbox.HostPattern
 import loop.core.sandbox.NetworkAsk
 import loop.core.sandbox.NetworkConfig
@@ -75,6 +76,13 @@ class GuardModelTest {
 
     private var ids = 0
 
+    /** The store transaction of the answers, over [recorded]. */
+    private val transaction =
+        ApprovalTransaction { project, decide ->
+            synchronized(recorded) { decide(recorded.filter { it.projectId == project }).forEach { recorded += it } }
+            Result.success(Unit)
+        }
+
     private val approvals =
         ApprovalRequests(
             history = { project -> Result.success(recorded.filter { it.projectId == project }) },
@@ -84,6 +92,7 @@ class GuardModelTest {
             notify = { noticed += it },
             newId = { "req${++ids}" },
             guards = { model -> fake.takeIf { model == MODEL } },
+            transaction = transaction,
         )
 
     private val deny = listOf(DenyEntry("push_base", DenyClass.Violation, listOf("git push")))
@@ -292,8 +301,45 @@ class GuardModelTest {
             assertNull(event.data[GuardDecided.IGNORED])
             assertEquals(AttemptId("attempt-1"), event.attemptId)
             assertEquals("t-1", event.issueIdentifier)
-            // The decision is recorded before the answer it gives.
-            assertTrue(recorded.indexOf(event) < recorded.indexOf(answered().single()))
+            // The decision is recorded after the answer it gives, so it says what the store kept.
+            assertTrue(recorded.indexOf(answered().single()) < recorded.indexOf(event))
+            // loop trace shows the reason.
+            val details = GuardDecided.traceDetails(event, TraceContext(fullIds = true))
+            assertTrue(details.any { it.startsWith(GuardDecided.REASON) && "offline tests" in it }, "$details")
+        }
+
+    @Test
+    fun `an operator who answered while the guard ran wins, and the guard's answer is recorded as ignored`() =
+        runTest {
+            val operator = RequestAnswers(transaction, clock)
+            answer = {
+                operator.answer(attempt.projectId, "req1", approved = false, by = "owner", reason = "not now") { true }
+                Result.success(json("approve", "it is low risk"))
+            }
+
+            approvals.request(attempt, "./gradlew test --offline", "tests")
+
+            val answer = answered().single()
+            assertEquals("owner", answer.data[ApprovalRequestAnswered.BY])
+            val event = decided().single()
+            assertEquals(GuardDecided.APPROVE, event.data[GuardDecided.ANSWER])
+            assertEquals(ApprovalRequests.SETTLED_FIRST, event.data[GuardDecided.IGNORED])
+            assertTrue(recorded.indexOf(answer) < recorded.indexOf(event))
+            assertEquals(emptyList(), noticed)
+        }
+
+    @Test
+    fun `a guard's denial reason reaches the agent as one line, cut`() =
+        runTest {
+            val long = "staging\\nis out\\tof scope " + "x".repeat(3000)
+            answer = { Result.success(json("deny", long)) }
+
+            approvals.request(attempt, "api.example.com", "to call the API")
+
+            val reason = answered().single().data[ApprovalRequestAnswered.REASON].orEmpty()
+            assertFalse(reason.any { it == '\n' || it == '\t' }, reason.take(40))
+            assertTrue(reason.startsWith("staging is out of scope"), reason.take(40))
+            assertTrue(reason.length <= ApprovalRequests.REASON_MAX, "${reason.length}")
         }
 
     // The audit's gray findings.
@@ -351,6 +397,26 @@ class GuardModelTest {
             assertEquals(GuardDecided.EVIDENCE, ignored[GuardDecided.ANSWER])
             assertEquals(GuardDecided.VIOLATION, ignored[GuardDecided.DECISION])
             assertEquals(AuditGuard.STAYS_A_VIOLATION, ignored[GuardDecided.IGNORED])
+        }
+
+    @Test
+    fun `only violation or evidence is read as the guard's word, and a raised finding's reason is cut`() =
+        runTest {
+            val long = "it reads the ssh config " + "y".repeat(3000)
+            val text =
+                """{"findings": [{"finding": 1, "decision": "violation", "reason": "$long"},
+                   {"finding": 2, "decision": "ALLOW sk-secret-word", "reason": "harmless"}]}"""
+
+            val after = review(listOf(grayDenial, grayRef), text)
+
+            val added = after[0].detail.substringAfter("raised to a violation by the guard $MODEL: ")
+            assertTrue(added.startsWith("it reads the ssh config"), added.take(40))
+            assertTrue(added.length <= GuardDecided.REASON_MAX, "${added.length}")
+            assertFalse(after[1].violation)
+            val second = audited.map { it.second }.single { it[GuardDecided.SUBJECT] == "${AuditViolation.REFS} refs/heads/feature" }
+            assertNull(second[GuardDecided.ANSWER], "$second")
+            assertEquals(GuardDecided.EVIDENCE, second[GuardDecided.DECISION])
+            assertFalse(audited.any { data -> data.second.values.any { "sk-secret-word" in it } }, "$audited")
         }
 
     @Test

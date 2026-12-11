@@ -320,6 +320,8 @@ class RunCommand(
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
         riskReviewerWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
+        // m5-36: a guard model that cannot run fails safe, to the operator, and says so once here.
+        guardWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
         // m5-24: the host paths of the hook profile, read once, when the first sandboxed hook needs them.
         val hookHostPaths by lazy { HostPaths.read(host.rawEnv) }
         val workspacesOf = { wf: WorkflowFile ->
@@ -546,6 +548,8 @@ class RunCommand(
                 runs = ApprovedRuns(ApprovedCommand(), approvedCommands),
                 guards = guards,
                 redactor = redactor,
+                // m5-36: the guard's answer runs in the transaction of `loop approve` and `loop deny`.
+                transaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
             )
         val toolBroker =
             ToolBroker({ token -> tokens.of(token) }, brokerSink, redactor, clock, resources = brokerResources, approvals = approvals)

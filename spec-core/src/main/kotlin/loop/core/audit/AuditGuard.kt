@@ -66,7 +66,8 @@ class AuditGuard(
                 }
                 said == GuardDecided.VIOLATION -> {
                     record(GuardDecided, data(finding, said, GuardDecided.VIOLATION, reason))
-                    val raised = "${finding.detail}; raised to a violation by the guard $model: ${PrintableText.oneLine(reason)}"
+                    val why = PrintableText.cut(PrintableText.oneLine(reason), GuardDecided.REASON_MAX)
+                    val raised = "${finding.detail}; raised to a violation by the guard $model: $why"
                     finding.copy(detail = raised, violation = true)
                 }
                 said == null -> {
@@ -105,7 +106,9 @@ class AuditGuard(
             .mapNotNull { item ->
                 val entry = item as? JsonObject ?: return@mapNotNull null
                 val number = (entry[NUMBER] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
-                val said = (entry[DECISION] as? JsonPrimitive)?.content?.trim()?.lowercase() ?: return@mapNotNull null
+                val word = (entry[DECISION] as? JsonPrimitive)?.content?.trim()?.lowercase()
+                // Only the two words Loop takes reach the event: anything else is the guard's own text, kept out.
+                val said = word?.takeIf { it == GuardDecided.VIOLATION || it == GuardDecided.EVIDENCE } ?: return@mapNotNull null
                 val reason = (entry[REASON] as? JsonPrimitive)?.content.orEmpty()
                 number to (said to reason)
             }.toMap()
