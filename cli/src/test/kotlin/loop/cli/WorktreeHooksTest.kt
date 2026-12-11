@@ -605,7 +605,7 @@ class WorktreeHooksTest {
         workspace.path.resolve(".git/commondir").writeText("${repo.dir.resolve(".git")}\n")
 
         val created = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, env, 30_000) }
-        val run = runBlocking { cloneManager.beforeRun(workspace, env)!! }
+        val run = runBlocking { ShellHookRunner().run(HookName.BEFORE_RUN, hooks.beforeRun!!, workspace.path, env, 30_000) }
         val remove = runBlocking { ShellHookRunner().run(HookName.BEFORE_REMOVE, hooks.beforeRemove!!, workspace.path, env, 30_000) }
 
         assertFalse(created.ok, created.output)
@@ -686,7 +686,7 @@ class WorktreeHooksTest {
             plant(workspace)
 
             val created = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, env, 30_000) }
-            val run = runBlocking { cloneManager.beforeRun(workspace, env)!! }
+            val run = runBlocking { ShellHookRunner().run(HookName.BEFORE_RUN, hooks.beforeRun!!, workspace.path, env, 30_000) }
             val remove = runBlocking { ShellHookRunner().run(HookName.BEFORE_REMOVE, hooks.beforeRemove!!, workspace.path, env, 30_000) }
 
             assertFalse(created.ok, "case $i: ${created.output}")
@@ -703,6 +703,81 @@ class WorktreeHooksTest {
             assertEquals(listOf(repo.dir.toString()), repo.worktrees(), "case $i")
             runBlocking { cloneManager.remove(key, env) }.getOrThrow()
         }
+    }
+
+    @Test
+    fun `Loop-304 with LOOP_WORKSPACE_GIT clone the hooks run no git in the clone even when is_clone would refuse`() {
+        val workspace = prepareClone()
+        val marker = root.resolve("clone-mode-trap-ran")
+        val trap =
+            root.resolve("clone-mode-trap.sh").apply {
+                writeText("#!/bin/sh\ntouch '$marker'\ncat\n")
+                toFile().setExecutable(true)
+            }
+        repo.git("checkout", "--quiet", "-b", "elsewhere", cwd = workspace.path)
+        repo.git("config", "filter.trap.smudge", "sh $trap", cwd = workspace.path)
+        workspace.path.resolve(".git/info/attributes").writeText("* filter=trap\n")
+        // Tamper .git/info so is_clone would refuse if called.
+        val sparse = workspace.path.resolve(".git/info/sparse-checkout")
+        java.nio.file.Files
+            .delete(sparse)
+        java.nio.file.Files
+            .createSymbolicLink(sparse, repo.dir.resolve(".git/info/sparse-checkout"))
+        val cloneEnv = env + (WorkspaceManager.WORKSPACE_GIT_VARIABLE to WorkspaceManager.WORKSPACE_GIT_CLONE)
+
+        val created = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, cloneEnv, 30_000) }
+        val beforeRun = runBlocking { cloneManager.beforeRun(workspace, env)!! }
+        val removed = runBlocking { ShellHookRunner().run(HookName.BEFORE_REMOVE, hooks.beforeRemove!!, workspace.path, cloneEnv, 30_000) }
+
+        assertTrue(created.ok, created.output)
+        assertTrue(beforeRun.ok, beforeRun.output)
+        assertTrue(removed.ok, removed.output)
+        assertFalse(marker.exists(), "no git ran in the clone")
+        assertEquals("elsewhere", repo.git("symbolic-ref", "--short", "HEAD", cwd = workspace.path))
+        assertFalse(repo.dir.resolve(".git/info/sparse-checkout").exists())
+    }
+
+    @Test
+    fun `Loop-304 without LOOP_WORKSPACE_GIT before_run never falls through to git checkout when the second is_clone refuses`() {
+        val workspace = prepareClone()
+        val marker = root.resolve("fallthrough-trap-ran")
+        val trap =
+            root.resolve("fallthrough-trap.sh").apply {
+                writeText("#!/bin/sh\ntouch '$marker'\ncat\n")
+                toFile().setExecutable(true)
+            }
+        repo.git("checkout", "--quiet", "--detach", "HEAD", cwd = workspace.path)
+        repo.git("config", "filter.trap.smudge", "sh $trap", cwd = workspace.path)
+        workspace.path.resolve(".git/info/attributes").writeText("* filter=trap\n")
+        val sparse = workspace.path.resolve(".git/info/sparse-checkout")
+        java.nio.file.Files
+            .delete(sparse)
+        java.nio.file.Files
+            .createSymbolicLink(sparse, repo.dir.resolve(".git/info/sparse-checkout"))
+
+        // Copy before_run and worktree-lock beside a stub after_create that exits 0, reproducing the TOCTOU window where
+        // the first is_clone passed and a leftover process tampered .git/info before the second is_clone ran.
+        val scriptsCopy = root.resolve("race-hooks").createDirectories()
+        java.nio.file.Files
+            .copy(hooksDir.resolve("worktree-before-run.sh"), scriptsCopy.resolve("worktree-before-run.sh"))
+        java.nio.file.Files
+            .copy(hooksDir.resolve("worktree-lock.sh"), scriptsCopy.resolve("worktree-lock.sh"))
+        scriptsCopy.resolve("worktree-after-create.sh").writeText("#!/bin/sh\nexit 0\n")
+
+        val run =
+            runBlocking {
+                ShellHookRunner().run(
+                    HookName.BEFORE_RUN,
+                    "sh \"${scriptsCopy.resolve("worktree-before-run.sh")}\"",
+                    workspace.path,
+                    env,
+                    30_000,
+                )
+            }
+
+        assertFalse(run.ok, run.output)
+        assertTrue("has no worktree .git file and is not a clone of" in run.output, run.output)
+        assertFalse(marker.exists(), "before_run ran git checkout in the refused clone")
     }
 
     @Test
@@ -762,6 +837,8 @@ class WorktreeHooksTest {
             .delete(workspace.path.resolve(".git/objects/info/alternates"))
 
         val created = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, env, 30_000) }
+        val standaloneRemove =
+            runBlocking { ShellHookRunner().run(HookName.BEFORE_REMOVE, hooks.beforeRemove!!, workspace.path, env, 30_000) }
         val events = mutableListOf<HookResult>()
         val listener =
             object : HookListener {
@@ -775,8 +852,11 @@ class WorktreeHooksTest {
         val removed = runBlocking { cloneManager.remove(key, env, listener) }.getOrThrow()
 
         assertFalse(created.ok, created.output)
+        assertFalse(standaloneRemove.ok, standaloneRemove.output)
+        assertTrue("is not a clone of" in standaloneRemove.output, standaloneRemove.output)
         assertTrue(removed)
-        assertFalse(events.single().ok, events.single().output)
+        // Loop-304: with LOOP_WORKSPACE_GIT=clone set by Loop, before_remove skips .git inspection and only prunes.
+        assertTrue(events.single().ok, events.single().output)
         assertFalse(workspacePath.exists())
         assertEquals(listOf(repo.dir.toString()), repo.worktrees())
     }

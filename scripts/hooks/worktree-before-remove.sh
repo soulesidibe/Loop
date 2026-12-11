@@ -32,7 +32,12 @@ if [ "$workspace" = "$repo" ]; then
     exit 1
 fi
 
-if is_clone "$workspace" "$repo"; then
+# Loop-304: in clone mode Loop sets LOOP_WORKSPACE_GIT=clone. For a clone (any
+# non-file or symlink .git, or none), skip inspecting .git and only prune in the
+# repository. A linked worktree's regular .git file left from before a switch to
+# clones still falls through to unregister the worktree below.
+if { [ "${LOOP_WORKSPACE_GIT:-}" = clone ] && { [ ! -f "$workspace/.git" ] || [ -L "$workspace/.git" ]; }; } ||
+    is_clone "$workspace" "$repo"; then
     loop_lock_take "$(common_dir "$repo")"
     git -C "$repo" worktree prune
     exit 0

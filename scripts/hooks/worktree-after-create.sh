@@ -22,6 +22,13 @@ set -eu
 : "${LOOP_WORKFLOW:?LOOP_WORKFLOW is not set}"
 : "${LOOP_WORKSPACE_KEY:?LOOP_WORKSPACE_KEY is not set}"
 
+# Loop-304: in clone mode Loop's own git creates and checks out the clone before
+# any hook runs, and sets LOOP_WORKSPACE_GIT=clone. Exit before inspecting .git
+# or running git in the workspace, so a leftover agent process cannot race it.
+if [ "${LOOP_WORKSPACE_GIT:-}" = clone ]; then
+    exit 0
+fi
+
 repo=$(cd "$(dirname "$LOOP_WORKFLOW")" && pwd -P)
 workspace=$(pwd -P)
 branch="loop/$LOOP_WORKSPACE_KEY"
