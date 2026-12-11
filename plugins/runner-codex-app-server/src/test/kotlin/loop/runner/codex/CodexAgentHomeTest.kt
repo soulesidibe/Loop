@@ -1,12 +1,15 @@
 package loop.runner.codex
 
+import loop.runner.process.AgentHome
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -147,5 +150,42 @@ class CodexAgentHomeTest {
         assertTrue(process.waitFor(10, TimeUnit.SECONDS))
         assertEquals(0, process.exitValue(), output)
         assertContains(output, "[Excluded]")
+    }
+
+    @Test
+    fun `Loop-340 writeConfig waits while another caller holds the agent home config lock`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val error = AtomicReference<Throwable?>()
+        val holder =
+            Thread {
+                runCatching {
+                    AgentHome.withConfigLock(home.root) {
+                        entered.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS), "lock holder timed out")
+                    }
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        val writer =
+            Thread {
+                runCatching {
+                    home.writeConfig()
+                    done.countDown()
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        holder.start()
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "lock holder did not acquire lock")
+            writer.start()
+            assertFalse(done.await(150, TimeUnit.MILLISECONDS), "writeConfig completed while the config lock was held")
+        } finally {
+            release.countDown()
+            holder.join(10_000)
+            writer.join(10_000)
+        }
+        error.get()?.let { throw it }
+        assertTrue(done.await(10, TimeUnit.SECONDS), "writeConfig did not finish after lock release")
+        assertEquals(CodexSandbox.CONFIG_TOML, home.configFile.readText())
     }
 }

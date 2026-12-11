@@ -1,5 +1,6 @@
 package loop.runner.claudecode
 
+import loop.runner.process.AgentHome
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -7,6 +8,9 @@ import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
@@ -295,6 +299,44 @@ class ClaudeAgentHomeLinkTest {
         assertEquals("{}\n", config.resolve("settings.json").readText())
         assertFalse(Files.exists(config.resolve("CLAUDE.md"), LinkOption.NOFOLLOW_LINKS), "CLAUDE.md is removed")
         assertEquals("{\"oauthAccount\":{}}", config.resolve(".claude.json").readText())
+    }
+
+    @Test
+    fun `Loop-340 writeConfig waits while another caller holds the agent home config lock`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val error = AtomicReference<Throwable?>()
+        val holder =
+            Thread {
+                runCatching {
+                    AgentHome.withConfigLock(home.root) {
+                        entered.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS), "lock holder timed out")
+                    }
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        val writer =
+            Thread {
+                runCatching {
+                    home.writeConfig()
+                    done.countDown()
+                }.onFailure { error.compareAndSet(null, it) }
+            }
+        holder.start()
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "lock holder did not acquire lock")
+            writer.start()
+            assertFalse(done.await(150, TimeUnit.MILLISECONDS), "writeConfig completed while the config lock was held")
+        } finally {
+            release.countDown()
+            holder.join(10_000)
+            writer.join(10_000)
+        }
+        error.get()?.let { throw it }
+        assertTrue(done.await(10, TimeUnit.SECONDS), "writeConfig did not finish after lock release")
+        assertTrue(home.settings.exists())
+        assertRealEmptyFolder(home.configDir.resolve("commands"))
     }
 
     private fun assertOwnerKept() {
