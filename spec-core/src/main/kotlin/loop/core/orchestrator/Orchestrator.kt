@@ -4210,6 +4210,7 @@ class Orchestrator(
                 executor = executorFor(workflow).takeIf { issueBase != null },
                 workspace = path,
                 issueId = issue.id,
+                identifier = issue.identifier,
             )
 
         /**

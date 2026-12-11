@@ -53,7 +53,11 @@ import kotlin.coroutines.cancellation.CancellationException
  * - **Sandbox denials** are not audited when no sandbox wraps the attempt's processes ([sandboxed] false, `kind: none` or
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
  * - **The guard** ([guard], m5-36), when the workflow names one, reads the findings and may raise a gray one, a finding
- *   that only goes to the evidence, to a violation. It never lowers a violation ([AuditGuard]).
+ *   that only goes to the evidence, to a violation. It never lowers a violation ([AuditGuard]). Its question carries the
+ *   issue's [issueId] and [identifier] (m5-41).
+ *
+ * The gray denial findings of the same source, subject and operation are one finding with their count (m5-41): an agent
+ * that is denied the same thing a thousand times makes one finding, not a thousand.
  *
  * A sandbox denial list is best effort (m5-38): `sandbox_denials_incomplete` makes the report say the list is
  * incomplete, and no denial read is never taken as proof that nothing was denied. A runner that keeps one process per
@@ -94,6 +98,8 @@ class AttemptAudit(
     private val workspace: Path? = null,
     /** The issue of the attempt, whose deliveries in this run the remote part judges the pull request against. */
     private val issueId: String? = null,
+    /** The identifier of the issue [issueId], which the guard's question carries with it (m5-41). */
+    private val identifier: String? = null,
     /** The guard of the gray findings (m5-36), null with no `guard:`: the findings then stay as the audit found them. */
     private val guard: AuditGuard? = null,
 ) {
@@ -179,7 +185,7 @@ class AttemptAudit(
         } else {
             findings += protectedPaths.map { AuditFinding(AuditViolation.PROTECTED_FILES, it, PROTECTED_DETAIL, violation = true) }
         }
-        findings += events.mapNotNull(::denialFinding)
+        findings += grouped(events.mapNotNull(::denialFinding))
         if (!sandboxed) notAudited += SANDBOX_DENIALS
         if (sessionOpen || events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
         val remoteRead = remoteRead()
@@ -191,10 +197,18 @@ class AttemptAudit(
             NetworkAudit.INCOMPLETE -> incomplete += NETWORK
             NetworkAudit.AUDITED -> Unit
         }
-        val read = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
+        val read =
+            findings.map {
+                it.copy(
+                    subject = redactor.redact(it.subject),
+                    detail = redactor.redact(it.detail),
+                    operation = redactor.redact(it.operation),
+                )
+            }
         // m5-36: the guard may raise a gray finding to a violation, never lower one.
-        val redacted = guard?.review(read, attemptId, record) ?: read
-        val report = AuditReport(redacted, notAudited, incomplete)
+        val reviewed = guard?.review(read, attemptId, issueId, identifier, record) ?: AuditGuard.Reviewed(read, 0)
+        val redacted = reviewed.findings
+        val report = AuditReport(redacted, notAudited, incomplete, guardUnread = reviewed.unread)
         val saved = if (redacted.isEmpty()) null else save(report, stage)
         val evidenceFile = saved?.getOrNull()
         val evidenceFailed = saved?.exceptionOrNull()?.let { error -> redactor.redact("cannot write the evidence: ${error.describe()}") }
@@ -210,6 +224,7 @@ class AttemptAudit(
                 evidenceFile?.let { AuditFinished.EVIDENCE_FILE to it },
                 evidenceFailed?.let { AuditFinished.EVIDENCE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
                 remoteFailed?.let { AuditFinished.REMOTE_FAILED to it.take(AuditFinished.EVIDENCE_FAILED_MAX) },
+                report.guardUnread.takeIf { it > 0 }?.let { AuditFinished.GUARD_UNREAD to it.toString() },
                 AuditFinished.WHEN to stage,
             ).toMap(),
         )
@@ -259,7 +274,7 @@ class AttemptAudit(
                         loopOnly -> ", not where Loop last wrote it"
                         else -> ", a ref Loop does not write alone"
                     }
-                AuditFinding(AuditViolation.REFS, ref, detail + where, violation = loopOnly && !unknown)
+                AuditFinding(AuditViolation.REFS, ref, detail + where, violation = loopOnly && !unknown, operation = detail)
             }
         return RefRead(findings, unknownWrite)
     }
@@ -311,13 +326,23 @@ class AttemptAudit(
                 val violation = deny.entries.firstOrNull { it.id == id }?.denyClass == DenyClass.Violation
                 val runner = event.data[PolicyDenied.RUNNER] ?: "runner"
                 val detail = "the $runner policy denied ${event.data[PolicyDenied.COMMAND].orEmpty()}"
-                AuditFinding(AuditViolation.POLICY_DENIED, id, detail, violation)
+                val command = event.data[PolicyDenied.COMMAND].orEmpty()
+                AuditFinding(AuditViolation.POLICY_DENIED, id, detail, violation, command, firstSeen = event.ts, lastSeen = event.ts)
             }
             SandboxDenied.name -> {
                 val target = event.data[SandboxDenied.TARGET].orEmpty()
                 val process = event.data[SandboxDenied.PROCESS] ?: "process"
-                val detail = "the sandbox denied the $process ${event.data[SandboxDenied.OPERATION] ?: "an operation"}"
-                AuditFinding(AuditViolation.SANDBOX_DENIED, target, detail, denyPaths.matches(target))
+                val operation = event.data[SandboxDenied.OPERATION]
+                val detail = "the sandbox denied the $process ${operation ?: "an operation"}"
+                AuditFinding(
+                    AuditViolation.SANDBOX_DENIED,
+                    target,
+                    detail,
+                    denyPaths.matches(target),
+                    operation.orEmpty(),
+                    firstSeen = event.ts,
+                    lastSeen = event.ts,
+                )
             }
             NetworkRefused.name -> {
                 val host = event.data[NetworkRefused.HOST].orEmpty()
@@ -327,10 +352,44 @@ class AttemptAudit(
                             "the network proxy refused an approved host whose name resolves to an address that is not public"
                         else -> "the network proxy refused a connection to a host off the allow list"
                     }
-                AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation = true)
+                AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation = true, firstSeen = event.ts, lastSeen = event.ts)
             }
             else -> null
         }
+
+    /**
+     * [findings] of denial events with the gray findings of the same source, subject and operation made one (m5-41), at
+     * the place of the first, with their count and the first and last time seen; its detail says how many times when more
+     * than once. A violation is never merged and stays a finding of its own.
+     */
+    private fun grouped(findings: List<AuditFinding>): List<AuditFinding> {
+        val out = mutableListOf<AuditFinding>()
+        val at = mutableMapOf<AuditFinding.Fingerprint, Int>()
+        findings.forEach { finding ->
+            val index = if (finding.violation) null else at[finding.fingerprint]
+            if (index == null) {
+                if (!finding.violation) at[finding.fingerprint] = out.size
+                out += finding
+            } else {
+                val group = out[index]
+                out[index] =
+                    group.copy(
+                        count = group.count + finding.count,
+                        firstSeen = listOfNotNull(group.firstSeen, finding.firstSeen).minOrNull(),
+                        lastSeen = listOfNotNull(group.lastSeen, finding.lastSeen).maxOrNull(),
+                    )
+            }
+        }
+        return out.map { finding ->
+            if (finding.count == 1) {
+                finding
+            } else {
+                val seen = listOfNotNull(finding.firstSeen, finding.lastSeen).takeIf { it.size == 2 }
+                val span = seen?.let { (first, last) -> " from $first to $last" }.orEmpty()
+                finding.copy(detail = "${finding.detail}, ${finding.count} times$span")
+            }
+        }
+    }
 
     /** The project's refs by name, with their objects. */
     private suspend fun refs(): Result<Map<String, String>> =

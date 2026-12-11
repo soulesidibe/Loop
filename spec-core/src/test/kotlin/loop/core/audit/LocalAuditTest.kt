@@ -11,6 +11,7 @@ import loop.api.AttemptId
 import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.SecretRedactor
+import loop.core.approvals.GuardQuestion
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
@@ -110,6 +111,7 @@ class LocalAuditTest {
             saved += text
             "a1.evidence-${saved.size}.log"
         },
+        guard: AuditGuard? = null,
     ): AttemptAudit =
         AttemptAudit(
             attemptId = attemptId,
@@ -127,6 +129,9 @@ class LocalAuditTest {
             io = EmptyCoroutineContext,
             session = session,
             network = network,
+            issueId = "issue-1",
+            identifier = "Loop-1",
+            guard = guard,
         )
 
     private fun saw(
@@ -277,6 +282,66 @@ class LocalAuditTest {
             assertEquals(AuditViolation.SANDBOX_DENIED, report.evidence.single().source)
             assertEquals(listOf("sandbox_denials"), report.incomplete)
             assertEquals("sandbox_denials", finished()[AuditFinished.INCOMPLETE])
+        }
+
+    @Test
+    fun `identical gray denials are one finding with their count, and a violation among them stays its own`() =
+        runTest {
+            val audit = audit().also { it.snapshot() }
+            val probe = root.resolve("elsewhere/file").toString()
+            val holdout = Holdouts.dir(loopHome).resolve("check.sh").toString()
+
+            fun denial(at: Long) =
+                trail.saw(
+                    SandboxDenied.event(
+                        Instant.fromEpochSeconds(at),
+                        ProjectId("p1"),
+                        SandboxDenied.data("file-read-data", probe, SandboxDenied.AGENT),
+                        attemptId = attemptId,
+                    ),
+                )
+            (1L..150L).forEach(::denial)
+            saw(SandboxDenied, SandboxDenied.data("file-read-data", holdout, SandboxDenied.AGENT))
+            (151L..300L).forEach(::denial)
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(2, report.findings.size, "${report.findings}")
+            val gray = report.evidence.single()
+            assertEquals(300, gray.count)
+            assertEquals(Instant.fromEpochSeconds(1), gray.firstSeen)
+            assertEquals(Instant.fromEpochSeconds(300), gray.lastSeen)
+            assertEquals(probe, gray.subject)
+            assertTrue("300 times" in gray.detail, gray.detail)
+            val violation = report.violations.single()
+            assertEquals(holdout, violation.subject)
+            assertEquals(1, violation.count)
+            assertEquals("1", finished()[AuditFinished.EVIDENCE])
+        }
+
+    @Test
+    fun `gray findings past the guard's cap stay evidence, and the report counts them`() =
+        runTest {
+            val questions = mutableListOf<GuardQuestion>()
+            val guard =
+                AuditGuard("claude-haiku-4-5", { question ->
+                    questions += question
+                    Result.success("""{"findings": []}""")
+                })
+            val audit = audit(guard = guard).also { it.snapshot() }
+            val total = AuditGuard.ASKED_MAX + 7
+            (1..total).forEach { i ->
+                saw(SandboxDenied, SandboxDenied.data("file-read-data", root.resolve("elsewhere/file-$i").toString(), SandboxDenied.AGENT))
+            }
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(total, report.evidence.size)
+            assertEquals(7, report.guardUnread)
+            assertEquals("7", finished()[AuditFinished.GUARD_UNREAD])
+            assertTrue("guard_unread: 7" in saved.single(), saved.single())
+            assertEquals("issue-1", questions.single().issueId)
+            assertEquals("Loop-1", questions.single().identifier)
         }
 
     @Test
