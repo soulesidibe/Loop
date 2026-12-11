@@ -748,6 +748,8 @@ class RunCommand(
                     sink.use {
                         brokerSocket.use {
                             try {
+                                // m5-43: a request whose guard a stop of the last run cut short goes to the operator.
+                                approvals.settleStopped(projectId)
                                 // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
                                 orchestrator.removeTerminalWorkspaces()
                                 withResourceTicks(resourceGrants, resourcesAt::get, log, context) {

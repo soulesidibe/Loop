@@ -278,7 +278,9 @@ class StatusCommand(
      * rewrite what the human approves. Since Loop-179 the reason comes last, after the commands, cut to [REASON_SHOWN]
      * characters: a reason that wraps onto the next rows of the terminal comes after the real commands and is short.
      * Since m5-31 a request whose deadline passed by [now] with no answer stays listed, `denied` with no answer in its
-     * minutes, until an operator answers it late, which only clears the line.
+     * minutes, until an operator answers it late, which only clears the line. Since m5-43 a request a guard judges and
+     * has not decided yet says `guard checking`, and once the guard sent it on, its answer and reason come last, one
+     * printable line cut to [REASON_SHOWN] characters; `loop status` redacts every line it prints.
      */
     private fun approvalLines(
         pending: List<ApprovalRequest>,
@@ -296,17 +298,30 @@ class StatusCommand(
                     "since" to seconds(request.at),
                     "denied" to if (timedOut) seconds(request.deadline) else null,
                 )
-            val why = PrintableText.oneLine(request.reason)
-            val cut = PrintableText.cut(why, REASON_SHOWN)
-            val reason = details("reason" to if (cut.length < why.length) cut.trimEnd() + "..." else why)
+            val reason = details("reason" to shownCut(request.reason))
+            // m5-43: what the guard said once it sent the request on, after the agent's reason, since it read the agent's words.
+            val guard =
+                request.guardDecision
+                    ?.let { ruling ->
+                        val said = if (ruling.answer == null || ruling.answer == ruling.decision) "" else "${ruling.answer}, so "
+                        "  " + details("guard" to shownCut("${ruling.model} answered $said${ruling.decision}: ${ruling.reason}"))
+                    }.orEmpty()
             val commands = "loop approve $issue --request ${request.id} or loop deny $issue --request ${request.id}"
-            if (timedOut) {
-                "Approval request ${request.id}  $details  no answer in ${request.timeoutMinutes} minutes, so it stays " +
-                    "denied; clear it with $commands  $reason"
-            } else {
-                "Approval request ${request.id}  $details  answer with $commands  $reason"
+            when {
+                timedOut ->
+                    "Approval request ${request.id}  $details  no answer in ${request.timeoutMinutes} minutes, so it stays " +
+                        "denied; clear it with $commands  $reason$guard"
+                request.guardChecking -> "Approval request ${request.id}  $details  guard checking, or answer now with $commands  $reason"
+                else -> "Approval request ${request.id}  $details  answer with $commands  $reason$guard"
             }
         }
+
+    /** [text] as one printable line cut to [REASON_SHOWN] characters, marked with `...` when it was. */
+    private fun shownCut(text: String): String {
+        val why = PrintableText.oneLine(text)
+        val cut = PrintableText.cut(why, REASON_SHOWN)
+        return if (cut.length < why.length) cut.trimEnd() + "..." else why
+    }
 
     /**
      * The ruleset line (m5-28, story 158), none without `delivery.pull_request`: the pull request repository, its base,

@@ -135,13 +135,14 @@ class HumanNotices(
      * same request tells nobody. The action and the reason the agent supplied are one printable line, so the channel
      * and the hook show what is asked and nothing else. Since Loop-179 only the agent's reason is cut, to
      * [TerminalChannel.REASON_MAX] characters on a character boundary, never the action: the human always sees the
-     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice.
+     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice. Since m5-43
+     * a request the guard sent on ends with what the guard answered and why ([guardSaid]).
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
         val why = PrintableText.oneLine(request.reason)
         val cut = PrintableText.cut(why, TerminalChannel.REASON_MAX)
         val shown = if (cut.length < why.length) cut.trimEnd() + "..." else why
-        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}: $shown"
+        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}: $shown" + guardSaid(request)
         tell(
             request.issueId,
             request.identifier,
@@ -151,6 +152,25 @@ class HumanNotices(
             at = request.at,
             request = request.id,
         )
+    }
+
+    /**
+     * What the guard said of [request] before it sent it to the human (m5-43), empty with no guard decision: its answer,
+     * the decision Loop took when it differs, and its reason, one printable line cut to [TerminalChannel.REASON_MAX]
+     * characters. [tell] redacts it with the rest of the notice.
+     */
+    private fun guardSaid(request: ApprovalRequest): String {
+        val ruling = request.guardDecision ?: return ""
+        val said =
+            when (ruling.answer) {
+                null -> "gave no answer, so ${ruling.decision}"
+                ruling.decision -> "answered ${ruling.decision}"
+                else -> "answered ${ruling.answer}, so ${ruling.decision}"
+            }
+        val why = PrintableText.oneLine(ruling.reason)
+        val cut = PrintableText.cut(why, TerminalChannel.REASON_MAX)
+        val reason = if (cut.length < why.length) cut.trimEnd() + "..." else why
+        return "; the guard ${PrintableText.oneLine(ruling.model)} $said: $reason"
     }
 
     /**

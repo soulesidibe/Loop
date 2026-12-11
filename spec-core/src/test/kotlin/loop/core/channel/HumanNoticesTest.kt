@@ -16,6 +16,7 @@ import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.approvals.ApprovalKind
 import loop.core.approvals.ApprovalRequest
+import loop.core.approvals.GuardRuling
 import loop.core.events.EventDefinition
 import loop.core.events.HookFailed
 import loop.core.events.HumanNotified
@@ -29,6 +30,7 @@ import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.readText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -472,5 +474,52 @@ class HumanNoticesTest {
         val notice = shown.single()
         assertEquals("asks for host $host (ports 443 and 80): ${"y".repeat(TerminalChannel.REASON_MAX - 1)}...", notice.reason)
         assertTrue(host in TerminalChannel.line(notice), TerminalChannel.line(notice))
+    }
+
+    @Test
+    fun `m5-43 the notice of a request the guard sent to the human holds the guard's answer and reason, one line, redacted and cut`() {
+        val stdin = folder.resolve("stdin.json")
+        val guardReason = "the token ghp_secret\nis not\u001b[31m needed " + "w".repeat(1_000)
+        val request =
+            ApprovalRequest(
+                id = "3f9a1c2e",
+                projectId = project,
+                runId = RunId("run-1"),
+                issueId = "default:m5-43",
+                identifier = "m5-43",
+                attemptId = AttemptId("attempt-1"),
+                kind = ApprovalKind.Command,
+                action = "make deploy-staging",
+                reason = "the issue deploys to staging",
+                at = since,
+                guard = "claude-haiku-4-5",
+                guardDecision = GuardRuling("claude-haiku-4-5", answer = "approve", decision = "ask_human", reason = guardReason),
+            )
+
+        runBlocking {
+            notices(hook = "cat > '$stdin'", redact = { it.replace("ghp_secret", "[REDACTED]") }).approvalRequested(request)
+        }
+
+        val notice = shown.single()
+        val line = TerminalChannel.line(notice)
+        assertTrue(
+            notice.reason.startsWith(
+                "asks for command make deploy-staging: the issue deploys to staging; the guard claude-haiku-4-5 answered " +
+                    "approve, so ask_human: the token [REDACTED] is not",
+            ),
+            notice.reason,
+        )
+        assertTrue(notice.reason.endsWith("w..."), notice.reason)
+        assertTrue("w".repeat(TerminalChannel.REASON_MAX) !in notice.reason, "the guard's reason is cut: ${notice.reason}")
+        assertTrue('\n' !in line && '\u001b' !in line, line)
+        assertTrue("ghp_secret" !in stdin.readText(), stdin.readText())
+        val hookReason =
+            Json
+                .parseToJsonElement(stdin.readText())
+                .jsonObject["reason"]
+                ?.jsonPrimitive
+                ?.content
+                .orEmpty()
+        assertContains(hookReason, "the guard claude-haiku-4-5 answered approve, so ask_human: the token [REDACTED] is not")
     }
 }
