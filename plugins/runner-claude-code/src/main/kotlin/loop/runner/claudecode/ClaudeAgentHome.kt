@@ -151,17 +151,18 @@ class ClaudeAgentHome(
      * config keys of `.claude.json` ([resetGlobalConfig]) are reset, and what stands at a lock's name but a lock a
      * running Claude Code may hold removed ([removePlantedLocks]). Run before each start of Claude Code in the agent home and before the sign in.
      */
-    override fun writeConfig() {
-        ownFolders()
-        removePlantedLocks()
-        replace(settings, SETTINGS_JSON)
-        configDir.resolve(CLAUDE_MD).deleteIfExists()
-        EMPTIED.map(configDir::resolve).forEach { folder ->
-            AgentFolders.deleteTree(folder)
-            ownFolder(folder)
+    override fun writeConfig() =
+        AgentHome.withConfigLock(root) {
+            ownFolders()
+            removePlantedLocks()
+            replace(settings, SETTINGS_JSON)
+            configDir.resolve(CLAUDE_MD).deleteIfExists()
+            EMPTIED.map(configDir::resolve).forEach { folder ->
+                AgentFolders.deleteTree(folder)
+                ownFolder(folder)
+            }
+            resetGlobalConfig()
         }
-        resetGlobalConfig()
-    }
 
     /**
      * Prepares the config folder [sessionConfig] of a session before each start, mode 0700: Loop's `settings.json`, no
@@ -307,6 +308,7 @@ class ClaudeAgentHome(
         return !date.isBefore(now.minus(stale)) && !date.isAfter(now.plus(FUTURE_TOLERANCE))
     }
 
+    @Volatile
     private var notes: List<String> = emptyList()
 
     /** What the last [removePlantedLocks] moved aside but could not delete, a sentence each. */

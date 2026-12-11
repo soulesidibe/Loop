@@ -661,7 +661,7 @@ class WorkspaceGit(
             if (drained != null) builder.redirectError(ProcessBuilder.Redirect.PIPE)
             var code = -1
             val result =
-                started(builder, cancellation, drained) { process ->
+                started(builder, cancellation, drained, onStart = wrap::started) { process ->
                     body(process).also { code = process.waitFor() }
                 }
             GitStart.check(code, stderrOf?.invoke(result) ?: drained?.text().orEmpty())
@@ -676,9 +676,11 @@ class WorkspaceGit(
         builder: ProcessBuilder,
         cancellation: Cancellation?,
         drained: StderrTail? = null,
+        onStart: (Process) -> Unit = {},
         body: (Process) -> T,
     ): T {
         val process = startProcess(builder)
+        onStart(process)
         drained?.drain(process)
         cancellation?.started(process)
         val timedOut = AtomicBoolean(false)

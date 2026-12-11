@@ -73,15 +73,16 @@ class AgyAgentHome(
      * `antigravity-cli/settings.json` with the strict settings ([AgyIsolationDir.SETTINGS_JSON]). Removals never follow
      * a link. Run before each start of `agy` in the agent home; [writeSignInDir] also empties the sign in's gemini dir.
      */
-    override fun writeConfig() {
-        listOf(root, agentKeychain.preferences).forEach(AgentKeychain::ownFolder)
-        agentKeychain.ownKeychains()
-        removeMovedAside()
-        SafeTree.deleteTree(defaultGeminiDir, "could not empty $defaultGeminiDir")?.let { throw IllegalStateException(it) }
-        val settings = defaultGeminiDir.resolve(SETTINGS_SUBDIR)
-        listOf(defaultGeminiDir, settings).forEach(AgentKeychain::ownFolder)
-        SafeTree.writeAtomically(settings, SETTINGS_FILE, AgyIsolationDir.SETTINGS_JSON)
-    }
+    override fun writeConfig() =
+        AgentHome.withConfigLock(root) {
+            listOf(root, agentKeychain.preferences).forEach(AgentKeychain::ownFolder)
+            agentKeychain.ownKeychains()
+            removeMovedAside()
+            SafeTree.deleteTree(defaultGeminiDir, "could not empty $defaultGeminiDir")?.let { throw IllegalStateException(it) }
+            val settings = defaultGeminiDir.resolve(SETTINGS_SUBDIR)
+            listOf(defaultGeminiDir, settings).forEach(AgentKeychain::ownFolder)
+            SafeTree.writeAtomically(settings, SETTINGS_FILE, AgyIsolationDir.SETTINGS_JSON)
+        }
 
     /**
      * Empties the sign in's gemini dir [signInDir], so the sign in starts from nothing. The sign in's profile writes it,
