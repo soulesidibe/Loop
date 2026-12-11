@@ -21,6 +21,9 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
    - [Approvals in the middle of a run](#approvals-in-the-middle-of-a-run)
    - [Loop mode on Loop's own backlog](#loop-mode-on-loops-own-backlog)
+   - [Branch protection on Loop's main](#branch-protection-on-loops-main)
+     - [The required checks](#the-required-checks)
+     - [Backlog notes in batches](#backlog-notes-in-batches)
    - [Release branches](#release-branches)
 5. [GitHub playground](#github-playground)
    - [Token](#token)
@@ -461,8 +464,67 @@ The default `auto_merge.protected_paths` also apply: a diff that touches `WORKFL
 
 An issue that needs an edit to a protected path names it as a human step in its own text, with one of two timings:
 
-- **Before dispatch, for an edit the build needs:** a dependency or plugin in a build script, a module in `settings.gradle.kts`, a version in `gradle/`. Without it the agent's own work fails the build and can never be `verified`. The maintainer makes the edit on `main` before setting the issue to `ready-for-agent`, and triage names it while writing the brief. Example: bl-79 needed `testImplementation(project(":store"))` in `spec-core/build.gradle.kts`.
-- **After the merge, for an edit the build does not need:** a `WORKFLOW.md` template change, a `CONTEXT.md` term, an ADR, or deleting a test whose code became dead. `deleted_tests` refutes any test name that disappears, with no exception, so the agent keeps such a test and the code it covers, and the maintainer deletes both. The agent does the rest and lists the edit, with its exact proposed text, under `residual_human_steps` in its submitted result. The maintainer makes it on `main` after the merge, with any golden copy a test compares with, such as `spec-core/src/test/resources/prompt/own-template.md`.
+- **Before dispatch, for an edit the build needs:** a dependency or plugin in a build script, a module in `settings.gradle.kts`, a version in `gradle/`. Without it the agent's own work fails the build and can never be `verified`. The maintainer makes the edit in a pull request of their own and merges it before setting the issue to `ready-for-agent` (since m5-34 nothing reaches `main` without a pull request and its CI, about 15 minutes), and triage names it while writing the brief. Example: bl-79 needed `testImplementation(project(":store"))` in `spec-core/build.gradle.kts`.
+- **After the merge, for an edit the build does not need:** a `WORKFLOW.md` template change, a `CONTEXT.md` term, an ADR, or deleting a test whose code became dead. `deleted_tests` refutes any test name that disappears, with no exception, so the agent keeps such a test and the code it covers, and the maintainer deletes both. The agent does the rest and lists the edit, with its exact proposed text, under `residual_human_steps` in its submitted result. The maintainer makes it in a pull request of their own after the merge, with any golden copy a test compares with, such as `spec-core/src/test/resources/prompt/own-template.md`.
+
+### Branch protection on Loop's main
+
+Since m5-34 (2026-12-11), two rulesets on `soulesidibe/Loop` protect `main` and every `release/*` branch with the same rules. Nobody may bypass them, the owner and operator sessions included (open question 1 of [the M5 spec](../.loop/specs/loop-m5.md)):
+
+- A pull request is required, with no approval count, so a direct push is refused.
+- A force push and a deletion are refused.
+- The seven push runs of `build.yml` must pass: `build`, `seatbelt (1)`, `seatbelt (2)` and `cli-test (1)` to `cli-test (4)`. A branch does not have to be up to date with its base, since Loop's merge check already merges the current base into it.
+- `merge` is the one allowed merge method: the one Loop uses (`delivery.pull_request.merge.method`), and the one [ADR 0004](adr/0004-milestones-land-on-release-branches-main-releases-on-push.md) asks for release and sync pull requests.
+- The `release/*` ruleset sets `do_not_enforce_on_create`, so a push may create a release branch. Without it the required checks refuse the creation, `Required status check "build" is expected`.
+
+The rulesets are `base branch` (id 29274635) and `release branches` (id 29274636), under the repository's Settings, Rules, Rulesets. `loop status` shows the base's [ruleset line](#branch-protection-in-loop-status). Loop's own path does not change: it pushes only `loop/<identifier>` branches, and merges through the API once the CI wait is green. A merge call before the checks pass gets a 405, `7 of 7 required status checks have not succeeded`.
+
+What changes for the owner:
+
+- Every change of your own goes through a pull request: `WORKFLOW.md`, docs, specs, [human steps](#human-steps). Make it in a separate clone of Loop, never by switching branches or stashing in the main checkout, which Loop reads while it runs. Merge it with a merge commit once CI is green, then run `git pull --ff-only` in the main checkout.
+- Notes on GitHub issues need no commit.
+- The notes of the file backlog reach `main` in batches, see [backlog notes in batches](#backlog-notes-in-batches).
+
+To lift the protection in an emergency, for example when Loop's merges fail on a rule, disable both rulesets with your admin login, and set `enforcement=active` again after. A partial update keeps the rules:
+
+```bash
+gh api -X PUT repos/soulesidibe/Loop/rulesets/29274635 -f enforcement=disabled
+gh api -X PUT repos/soulesidibe/Loop/rulesets/29274636 -f enforcement=disabled
+```
+
+#### The required checks
+
+The ruleset names each required check, and a required check that never reports blocks every merge:
+
+- A pull request that renames a job of `build.yml` or changes a matrix, such as the shards of `seatbelt` or `cli-test`, reports only the new names. Remove the old names from both rulesets just before merging it, and add the new ones just after.
+- Never give the push trigger of `build.yml` a `paths-ignore` or a branch filter: a pull request whose push runs no workflow could never merge.
+- A pull request from a branch of this repository skips every job on its `pull_request` event, and GitHub counts a skipped run as a passing required check. The `build` job's name is an expression so that its skipped run reports under another name than `build`: GitHub does not evaluate a skipped job's name and shows the expression's text. Keep the expression when editing the job. A pull request from a fork runs the jobs on its `pull_request` event, and they report the same names as the push runs.
+
+#### Backlog notes in batches
+
+Loop writes the moves and comments of the file issues, `.loop/issues/`, into the main checkout. They reach `main` through one pull request per batch, made without switching the main checkout's branch:
+
+1. In the main checkout, with `HEAD` at `origin/main` (pull first), stage the notes and write them to a patch:
+
+   ```bash
+   git add .loop/issues
+   git diff --cached --binary -- .loop/issues > /tmp/backlog-notes.patch
+   ```
+
+2. In a separate clone of Loop, apply the patch on a branch of `origin/main` and open the pull request:
+
+   ```bash
+   git fetch origin && git switch -c notes/2026-12-11 origin/main
+   git apply --index /tmp/backlog-notes.patch
+   git commit -m "Backlog notes, 2026-12-11"
+   git push -u origin notes/2026-12-11
+   gh pr create --fill
+   ```
+
+3. Merge it with a merge commit once CI is green.
+4. In the main checkout, run `git pull --ff-only`.
+
+The fast forward of step 4 works because step 1 staged the batch. Git refuses to fast forward over unstaged changes to the files it updates, even when they match the incoming content, and accepts staged ones. A note Loop writes after step 1 stays in the working tree, unstaged, for the next batch. So never unstage the batch between steps 1 and 4.
 
 ### Release branches
 
@@ -472,10 +534,10 @@ Since [ADR 0004](adr/0004-milestones-land-on-release-branches-main-releases-on-p
 
 1. Pause M5: set its open `ready-for-agent` issues to `deferred`, and let the attempts in flight finish.
 2. The per issue base branch issue, #221, is worked on `main` like any backlog issue. Once merged, it is released as `0.4.1` (after bl-160) and installed with `./gradlew installLoop` while no attempt runs.
-3. Switch the prompt's `refs/loop/base/main` to `refs/loop/base/{{ issue.base }}` in `WORKFLOW.md`, with its golden copy, only now that the installed build knows the variable (a variable the installed build does not know stops every dispatch).
+3. Switch the prompt's `refs/loop/base/main` to `refs/loop/base/{{ issue.base }}` in `WORKFLOW.md`, with its golden copy, in a pull request, only now that the installed build knows the variable (a variable the installed build does not know stops every dispatch). Pull the merge into the main checkout, which Loop reads.
 4. Create the GitHub milestone `M5`, and put every open M5 issue (title `m5-<nn>:`) in it.
-5. Cut `release/m5` from `main` and push it.
-6. Add `milestone_bases: { M5: release/m5 }` under `kinds.code.delivery.pull_request` in `WORKFLOW.md`.
+5. Cut `release/m5` from `main` and push it: `git push origin origin/main:refs/heads/release/m5`. The `release/*` ruleset lets a push create the branch, and refuses every later push, a force push and its deletion (see [branch protection](#branch-protection-on-loops-main)).
+6. Add `milestone_bases: { M5: release/m5 }` under `kinds.code.delivery.pull_request` in `WORKFLOW.md`, in a pull request, and pull the merge into the main checkout.
 7. Resume M5: set the deferred issues back to `ready-for-agent`. Check with `loop status` that none is skipped as `base_missing`.
 
 **During the milestone.**
