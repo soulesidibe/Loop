@@ -1,5 +1,6 @@
 package loop.runner.acp
 
+import loop.api.CloneLayout
 import loop.runner.process.ProtectedWorkspaceRoots
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -114,7 +115,7 @@ internal object ProtectedRootsCheck {
      * modified, or type-changed relative to [baseRef], or null when clean.
      *
      * bl-254: with [clone], the workflow's `workspace.git: clone` for this clone [workspace], the repository is the
-     * workspace itself, never a folder above it, and every git first passes [CloneLayoutCopy] and runs with
+     * workspace itself, never a folder above it, and every git first passes [CloneLayout] and runs with
      * [clonePins], as `WorkspaceGit` does (bl-253). A layout refusal runs no git and refuses with its reason. A clone
      * with no [baseRef] refuses too: its `main`, `master` and `origin/HEAD` are refs the agent owns, so the base must be
      * the project's commit, which the orchestrator and the merge risk reviewer pass.
@@ -618,12 +619,9 @@ internal object ProtectedRootsCheck {
      * at it. They come after any variable of the base environment, so no caller moves git off the clone, and a
      * `core.worktree` the agent sets cannot move the work tree to the project.
      */
-    internal fun clonePins(realWorkspace: Path): Map<String, String> {
-        val dotGit = realWorkspace.resolve(".git").toString()
-        return mapOf("GIT_DIR" to dotGit, "GIT_COMMON_DIR" to dotGit, "GIT_WORK_TREE" to realWorkspace.toString())
-    }
+    internal fun clonePins(realWorkspace: Path): Map<String, String> = CloneLayout.pins(realWorkspace)
 
-    /** [clonePins] of [workspace] once its layout passed [CloneLayoutCopy]; a refusal throws [CloneRefused] and runs no git. */
+    /** [clonePins] of [workspace] once its layout passed [CloneLayout]; a refusal throws [CloneRefused] and runs no git. */
     private fun checkedClonePins(
         workspace: Path,
         timeoutSeconds: Long,
@@ -632,7 +630,7 @@ internal object ProtectedRootsCheck {
     ): Map<String, String> {
         val reason =
             try {
-                CloneLayoutCopy.refusal(workspace) { config -> refStorage(config, timeoutSeconds, gitCommand, baseEnv) }
+                CloneLayout.refusal(workspace) { config -> refStorage(config, timeoutSeconds, gitCommand, baseEnv) }
             } catch (e: IOException) {
                 "cannot read ${workspace.resolve(".git")}: ${e.message}"
             } catch (e: UncheckedIOException) {
