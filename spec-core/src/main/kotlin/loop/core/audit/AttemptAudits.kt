@@ -6,6 +6,9 @@ import loop.api.DeliveryExecutor
 import loop.api.EventSink
 import loop.api.PullRequestState
 import loop.api.Redactor
+import loop.core.approvals.GuardFailure
+import loop.core.approvals.GuardModel
+import loop.core.approvals.GuardModels
 import loop.core.delivery.PullRequestDelivery
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
@@ -27,7 +30,8 @@ import kotlin.coroutines.CoroutineContext
  * can say of the network of an attempt (m5-33, [loop.core.broker.NetworkProxyBroker.networkAudit]). [reviewedOpen] is
  * true for a workspace key once a merge risk reviewer ran there in this run with open outbound, for its model API,
  * outside any proxy (review round 2 of #277): the network of that workspace is then incomplete, at the merge check and
- * in the audits of its later attempts ([networkOf]).
+ * in the audits of its later attempts ([networkOf]). [guards] are the guard models (m5-36): an attempt of a workflow with
+ * a `guard:` has its gray findings judged by it ([AuditGuard]); a guard whose runtime cannot run counts as one that failed.
  */
 class AttemptAudits(
     internal val home: Path,
@@ -35,6 +39,7 @@ class AttemptAudits(
     private val trail: AuditTrail = AuditTrail(),
     private val networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
     private val reviewedOpen: (key: String) -> Boolean = { false },
+    private val guards: GuardModels? = null,
 ) {
     /** [sink] with every event read by the audits first. */
     fun watching(sink: EventSink): EventSink = trail.watching(sink)
@@ -97,7 +102,20 @@ class AttemptAudits(
             remote = executor?.let { RemoteAudit(it, baseOf(workflow), PullRequestDelivery.branch(key), git, io) },
             workspace = workspace,
             issueId = issueId,
+            guard = guardOf(workflow, redactor),
         )
+    }
+
+    /** The guard of the gray findings of [workflow] (m5-36), null with no `guard:` or no [guards]. */
+    private fun guardOf(
+        workflow: WorkflowFile,
+        redactor: Redactor,
+    ): AuditGuard? {
+        val model = workflow.config.guard?.model ?: return null
+        val guards = guards ?: return null
+        val runtime =
+            guards.of(model) ?: GuardModel { Result.failure(GuardFailure("the runtime of the guard model $model cannot run")) }
+        return AuditGuard(model, runtime, redactor)
     }
 
     /** The deny paths of an attempt under [loopHome]: the secrets of [home], [keychainFile], [denyRead] and [deny]. */

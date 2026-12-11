@@ -12,12 +12,15 @@ import loop.api.DenyEntry
 import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
+import loop.api.Redactor
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
+import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovedCommandRefused
+import loop.core.events.GuardDecided
 import loop.core.events.PolicyDenied
 import loop.core.events.PrintableText
 import loop.core.sandbox.HostPattern
@@ -47,7 +50,7 @@ fun interface DeniedAction {
  * the [timeout] of `approvals.timeout_minutes`, after which a request nobody answered is denied, its [workspace],
  * where an approved command runs, null before it exists, and its [checks], the check runner an approved command runs
  * through, null for none. [network] is that workflow's `sandbox.network` when the attempt runs in the sandbox behind a
- * network proxy (m5-33), null when not.
+ * network proxy (m5-33), null when not. [guard] is that workflow's `guard:` (m5-36), null for none.
  */
 data class ApprovalAttempt(
     val projectId: ProjectId,
@@ -62,6 +65,7 @@ data class ApprovalAttempt(
     val workspace: Path? = null,
     val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
+    val guard: GuardConfig? = null,
 )
 
 /** One answer to `request_approval`: its JSON text, the one the agent reads, and the error code of a structured failure. */
@@ -118,6 +122,10 @@ class ApprovalRequests(
     private val notices: CoroutineScope? = null,
     /** The runs of approved commands (m5-31); null runs none. */
     private val runs: ApprovedRuns? = null,
+    /** The guard models (m5-36), which judge a request of an attempt whose workflow names a guard; null runs none. */
+    private val guards: GuardModels? = null,
+    /** Redacts what the guard answered before it is recorded or shown (m5-36). */
+    private val redactor: Redactor = Redactor.NONE,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
@@ -185,7 +193,7 @@ class ApprovalRequests(
                     answerOf(request, attempt, gate)
                 }
             } ?: return ended()
-        recorded?.let { request -> notices?.launch { tell(request) } ?: tell(request) }
+        recorded?.let { request -> notices?.launch { settle(request, attempt, gate) } ?: settle(request, attempt, gate) }
         return reply
     }
 
@@ -210,6 +218,76 @@ class ApprovalRequests(
     fun forget(attemptId: AttemptId) {
         runs?.forget(attemptId)
     }
+
+    /**
+     * What happens to [request] of [attempt] once recorded (m5-36): with no guard the human is told at once. With one,
+     * the guard judges it first ([ApprovalGuard]) and its decision is recorded as `guard_decided` through [gate]. An
+     * `approve` or a `deny` answers the request as the guard, with no notice, unless an operator answered first; an
+     * `ask_human`, a guard whose runtime cannot run, and an answer the store could not keep tell the human.
+     */
+    private suspend fun settle(
+        request: ApprovalRequest,
+        attempt: ApprovalAttempt,
+        gate: AttemptGate,
+    ) {
+        val model = attempt.guard?.model ?: return tell(request)
+        val runtime = guards?.of(model)
+        val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
+        val decision =
+            try {
+                guard?.decide(attempt, request)
+                    ?: GuardDecision(GuardVerdict.AskHuman, null, "the runtime of the guard model $model cannot run")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                GuardDecision(GuardVerdict.AskHuman, null, "the guard failed: ${describe(e)}")
+            }
+        val data =
+            guard?.data(request, decision)
+                ?: GuardDecided.data(model, GuardDecided.APPROVAL_REQUEST, request.id, null, decision.verdict.wire, decision.reason)
+        recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
+            warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
+        }
+        if (decision.verdict == GuardVerdict.AskHuman) return tell(request)
+        when (answerAsGuard(request, decision, gate)) {
+            GuardAnswer.Recorded, GuardAnswer.Settled -> Unit
+            GuardAnswer.Failed -> tell(request)
+        }
+    }
+
+    /** What became of the guard's answer to a request. */
+    private enum class GuardAnswer { Recorded, Settled, Failed }
+
+    /**
+     * Records the guard's answer to [request], [decision] `approve` or `deny`, through [gate], under the lock every request
+     * takes: `approval_request_answered` by [GUARD_BY] marked [ApprovalRequestAnswered.GUARD], with no `human_touch`,
+     * since no human answered. [GuardAnswer.Settled] when the request is no longer pending or its deadline passed, or the
+     * attempt ended: nothing is recorded and no one is told.
+     */
+    private suspend fun answerAsGuard(
+        request: ApprovalRequest,
+        decision: GuardDecision,
+        gate: AttemptGate,
+    ): GuardAnswer =
+        serial.withLock {
+            gate.write {
+                val events = history(request.projectId).getOrElse { return@write GuardAnswer.Failed }
+                val now = clock.now()
+                val current = ApprovalLog.requests(events).firstOrNull { it.id == request.id }
+                if (current == null || !current.pending || current.timedOut(now)) return@write GuardAnswer.Settled
+                val approved = decision.verdict == GuardVerdict.Approve
+                val data =
+                    buildMap {
+                        put(ApprovalRequestAnswered.REQUEST, request.id)
+                        put(ApprovalRequestAnswered.ANSWER, if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED)
+                        put(ApprovalRequestAnswered.BY, GUARD_BY)
+                        put(ApprovalRequestAnswered.GUARD, "true")
+                        if (!approved) put(ApprovalRequestAnswered.REASON, decision.reason.take(REASON_MAX))
+                    }
+                val event = ApprovalRequestAnswered.event(ts = now, projectId = request.projectId, data = data).of(request)
+                if (record(event) == null) GuardAnswer.Recorded else GuardAnswer.Failed
+            } ?: GuardAnswer.Settled
+        }
 
     /** Tells the human about [request] through [notify]. The request stands and `loop status` lists it whatever happens. */
     private suspend fun tell(request: ApprovalRequest) {
@@ -384,7 +462,7 @@ class ApprovalRequests(
                 ApprovalReply(
                     json(
                         STATUS_PENDING,
-                        "A human was asked to approve $what, request ${request.id}. Nothing is done until they answer. " +
+                        "${asked(attempt)} to approve $what, request ${request.id}. Nothing is done until it is answered. " +
                             "Go on with the rest of your work, then call request_approval again later with the same action to " +
                             "get the answer.",
                         *ids,
@@ -392,12 +470,12 @@ class ApprovalRequests(
                 )
             !answer.approved -> {
                 val reason = answer.reason?.let { ": $it" }.orEmpty()
-                ApprovalReply(json(STATUS_DENIED, "A human denied $what, request ${request.id}$reason. $GO_ON", *ids))
+                ApprovalReply(json(STATUS_DENIED, "${who(answer)} denied $what, request ${request.id}$reason. $GO_ON", *ids))
             }
             request.kind == ApprovalKind.Command && runs != null -> commandAnswer(request, attempt, gate, ids, runs)
             else -> {
                 val acted = actedOn(request.kind, proxied = attempt.network != null)
-                ApprovalReply(json(STATUS_APPROVED, "A human approved $what, request ${request.id}. $acted", *ids))
+                ApprovalReply(json(STATUS_APPROVED, "${who(answer)} approved $what, request ${request.id}. $acted", *ids))
             }
         }
     }
@@ -416,7 +494,7 @@ class ApprovalRequests(
         ids: Array<Pair<String, String>>,
         runs: ApprovedRuns,
     ): ApprovalReply {
-        val approved = "A human approved command ${request.action}, request ${request.id}"
+        val approved = "${request.answer?.let(::who) ?: "A human"} approved command ${request.action}, request ${request.id}"
         val run =
             runs.of(request.id) ?: run {
                 request.ran?.let { return ranBefore(approved, it, ids) }
@@ -509,6 +587,13 @@ class ApprovalRequests(
             ),
         )
     }
+
+    /** Who the agent is told answered: the guard model (m5-36), or a human, never which one. */
+    private fun who(answer: ApprovalAnswer): String = if (answer.guard) "Loop's guard model" else "A human"
+
+    /** Who a pending request waits for: a human, or with a guard (m5-36) the guard first. */
+    private fun asked(attempt: ApprovalAttempt): String =
+        if (attempt.guard == null) "A human was asked" else "Loop's guard model, then a human if it cannot settle it, was asked"
 
     private fun stopped(why: RunStop?): String = if (why == RunStop.AttemptEnded) "your attempt ended" else "your turn ended"
 
@@ -685,6 +770,9 @@ class ApprovalRequests(
         const val STATUS_APPROVED = "approved"
         const val STATUS_DENIED = "denied"
         const val STATUS_ERROR = "error"
+
+        /** Who an answer of the guard model is by (m5-36). */
+        const val GUARD_BY = "guard"
 
         /** The fields of a timed out denial and of an approved command's run (m5-31). */
         const val TIMED_OUT = "timed_out"

@@ -14,6 +14,7 @@ import loop.api.PluginProfile
 import loop.api.ProfileProblem
 import loop.api.ResourceDeclaration
 import loop.core.approvals.ApprovalsConfig
+import loop.core.approvals.GuardConfig
 import loop.core.delivery.AttachDelivery
 import loop.core.kinds.KindWorkspaces
 import loop.core.reactions.CiFailedReaction
@@ -311,6 +312,7 @@ class WorkflowLoader(
         val reactions = ReactionsParser.parse(config.node("reactions")?.toPlain())
         val deny = DenyList.parse(config.node("deny")?.toPlain())
         val approvals = ApprovalsConfig.parse(config.node("approvals")?.toPlain())
+        val guard = GuardConfig.parse(config.node("guard")?.toPlain())
         // m5-39: sandbox.env never sets a name agent.env sets too, nor one the workflow references as $NAME.
         val sandbox =
             SandboxConfig.parse(
@@ -320,6 +322,8 @@ class WorkflowLoader(
                 agentEnv = agent.env.keys,
                 referenced = config?.referencedEnvNames().orEmpty(),
             )
+        // m5-36: a risk: low entry changes nothing without a guard, which the load says once.
+        GuardConfig.unusedLowRisk(guard, approvals, sandbox?.network)?.let { configWarnings += it }
         val kinds = parseKinds(config, folder, tracker.kind, listOf(tracker.id) + extraTrackers.map { it.id }, deferred, keychainRefs)
 
         val workspaceRoot =
@@ -388,6 +392,7 @@ class WorkflowLoader(
                     deny = deny,
                     approvals = approvals,
                     sandbox = sandbox,
+                    guard = guard,
                 ),
             sourceHash = workflowHash(text),
             sourceText = text,
