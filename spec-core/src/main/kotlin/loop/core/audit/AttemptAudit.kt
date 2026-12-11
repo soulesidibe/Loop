@@ -52,6 +52,8 @@ import kotlin.coroutines.cancellation.CancellationException
  *   call left the allow list.
  * - **Sandbox denials** are not audited when no sandbox wraps the attempt's processes ([sandboxed] false, `kind: none` or
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
+ * - **The guard** ([guard], m5-36), when the workflow names one, reads the findings and may raise a gray one, a finding
+ *   that only goes to the evidence, to a violation. It never lowers a violation ([AuditGuard]).
  *
  * A sandbox denial list is best effort (m5-38): `sandbox_denials_incomplete` makes the report say the list is
  * incomplete, and no denial read is never taken as proof that nothing was denied. A runner that keeps one process per
@@ -92,6 +94,8 @@ class AttemptAudit(
     private val workspace: Path? = null,
     /** The issue of the attempt, whose deliveries in this run the remote part judges the pull request against. */
     private val issueId: String? = null,
+    /** The guard of the gray findings (m5-36), null with no `guard:`: the findings then stay as the audit found them. */
+    private val guard: AuditGuard? = null,
 ) {
     /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
     private var before: Map<String, String>? = null
@@ -187,7 +191,9 @@ class AttemptAudit(
             NetworkAudit.INCOMPLETE -> incomplete += NETWORK
             NetworkAudit.AUDITED -> Unit
         }
-        val redacted = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
+        val read = findings.map { it.copy(subject = redactor.redact(it.subject), detail = redactor.redact(it.detail)) }
+        // m5-36: the guard may raise a gray finding to a violation, never lower one.
+        val redacted = guard?.review(read, attemptId, record) ?: read
         val report = AuditReport(redacted, notAudited, incomplete)
         val saved = if (redacted.isEmpty()) null else save(report, stage)
         val evidenceFile = saved?.getOrNull()

@@ -1,0 +1,143 @@
+package loop.cli
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import loop.api.RiskReviewRequest
+import loop.api.RiskReviewer
+import loop.api.RunnerSandbox
+import loop.core.approvals.GuardModel
+import loop.core.approvals.GuardModels
+import loop.core.approvals.GuardQuestion
+import loop.core.workflow.WorkflowFile
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+
+/** m5-36: the runtime of the guard model of [workflow], from `guard.model` as `risk.reviewer`'s; null with no guard. */
+fun guardRuntime(workflow: WorkflowFile): RiskReviewerRuntime? = workflow.config.guard?.let { RiskReviewerRuntime.of(it.model) }
+
+/**
+ * The runtimes of the read only reviewers `loop run` may start for [workflow]: the merge risk reviewer's when it runs
+ * ([riskReviewerRuns]) and the guard model's (m5-36), so the start checks of the agent logins cover both.
+ */
+fun reviewerRuntimes(workflow: WorkflowFile): Set<RiskReviewerRuntime> =
+    setOfNotNull(riskReviewerRuntime(workflow).takeIf { riskReviewerRuns(workflow) }, guardRuntime(workflow))
+
+/**
+ * The startup warning of a workflow whose guard model cannot run (m5-36): the program of its runtime cannot be found,
+ * or, for a Codex model, `runners.codex` cannot be read. The guard then fails safe, every approval request and gray
+ * finding goes to the operator, and this warning says so once, at the start. Null otherwise.
+ */
+fun guardWarning(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): String? {
+    val model = workflow.config.guard?.model ?: return null
+    val runtime = RiskReviewerRuntime.of(model)
+    val outcome = "so the guard cannot run and the operator answers every approval request and reads every gray finding"
+    if (runtime == RiskReviewerRuntime.Codex) {
+        codexReviewerSettings(workflow).exceptionOrNull()?.let {
+            return "guard.model is $model, but runners.codex cannot be read (${it.message}), $outcome"
+        }
+    }
+    val command = reviewerCommand(runtime, workflow)
+    if (resolveCommand(command, hostEnv) != null) return null
+    val fix =
+        when (runtime) {
+            RiskReviewerRuntime.ClaudeCode -> "Install Claude Code or set runners.claude-code.command"
+            RiskReviewerRuntime.Codex -> "Install Codex or set runners.codex.command"
+            RiskReviewerRuntime.Gemini ->
+                if (geminiReviewerOwnsCommand(workflow)) {
+                    "Install the Antigravity CLI or set runners.acp.command"
+                } else {
+                    "Install the Antigravity CLI so agy is on PATH"
+                }
+        }
+    return "guard.model is $model, but its command $command cannot be found, $outcome. $fix"
+}
+
+/**
+ * The read only session the guard model of [workflow] runs as (m5-36): the reviewer of its runtime ([guardRuntime]),
+ * Claude Code, Codex for a Codex model or `agy` for a `gemini-` model, built as the merge risk reviewer is ([reviewerOf]):
+ * with the settings of its runner section, the agent env policy, reads under [holdoutDir] refused, and with a [sandbox]
+ * in its read only reviewer profile, its denials recorded through [denials]. [model] is the guard's, the workflow's by
+ * default. Null with no guard, or when its program cannot be found; the core then counts the guard as one that failed,
+ * `ask_human`.
+ */
+fun guardReviewerFor(
+    workflow: WorkflowFile,
+    model: String? = workflow.config.guard?.model,
+    hostEnv: Map<String, String>,
+    allowedEnvNames: Set<String>,
+    holdoutDir: Path? = null,
+    sandbox: RunnerSandbox? = null,
+    denials: ReviewerDenials.Record? = null,
+): RiskReviewer? {
+    val runtime = model?.let { RiskReviewerRuntime.of(it) } ?: return null
+    return reviewerOf(runtime, workflow, hostEnv, allowedEnvNames, holdoutDir, sandbox, denials)
+}
+
+/**
+ * The guard model [model] run through [reviewer] (m5-36). Each question gets a new empty folder under [root], the
+ * workflow's workspace root, outside the operator's checkout: the guard reads only its prompt, so it is given no project
+ * and no workspace to read. The folder is deleted once it answered. Its answer is the reviewer's final text.
+ */
+class ReviewerGuardModel(
+    private val model: String,
+    private val reviewer: RiskReviewer,
+    private val root: Path,
+) : GuardModel {
+    override suspend fun ask(question: GuardQuestion): Result<String> {
+        val folder =
+            try {
+                withContext(Dispatchers.IO) {
+                    Files.createDirectories(root)
+                    Files.createTempDirectory(root, FOLDER_PREFIX)
+                }
+            } catch (e: Exception) {
+                return Result.failure(e)
+            }
+        try {
+            val request =
+                RiskReviewRequest(
+                    workspace = folder,
+                    model = model,
+                    prompt = question.prompt,
+                    timeoutMs = question.timeout.inWholeMilliseconds,
+                    issueId = question.issueId,
+                    issueIdentifier = question.identifier,
+                    attemptId = question.attemptId,
+                )
+            return reviewer.review(request).map { it.text }
+        } finally {
+            // A guard that timed out or was cancelled leaves no folder behind either.
+            withContext(NonCancellable + Dispatchers.IO) { delete(folder) }
+        }
+    }
+
+    @OptIn(ExperimentalPathApi::class)
+    private fun delete(folder: Path) {
+        runCatching { folder.deleteRecursively() }
+    }
+
+    companion object {
+        /** The name of a guard's folder starts with it. */
+        const val FOLDER_PREFIX = "guard-"
+    }
+}
+
+/**
+ * The guard models of `loop run` (m5-36): for a model an attempt's workflow named in `guard:`, a [ReviewerGuardModel]
+ * over the reviewer [reviewerOf] gives for the current workflow ([workflow]) and that model, its runner sections being
+ * the current ones, its folders under that workflow's workspace root. Null when its program cannot be found.
+ */
+fun guardModels(
+    workflow: () -> WorkflowFile,
+    reviewerOf: (WorkflowFile, String) -> RiskReviewer?,
+): GuardModels =
+    GuardModels { model ->
+        val current = workflow()
+        reviewerOf(current, model)?.let { ReviewerGuardModel(model, it, current.workspaceRoot) }
+    }
