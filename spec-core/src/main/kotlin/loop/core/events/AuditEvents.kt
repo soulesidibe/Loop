@@ -22,6 +22,9 @@ object AuditFinished : EventDefinition("audit_finished") {
     const val EVIDENCE_FILE = "evidence_file"
     const val EVIDENCE_FAILED = "evidence_failed"
     const val REMOTE_FAILED = "remote_failed"
+
+    /** How many gray findings the guard did not read, past the number it reads in one question (m5-41); absent for none. */
+    const val GUARD_UNREAD = "guard_unread"
     const val WHEN = "when"
 
     const val EVIDENCE_FAILED_MAX = 300
@@ -52,11 +55,13 @@ object AuditFinished : EventDefinition("audit_finished") {
         add(EVIDENCE_FILE, event.data[EVIDENCE_FILE])
         add(EVIDENCE_FAILED, event.data[EVIDENCE_FAILED])
         add(REMOTE_FAILED, event.data[REMOTE_FAILED])
+        add(GUARD_UNREAD, event.data[GUARD_UNREAD])
     }
 
     /**
      * `the audit found 1 violation and 2 findings for the evidence, network not audited`, ending with
-     * `, the evidence file could not be written` when its write failed.
+     * `, the evidence file could not be written` when its write failed, and with `, 3 findings the guard did not read` when
+     * the guard did not read them all (m5-41).
      */
     override fun humanSentence(
         data: Map<String, String>,
@@ -74,7 +79,13 @@ object AuditFinished : EventDefinition("audit_finished") {
         val missing = data[NOT_AUDITED]?.takeIf { it.isNotEmpty() }?.let { ", ${it.replace(",", ", ")} not audited" }.orEmpty()
         val partial = data[INCOMPLETE]?.takeIf { it.isNotEmpty() }?.let { ", ${it.replace(",", ", ")} incomplete" }.orEmpty()
         val unsaved = if (data[EVIDENCE_FAILED].isNullOrEmpty()) "" else ", the evidence file could not be written"
-        return "the audit found $found and $noted$missing$partial$unsaved"
+        val unread =
+            when (val count = data[GUARD_UNREAD]?.toIntOrNull() ?: 0) {
+                0 -> ""
+                1 -> ", 1 finding the guard did not read"
+                else -> ", $count findings the guard did not read"
+            }
+        return "the audit found $found and $noted$missing$partial$unsaved$unread"
     }
 }
 
