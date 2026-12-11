@@ -81,5 +81,8 @@ tasks.withType<Test>().configureEach {
     }
     testLogging {
         events("passed", "skipped", "failed")
+        // Loop-348: the default short format prints only the class and the line of a failure, so a CI log never said
+        // which assertion failed; the full format prints its message too.
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
