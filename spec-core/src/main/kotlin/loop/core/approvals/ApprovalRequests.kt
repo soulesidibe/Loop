@@ -231,7 +231,7 @@ class ApprovalRequests(
         gate: AttemptGate,
     ) {
         val model = attempt.guard?.model ?: return tell(request)
-        val runtime = guards?.of(model)
+        val runtime = runCatching { guards?.of(model) }.getOrNull()
         val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
         val decision =
             try {
