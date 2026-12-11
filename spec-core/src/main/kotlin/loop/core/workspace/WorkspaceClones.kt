@@ -1,6 +1,6 @@
 package loop.core.workspace
 
-import loop.core.verify.CloneLayout
+import loop.api.CloneLayout
 import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
 import loop.core.verify.GitSandboxes

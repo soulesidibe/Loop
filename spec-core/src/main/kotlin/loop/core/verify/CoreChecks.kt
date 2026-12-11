@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.api.CloneLayout
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.TestLanguage
 import loop.core.workspace.LinkedWorkspace
