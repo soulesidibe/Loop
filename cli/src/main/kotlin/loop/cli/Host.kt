@@ -705,9 +705,25 @@ fun riskReviewerFor(
     sandbox: RunnerSandbox? = null,
     denials: ReviewerDenials.Record? = null,
 ): RiskReviewer? =
-    when (riskReviewerRuntime(workflow)) {
+    reviewerOf(riskReviewerRuntime(workflow), workflow, hostEnv, allowedEnvNames, holdoutDir, sandbox, denials)
+
+/**
+ * A read only reviewer of [runtime] for [workflow] (m5-36): the merge risk reviewer's ([riskReviewerFor]) or the guard
+ * model's ([guardReviewerFor]), each runtime with the settings of its runner section, in its read only reviewer profile
+ * when there is a [sandbox], its denials recorded through [denials].
+ */
+internal fun reviewerOf(
+    runtime: RiskReviewerRuntime,
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+    allowedEnvNames: Set<String>,
+    holdoutDir: Path?,
+    sandbox: RunnerSandbox?,
+    denials: ReviewerDenials.Record?,
+): RiskReviewer? =
+    when (runtime) {
         RiskReviewerRuntime.ClaudeCode ->
-            resolveCommand(riskReviewerCommand(workflow), hostEnv)?.let { command ->
+            resolveCommand(reviewerCommand(runtime, workflow), hostEnv)?.let { command ->
                 val recording = sandbox?.let { RecordingRunnerSandbox(it) }
                 val reviewer =
                     ClaudeCodeRiskReviewer(command, hostEnv, allowedEnvNames, holdoutDir, workflow.config.deny.entries, recording)
@@ -820,7 +836,14 @@ fun runsAgy(workflow: WorkflowFile): Boolean =
  * reviewer: the first word of the command of [geminiReviewerSettings], or `agy` when it cannot be read.
  */
 fun riskReviewerCommand(workflow: WorkflowFile): String =
-    when (riskReviewerRuntime(workflow)) {
+    reviewerCommand(riskReviewerRuntime(workflow), workflow)
+
+/** The program a reviewer of [runtime] runs for [workflow], see [riskReviewerCommand] (m5-36: the guard's too). */
+internal fun reviewerCommand(
+    runtime: RiskReviewerRuntime,
+    workflow: WorkflowFile,
+): String =
+    when (runtime) {
         RiskReviewerRuntime.Codex ->
             codexReviewerSettings(workflow).getOrNull()?.argv?.first()
                 ?: CodexAppServerSettings.DEFAULT_COMMAND.substringBefore(' ')

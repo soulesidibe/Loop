@@ -114,7 +114,8 @@ class AttemptAudits(
         val model = workflow.config.guard?.model ?: return null
         val guards = guards ?: return null
         val runtime =
-            guards.of(model) ?: GuardModel { Result.failure(GuardFailure("the runtime of the guard model $model cannot run")) }
+            runCatching { guards.of(model) }.getOrNull()
+                ?: GuardModel { Result.failure(GuardFailure("the runtime of the guard model $model cannot run")) }
         return AuditGuard(model, runtime, redactor)
     }
 
