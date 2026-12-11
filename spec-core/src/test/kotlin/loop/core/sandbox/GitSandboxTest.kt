@@ -17,6 +17,9 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createDirectories
@@ -408,6 +411,20 @@ class GitSandboxTest {
 
     @Test
     fun `a child a wrapped git left with its stdout and stderr open is stopped once git exits, the call returns on time (Loop-303)`() {
+        val held = maxOf(0, ForkJoinPool.getCommonPoolParallelism() - 2)
+        withCommonPoolHeld(held) {
+            assertPipeHolderStoppedOnTime()
+        }
+    }
+
+    @Test
+    fun `a wrapped git stops a child holding its pipes and finishes even when the whole common pool is busy (Loop-303)`() {
+        withCommonPoolHeld(ForkJoinPool.getCommonPoolParallelism()) {
+            assertPipeHolderStoppedOnTime()
+        }
+    }
+
+    private fun assertPipeHolderStoppedOnTime() {
         repository(workspace)
         val pid = root.resolve("holder.pid")
         // The child keeps git's stdout and stderr: a read to the end of either waits for it, unless its group is killed.
@@ -438,6 +455,33 @@ class GitSandboxTest {
                 CloneRoots.NONE,
                 sandboxes = GitSandboxes.of(gitSandbox(fake)),
             )
+        }
+    }
+
+    /** Holds [count] threads of [ForkJoinPool.commonPool] on a latch for the duration of [block]. */
+    private fun withCommonPoolHeld(
+        count: Int,
+        block: () -> Unit,
+    ) {
+        if (count <= 0) {
+            block()
+            return
+        }
+        val entered = CountDownLatch(count)
+        val release = CountDownLatch(1)
+        val tasks =
+            List(count) {
+                ForkJoinPool.commonPool().submit {
+                    entered.countDown()
+                    release.await()
+                }
+            }
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "could not hold $count common pool threads")
+            block()
+        } finally {
+            release.countDown()
+            tasks.forEach { runCatching { it.get(10, TimeUnit.SECONDS) } }
         }
     }
 
