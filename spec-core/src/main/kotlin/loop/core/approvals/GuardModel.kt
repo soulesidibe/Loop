@@ -12,7 +12,8 @@ import kotlin.time.Duration
 /**
  * One question to the guard model (m5-36): the [prompt] it reads, the [timeout] it has to answer, and the attempt the
  * question is about, its [issueId], [identifier] and [attemptId], so the host records the sandbox denials of the guard's
- * process as events of that attempt, as it does for the merge risk reviewer.
+ * process as events of that attempt, as it does for the merge risk reviewer. [answerMax] is the longest end of the answer
+ * Loop reads, long enough for a whole answer to the question (m5-41).
  */
 data class GuardQuestion(
     val prompt: String,
@@ -20,7 +21,13 @@ data class GuardQuestion(
     val issueId: String?,
     val identifier: String?,
     val attemptId: AttemptId?,
-)
+    val answerMax: Int = ANSWER_MAX,
+) {
+    companion object {
+        /** The longest end of an answer read by default: the JSON object of one approval request is short. */
+        const val ANSWER_MAX = 16_000
+    }
+}
 
 /**
  * The guard model's seam (m5-36): one read only session that reads a [GuardQuestion] and answers with text, a JSON
@@ -81,12 +88,9 @@ internal suspend fun askGuard(
         } catch (e: Exception) {
             return Result.failure(GuardFailure("the guard failed: ${e.message ?: e::class.simpleName}"))
         }.getOrElse { return Result.failure(GuardFailure("the guard failed: ${it.message ?: it::class.simpleName}")) }
-    return jsonObjectOf(text.takeLast(ANSWER_MAX))?.let { Result.success(it) }
+    return jsonObjectOf(text.takeLast(question.answerMax))?.let { Result.success(it) }
         ?: Result.failure(GuardFailure("the guard's answer holds no JSON object"))
 }
-
-/** The longest end of an answer read: a guard's JSON object is short. */
-private const val ANSWER_MAX = 16_000
 
 /** The last JSON object [text] holds, null for none. */
 private fun jsonObjectOf(text: String): JsonObject? {
