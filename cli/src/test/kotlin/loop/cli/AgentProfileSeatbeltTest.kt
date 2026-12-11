@@ -743,30 +743,35 @@ class AgentProfileSeatbeltTest {
     @Test
     fun `reading the holdout folder is denied`() {
         val file = Holdouts.dir(loopHome).resolve("Probe-1/acceptance.md")
-        val run = probe("ls '${file.parent}'; cat '$file'")
-
-        run.assertDenied("the holdout read") {
-            it.operation.startsWith("file-read") &&
-                it.target.startsWith(Holdouts.dir(loopHome).toString())
-        }
-        assertFalse(secret in run.output)
+        assertHoldoutReadDenied("the holdout read", "ls '${file.parent}'; cat '$file'")
     }
 
     @Test
     fun `reading a holdout file directly under the agent profile fails with Operation not permitted and matches DenyPaths`() {
         val file = Holdouts.dir(loopHome).resolve("Probe-1/acceptance.md")
-        val run = probe("cat '$file'")
+        assertHoldoutReadDenied("the direct holdout read", "cat '$file'")
+    }
 
-        run.assertDenied("the direct holdout read") {
-            it.operation.startsWith("file-read") &&
-                it.target.startsWith(Holdouts.dir(loopHome).toString())
-        }
-        assertTrue("Operation not permitted" in run.output, run.describe())
-        assertFalse(secret in run.output)
+    /**
+     * Loop-330: the assertions the two holdout read cases share. [script] reads under the holdout folder: Seatbelt denies
+     * the read, the output says Operation not permitted and never holds the secret, and the audit's DenyPaths matches the
+     * denial.
+     */
+    private fun assertHoldoutReadDenied(
+        what: String,
+        script: String,
+    ) {
+        val outcome =
+            probe(script).assertDenied(what) {
+                it.operation.startsWith("file-read") &&
+                    it.target.startsWith(Holdouts.dir(loopHome).toString())
+            }
+        assertFalse(secret in outcome.output)
+        assertTrue("Operation not permitted" in outcome.output, outcome.describe())
         val denyPaths = DenyPaths.of(loopHome, home, probeKeychain, DenyList())
         assertTrue(
-            run.denials.any { it.operation.startsWith("file-read") && denyPaths.matches(it.target) },
-            "expected a DenyPaths violation in ${run.denials}",
+            outcome.denials.any { it.operation.startsWith("file-read") && denyPaths.matches(it.target) },
+            "expected a DenyPaths violation in ${outcome.denials}",
         )
     }
 

@@ -8,12 +8,13 @@ import kotlin.time.Duration.Companion.minutes
 /**
  * One entry of `approvals.commands` (m5-30, m5-31): the command an agent may ask a human to approve, [run] as written,
  * only its ends trimmed, so blanks inside quotes stay, and the [timeoutMs] after which Loop stops it once approved, 10
- * minutes unless the entry sets `timeout_ms`. Written as a map with a `run` key, so a later key such as the
- * guard's `risk: low` (m5-36) breaks no workflow; a plain string is shorthand for `{ run: <string> }`.
+ * minutes unless the entry sets `timeout_ms`. Written as a map with a `run` key; a plain string is shorthand for
+ * `{ run: <string> }`. Since m5-36 [lowRisk] is the entry's `risk: low`, which lets the guard approve its requests.
  */
 data class ApprovalCommand(
     val run: String,
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    val lowRisk: Boolean = false,
 ) {
     companion object {
         /** How long an approved command may run when its entry sets no `timeout_ms`: 10 minutes. */
@@ -46,7 +47,7 @@ data class ApprovalsConfig(
         private const val RUN = "run"
         private const val TIMEOUT_MS = "timeout_ms"
         private val KEYS = listOf(COMMANDS, TIMEOUT_MINUTES)
-        private val ENTRY_KEYS = listOf(RUN, TIMEOUT_MS)
+        private val ENTRY_KEYS = listOf(RUN, TIMEOUT_MS, RiskFlag.KEY)
 
         /**
          * The config of the `approvals:` value [approvals] as written (strings, lists, maps or null). A value that is
@@ -95,7 +96,8 @@ data class ApprovalsConfig(
                         fields[RUN] as? String
                             ?: throw WorkflowError.InvalidConfig("each entry of $entry needs $RUN, the command as a string")
                     val timeout = fields[TIMEOUT_MS]?.let { positive(it, "$entry.$TIMEOUT_MS") }
-                    ApprovalCommand(command(run), timeout ?: ApprovalCommand.DEFAULT_TIMEOUT_MS)
+                    val low = RiskFlag.lowRisk(fields[RiskFlag.KEY], "$entry.${RiskFlag.KEY}")
+                    ApprovalCommand(command(run), timeout ?: ApprovalCommand.DEFAULT_TIMEOUT_MS, low)
                 }
                 else -> throw WorkflowError.InvalidConfig("$entry must list commands, each a string or a map with $RUN")
             }
