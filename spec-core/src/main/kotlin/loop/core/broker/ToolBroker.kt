@@ -461,6 +461,7 @@ class ToolBroker(
                 workspace = grant.workspace(),
                 checks = grant.checks,
                 network = grant.network,
+                guard = grant.guard,
             )
         val answer =
             approvals.request(attempt, redactor.redact(action), redactor.redact(reason), ledger.gate) { entry ->

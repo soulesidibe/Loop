@@ -2514,6 +2514,8 @@ class Orchestrator(
                             workflow.config.sandbox
                                 ?.takeUnless { it.none }
                                 ?.network,
+                        // m5-36: the guard model judges its approval requests first.
+                        guard = workflow.config.guard,
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.

@@ -1,5 +1,6 @@
 package loop.core.sandbox
 
+import loop.core.approvals.RiskFlag
 import loop.core.workflow.WorkflowError
 import java.nio.file.Path
 
@@ -185,9 +186,9 @@ data class SandboxConfig(
  * for another host is refused, and with none any public host may be asked for. A host of [allow] needs no request.
  *
  * Each host is a [HostPattern]: a name, `*.` and a name for every name under it, or an IP address, with an optional port;
- * with none it covers 443 and 80. An [ask] entry is a map with a `host` ([NetworkAsk]), so later keys can join it
- * (m5-36's `risk`); a plain string is taken as the host alone. An [allow] entry is a host, or a map with a `host` and
- * `local: true` for a host of the owner's own network: the proxy connects every other host only to a public address.
+ * with none it covers 443 and 80. An [ask] entry is a map with a `host` and an optional `risk: low` (m5-36,
+ * [NetworkAsk.lowRisk]); a plain string is taken as the host alone. An [allow] entry is a host, or a map with a `host`
+ * and `local: true` for a host of the owner's own network: the proxy connects every other host only to a public address.
  */
 data class NetworkConfig(
     val allow: List<HostPattern> = emptyList(),
@@ -198,6 +199,12 @@ data class NetworkConfig(
         host: String,
         port: Int,
     ): Boolean = ask.isEmpty() || ask.any { it.host.matches(host, port) }
+
+    /** Whether an entry of [ask] marked `risk: low` covers [host] at [port] (m5-36), so the guard may approve it. */
+    fun lowRisk(
+        host: String,
+        port: Int,
+    ): Boolean = ask.any { it.lowRisk && it.host.matches(host, port) }
 
     companion object {
         private const val ALLOW = "allow"
@@ -271,10 +278,13 @@ data class NetworkConfig(
                     when (item) {
                         is Map<*, *> -> {
                             val entry = item.entries.associate { (name, value) -> name.toString() to value }
-                            entry.keys.firstOrNull { it != HOST }?.let { unknown ->
-                                throw WorkflowError.InvalidConfig("$key.$ASK.$unknown is not a key of an entry, it takes $HOST")
+                            entry.keys.firstOrNull { it != HOST && it != RiskFlag.KEY }?.let { unknown ->
+                                throw WorkflowError.InvalidConfig(
+                                    "$key.$ASK.$unknown is not a key of an entry, it takes $HOST and ${RiskFlag.KEY}",
+                                )
                             }
-                            NetworkAsk(host(ASK, entry[HOST] ?: throw WorkflowError.InvalidConfig("$key.$ASK entry needs a $HOST")))
+                            val host = host(ASK, entry[HOST] ?: throw WorkflowError.InvalidConfig("$key.$ASK entry needs a $HOST"))
+                            NetworkAsk(host, RiskFlag.lowRisk(entry[RiskFlag.KEY], "$key.$ASK.${RiskFlag.KEY}"))
                         }
                         else -> NetworkAsk(host(ASK, item))
                     }
@@ -284,9 +294,13 @@ data class NetworkConfig(
     }
 }
 
-/** One host an agent may ask a human for (m5-33), an entry of `sandbox.network.ask`. */
+/**
+ * One host an agent may ask a human for (m5-33), an entry of `sandbox.network.ask`. Since m5-36 [lowRisk] is the entry's
+ * `risk: low`, which lets the guard approve a request for a host it covers.
+ */
 data class NetworkAsk(
     val host: HostPattern,
+    val lowRisk: Boolean = false,
 )
 
 /**

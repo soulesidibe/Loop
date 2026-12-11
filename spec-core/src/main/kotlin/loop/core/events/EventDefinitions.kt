@@ -118,6 +118,8 @@ object EventDefinitions {
             ApprovalRequestAnswered,
             ApprovedCommandRan,
             ApprovedCommandRefused,
+            // m5-36: the guard model.
+            GuardDecided,
             // Resources.
             ResourceRequested,
             ResourceQueued,

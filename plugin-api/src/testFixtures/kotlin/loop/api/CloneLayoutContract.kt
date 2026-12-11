@@ -8,9 +8,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * bl-254: the clone layout check, run over the same layouts by spec-core's `CloneLayout` (bl-253) and by the ACP
- * runner's copy of it, which cannot depend on spec-core. Each layout expects one exact reason, so the two give the
- * same refusals, and a change to one without the other fails here. Real git, no user or system config.
+ * bl-254: the clone layout check, run over the same layouts as spec-core calls it and as the ACP runner calls it. Since
+ * Loop-345 both call the one [CloneLayout] of the plugin API, so the suite pins its exact reasons and checks that each
+ * module's pins match. Real git, no user or system config.
  */
 public abstract class CloneLayoutContract {
     @TempDir

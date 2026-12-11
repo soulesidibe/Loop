@@ -1,9 +1,10 @@
 package loop.core.verify
 
+import loop.api.CloneLayout
 import loop.api.CloneLayoutContract
 import java.nio.file.Path
 
-/** bl-254: spec-core's [CloneLayout] over the shared layouts, which the ACP runner's copy runs too. */
+/** bl-254: the clone layout check as spec-core calls it, the shared [CloneLayout] of the plugin API since Loop-345. */
 class CloneLayoutParityTest : CloneLayoutContract() {
     override fun refusal(
         workspace: Path,

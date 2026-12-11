@@ -6,6 +6,7 @@ import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.core.approvals.ApprovalsConfig
+import loop.core.approvals.GuardConfig
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.NetworkConfig
 import loop.core.verify.CheckRunner
@@ -24,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
  * [workspace] gives the attempt's workspace once it exists, where an approved command runs, and [checks] the check
  * runner of the attempt's workflow, which runs it. Since m5-33 [network] is the `sandbox.network` of that workflow when
  * its processes run in the sandbox, null when they do not: the attempt then gets a network proxy ([NetworkProxyBroker]).
+ * Since m5-36 [guard] is that workflow's `guard:`, which judges its approval requests first, null for none.
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -40,6 +42,7 @@ data class AttemptGrant(
     val workspace: () -> Path? = { null },
     val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
+    val guard: GuardConfig? = null,
 )
 
 /**

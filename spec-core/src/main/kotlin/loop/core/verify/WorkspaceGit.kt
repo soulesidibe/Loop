@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.api.CloneLayout
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
