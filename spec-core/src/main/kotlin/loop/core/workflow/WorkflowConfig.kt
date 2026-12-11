@@ -687,10 +687,10 @@ data class PollingConfig(
 
 /**
  * Spec 5.3.4. Parsed and validated here, run by the workspace hooks. [onTokenThreshold] (m1-38) and
- * [onBudgetWarning] (m2-20) are Loop's own hooks, run on the host once per `token_threshold` or
- * `budget_warning` event; they never fail or stop the attempt. [onHumanNeeded] (m4-30) runs on the host, in the project
- * folder, once per notice to a human, with the notice as JSON on stdin; a failure records `hook_failed` and the run goes
- * on.
+ * [onBudgetWarning] (m2-20) are Loop's own hooks, run on the host, in the project folder with `LOOP_WORKSPACE` since
+ * Loop-304, once per `token_threshold` or `budget_warning` event; they never fail or stop the attempt.
+ * [onHumanNeeded] (m4-30) runs on the host, in the project folder, once per notice to a human, with the notice as JSON
+ * on stdin; a failure records `hook_failed` and the run goes on.
  */
 data class HooksConfig(
     val afterCreate: String? = null,

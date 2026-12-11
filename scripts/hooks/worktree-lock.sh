@@ -122,25 +122,37 @@ is_clone() {
             return 1
         fi
     fi
+    if [ ! -f "$1/.git/config" ] || [ -L "$1/.git/config" ]; then
+        loop_clone_refuse "$1" "$2" ".git/config is missing, a symbolic link or not a regular file"
+        return 1
+    fi
     loop_clone_status=0
-    loop_clone_storage=$(git -C "$2" config --file "$1/.git/config" --get-all extensions.refStorage) || loop_clone_status=$?
+    loop_clone_storage=$(git -C "$2" config --file "$1/.git/config" --no-includes --get-all extensions.refStorage && printf .) || loop_clone_status=$?
     case $loop_clone_status in
-        0) ;;
-        1) loop_clone_storage= ;;
+        0)
+            loop_clone_storage=${loop_clone_storage%.}
+            if [ -z "$loop_clone_storage" ]; then
+                loop_clone_refuse "$1" "$2" "extensions.refStorage is empty, not files or reftable"
+                return 1
+            fi
+            if ! printf '%s' "$loop_clone_storage" | while IFS= read -r loop_clone_value; do
+                case $loop_clone_value in
+                    files | reftable) ;;
+                    *)
+                        loop_clone_refuse "$1" "$2" "extensions.refStorage is not files or reftable"
+                        exit 1
+                        ;;
+                esac
+            done; then
+                return 1
+            fi
+            ;;
+        1) ;;
         *)
             loop_clone_refuse "$1" "$2" "cannot read extensions.refStorage in $1/.git/config"
             return 1
             ;;
     esac
-    for loop_clone_value in $loop_clone_storage; do
-        case $loop_clone_value in
-            files | reftable) ;;
-            *)
-                loop_clone_refuse "$1" "$2" "extensions.refStorage is $loop_clone_value, not files or reftable"
-                return 1
-                ;;
-        esac
-    done
     loop_clone_alternates="$1/.git/objects/info/alternates"
     if [ ! -f "$loop_clone_alternates" ] || [ -L "$loop_clone_alternates" ]; then
         loop_clone_refuse "$1" "$2" ".git/objects/info/alternates is missing, a symbolic link or not a file"
@@ -155,7 +167,7 @@ is_clone() {
         case $loop_clone_line in
             '' | '#'*) continue ;;
         esac
-        loop_clone_borrowed=$(cd "$1/.git/objects" && cd "$loop_clone_line" 2>/dev/null && pwd -P) || continue
+        loop_clone_borrowed=$(cd "$1/.git/objects" && cd -- "$loop_clone_line" 2>/dev/null && pwd -P) || continue
         if [ "$loop_clone_borrowed" = "$loop_clone_objects" ]; then
             return 0
         fi
