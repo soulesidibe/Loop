@@ -435,7 +435,8 @@ fun claudeCodeLoginRefusal(
 
 /**
  * The start refusal of `agy` in the sandbox (m5-22b): with a `sandbox:` kind other than `none` and `agy` to run, as the
- * runner (`runner.kind: acp` with `preset: agy`) or as the Gemini merge risk reviewer that runs, `loop run` refuses to
+ * runner (`runner.kind: acp` with `preset: agy`), as the Gemini merge risk reviewer that runs or as a Gemini guard model
+ * (m5-36), `loop run` refuses to
  * start while agy's agent home under `LOOP_HOME` has no keychain, or its keychain holds no login item of agy's
  * ([AgyAgentHome.hasLogin]), see [agentLoginRefusal]. Null when agy can start.
  */
@@ -446,7 +447,7 @@ fun agyLoginRefusal(
     security: ((AgentHome) -> SecurityCommand)? = null,
 ): String? {
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
-    val reviewer = riskReviewerRuns(workflow) && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Gemini
+    val reviewer = RiskReviewerRuntime.Gemini in reviewerRuntimes(workflow)
     if (!runsAgy(workflow) && !reviewer) return null
     return agentLoginRefusal(AgyAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
 }
@@ -493,7 +494,7 @@ fun codexLoginRefusal(
     runnerSandbox: RunnerSandbox?,
 ): String? {
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
-    val reviewer = riskReviewerRuns(workflow) && riskReviewerRuntime(workflow) == RiskReviewerRuntime.Codex
+    val reviewer = RiskReviewerRuntime.Codex in reviewerRuntimes(workflow)
     if (workflow.runner.kind != CodexAppServerSettings.KIND && !reviewer) return null
     val home = CodexAgentHome.of(runnerSandbox.loopHome)
     val signIn = "run `${CodexAgentHome.SIGN_IN_COMMAND}` and sign in"

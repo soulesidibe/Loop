@@ -819,7 +819,7 @@ fun geminiReviewerSettings(
     }
 
 /** bl-205: true when the Gemini reviewer's command is `runners.acp.command`, the runner being `acp` with `preset: agy`. */
-private fun geminiReviewerOwnsCommand(workflow: WorkflowFile): Boolean = runsAgy(workflow)
+internal fun geminiReviewerOwnsCommand(workflow: WorkflowFile): Boolean = runsAgy(workflow)
 
 /** m5-22b: true when the runner of [workflow] runs `agy`, `runner.kind: acp` with `preset: agy`. */
 fun runsAgy(workflow: WorkflowFile): Boolean =

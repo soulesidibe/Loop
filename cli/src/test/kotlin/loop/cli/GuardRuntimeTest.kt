@@ -1,19 +1,26 @@
 package loop.cli
 
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import loop.api.AttemptContext
 import loop.api.AttemptId
 import loop.api.ProjectId
 import loop.api.Redactor
+import loop.api.RiskReviewError
 import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.Sandbox
 import loop.api.SandboxCommand
+import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.core.approvals.GuardQuestion
 import loop.core.workflow.WorkflowFile
+import loop.runner.acp.AgyAgentHome
 import loop.runner.acp.GeminiRiskReviewer
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.codex.CodexRiskReviewer
@@ -21,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readLines
@@ -156,10 +164,101 @@ class GuardRuntimeTest {
         }
     }
 
-    /** A sandbox that starts no process, for the cases that only build the guard's reviewer. */
+    @Test
+    fun `a Codex and an agy guard start only in the reviewer's read only profile, in the guard's folder, never the agent's`() {
+        val bin = root.resolve("bin")
+        listOf("codex", "agy").forEach { executable(bin.resolve(it), "#!/bin/sh\necho 'codex-cli 0.130.0'\nexit 0\n") }
+        val env = mapOf("PATH" to "$bin:/usr/bin:/bin", "HOME" to root.toString())
+        // An empty file where agy's agent keychain is: its unlock runs through the stub sandbox, never `security`.
+        AgyAgentHome
+            .of(
+                fixture.loopHome,
+            ).agentKeychain.keychain
+            .let { Files.createDirectories(it.parent).resolve(it.fileName).writeText("") }
+        for (model in listOf("gpt-6.1-sol", "gemini-4-neon-high")) {
+            val workflow = workflow(model)
+            val sandbox = StubRunnerSandbox(fixture.loopHome).also { Files.createDirectories(it.userTemp) }
+            val guards = guardModels({ workflow }) { wf, name -> guardReviewerFor(wf, name, env, emptySet(), sandbox = sandbox) }
+            val guard = guards.of(model) ?: error("no guard for $model")
+
+            val answer = runBlocking { guard.ask(GuardQuestion("Judge this request.", 30.seconds, null, null, AttemptId("a-1"))) }
+
+            assertTrue(answer.isFailure, "$model: the stub sandbox starts no process, so the guard cannot answer")
+            assertEquals(emptyList(), sandbox.agents, "$model never runs in the agent's profile")
+            val folder =
+                sandbox.reviewers.singleOrNull() ?: error("$model: reviewer profiles ${sandbox.reviewers}, ${answer.exceptionOrNull()}")
+            assertEquals(workflow.workspaceRoot.toRealPath(), folder.toAbsolutePath().parent.toRealPath(), "$model ran in $folder")
+            assertTrue(folder.fileName.toString().startsWith(ReviewerGuardModel.FOLDER_PREFIX), "$folder")
+            assertTrue(sandbox.wrapped.isNotEmpty(), "$model: no process was wrapped")
+            assertTrue(sandbox.wrapped.all { it == StubRunnerSandbox.REVIEWER }, "$model: wrapped in ${sandbox.wrapped}")
+            assertEquals(emptyList(), workflow.workspaceRoot.listDirectoryEntries(), "$model left its folder")
+        }
+    }
+
+    @Test
+    fun `a guard past its time limit is a failure, and its folder is deleted`() {
+        val claude = executable(root.resolve("bin/claude"), "#!/bin/sh\npwd -P > '$root/pwd'\nexec sleep 30\n")
+        val workflow = workflow("claude-haiku-4-5")
+        val env = mapOf("PATH" to "${claude.parent}:/usr/bin:/bin", "HOME" to root.toString())
+        val guard =
+            guardModels({ workflow }) { wf, model -> guardReviewerFor(wf, model, env, emptySet()) }.of("claude-haiku-4-5")
+                ?: error("no guard")
+
+        val answer = runBlocking { guard.ask(GuardQuestion("Judge this request.", 1.seconds, null, null, AttemptId("a-1"))) }
+
+        assertIs<RiskReviewError.Timeout>(answer.exceptionOrNull(), "$answer")
+        assertTrue(root.resolve("pwd").exists(), "the guard never started")
+        assertEquals(emptyList(), workflow.workspaceRoot.listDirectoryEntries())
+    }
+
+    @Test
+    fun `a guard cancelled while it runs leaves no folder`() {
+        val claude = executable(root.resolve("bin/claude"), "#!/bin/sh\npwd -P > '$root/pwd'\nexec sleep 30\n")
+        val workflow = workflow("claude-haiku-4-5")
+        val env = mapOf("PATH" to "${claude.parent}:/usr/bin:/bin", "HOME" to root.toString())
+        val guard =
+            guardModels({ workflow }) { wf, model -> guardReviewerFor(wf, model, env, emptySet()) }.of("claude-haiku-4-5")
+                ?: error("no guard")
+
+        runBlocking {
+            val asking = launch { guard.ask(GuardQuestion("Judge this request.", 30.seconds, null, null, AttemptId("a-1"))) }
+            withTimeout(10.seconds) { while (!root.resolve("pwd").exists()) delay(20) }
+            asking.cancelAndJoin()
+        }
+
+        assertEquals(emptyList(), workflow.workspaceRoot.listDirectoryEntries())
+    }
+
+    @Test
+    fun `a guard whose program cannot be found is warned about once at the start, a found one is not`() {
+        val workflow = workflow("gpt-6.1-sol")
+        val warning = guardWarning(workflow, mapOf("PATH" to root.resolve("empty").toString())) ?: error("no warning")
+        assertContains(warning, "guard.model is gpt-6.1-sol")
+        assertContains(warning, "the operator answers every approval request")
+        val bin = root.resolve("bin")
+        executable(bin.resolve("codex"))
+        assertNull(guardWarning(workflow, mapOf("PATH" to "$bin")))
+        assertNull(guardWarning(workflow(null), mapOf("PATH" to root.resolve("empty").toString())))
+    }
+
+    @Test
+    fun `the start login checks cover the guard's runtime`() {
+        assertEquals(setOf(RiskReviewerRuntime.Codex), reviewerRuntimes(workflow("gpt-6.1-sol")))
+        assertEquals(setOf(RiskReviewerRuntime.Gemini), reviewerRuntimes(workflow("gemini-4-neon-high")))
+        assertEquals(emptySet(), reviewerRuntimes(workflow(null)))
+    }
+
+    /**
+     * A sandbox that starts no process, for the cases that only build the guard's reviewer or check its profile: it
+     * records the folder of each reviewer profile, each agent profile asked, and the profile of each process wrapped.
+     */
     private class StubRunnerSandbox(
         override val loopHome: Path,
     ) : RunnerSandbox {
+        val reviewers = CopyOnWriteArrayList<Path>()
+        val agents = CopyOnWriteArrayList<AttemptContext>()
+        val wrapped = CopyOnWriteArrayList<SandboxProfile>()
+
         override val userTemp: Path = loopHome.resolve("user-temp")
 
         override val sandbox: Sandbox =
@@ -169,7 +268,19 @@ class GuardRuntimeTest {
                 override fun wrap(
                     command: SandboxCommand,
                     profile: SandboxProfile,
-                ): SandboxedCommand = error("no process starts in these cases")
+                ): SandboxedCommand {
+                    // agy unlocks its agent keychain in the agent home profile first: that `security` is never run.
+                    if (profile == AGENT_HOME) {
+                        return object : SandboxedCommand {
+                            override val argv = listOf("/usr/bin/true")
+                            override val environment = emptyMap<String, String>()
+
+                            override fun denials() = emptyList<SandboxDenial>()
+                        }
+                    }
+                    wrapped.add(profile)
+                    error("no process starts in these cases")
+                }
             }
 
         override fun environment(
@@ -181,13 +292,26 @@ class GuardRuntimeTest {
         override fun agent(
             ctx: AttemptContext,
             process: RunnerProcess,
-        ): SandboxProfile = SandboxProfile()
+        ): SandboxProfile {
+            agents.add(ctx)
+            return AGENT
+        }
 
         override fun reviewer(
             workspace: Path,
             process: RunnerProcess,
-        ): SandboxProfile = SandboxProfile()
+        ): SandboxProfile {
+            reviewers.add(workspace)
+            return REVIEWER
+        }
 
-        override fun agentHome(needs: SandboxNeeds): SandboxProfile = SandboxProfile()
+        override fun agentHome(needs: SandboxNeeds): SandboxProfile = AGENT_HOME
+
+        companion object {
+            /** The profiles it gives, told apart by a mark. */
+            val REVIEWER = SandboxProfile(metadata = listOf("reviewer"))
+            val AGENT = SandboxProfile(metadata = listOf("agent"))
+            val AGENT_HOME = SandboxProfile(metadata = listOf("agent-home"))
+        }
     }
 }

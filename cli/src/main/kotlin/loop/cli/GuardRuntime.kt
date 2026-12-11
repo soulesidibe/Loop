@@ -1,6 +1,7 @@
 package loop.cli
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
@@ -16,6 +17,46 @@ import kotlin.io.path.deleteRecursively
 
 /** m5-36: the runtime of the guard model of [workflow], from `guard.model` as `risk.reviewer`'s; null with no guard. */
 fun guardRuntime(workflow: WorkflowFile): RiskReviewerRuntime? = workflow.config.guard?.let { RiskReviewerRuntime.of(it.model) }
+
+/**
+ * The runtimes of the read only reviewers `loop run` may start for [workflow]: the merge risk reviewer's when it runs
+ * ([riskReviewerRuns]) and the guard model's (m5-36), so the start checks of the agent logins cover both.
+ */
+fun reviewerRuntimes(workflow: WorkflowFile): Set<RiskReviewerRuntime> =
+    setOfNotNull(riskReviewerRuntime(workflow).takeIf { riskReviewerRuns(workflow) }, guardRuntime(workflow))
+
+/**
+ * The startup warning of a workflow whose guard model cannot run (m5-36): the program of its runtime cannot be found,
+ * or, for a Codex model, `runners.codex` cannot be read. The guard then fails safe, every approval request and gray
+ * finding goes to the operator, and this warning says so once, at the start. Null otherwise.
+ */
+fun guardWarning(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): String? {
+    val model = workflow.config.guard?.model ?: return null
+    val runtime = RiskReviewerRuntime.of(model)
+    val outcome = "so the guard cannot run and the operator answers every approval request and reads every gray finding"
+    if (runtime == RiskReviewerRuntime.Codex) {
+        codexReviewerSettings(workflow).exceptionOrNull()?.let {
+            return "guard.model is $model, but runners.codex cannot be read (${it.message}), $outcome"
+        }
+    }
+    val command = reviewerCommand(runtime, workflow)
+    if (resolveCommand(command, hostEnv) != null) return null
+    val fix =
+        when (runtime) {
+            RiskReviewerRuntime.ClaudeCode -> "Install Claude Code or set runners.claude-code.command"
+            RiskReviewerRuntime.Codex -> "Install Codex or set runners.codex.command"
+            RiskReviewerRuntime.Gemini ->
+                if (geminiReviewerOwnsCommand(workflow)) {
+                    "Install the Antigravity CLI or set runners.acp.command"
+                } else {
+                    "Install the Antigravity CLI so agy is on PATH"
+                }
+        }
+    return "guard.model is $model, but its command $command cannot be found, $outcome. $fix"
+}
 
 /**
  * The read only session the guard model of [workflow] runs as (m5-36): the reviewer of its runtime ([guardRuntime]),
@@ -71,7 +112,8 @@ class ReviewerGuardModel(
                 )
             return reviewer.review(request).map { it.text }
         } finally {
-            withContext(Dispatchers.IO) { delete(folder) }
+            // A guard that timed out or was cancelled leaves no folder behind either.
+            withContext(NonCancellable + Dispatchers.IO) { delete(folder) }
         }
     }
 
