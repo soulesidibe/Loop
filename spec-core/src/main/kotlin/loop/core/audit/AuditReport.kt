@@ -2,18 +2,36 @@ package loop.core.audit
 
 import loop.api.AttemptId
 import loop.core.events.IssueParked
+import kotlin.time.Instant
 
 /**
  * One thing the audit found (m5-27): its [source], one of `AuditViolation.SOURCES`, the [subject] it is about (a ref, a
  * protected path, a deny list id or a denied path) and what was found ([detail]). A [violation] refutes the attempt and
  * parks its issue; any other finding only goes to the evidence.
+ *
+ * A gray finding may stand for several denial events of the same [source], [subject] and [operation] (m5-41): their
+ * [count], the [firstSeen] and the [lastSeen] of them. A violation always stands for one event, or for none.
  */
 data class AuditFinding(
     val source: String,
     val subject: String,
     val detail: String,
     val violation: Boolean,
-)
+    /** What was tried on the [subject]: a sandbox operation, a denied command, how a ref moved; empty when nothing more. */
+    val operation: String = "",
+    val count: Int = 1,
+    val firstSeen: Instant? = null,
+    val lastSeen: Instant? = null,
+) {
+    /** What makes two findings the same one (m5-41): the guard judges each fingerprint once per attempt. */
+    val fingerprint: Fingerprint get() = Fingerprint(source, subject, operation)
+
+    data class Fingerprint(
+        val source: String,
+        val subject: String,
+        val operation: String,
+    )
+}
 
 /**
  * What one audit of an attempt found (m5-27): its [findings], the parts it could not audit ([notAudited], `network` until
@@ -28,6 +46,8 @@ data class AuditReport(
     val notAudited: List<String>,
     val incomplete: List<String>,
     val evidenceFile: String? = null,
+    /** The gray findings the guard did not read, past the number it reads in one question (m5-41); they stay evidence. */
+    val guardUnread: Int = 0,
 ) {
     val violations: List<AuditFinding> get() = findings.filter { it.violation }
 
@@ -48,6 +68,7 @@ data class AuditReport(
             appendLine("evidence: ${evidence.size}")
             if (notAudited.isNotEmpty()) appendLine("not_audited: ${notAudited.joinToString(",")}")
             if (incomplete.isNotEmpty()) appendLine("incomplete: ${incomplete.joinToString(",")}")
+            if (guardUnread > 0) appendLine("guard_unread: $guardUnread")
             appendLine()
             findings.forEach { appendLine(line(it)) }
         }
