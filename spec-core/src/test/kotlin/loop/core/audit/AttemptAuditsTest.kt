@@ -28,7 +28,8 @@ class AttemptAuditsTest {
     }
 
     @Test
-    fun `the empty home audits resolve no secret path under the real home`() {
+    fun `the orchestrator's default audits resolve no secret path under the real home`() {
+        // The name is Loop-324's: the orchestrator has no default audits since Loop-326, and tests give it these.
         // Loop-324: no path under the real home reaches a call that touches the file system, as the check sandbox denies
         // that stat. Path.startsWith compares names only. Loop-326: every deny path sits under the empty home or the
         // test's loop home, and no secret of the real home is a deny path, whatever the real home is, `/` or `/var` too.
