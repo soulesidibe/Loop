@@ -59,7 +59,8 @@ class AttemptAudits(
      * writes. [record] records an event of the attempt and [saveEvidence] saves the evidence text, returning its
      * reference. [session] is the agent's session of the attempt, which an audit after the last turn stops first.
      * [executor] is the workflow's pull request delivery, through which the remote part reads GitHub (m5-29), for the
-     * commits made in [workspace] and the pull request of [issueId]; with none the remote part is not audited.
+     * commits made in [workspace] and the pull request of [issueId]; with none the remote part is not audited. The guard's
+     * questions carry [issueId] and its [identifier] (m5-41).
      */
     fun of(
         attemptId: AttemptId,
@@ -76,6 +77,7 @@ class AttemptAudits(
         executor: DeliveryExecutor? = null,
         workspace: Path? = null,
         issueId: String? = null,
+        identifier: String? = null,
     ): AttemptAudit {
         val deny = workflow.config.deny
         val sandboxed = workflow.config.sandbox?.none == false
@@ -102,6 +104,7 @@ class AttemptAudits(
             remote = executor?.let { RemoteAudit(it, baseOf(workflow), PullRequestDelivery.branch(key), git, io) },
             workspace = workspace,
             issueId = issueId,
+            identifier = identifier,
             guard = guardOf(workflow, redactor),
         )
     }

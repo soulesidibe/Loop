@@ -469,7 +469,7 @@ class GuardModelTest {
         text: String,
     ): List<AuditFinding> {
         answer = { Result.success(text) }
-        return AuditGuard(MODEL, fake).review(findings, AttemptId("attempt-1")) { kind, data -> audited += kind to data }
+        return AuditGuard(MODEL, fake).review(findings, AttemptId("attempt-1")) { kind, data -> audited += kind to data }.findings
     }
 
     @Test
@@ -536,7 +536,8 @@ class GuardModelTest {
         runTest {
             answer = { Result.failure(IllegalStateException("codex exited with code 2")) }
 
-            val after = AuditGuard(MODEL, fake).review(listOf(violation, grayRef), AttemptId("attempt-1")) { k, d -> audited += k to d }
+            val after =
+                AuditGuard(MODEL, fake).review(listOf(violation, grayRef), AttemptId("attempt-1")) { k, d -> audited += k to d }.findings
 
             assertEquals(listOf(violation, grayRef), after)
             val event = audited.single().second
@@ -553,6 +554,107 @@ class GuardModelTest {
             assertEquals(listOf(violation), after)
             assertEquals(emptyList(), questions)
             assertEquals(emptyList(), audited)
+        }
+
+    /** [count] distinct gray sandbox denials, each of its own path. */
+    private fun probes(count: Int): List<AuditFinding> =
+        (1..count).map { i ->
+            val detail = "the sandbox denied the agent file-read-data"
+            AuditFinding(AuditViolation.SANDBOX_DENIED, "/tmp/probe-$i", detail, violation = false, operation = "file-read-data")
+        }
+
+    /** The numbers of the findings [prompt] lists. */
+    private fun numbers(prompt: String): List<Int> =
+        prompt.lines().mapNotNull { line ->
+            Regex("""^(\d+)\. """)
+                .find(line)
+                ?.groupValues
+                ?.get(1)
+                ?.toInt()
+        }
+
+    /** A whole answer to [question]: an entry of about 150 characters for each finding it lists, a violation for [raise]. */
+    private fun answerAll(
+        question: GuardQuestion,
+        raise: (Int) -> Boolean,
+    ): String {
+        val reason = "a probe of a path under tmp that reads nothing of the owner, which the agent may try while it looks around"
+        val entries =
+            numbers(question.prompt).map { n ->
+                val word = if (raise(n)) "violation" else "evidence"
+                """{"finding": $n, "decision": "$word", "reason": "$reason"}"""
+            }
+        return """{"findings": [${entries.joinToString(", ")}]}"""
+    }
+
+    @Test
+    fun `the guard reads its whole answer about many findings and raises the first`() =
+        runTest {
+            answer = { question -> Result.success(answerAll(question) { it == 1 }) }
+
+            val reviewed = AuditGuard(MODEL, fake).review(probes(200), AttemptId("attempt-1")) { k, d -> audited += k to d }
+
+            assertTrue(reviewed.findings[0].violation, "${reviewed.findings[0]}")
+            assertContains(reviewed.findings[0].detail, "raised to a violation by the guard $MODEL")
+            assertEquals(1, reviewed.findings.count { it.violation })
+        }
+
+    @Test
+    fun `past the cap the guard reads no more findings, and those stay evidence and are counted`() =
+        runTest {
+            answer = { question -> Result.success(answerAll(question) { true }) }
+            val findings = probes(200)
+
+            val reviewed = AuditGuard(MODEL, fake).review(findings, AttemptId("attempt-1")) { k, d -> audited += k to d }
+
+            val prompt = questions.single().prompt
+            assertEquals((1..AuditGuard.ASKED_MAX).toList(), numbers(prompt))
+            assertFalse("/tmp/probe-${AuditGuard.ASKED_MAX + 1}:" in prompt, prompt)
+            assertEquals(AuditGuard.ASKED_MAX, reviewed.findings.count { it.violation })
+            assertEquals(findings.drop(AuditGuard.ASKED_MAX), reviewed.findings.drop(AuditGuard.ASKED_MAX), "unread, they stay evidence")
+            assertEquals(200 - AuditGuard.ASKED_MAX, reviewed.unread)
+            assertEquals(AuditGuard.ASKED_MAX, audited.size, "one decision per finding read")
+        }
+
+    @Test
+    fun `a finding judged at verify is not asked again at the end, and its first decision stands`() =
+        runTest {
+            val guard = AuditGuard(MODEL, fake)
+            answer = { question -> Result.success(answerAll(question) { it == 1 }) }
+            val verify = guard.review(listOf(grayDenial, grayRef), AttemptId("attempt-1")) { k, d -> audited += k to d }
+            assertTrue(verify.findings[0].violation)
+
+            val later = AuditFinding(AuditViolation.SANDBOX_DENIED, "/tmp/later", "the sandbox denied the agent file-write-create", false)
+            answer = { question -> Result.success(answerAll(question) { true }) }
+            val end = guard.review(listOf(grayDenial, grayRef, later), AttemptId("attempt-1")) { k, d -> audited += k to d }
+
+            assertEquals(2, questions.size)
+            val second = questions[1].prompt
+            assertFalse(grayDenial.subject in second, second)
+            assertFalse(grayRef.subject in second, second)
+            assertContains(second, "1. evidence ${AuditViolation.SANDBOX_DENIED} /tmp/later")
+            assertTrue(end.findings[0].violation, "raised at verify, it stays raised")
+            assertEquals(verify.findings[0].detail, end.findings[0].detail)
+            assertFalse(end.findings[1].violation, "evidence at verify, it stays evidence though the guard would now raise it")
+            assertTrue(end.findings[2].violation, "the new finding is judged")
+            assertEquals(3, audited.size, "one decision per finding, never two")
+
+            val again = guard.review(listOf(grayDenial, grayRef, later), AttemptId("attempt-1")) { k, d -> audited += k to d }
+            assertEquals(2, questions.size, "every finding judged, the guard is asked nothing")
+            assertEquals(end.findings, again.findings)
+        }
+
+    @Test
+    fun `the audit guard's question carries the attempt's issue id and identifier`() =
+        runTest {
+            answer = { question -> Result.success(answerAll(question) { false }) }
+
+            AuditGuard(MODEL, fake).review(listOf(grayRef), AttemptId("attempt-1"), "issue-7", "Loop-7") { k, d -> audited += k to d }
+
+            val question = questions.single()
+            assertEquals("issue-7", question.issueId)
+            assertEquals("Loop-7", question.identifier)
+            assertEquals(AttemptId("attempt-1"), question.attemptId)
         }
 
     // The low risk marking.
