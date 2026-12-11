@@ -14,6 +14,7 @@ import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
 import loop.core.workspace.WorkspaceHold
+import org.junit.jupiter.api.Assumptions.abort
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -35,6 +36,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -302,10 +304,7 @@ class GitSandboxTest {
     }
 
     private fun assertChildStopped(pid: Path) {
-        val child = pid.readText().trim().toLong()
-        val handle = ProcessHandle.of(child)
-        repeat(50) { if (handle.map { it.isAlive }.orElse(false)) Thread.sleep(100) }
-        assertFalse(handle.map { it.isAlive }.orElse(false), "the child $child of the wrapped git still runs")
+        assertNull(stillRuns(pid), "the child of the wrapped git still runs")
     }
 
     @Test
@@ -395,8 +394,114 @@ class GitSandboxTest {
         assertEquals(listOf("v-1"), workspaceRoot.toFile().list()!!.toList(), "the canary leaves no folder")
     }
 
-    /** Whether the process whose pid [pid] holds still runs, right when the call returned: no wait for it to end. */
-    private fun aliveNow(pid: Path): Boolean = ProcessHandle.of(pid.readText().trim().toLong()).map { it.isAlive }.orElse(false)
+    /**
+     * Null when the process whose pid [pid] holds is stopped, else what it still is: its pid, its state and how long it
+     * was waited for.
+     *
+     * Loop-348: the call returns only once the group kill's `/bin/kill` exited, so the `SIGKILL`, which the child cannot
+     * catch, was delivered. The kernel may still be ending the child then, and once ended it stays a zombie until its
+     * new parent, init once git exited, reaps it on its own schedule. On Linux [ProcessHandle.isAlive] reads
+     * `/proc/<pid>/stat` without its state, so a zombie counts as alive, and a check right when the call returned failed
+     * once on a loaded CI runner. A zombie runs no code, so it counts as stopped here.
+     *
+     * On Linux the first sample, taken right when the call returned, fails on a sleeping state, `S` or `I`: a delivered
+     * `SIGKILL` makes a sleeping task runnable, so a child the kill reached is `R`, `D`, `Z` or gone. A kill that lands
+     * only after the call returned fails there. Then, and on macOS from the start, a process still ending is given
+     * [STOP_GRACE_MS], far less than the 30 s or 60 s the children sleep: a child the kill missed still fails the check.
+     */
+    private fun stillRuns(pid: Path): String? = stillRuns(pid.readText().trim().toLong())
+
+    private fun stillRuns(id: Long): String? {
+        // One handle for every sample: it keeps the start time, so a pid reused by another process reads as gone.
+        val handle = ProcessHandle.of(id).orElse(null) ?: return null
+        if (Files.isDirectory(Path.of("/proc/self"))) {
+            val first = stateOf(handle)
+            if (first != null && (first.startsWith("S") || first.startsWith("I"))) {
+                return "pid $id in state $first right when the call returned, the kill had not landed"
+            }
+        }
+        val start = System.nanoTime()
+        var state: String? = null
+        while (true) {
+            if (!handle.isAlive) return null
+            state = stateOf(handle) ?: state
+            if (state == GONE || state?.startsWith("Z") == true) return null
+            val waited = (System.nanoTime() - start) / 1_000_000
+            if (waited >= STOP_GRACE_MS) return "pid $id in state ${state ?: "unknown"} after $waited ms"
+            Thread.sleep(20)
+        }
+    }
+
+    /**
+     * The state of the process of [handle], `S` or `Z` for example, [GONE] once it is gone, or null when it could not be
+     * read, which leaves the next sample to decide.
+     */
+    private fun stateOf(handle: ProcessHandle): String? {
+        if (!handle.isAlive) return GONE
+        val state =
+            if (Files.isDirectory(Path.of("/proc/self"))) {
+                // The state is the field after the command in parentheses, which may itself hold spaces or parentheses.
+                val text = runCatching { Path.of("/proc/${handle.pid()}/stat").readText() }.getOrNull() ?: return null
+                text.substringAfterLast(')').trim().substringBefore(' ')
+            } else {
+                psState(handle.pid()) ?: return null
+            }
+        // The pid may have been reused between the alive check and the read.
+        return if (handle.isAlive) state else GONE
+    }
+
+    /** The state `ps` gives for [id], [GONE] only on exit 1 with no output, or null when `ps` did not start or said nothing sure in 5 s. */
+    private fun psState(id: Long): String? {
+        val ps =
+            runCatching { ProcessBuilder("ps", "-o", "stat=", "-p", id.toString()).redirectErrorStream(true).start() }
+                .getOrNull() ?: return null
+        // A few bytes at most, far below a pipe's buffer, so the output is read once ps exited.
+        if (!ps.waitFor(5, TimeUnit.SECONDS)) {
+            ps.destroyForcibly()
+            return null
+        }
+        val text =
+            ps.inputStream
+                .bufferedReader()
+                .readText()
+                .trim()
+        return when {
+            ps.exitValue() == 0 && text.isNotEmpty() -> text
+            ps.exitValue() == 1 && text.isEmpty() -> GONE
+            else -> null
+        }
+    }
+
+    @Test
+    fun `stillRuns counts a process a kill stopped as stopped (Loop-348)`() {
+        val sleep = ProcessBuilder("sleep", "60").start()
+
+        sleep.destroyForcibly()
+
+        assertNull(stillRuns(sleep.pid()))
+    }
+
+    @Test
+    fun `stillRuns names the sleeping state of a process that still runs (Loop-348)`() {
+        assumeStateReadable()
+        val sleep = ProcessBuilder("sleep", "60").start()
+        try {
+            val message = stillRuns(sleep.pid())
+
+            assertTrue(message != null && "in state S" in message, message)
+        } finally {
+            sleep.destroyForcibly().waitFor()
+        }
+    }
+
+    /** Aborts the test where no state can be read: no `/proc` and a `ps` that cannot start, as in Loop's check sandbox. */
+    private fun assumeStateReadable() {
+        if (Files.isDirectory(Path.of("/proc/self"))) return
+        if (psState(ProcessHandle.current().pid()) != null) return
+        val why = "this process has no /proc and cannot run ps, as inside Loop's check sandbox on macOS"
+        if (!System.getenv("CI").isNullOrBlank()) fail("$why, and CI is set: CI must run this test")
+        abort<Unit>(why)
+    }
 
     @Test
     fun `a child a smudge filter put in the background is stopped when the wrapped git ends on its own (Loop-303)`() {
@@ -412,7 +517,7 @@ class GitSandboxTest {
 
         assertEquals(0, restore.code, restore.stderr)
         assertTrue(pid.exists(), "the filter never ran")
-        assertFalse(aliveNow(pid), "the filter's child still runs once the restore returned")
+        assertNull(stillRuns(pid), "the filter's child still runs once the restore returned")
     }
 
     @Test
@@ -423,7 +528,7 @@ class GitSandboxTest {
         val git = WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(gitSandbox(fake)))
 
         assertEquals(0, git.stream(workspace, listOf("ls-files", "-z")) { it.readAllBytes() })
-        assertFalse(aliveNow(pid), "the child of a streamed read still runs")
+        assertNull(stillRuns(pid), "the child of a streamed read still runs")
 
         Files.delete(pid)
         CoreChecks.diffPolicy(
@@ -434,7 +539,7 @@ class GitSandboxTest {
             sandboxes = GitSandboxes.of(gitSandbox(fake)),
         )
         assertTrue(pid.exists(), "the check's git never ran")
-        assertFalse(aliveNow(pid), "the child of a check's git still runs")
+        assertNull(stillRuns(pid), "the child of a check's git still runs")
     }
 
     @Test
@@ -468,9 +573,11 @@ class GitSandboxTest {
             val start = System.nanoTime()
             call()
             val took = (System.nanoTime() - start) / 1_000_000_000.0
-            assertTrue(took < 10, "$what returned after $took s, the child kept its pipe")
-            assertTrue(pid.exists(), "$what never ran the wrapped command")
-            assertFalse(aliveNow(pid), "the child of $what still runs")
+            // The bound is far above a call's usual time, well under a second even with the common pool held, and far
+            // below the 30 s the child holds the pipes: a call that waits for the child fails it, a slow runner does not.
+            assertTrue(took < 10, "the time check: $what returned after $took s, 10 s or more, the child kept its pipe")
+            assertTrue(pid.exists(), "the pid check: $what never ran the wrapped command, no $pid after $took s")
+            assertNull(stillRuns(pid), "the alive check: the child of $what still runs, the call took $took s")
         }
 
         timed("run") { assertEquals(0, git.run(workspace, "status", "--porcelain").code) }
@@ -598,4 +705,12 @@ class GitSandboxTest {
                 .toList()
                 .associate { dir.relativize(it).toString() to if (Files.isRegularFile(it)) it.readText() else null }
         }
+
+    private companion object {
+        /** How long a child the group kill stopped may take to end, in milliseconds ([stillRuns]). */
+        const val STOP_GRACE_MS = 5_000L
+
+        /** The state [stateOf] gives a process that is gone. */
+        const val GONE = "gone"
+    }
 }
