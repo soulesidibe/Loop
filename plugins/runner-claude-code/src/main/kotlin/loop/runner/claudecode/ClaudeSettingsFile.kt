@@ -126,8 +126,28 @@ internal object ClaudeSettingsFile {
     }
 
     /**
-     * Resolves [path] to its real path by walking up to the nearest existing ancestor (matching `Profiles.real`), or
-     * null on an I/O error such as a broken symlink.
+     * The debug line, without the `loop: ` prefix, for a rule of [holdoutDir] kept although a sandbox [profile] is given
+     * (Loop-330): [hiddenDirs], what [settingsHiddenDirs] returned, is not empty. Null without a profile or when the
+     * profile denies the folder. A kept rule makes Claude Code probe the folder at startup, and the sandbox then parks the
+     * attempt on audit, so the line names the folder that brought them back.
+     */
+    fun keptUnderSandbox(
+        holdoutDir: Path?,
+        profile: SandboxProfile?,
+        hiddenDirs: List<Path>,
+    ): String? =
+        if (holdoutDir == null || profile == null || hiddenDirs.isEmpty()) {
+            null
+        } else {
+            "debug: the sandbox profile does not deny the holdout folder $holdoutDir by its real path, " +
+                "so its Read and Edit rules stay in --settings"
+        }
+
+    /**
+     * Resolves [path] to its real path by walking up to the nearest existing ancestor, or null on an I/O error. Like
+     * `Profiles.real` for a path that exists or is missing, but not for a dangling symlink: this walk stops at the link,
+     * which exists itself, and returns null since the link cannot be resolved, so the rule is kept, where `Profiles.real`
+     * treats the link as missing and walks up past it.
      */
     private fun realPath(path: Path): Path? {
         var existing: Path? = path.toAbsolutePath().normalize()
