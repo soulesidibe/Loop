@@ -31,31 +31,26 @@ class AttemptAuditsTest {
     fun `the orchestrator's default audits resolve no secret path under the real home`() {
         // The name is Loop-324's: the orchestrator has no default audits since Loop-326, and tests give it these.
         // Loop-324: no path under the real home reaches a call that touches the file system, as the check sandbox denies
-        // that stat. Path.startsWith compares names only. Loop-326: every deny path sits under the empty home or the
-        // test's loop home, and no secret of the real home is a deny path, whatever the real home is, `/` or `/var` too.
-        val realHomes =
-            listOfNotNull(
-                Path.of(System.getProperty("user.home")),
-                System.getenv("HOME")?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
-            ).map { it.toAbsolutePath().normalize() }
-                .distinct()
-                .filter { it != AttemptAudits.EMPTY_HOME }
+        // that stat. Loop-326: the test never names the real home. It reads the deny paths' entries, with no file system
+        // call, and compares names only (Path.startsWith, equality), so it holds whatever the real home is, `/` or `/var`.
         val audits = AttemptAudits.ofEmptyHome()
         val denyPaths = audits.denyPaths(loopHome = loopHome, deny = DenyList())
+        // DenyPaths holds each path with and without macOS's /private prefix, so the test compares them without it.
+        val entries = denyPaths.entryPaths.map(::public)
 
         assertEquals(AttemptAudits.EMPTY_HOME, audits.home)
         assertTrue(audits.keychainFile.startsWith(AttemptAudits.EMPTY_HOME), "${audits.keychainFile} is not under the empty home")
-        // DenyPaths holds each path with and without macOS's /private prefix, so the test compares them without it.
-        denyPaths.entryPaths.map(::public).forEach { path ->
+        entries.forEach { path ->
             assertTrue(
                 path.startsWith(AttemptAudits.EMPTY_HOME) || path.startsWith(public(loopHome)),
                 "$path is not under the empty home or the loop home",
             )
         }
-        realHomes.forEach { real ->
-            // A file in each secret folder, as any path named gh is a deny path by its name alone.
-            (Profiles.SECRET_FOLDERS.map { "$it/secret" } + Profiles.SECRET_FILES).forEach { secret ->
-                assertFalse(denyPaths.matches(real.resolve(secret).toString()), "the $secret of $real is a deny path")
+        // Homes an owner could have, the root and /var among them, and a fake one under the test's folder: no secret of
+        // theirs is a deny path, as the deny paths name the empty home's.
+        listOf(Path.of("/"), Path.of("/var"), public(loopHome).resolve("owner")).forEach { home ->
+            (Profiles.SECRET_FOLDERS + Profiles.SECRET_FILES).map { home.resolve(it) }.forEach { secret ->
+                assertFalse(secret in entries, "the secret $secret of the home $home is a deny path")
             }
         }
         assertTrue(denyPaths.matches("/var/empty/.ssh/id_ed25519"))
