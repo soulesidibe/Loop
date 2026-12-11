@@ -25,12 +25,16 @@ enum class ApprovalKind(
     }
 }
 
-/** The answer an operator gave a request (m5-30): [approved] or denied, by [by], with the [reason] of a denial. */
+/**
+ * The answer an operator gave a request (m5-30): [approved] or denied, by [by], with the [reason] of a denial. Since m5-36
+ * [guard] is true for an answer of the guard model, which no human gave.
+ */
 data class ApprovalAnswer(
     val approved: Boolean,
     val by: String,
     val reason: String?,
     val at: Instant,
+    val guard: Boolean = false,
 )
 
 /**
@@ -179,6 +183,7 @@ object ApprovalLog {
             event.data[ApprovalRequestAnswered.BY].orEmpty(),
             event.data[ApprovalRequestAnswered.REASON],
             event.ts,
+            guard = event.data[ApprovalRequestAnswered.GUARD] == "true",
         )
     }
 }

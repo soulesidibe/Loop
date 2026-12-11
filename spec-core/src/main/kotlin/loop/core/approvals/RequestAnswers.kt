@@ -5,6 +5,7 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.HumanTouched
+import loop.core.events.PrintableText
 import kotlin.time.Clock
 
 /**
@@ -93,6 +94,51 @@ class RequestAnswers(
                 }
             }.onFailure { return Result.failure(it) }
         return Result.success(outcome)
+    }
+
+    /**
+     * Answers the request [requestId] of [projectId] as the guard model (m5-36), [approved] or denied with [reason], in
+     * the same [transaction] as an operator's answer, so of the guard's answer and an operator's at once exactly one is
+     * recorded: `approval_request_answered` by [ApprovalRequests.GUARD_BY] marked [ApprovalRequestAnswered.GUARD], with
+     * no `human_touch`, since no human answered. True when it was recorded, false when the request was no longer pending
+     * or its deadline passed, then nothing is recorded. A failure is a store that could not be read or did not record.
+     */
+    suspend fun answerAsGuard(
+        projectId: ProjectId,
+        requestId: String,
+        approved: Boolean,
+        reason: String,
+    ): Result<Boolean> {
+        var recorded = false
+        transaction
+            .run(projectId) { events ->
+                val now = clock.now()
+                val request =
+                    ApprovalLog
+                        .requests(events)
+                        .firstOrNull { it.id == requestId }
+                        ?.takeIf { it.pending && !it.timedOut(now) }
+                recorded = request != null
+                if (request == null) return@run emptyList()
+                val data =
+                    buildMap {
+                        put(ApprovalRequestAnswered.REQUEST, request.id)
+                        put(
+                            ApprovalRequestAnswered.ANSWER,
+                            if (approved) ApprovalRequestAnswered.APPROVED else ApprovalRequestAnswered.DENIED,
+                        )
+                        put(ApprovalRequestAnswered.BY, ApprovalRequests.GUARD_BY)
+                        put(ApprovalRequestAnswered.GUARD, "true")
+                        if (!approved) {
+                            put(
+                                ApprovalRequestAnswered.REASON,
+                                PrintableText.cut(PrintableText.oneLine(reason), ApprovalRequests.REASON_MAX),
+                            )
+                        }
+                    }
+                listOf(ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data).of(request))
+            }.onFailure { return Result.failure(it) }
+        return Result.success(recorded)
     }
 
     private fun answerEvents(
