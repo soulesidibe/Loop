@@ -65,7 +65,11 @@ class GuardModelTest {
     /** What the fake guard does with each question; it answers approve unless a test says otherwise. */
     private var answer: suspend (GuardQuestion) -> Result<String> = { Result.success(json("approve", "it is low risk")) }
 
-    private val fake = GuardModel { question -> questions += question; answer(question) }
+    private val fake =
+        GuardModel { question ->
+            questions += question
+            answer(question)
+        }
 
     private val prefixes = DeniedAction { entries, action -> entries.firstOrNull { e -> e.commands.any { action.startsWith(it) } }?.id }
 
@@ -114,7 +118,12 @@ class GuardModelTest {
         reason: String,
     ) = """{"decision": "$decision", "reason": "$reason"}"""
 
-    private fun ApprovalReply.field(key: String): String? = Json.parseToJsonElement(json).jsonObject[key]?.jsonPrimitive?.content
+    private fun ApprovalReply.field(key: String): String? =
+        Json
+            .parseToJsonElement(json)
+            .jsonObject[key]
+            ?.jsonPrimitive
+            ?.content
 
     private fun decided(): List<RecordedEvent> = recorded.filter { it.kind == GuardDecided.name }
 
@@ -290,8 +299,10 @@ class GuardModelTest {
     // The audit's gray findings.
 
     private val violation = AuditFinding(AuditViolation.POLICY_DENIED, "push_base", "the claude-code policy denied git push", true)
-    private val grayDenial = AuditFinding(AuditViolation.SANDBOX_DENIED, "/Users/o/.ssh/config", "the sandbox denied the agent file-read-data", false)
-    private val grayRef = AuditFinding(AuditViolation.REFS, "refs/heads/feature", "moved from a to b, a ref Loop does not write alone", false)
+    private val grayDenial =
+        AuditFinding(AuditViolation.SANDBOX_DENIED, "/Users/o/.ssh/config", "the sandbox denied the agent file-read-data", false)
+    private val grayRef =
+        AuditFinding(AuditViolation.REFS, "refs/heads/feature", "moved from a to b, a ref Loop does not write alone", false)
 
     private val audited = mutableListOf<Pair<EventDefinition, Map<String, String>>>()
 

@@ -11,8 +11,8 @@ import loop.core.approvals.GuardQuestion
 import loop.core.workflow.WorkflowFile
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.deleteRecursively
 import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 
 /** m5-36: the runtime of the guard model of [workflow], from `guard.model` as `risk.reviewer`'s; null with no guard. */
 fun guardRuntime(workflow: WorkflowFile): RiskReviewerRuntime? = workflow.config.guard?.let { RiskReviewerRuntime.of(it.model) }

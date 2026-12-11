@@ -704,8 +704,7 @@ fun riskReviewerFor(
     holdoutDir: Path? = null,
     sandbox: RunnerSandbox? = null,
     denials: ReviewerDenials.Record? = null,
-): RiskReviewer? =
-    reviewerOf(riskReviewerRuntime(workflow), workflow, hostEnv, allowedEnvNames, holdoutDir, sandbox, denials)
+): RiskReviewer? = reviewerOf(riskReviewerRuntime(workflow), workflow, hostEnv, allowedEnvNames, holdoutDir, sandbox, denials)
 
 /**
  * A read only reviewer of [runtime] for [workflow] (m5-36): the merge risk reviewer's ([riskReviewerFor]) or the guard
@@ -835,8 +834,7 @@ fun runsAgy(workflow: WorkflowFile): Boolean =
  * [codexReviewerSettings], or [CodexAppServerSettings.DEFAULT_COMMAND]'s when the section cannot be read. For a Gemini
  * reviewer: the first word of the command of [geminiReviewerSettings], or `agy` when it cannot be read.
  */
-fun riskReviewerCommand(workflow: WorkflowFile): String =
-    reviewerCommand(riskReviewerRuntime(workflow), workflow)
+fun riskReviewerCommand(workflow: WorkflowFile): String = reviewerCommand(riskReviewerRuntime(workflow), workflow)
 
 /** The program a reviewer of [runtime] runs for [workflow], see [riskReviewerCommand] (m5-36: the guard's too). */
 internal fun reviewerCommand(
