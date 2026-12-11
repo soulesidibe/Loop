@@ -13,7 +13,7 @@ import java.nio.file.attribute.BasicFileAttributes
  * `GIT_CONFIG_NOSYSTEM`) so the check never reads the owner's closed `~/.gitconfig` inside the check sandbox. The layout Loop requires
  * of the `.git` of a clone workspace before any git it runs there: git finds the repository, the ref store and the
  * work tree from files in that folder, which the agent owns, and some of them send Loop's git to the operator's
- * project: a `commondir` entry, a symbolic link at the top level or under `refs/` or `logs/`, a hard linked file at the
+ * project: a `commondir` entry, a symbolic link at the top level or under `refs/`, `logs/` or `info/`, a hard linked file at the
  * top level or under `logs/`, and an `extensions.refStorage` naming a path. Links under `objects/` are allowed.
  */
 internal object CloneLayoutCopy {
@@ -42,7 +42,7 @@ internal object CloneLayoutCopy {
         }
         val top = Files.list(dotGit).use { it.toList() }.sortedBy { it.fileName.toString() }
         top.firstNotNullOfOrNull { entry -> linked(entry, hardLinks = true) }?.let { return it }
-        for (dir in listOf("refs", "logs")) {
+        for (dir in listOf("refs", "logs", "info")) {
             val folder = dotGit.resolve(dir)
             if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
             Files

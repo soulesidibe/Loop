@@ -624,41 +624,59 @@ class WorktreeHooksTest {
     @Test
     fun `a symlink, a hard linked reflog or a ref storage in the clone's git folder makes the hooks refuse it`() {
         val cases =
-            listOf<(Workspace) -> Unit>(
-                { ws ->
+            listOf<Pair<String, (Workspace) -> Unit>>(
+                "symbolic link in .git:" to { ws ->
                     val refs = ws.path.resolve(".git/refs")
                     refs.toFile().deleteRecursively()
                     java.nio.file.Files
                         .createSymbolicLink(refs, repo.dir.resolve(".git/refs"))
                 },
-                { ws ->
+                "symbolic link in .git/info:" to { ws ->
                     val sparse = ws.path.resolve(".git/info/sparse-checkout")
                     java.nio.file.Files
                         .delete(sparse)
                     java.nio.file.Files
                         .createSymbolicLink(sparse, repo.dir.resolve(".git/info/sparse-checkout"))
                 },
-                { ws ->
+                "symbolic link in .git/logs:" to { ws ->
                     val head = ws.path.resolve(".git/logs/HEAD")
                     java.nio.file.Files
                         .delete(head)
                     java.nio.file.Files
                         .createSymbolicLink(head, repo.dir.resolve(".git/logs/HEAD"))
                 },
-                { ws ->
+                "hard linked file in .git/logs:" to { ws ->
                     val head = ws.path.resolve(".git/logs/HEAD")
                     java.nio.file.Files
                         .delete(head)
                     java.nio.file.Files
                         .createLink(head, repo.dir.resolve(".git/logs/HEAD"))
                 },
-                { ws ->
+                "extensions.refStorage is not files or reftable" to { ws ->
                     val config = ws.path.resolve(".git/config").toString()
                     repo.git("config", "--file", config, "core.repositoryformatversion", "1")
                     repo.git("config", "--file", config, "extensions.refStorage", "files://${repo.dir.resolve(".git")}")
                 },
+                "extensions.refStorage is not files or reftable" to { ws ->
+                    val config = ws.path.resolve(".git/config").toString()
+                    repo.git("config", "--file", config, "extensions.refStorage", "${repo.dir}/*")
+                },
+                "extensions.refStorage is not files or reftable" to { ws ->
+                    val config = ws.path.resolve(".git/config").toString()
+                    repo.git("config", "--file", config, "extensions.refStorage", "")
+                },
+                "extensions.refStorage is not files or reftable" to { ws ->
+                    val config = ws.path.resolve(".git/config").toString()
+                    repo.git("config", "--file", config, "extensions.refStorage", "files reftable")
+                },
+                ".git/config is missing, a symbolic link or not a regular file" to { ws ->
+                    val config = ws.path.resolve(".git/config")
+                    java.nio.file.Files
+                        .delete(config)
+                    config.createDirectories()
+                },
             )
-        cases.forEachIndexed { i, plant ->
+        cases.forEachIndexed { i, (expectedReason, plant) ->
             val workspace = prepareClone()
             repo.git("checkout", "--quiet", "-b", "elsewhere", cwd = workspace.path)
             val config = repo.dir.resolve(".git/config").readText()
@@ -673,6 +691,8 @@ class WorktreeHooksTest {
 
             assertFalse(created.ok, "case $i: ${created.output}")
             assertTrue("is neither a worktree nor a clone of" in created.output, "case $i: ${created.output}")
+            assertTrue("is not a clone of ${repo.dir}: $expectedReason" in created.output, "case $i: ${created.output}")
+            assertFalse("README.md" in created.output, "case $i leaked project path via glob: ${created.output}")
             assertFalse(run.ok, "case $i: ${run.output}")
             assertFalse(remove.ok, "case $i: ${remove.output}")
             assertEquals(config, repo.dir.resolve(".git/config").readText(), "case $i")
@@ -889,7 +909,6 @@ class WorktreeHooksTest {
         val workspace = prepareClone()
         val alternates = workspace.path.resolve(".git/objects/info/alternates")
         alternates.writeText(alternates.readText().trimEnd('\n'))
-        repo.git("sparse-checkout", "disable", cwd = workspace.path)
 
         val result = runBlocking { ShellHookRunner().run(HookName.AFTER_CREATE, hooks.afterCreate!!, workspace.path, env, 30_000) }
 
