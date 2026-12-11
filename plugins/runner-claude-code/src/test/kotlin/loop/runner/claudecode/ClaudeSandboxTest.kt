@@ -146,12 +146,94 @@ class ClaudeSandboxTest {
         val deniedSettings = deniedClaude.settings.orEmpty()
         assertEquals(ClaudeSettingsFile.json(hiddenDirs = emptyList()), deniedSettings)
         assertTrue("\"Bash(git push:*)\"" in deniedSettings, deniedSettings)
+        assertTrue(deniedEvents.none { it is RunnerEvent.Output && "holdout" in it.line }, "$deniedEvents")
 
         val uncoveredClaude = FakeClaude(root.resolve("claude-holdout-uncovered").createDirectories())
         val uncoveredEvents = run(runner(uncoveredClaude, FakeRunnerSandbox(loopHome), holdoutDir = holdout))
 
         assertIs<RunnerEvent.TurnCompleted>(uncoveredEvents.last(), "$uncoveredEvents")
         assertEquals(ClaudeSettingsFile.json(hiddenDirs = listOf(holdout)), uncoveredClaude.settings)
+        // Loop-330: a rule kept under a sandbox is said, naming the holdout folder.
+        assertTrue(
+            uncoveredEvents.any {
+                it is RunnerEvent.Output && it.line.startsWith("loop: debug: ") && holdout.toString() in it.line
+            },
+            "$uncoveredEvents",
+        )
+    }
+
+    /** A reviewer whose program answers `ok`, under [sandbox], with Loop's holdout folder [holdoutDir]. */
+    private fun reviewer(
+        sandbox: RunnerSandbox,
+        holdoutDir: Path?,
+        warn: (String) -> Unit,
+    ): ClaudeCodeRiskReviewer {
+        val program =
+            root.resolve("reviewer-claude").apply {
+                writeText("#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}'\n")
+                Files.setPosixFilePermissions(this, PosixFilePermissions.fromString("rwxr-xr-x"))
+            }
+        return ClaudeCodeRiskReviewer(
+            program.toString(),
+            host,
+            emptySet(),
+            holdoutDir,
+            DeniedCommands.ENTRIES,
+            ClaudeSandbox(sandbox, host, { Result.success(Unit) }, root.resolve("tmp-reviewer").createDirectories()),
+            warn,
+        )
+    }
+
+    private fun reviewRequest() = RiskReviewRequest(workspace, "claude-sonnet-5-5", "Review this.", 10_000)
+
+    @Test
+    fun `a reviewer under a sandbox that keeps the holdout rule says so, and says nothing when the profile denies it`() {
+        val holdout = loopHome.resolve("holdout").createDirectories()
+        val kept = CopyOnWriteArrayList<String>()
+
+        val review = runBlocking { reviewer(FakeRunnerSandbox(loopHome), holdout, kept::add).review(reviewRequest()) }
+
+        assertEquals("ok", review.getOrThrow().text)
+        assertTrue(kept.any { it.startsWith("loop: debug: ") && holdout.toString() in it }, "$kept")
+
+        val fake = FakeRunnerSandbox(loopHome)
+        val denying =
+            object : RunnerSandbox by fake {
+                override fun reviewer(
+                    workspace: Path,
+                    process: RunnerProcess,
+                ): SandboxProfile =
+                    fake.reviewer(workspace, process).copy(
+                        secrets = listOf(SandboxPath(holdout.toRealPath().toString(), SandboxPath.Match.Subpath)),
+                    )
+            }
+        val quiet = CopyOnWriteArrayList<String>()
+
+        runBlocking { reviewer(denying, holdout, quiet::add).review(reviewRequest()) }.getOrThrow()
+
+        assertEquals(emptyList(), quiet.toList())
+    }
+
+    @Test
+    fun `a reviewer that cannot write its settings file says so, not that the sandbox cannot wrap it`() {
+        val fake = FakeRunnerSandbox(loopHome)
+        // A folder at the settings file's name, made while the profile is built, so the write that follows fails.
+        val blocking =
+            object : RunnerSandbox by fake {
+                override fun reviewer(
+                    workspace: Path,
+                    process: RunnerProcess,
+                ): SandboxProfile {
+                    process.files.single { it.fileName.toString() == "settings.json" }.createDirectories()
+                    return fake.reviewer(workspace, process)
+                }
+            }
+
+        val review = runBlocking { reviewer(blocking, null) {}.review(reviewRequest()) }
+
+        val message = review.exceptionOrNull()?.message.orEmpty()
+        assertTrue(message.startsWith("cannot write the settings file"), message)
+        assertFalse("sandbox cannot wrap" in message, message)
     }
 
     @Test

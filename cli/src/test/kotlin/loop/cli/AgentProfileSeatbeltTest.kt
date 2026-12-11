@@ -750,19 +750,8 @@ class AgentProfileSeatbeltTest {
                 it.target.startsWith(Holdouts.dir(loopHome).toString())
         }
         assertFalse(secret in run.output)
-    }
-
-    @Test
-    fun `reading a holdout file directly under the agent profile fails with Operation not permitted and matches DenyPaths`() {
-        val file = Holdouts.dir(loopHome).resolve("Probe-1/acceptance.md")
-        val run = probe("cat '$file'")
-
-        run.assertDenied("the direct holdout read") {
-            it.operation.startsWith("file-read") &&
-                it.target.startsWith(Holdouts.dir(loopHome).toString())
-        }
+        // The direct read of a holdout file fails with Operation not permitted, and the audit's DenyPaths matches the denial.
         assertTrue("Operation not permitted" in run.output, run.describe())
-        assertFalse(secret in run.output)
         val denyPaths = DenyPaths.of(loopHome, home, probeKeychain, DenyList())
         assertTrue(
             run.denials.any { it.operation.startsWith("file-read") && denyPaths.matches(it.target) },

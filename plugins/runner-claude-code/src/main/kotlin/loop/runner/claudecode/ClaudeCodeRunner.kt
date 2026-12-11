@@ -751,6 +751,10 @@ class ClaudeCodeRunner internal constructor(
                 // Omit the holdout folder from `--settings` when the sandbox profile already denies it at the kernel
                 // level; naming it in `--settings` leaks its path and makes Claude Code stat and read it at startup.
                 val settingsHiddenDirs = ClaudeSettingsFile.settingsHiddenDirs(settings.holdoutDir, launch?.profile)
+                // Loop-330: a rule kept under a sandbox brings back the startup probe, so it is said.
+                ClaudeSettingsFile.keptUnderSandbox(settings.holdoutDir, launch?.profile, settingsHiddenDirs)?.let {
+                    emit(RunnerEvent.Output(Stream.Stderr, "$LOOP_PREFIX$it"))
+                }
                 settingsFile.writeText(ClaudeSettingsFile.json(settings.denyList, settingsHiddenDirs, ctx.env[ENV_LAUNCHER]))
                 val spec =
                     LaunchSpec(
