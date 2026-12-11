@@ -26,10 +26,10 @@
 # A workspace that is a clone of the project (workspace.git: clone, bl-28) shares
 # nothing with the project but its objects, read only, so the hooks take no lock
 # for it, except for the worktree prune of before_remove, which runs in the
-# project: see is_clone and clone_git.
+# project, and run no git in it (Loop-304): see is_clone.
 #
 # Every variable and function here starts with loop_lock_, except common_dir,
-# has_own_git_dir, is_clone and clone_git, whose own variables start with loop_clone_.
+# has_own_git_dir and is_clone, whose own variables and helpers start with loop_clone_.
 
 loop_lock=
 loop_lock_guard=
@@ -51,86 +51,132 @@ has_own_git_dir() {
 # True when the folder $1 is a clone Loop made of the repository $2: its .git is a
 # folder, not a symlink, whose objects/info/alternates (a regular file, not a
 # symlink) names the object folder of $2 on a line, trimmed, that does not start
-# with #. That is the test of Loop's WorkspaceClones.state. Two refusals come on
+# with #. That is the test of Loop's WorkspaceClones.state. More refusals come on
 # top, since git follows them to another repository even with GIT_DIR and
 # GIT_COMMON_DIR set, and would write its refs or config (bl-253):
 # - a commondir file, which git's ref store reads itself;
 # - a symlink at the top of .git (config, refs, packed-refs, HEAD, index, ...) or
-#   anywhere under refs/, logs/ or info/ (sparse-checkout set writes
-#   info/sparse-checkout);
+#   anywhere under refs/, logs/ or info/;
 # - an extensions.refStorage other than files or reftable: a value such as
 #   files://<project>/.git puts the ref store in the project. It is read from the
 #   clone's config file only, without includes, as git reads extensions;
-# - a regular file with more than one link at the top of .git or under logs/: git
-#   appends to a reflog in place, so a hard link into the project's logs would
-#   take the hooks' reflog lines.
-# Runs git in $2 only, never in $1. The main checkout and a clone of another
-# repository are not clones of $2.
+# - a regular file with more than one link at the top of .git or under logs/: a
+#   hard link into the project's git folder.
+# Runs git in $2 only, never in $1, and the hooks run no git in a clone at all
+# (Loop-304): Loop's own git checks a clone out on its branch with its sparse
+# pattern. The main checkout and a clone of another repository are not clones of $2.
+#
+# Loop-304: a refusal prints its reason on stderr, `loop: <folder> is not a clone
+# of <repository>: <reason>`. A folder with no .git, or a .git file as a linked
+# worktree has, is no clone either, and returns 1 without a word: the worktree path
+# of the hooks takes it.
 is_clone() {
-    [ -d "$1/.git" ] && [ ! -L "$1/.git" ] || return 1
-    [ ! -e "$1/.git/commondir" ] && [ ! -L "$1/.git/commondir" ] || return 1
-    loop_clone_links=$(find "$1/.git" -maxdepth 1 -type l -print) || return 1
-    [ -z "$loop_clone_links" ] || return 1
+    if [ ! -e "$1/.git" ] && [ ! -L "$1/.git" ]; then
+        return 1
+    fi
+    if [ -f "$1/.git" ] && [ ! -L "$1/.git" ]; then
+        return 1
+    fi
+    if [ -L "$1/.git" ] || [ ! -d "$1/.git" ]; then
+        loop_clone_refuse "$1" "$2" ".git is a symbolic link or not a folder"
+        return 1
+    fi
+    if [ -e "$1/.git/commondir" ] || [ -L "$1/.git/commondir" ]; then
+        loop_clone_refuse "$1" "$2" "it has a .git/commondir"
+        return 1
+    fi
+    loop_clone_links=$(find "$1/.git" -maxdepth 1 -type l -print) || {
+        loop_clone_refuse "$1" "$2" "cannot list $1/.git"
+        return 1
+    }
+    if [ -n "$loop_clone_links" ]; then
+        loop_clone_refuse "$1" "$2" "symbolic link in .git: $(loop_clone_first "$loop_clone_links")"
+        return 1
+    fi
     for loop_clone_sub in refs logs info; do
         [ -d "$1/.git/$loop_clone_sub" ] || continue
-        loop_clone_links=$(find "$1/.git/$loop_clone_sub" -type l -print) || return 1
-        [ -z "$loop_clone_links" ] || return 1
+        loop_clone_links=$(find "$1/.git/$loop_clone_sub" -type l -print) || {
+            loop_clone_refuse "$1" "$2" "cannot list $1/.git/$loop_clone_sub"
+            return 1
+        }
+        if [ -n "$loop_clone_links" ]; then
+            loop_clone_refuse "$1" "$2" "symbolic link in .git/$loop_clone_sub: $(loop_clone_first "$loop_clone_links")"
+            return 1
+        fi
     done
-    loop_clone_links=$(find "$1/.git" -maxdepth 1 -type f -links +1 -print) || return 1
-    [ -z "$loop_clone_links" ] || return 1
+    loop_clone_links=$(find "$1/.git" -maxdepth 1 -type f -links +1 -print) || {
+        loop_clone_refuse "$1" "$2" "cannot list $1/.git"
+        return 1
+    }
+    if [ -n "$loop_clone_links" ]; then
+        loop_clone_refuse "$1" "$2" "hard linked file in .git: $(loop_clone_first "$loop_clone_links")"
+        return 1
+    fi
     if [ -d "$1/.git/logs" ]; then
-        loop_clone_links=$(find "$1/.git/logs" -type f -links +1 -print) || return 1
-        [ -z "$loop_clone_links" ] || return 1
+        loop_clone_links=$(find "$1/.git/logs" -type f -links +1 -print) || {
+            loop_clone_refuse "$1" "$2" "cannot list $1/.git/logs"
+            return 1
+        }
+        if [ -n "$loop_clone_links" ]; then
+            loop_clone_refuse "$1" "$2" "hard linked file in .git/logs: $(loop_clone_first "$loop_clone_links")"
+            return 1
+        fi
+    fi
+    if [ ! -f "$1/.git/config" ] || [ -L "$1/.git/config" ]; then
+        loop_clone_refuse "$1" "$2" ".git/config is missing, a symbolic link or not a regular file"
+        return 1
     fi
     loop_clone_status=0
-    loop_clone_storage=$(git config --file "$1/.git/config" --get-all extensions.refStorage) || loop_clone_status=$?
+    loop_clone_storage=$(git -C "$2" config --file "$1/.git/config" --no-includes --get-all extensions.refStorage && printf .) || loop_clone_status=$?
     case $loop_clone_status in
-        0) ;;
-        1) loop_clone_storage= ;;
-        *) return 1 ;;
+        0)
+            loop_clone_nl='
+'
+            case $loop_clone_storage in
+                "files${loop_clone_nl}." | "reftable${loop_clone_nl}.") ;;
+                *)
+                    loop_clone_refuse "$1" "$2" "extensions.refStorage is not files or reftable"
+                    return 1
+                    ;;
+            esac
+            ;;
+        1) ;;
+        *)
+            loop_clone_refuse "$1" "$2" "cannot read extensions.refStorage in $1/.git/config"
+            return 1
+            ;;
     esac
-    for loop_clone_value in $loop_clone_storage; do
-        case $loop_clone_value in
-            files | reftable) ;;
-            *) return 1 ;;
-        esac
-    done
     loop_clone_alternates="$1/.git/objects/info/alternates"
-    [ -f "$loop_clone_alternates" ] && [ ! -L "$loop_clone_alternates" ] || return 1
-    loop_clone_objects=$(cd "$(common_dir "$2")/objects" && pwd -P) || return 1
+    if [ ! -f "$loop_clone_alternates" ] || [ -L "$loop_clone_alternates" ]; then
+        loop_clone_refuse "$1" "$2" ".git/objects/info/alternates is missing, a symbolic link or not a file"
+        return 1
+    fi
+    loop_clone_objects=$(cd "$(common_dir "$2")/objects" && pwd -P) || {
+        loop_clone_refuse "$1" "$2" "cannot find the object folder of $2"
+        return 1
+    }
     while IFS= read -r loop_clone_line || [ -n "$loop_clone_line" ]; do
         loop_clone_line=$(printf '%s' "$loop_clone_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
         case $loop_clone_line in
             '' | '#'*) continue ;;
         esac
-        loop_clone_borrowed=$(cd "$1/.git/objects" && cd "$loop_clone_line" 2>/dev/null && pwd -P) || continue
+        loop_clone_borrowed=$(cd "$1/.git/objects" && cd -- "$loop_clone_line" 2>/dev/null && pwd -P) || continue
         if [ "$loop_clone_borrowed" = "$loop_clone_objects" ]; then
             return 0
         fi
     done <"$loop_clone_alternates"
+    loop_clone_refuse "$1" "$2" ".git/objects/info/alternates does not name $loop_clone_objects"
     return 1
 }
 
-# Runs git in the clone $1 with the arguments that follow. The clone's config is
-# the agent's, so git runs there:
-# - on the clone itself: GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE name the clone,
-#   so a core.worktree written there cannot point git at the project's files,
-#   index or config (-c core.worktree= would not do it). They do not stop a
-#   commondir file or a symlink in .git: is_clone refuses those first;
-# - with no hook and no fsmonitor;
-# - with no transport but file, so a lazy fetch of a missing object from an ext::
-#   promisor cannot run a program of its choice (bl-246). GIT_ALLOW_PROTOCOL=file
-#   is that guard on every git version; GIT_NO_LAZY_FETCH=1 (git 2.45 and later,
-#   ignored before) also stops a lazy fetch over file. `-c protocol.allow=never`
-#   would not do it: a protocol.<name>.allow in the clone's config wins over it.
-# Every variable is set on the git command itself, after anything the caller
-# passed, since for one GIT_NO_LAZY_FETCH=0 would turn lazy fetch back on.
-clone_git() {
-    loop_clone_dir=$1
-    shift
-    GIT_DIR="$loop_clone_dir/.git" GIT_COMMON_DIR="$loop_clone_dir/.git" GIT_WORK_TREE="$loop_clone_dir" \
-        GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=file \
-        git -C "$loop_clone_dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+# Prints why is_clone refused the folder $1 as a clone of $2: the reason $3.
+loop_clone_refuse() {
+    echo "loop: $1 is not a clone of $2: $3" >&2
+}
+
+# The first line of $1, a list find printed.
+loop_clone_first() {
+    printf '%s\n' "$1" | sed -n 1p
 }
 
 # Removes the lock folder, and a takeover guard, if this shell holds them. Always

@@ -175,24 +175,33 @@ class WorkspaceManager(
     ): HookResult? = run(HookName.AFTER_RUN, hooks.afterRun, workspace.path, env, minOf(hooks.timeoutMs, maxTimeoutMs), listener)
 
     /**
-     * Runs `on_token_threshold` in [workspace] (m1-38); null when it is not configured. A failure is
-     * only reported, never fatal: a threshold never fails or stops the attempt.
+     * Runs `on_token_threshold` for [workspace] (m1-38); null when it is not configured. A failure is
+     * only reported, never fatal: a threshold never fails or stops the attempt. Loop-304: it runs host side, so in the
+     * [project] folder, as `on_human_needed` does, never in the agent's workspace, whose path it gets in
+     * [WORKSPACE_VARIABLE]: a git or any tool the script runs reads no file of the agent's from its folder.
      */
     suspend fun onTokenThreshold(
         workspace: Workspace,
+        project: Path,
         env: Map<String, String>,
         listener: HookListener = HookListener.NONE,
-    ): HookResult? = run(HookName.ON_TOKEN_THRESHOLD, hooks.onTokenThreshold, workspace.path, env, hooks.timeoutMs, listener)
+    ): HookResult? =
+        run(HookName.ON_TOKEN_THRESHOLD, hooks.onTokenThreshold, project, env + workspaceOf(workspace), hooks.timeoutMs, listener)
 
     /**
-     * Runs `on_budget_warning` in [workspace] (m2-20); null when it is not configured. A failure is only
-     * reported, never fatal: a warning never fails or stops the attempt.
+     * Runs `on_budget_warning` for [workspace] (m2-20); null when it is not configured. A failure is only
+     * reported, never fatal: a warning never fails or stops the attempt. Loop-304: in the [project] folder, with the
+     * workspace in [WORKSPACE_VARIABLE], as [onTokenThreshold].
      */
     suspend fun onBudgetWarning(
         workspace: Workspace,
+        project: Path,
         env: Map<String, String>,
         listener: HookListener = HookListener.NONE,
-    ): HookResult? = run(HookName.ON_BUDGET_WARNING, hooks.onBudgetWarning, workspace.path, env, hooks.timeoutMs, listener)
+    ): HookResult? =
+        run(HookName.ON_BUDGET_WARNING, hooks.onBudgetWarning, project, env + workspaceOf(workspace), hooks.timeoutMs, listener)
+
+    private fun workspaceOf(workspace: Workspace): Pair<String, String> = WORKSPACE_VARIABLE to workspace.path.toString()
 
     /**
      * Removes the workspace of [key]: runs `before_remove` in it (failure or timeout
@@ -234,18 +243,33 @@ class WorkspaceManager(
     ): HookResult? {
         if (script.isNullOrBlank()) return null
         listener.started(hook, script)
-        val result = runner.runStoppable(hook, script, cwd, env, timeoutMs, listener)
+        // Loop-304: tell the workspace hooks when clone mode is in effect so they skip git and .git inspection in the
+        // clone instead of depending on what .git looks like at that instant.
+        val effectiveEnv =
+            if (clones != null) {
+                env + (WORKSPACE_GIT_VARIABLE to WORKSPACE_GIT_CLONE)
+            } else {
+                env - WORKSPACE_GIT_VARIABLE
+            }
+        val result = runner.runStoppable(hook, script, cwd, effectiveEnv, timeoutMs, listener)
         listener.finished(script, result)
         return result
     }
 
-    private companion object {
+    companion object {
+        /** Loop-304: the variable that names the workspace to `on_token_threshold` and `on_budget_warning`. */
+        const val WORKSPACE_VARIABLE: String = "LOOP_WORKSPACE"
+
+        /** Loop-304: set to [WORKSPACE_GIT_CLONE] on hooks in clone mode, unset in `hooks` mode. */
+        const val WORKSPACE_GIT_VARIABLE: String = "LOOP_WORKSPACE_GIT"
+        const val WORKSPACE_GIT_CLONE: String = "clone"
+
         /** m5-17: what a failed `after_create` says in clone mode, before the hook's own reason. */
-        const val CLONE_HOOK_HINT =
+        private const val CLONE_HOOK_HINT =
             " in clone mode, where after_create runs in the clone Loop made; hooks that make a git worktree need workspace.git: hooks"
 
         /** A new daemon thread for each clone step, so a step left behind holds no shared thread. */
-        val CLONE_STEPS = Executor { task -> Thread(task, "loop-workspace-clone").apply { isDaemon = true }.start() }
+        private val CLONE_STEPS = Executor { task -> Thread(task, "loop-workspace-clone").apply { isDaemon = true }.start() }
     }
 }
 

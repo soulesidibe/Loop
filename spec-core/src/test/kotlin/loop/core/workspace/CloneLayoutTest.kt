@@ -555,4 +555,34 @@ class CloneLayoutTest {
         assertTrue(inWorkspace.isNotEmpty())
         inWorkspace.forEach { (_, env) -> assertEquals(fx.workspace.resolve(".git").toString(), env[WorkspaceGit.GIT_DIR]) }
     }
+
+    @Test
+    fun `Loop-304 a symlink at info sparse-checkout is foreign, reuse and prepare fail, the target unchanged`() {
+        val live = Fixture("link-info-sparse-live")
+        live.create()
+        val liveTarget = live.project.resolve("operator.txt").also { it.writeText("operator file\n") }
+        val liveLink = live.dotGit.resolve("info/sparse-checkout")
+        Files.deleteIfExists(liveLink)
+        Files.createSymbolicLink(liveLink, liveTarget)
+        assertEquals(0, live.unguarded("sparse-checkout", "set", "--no-cone", "/*", "!/.loop/issues/").code)
+        assertEquals("/*\n!/.loop/issues/\n", liveTarget.readText())
+        proof("link info/sparse-checkout live", "unguarded sparse-checkout set overwrote the symlink target outside the clone")
+
+        val fx = Fixture("link-info-sparse")
+        fx.create()
+        val target = fx.project.resolve("operator.txt").also { it.writeText("operator file\n") }
+        val before = fx.snapshot()
+        val link = fx.dotGit.resolve("info/sparse-checkout")
+        Files.deleteIfExists(link)
+        Files.createSymbolicLink(link, target)
+
+        val state = assertIs<CloneState.Foreign>(fx.clones.state(fx.workspace))
+        assertContains(state.reason, link.toString())
+        val reuse = assertFailsWith<IOException> { fx.clones.reuse(fx.workspace, key) }
+        assertContains(reuse.message!!, link.toString())
+        val prepared = runBlocking { fx.manager().prepare(key, emptyMap()) }
+        assertContains(prepared.exceptionOrNull()?.message.orEmpty(), link.toString())
+        assertEquals("operator file\n", target.readText())
+        assertEquals(before, fx.snapshot())
+    }
 }

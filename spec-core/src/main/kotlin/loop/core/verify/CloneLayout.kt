@@ -68,10 +68,11 @@ fun interface CloneRoots {
 /**
  * bl-253: the layout Loop requires of the `.git` of a clone workspace before any git it runs there. Git finds the
  * repository, the ref store and the work tree from files in that folder, which the agent owns, and some of them send
- * Loop's git to the operator's project: a `commondir` entry, a symbolic link at the top level or under `refs/` or
- * `logs/` (git writes through it), a hard linked file at the top level or under `logs/` (git rewrites some of those in
- * place, such as `MERGE_MSG`), and an `extensions.refStorage` naming a path, which moves every ref read and write
- * there whatever `GIT_DIR` says. Links under `objects/` are allowed: they only add objects the clone sees.
+ * Loop's git to the operator's project: a `commondir` entry, a symbolic link at the top level or under `refs/`,
+ * `logs/` or `info/` (git writes through it, `sparse-checkout set` writes `info/sparse-checkout` since Loop-304), a
+ * hard linked file at the top level or under `logs/` (git rewrites some of those in place, such as `MERGE_MSG`), and an
+ * `extensions.refStorage` naming a path, which moves every ref read and write there whatever `GIT_DIR` says. Links
+ * under `objects/` are allowed: they only add objects the clone sees.
  */
 object CloneLayout {
     /**
@@ -99,7 +100,7 @@ object CloneLayout {
         }
         val top = Files.list(dotGit).use { it.toList() }.sortedBy { it.fileName.toString() }
         top.firstNotNullOfOrNull { entry -> linked(entry, hardLinks = true) }?.let { return it }
-        for (dir in listOf("refs", "logs")) {
+        for (dir in listOf("refs", "logs", "info")) {
             val folder = dotGit.resolve(dir)
             if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
             Files
