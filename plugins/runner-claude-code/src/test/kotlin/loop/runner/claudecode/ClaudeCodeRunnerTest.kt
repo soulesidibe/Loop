@@ -380,6 +380,15 @@ class ClaudeCodeRunnerTest {
     }
 
     @Test
+    fun `Loop-323 with sandbox kind none claude runs with nonessential traffic off too, Loop's value over agent env`() {
+        val claude = FakeClaude(bin)
+
+        run(runner(claude, addedEnv = mapOf("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "0")))
+
+        assertEquals("1", claude.env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"])
+    }
+
+    @Test
     fun `loop tool resolves on PATH inside the agent`() {
         val launcherDir = bin.resolve("launcher").createDirectories()
         val loop = launcherDir.resolve("loop")

@@ -82,7 +82,7 @@ class ClaudeCodeRiskReviewer internal constructor(
                     listOf("--allowedTools", READ_TOOLS, "--disallowedTools", WRITE_TOOLS, "--settings", settings.toString()) +
                     listOf("--setting-sources", "user", "--strict-mcp-config", "--mcp-config", mcp.toString(), "--disable-slash-commands")
             val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
-            val base = agentEnvironment(allowed = allowed, host = hostEnv) + ISOLATION_ENV
+            val base = agentEnvironment(allowed = allowed, host = hostEnv) + ISOLATION_ENV + ClaudeCodeSettings.LOOP_ENV
             // Under a sandbox, the process's env and its launch, whose profile decides the holdout rule; null without one.
             val launched =
                 try {

@@ -123,6 +123,7 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
             assertEquals(home.root.toString(), wrapped.command.environment["HOME"])
             assertEquals(config.toString(), wrapped.command.environment["CLAUDE_CONFIG_DIR"], "a config folder of its own review")
             assertEquals(home.configDir.toString(), wrapped.command.environment["CLAUDE_SECURESTORAGE_CONFIG_DIR"])
+            assertEquals("1", wrapped.command.environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "Loop-323: no telemetry")
             assertFalse(process.temp.exists(), "its folder is gone with the review")
             assertEquals(listOf(listOf(denial)), read, "the denials are read through the seam once the reviewer ended")
         }
@@ -188,6 +189,7 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
             assertContains(logged, "--disable-slash-commands")
             assertContains(logged, "ENV CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
             assertContains(logged, "ENV CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+            assertContains(logged, "ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
             assertFalse("ANTHROPIC_API_KEY" in logged, "no Anthropic key")
             assertFalse("ghp_secret" in logged, "an unlisted host name is left out")
             assertFalse("SSH_AUTH_SOCK" in logged, "an unlisted host name is left out")
