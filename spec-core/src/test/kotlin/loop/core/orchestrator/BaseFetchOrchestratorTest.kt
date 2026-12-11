@@ -12,6 +12,7 @@ import loop.api.PullRequest
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
@@ -154,6 +155,7 @@ class BaseFetchOrchestratorTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             deliveryFor = { remote },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
@@ -372,6 +374,7 @@ class BaseFetchOrchestratorTest {
                     secretsOf = { emptyMap() },
                     deliveryFor = { null },
                     workspaceGit = WorkspaceGit(IsolatedGit.env(root.resolve("home"))),
+                    audits = AttemptAudits.ofEmptyHome(),
                 )
 
             bareOrchestrator.tick()

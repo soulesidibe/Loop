@@ -23,6 +23,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.BudgetsConfig
@@ -114,6 +115,7 @@ class OrchestratorBudgetTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             attemptLedger = ledger,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

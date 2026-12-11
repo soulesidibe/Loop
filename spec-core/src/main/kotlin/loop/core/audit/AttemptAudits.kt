@@ -23,15 +23,15 @@ import kotlin.coroutines.CoroutineContext
  * [AuditTrail]. Every sink the run records into goes through [watching], the orchestrator's and the tool broker's, so a
  * `policy_denied` event reaches the audit whoever records it. [home] and [keychainFile] are the host's, whose secret
  * paths are deny list paths; they are always given: `loop run` (`RunCommand`) passes the owner's, and
- * [ofEmptyHome], the orchestrator's default for tests, an empty home (Loop-324). [networkAudited] tells what the audit
+ * [ofEmptyHome], for tests, an empty home (Loop-324). [networkAudited] tells what the audit
  * can say of the network of an attempt (m5-33, [loop.core.broker.NetworkProxyBroker.networkAudit]). [reviewedOpen] is
  * true for a workspace key once a merge risk reviewer ran there in this run with open outbound, for its model API,
  * outside any proxy (review round 2 of #277): the network of that workspace is then incomplete, at the merge check and
  * in the audits of its later attempts ([networkOf]).
  */
 class AttemptAudits(
-    internal val home: Path,
-    private val keychainFile: Path,
+    val home: Path,
+    val keychainFile: Path,
     private val trail: AuditTrail = AuditTrail(),
     private val networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
     private val reviewedOpen: (key: String) -> Boolean = { false },
@@ -202,9 +202,9 @@ class AttemptAudits(
         val EMPTY_HOME: Path = Path.of("/var/empty")
 
         /**
-         * The audits on [EMPTY_HOME] and the keychain file under it, the orchestrator's default, for tests (Loop-324). No
-         * deny path sits under the owner's home, so a test never stats the owner's secrets, which the check sandbox
-         * denies. `loop run` always passes the owner's home and keychain file instead.
+         * The audits on [EMPTY_HOME] and the keychain file under it, for tests (Loop-324). No deny path sits under the
+         * owner's home, so a test never stats the owner's secrets, which the check sandbox denies. `loop run` always
+         * passes the owner's home and keychain file instead.
          */
         fun ofEmptyHome(
             networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },

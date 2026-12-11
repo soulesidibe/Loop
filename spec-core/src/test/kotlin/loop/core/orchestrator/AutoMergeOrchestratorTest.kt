@@ -36,6 +36,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.MergeCheck
 import loop.core.events.AutoMergeFallback
@@ -419,6 +420,7 @@ class AutoMergeOrchestratorTest {
             attemptEvents = events ?: { attempt -> Result.success(sink.events.filter { it.attemptId == attempt }) },
             riskReviewerFor = reviewerFor,
             preflight = preflight,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

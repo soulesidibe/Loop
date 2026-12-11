@@ -28,6 +28,7 @@ import loop.api.SessionId
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import loop.api.TurnId
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.Orchestrator
 import loop.core.workflow.AgentConfig
@@ -230,6 +231,7 @@ class ReconciliationConformanceTest {
             parked = parked,
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

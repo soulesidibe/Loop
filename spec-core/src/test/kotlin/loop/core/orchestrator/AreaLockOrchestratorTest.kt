@@ -16,6 +16,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -144,6 +145,7 @@ class AreaLockOrchestratorTest {
             secretsOf = { emptyMap() },
             waiting = waiting,
             checkRunnerFor = { checks ?: error("no checks in this test") },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

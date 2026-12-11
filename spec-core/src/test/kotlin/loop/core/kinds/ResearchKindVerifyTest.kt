@@ -9,6 +9,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
+import loop.core.audit.AttemptAudits
 import loop.core.events.Verdict
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.FakeHookRunner
@@ -148,6 +149,7 @@ class ResearchKindVerifyTest {
             waiting = waiting,
             evidence = EvidenceFiles(loopHome, Redactor.NONE),
             deliveryFor = { null },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

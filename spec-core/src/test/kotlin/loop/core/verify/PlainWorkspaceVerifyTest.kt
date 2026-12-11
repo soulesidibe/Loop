@@ -11,6 +11,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.FIXED_NOW
 import loop.core.orchestrator.FakeHookRunner
@@ -186,6 +187,7 @@ class PlainWorkspaceVerifyTest {
             fingerprinter = fingerprinter,
             evidence = EvidenceFiles(loopHome, Redactor.NONE),
             deliveryFor = { null },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
