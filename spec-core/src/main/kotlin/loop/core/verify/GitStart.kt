@@ -141,12 +141,21 @@ class GitStart(
 
         /**
          * The wrapped command started as [process], the leader of its group when [grouped]. The group is killed as soon
-         * as the leader exits, on a thread of its own: a child that holds git's stdout or stderr then lets go of it, so
-         * no caller's read to the end of a pipe waits for it.
+         * as the leader exits, by a dedicated daemon thread waiting on [Process.waitFor] (independent of the common
+         * `ForkJoinPool`): a child that holds git's stdout or stderr then lets go of it, so no caller's read to the end
+         * of a pipe waits for it even when the common pool is busy.
          */
         fun started(process: Process) {
             leader = process.pid()
-            if (grouped) process.onExit().thenRunAsync { stopGroup() }
+            if (grouped) {
+                Thread(
+                    {
+                        runCatching { process.waitFor() }
+                        stopGroup()
+                    },
+                    "loop-git-group-${process.pid()}",
+                ).apply { isDaemon = true }.start()
+            }
         }
 
         /** The process ended: what is left in its group is killed first, then [GitWrap.ended]. */

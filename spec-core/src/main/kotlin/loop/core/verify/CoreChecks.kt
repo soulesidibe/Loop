@@ -10,7 +10,6 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -691,20 +690,44 @@ object CoreChecks {
             try {
                 val process = startProcess(builder)
                 wrap?.started(process)
-                val written =
-                    CompletableFuture.runAsync {
-                        process.outputStream.use { stdin -> input?.let { stdin.write(it.toByteArray(Charsets.UTF_8)) } }
-                    }
-                val out = CompletableFuture.supplyAsync { process.inputStream.use(::readAll) }
-                val err = CompletableFuture.supplyAsync { process.errorStream.use(::readAll) }
+                val pid = process.pid()
+                var outResult: Result<String>? = null
+                var errResult: Result<String>? = null
+                // Dedicated daemon threads, as WorkspaceGit.collect uses, so a busy common ForkJoinPool never blocks git I/O.
+                val writer =
+                    Thread(
+                        {
+                            runCatching {
+                                process.outputStream.use { stdin ->
+                                    input?.let { stdin.write(it.toByteArray(Charsets.UTF_8)) }
+                                }
+                            }
+                        },
+                        "loop-git-in-$pid",
+                    ).apply { isDaemon = true }
+                val out =
+                    Thread(
+                        { outResult = runCatching { process.inputStream.use(::readAll) } },
+                        "loop-git-out-$pid",
+                    ).apply { isDaemon = true }
+                val err =
+                    Thread(
+                        { errResult = runCatching { process.errorStream.use(::readAll) } },
+                        "loop-git-err-$pid",
+                    ).apply { isDaemon = true }
+                writer.start()
+                out.start()
+                err.start()
                 if (!process.waitFor(GIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                     // What git started, a filter or a wrapper's child, stops with it.
                     process.descendants().forEach { it.destroyForcibly() }
                     process.destroyForcibly()
                     throw IOException("git ${args.first()} did not finish in ${GIT_TIMEOUT_MS / 1000} s")
                 }
-                runCatching { written.get() }
-                val run = Run(process.exitValue(), out.get(), err.get())
+                writer.join()
+                out.join()
+                err.join()
+                val run = Run(process.exitValue(), outResult!!.getOrThrow(), errResult!!.getOrThrow())
                 if (wrap != null) {
                     GitStart.check(run.code, run.err)
                     wrap.ended(GitStart.readsDenials(args.toList(), run.code))

@@ -16,6 +16,9 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.PrintStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -49,7 +52,9 @@ import kotlin.test.assertTrue
  * `LOOP_SEATBELT_REQUIRED` is set, as in the macOS CI job.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-// A stuck wait fails the case with its stack in the log, never the whole CI job at its own timeout.
+// A stuck wait fails the case with its stack in the log, never the whole CI job at its own timeout. When the timeout
+// fires, JUnit moves on to tearDown while the abandoned test thread may run one more round outside the log hold; this
+// only happens after a timeout failure.
 @Timeout(value = 4, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 @ExtendWith(FailuresOnConsole::class)
 class HeldRestoreSeatbeltTest {
@@ -238,7 +243,7 @@ class HeldRestoreSeatbeltTest {
         val control = workspace("control", filter, controlVictim.toString())
         val before = owners(controlVictim)
         val controlRounds = (1..CONTROL_ROUNDS).takeWhile { round(control, hostRestore()).let { owners(controlVictim) == before } }.size
-        println("HeldRestoreSeatbeltTest: the host side deletes deleted through the link in round ${controlRounds + 1}")
+        console.println("HeldRestoreSeatbeltTest: the host side deletes deleted through the link in round ${controlRounds + 1}")
         assertTrue(
             controlRounds < CONTROL_ROUNDS,
             "the host side deletes never deleted through the link in $CONTROL_ROUNDS rounds, the case proves nothing",
@@ -252,7 +257,7 @@ class HeldRestoreSeatbeltTest {
         assertEquals(before, owners(victim), "the held restore deleted through the link: $failures")
         // The trap was live in the held folder: the child swapped it for the link while the restore ran there.
         val swaps = rounds.map { "${it.swaps} (${it.heldSwaps} held)" }
-        println("HeldRestoreSeatbeltTest: the swaps of the held rounds: $swaps")
+        console.println("HeldRestoreSeatbeltTest: the swaps of the held rounds: $swaps")
         assertTrue(rounds.any { it.heldSwaps > 0 }, "no held round swapped the folder while held: $swaps, $failures")
         assertFalse(WorkspaceHold.heldPath(held).exists(), "the workspace is put back")
         assertEquals("one\n", held.resolve("a.txt").readText())
@@ -301,6 +306,8 @@ class HeldRestoreSeatbeltTest {
     }
 
     private companion object {
+        private val console = PrintStream(FileOutputStream(FileDescriptor.err), true)
+
         /**
          * The folder the child swaps, 150 levels down, and its files: locally a host side restore deleted through the link
          * in 6 rounds of 8. The control is a race, so it gets [CONTROL_ROUNDS] rounds, twice what a slower runner should
