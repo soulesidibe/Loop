@@ -16,6 +16,9 @@ concurrency:
 
 jobs:
   build:
+    # A pull request from a branch of this repository skips the job, and a skipped run passes a required check.
+    # The ruleset on main and release/* requires `build` (m5-34), so the skipped run reports under another name.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'build (skipped)' || 'build' }}
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
