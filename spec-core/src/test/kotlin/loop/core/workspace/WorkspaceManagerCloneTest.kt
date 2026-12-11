@@ -372,4 +372,71 @@ class WorkspaceManagerCloneTest {
         assertEquals(first, git("rev-parse", "HEAD", dir = workspace.path))
         assertEquals("", git("for-each-ref", "refs/loop/workspace/"), "no keep ref outside clone mode")
     }
+
+    @Test
+    fun `Loop-304 WorkspaceManager sets LOOP_WORKSPACE_GIT clone on hooks in clone mode only`() {
+        val seenClone = mutableListOf<Pair<HookName, String?>>()
+        val cloneRunner =
+            HookRunner { hook, _, _, env, timeoutMs, _ ->
+                seenClone += hook to env[WorkspaceManager.WORKSPACE_GIT_VARIABLE]
+                HookResult(hook, 0, timedOut = false, timeoutMs = timeoutMs, durationMs = 1, output = "")
+            }
+        val allHooks =
+            HooksConfig(
+                afterCreate = "echo a",
+                beforeRun = "echo b",
+                afterRun = "echo c",
+                beforeRemove = "echo d",
+                onTokenThreshold = "echo e",
+                onBudgetWarning = "echo f",
+            )
+        val cloneManager = WorkspaceManager(Workspaces(root), allHooks, cloneRunner, clones)
+        val ws = runBlocking { cloneManager.prepare(key, emptyMap(), clone = CloneStart(first)) }.getOrThrow()
+        runBlocking {
+            cloneManager.beforeRun(ws, emptyMap())
+            cloneManager.afterRun(ws, emptyMap())
+            cloneManager.onTokenThreshold(ws, project, emptyMap())
+            cloneManager.onBudgetWarning(ws, project, emptyMap())
+            cloneManager.remove(key, emptyMap()).getOrThrow()
+        }
+        assertEquals(
+            listOf<Pair<HookName, String?>>(
+                HookName.AFTER_CREATE to "clone",
+                HookName.BEFORE_RUN to "clone",
+                HookName.AFTER_RUN to "clone",
+                HookName.ON_TOKEN_THRESHOLD to "clone",
+                HookName.ON_BUDGET_WARNING to "clone",
+                HookName.BEFORE_REMOVE to "clone",
+            ),
+            seenClone,
+        )
+
+        val seenHooks = mutableListOf<Pair<HookName, String?>>()
+        val hooksRunner =
+            HookRunner { hook, _, _, env, timeoutMs, _ ->
+                seenHooks += hook to env[WorkspaceManager.WORKSPACE_GIT_VARIABLE]
+                HookResult(hook, 0, timedOut = false, timeoutMs = timeoutMs, durationMs = 1, output = "")
+            }
+        val hooksManager = WorkspaceManager(Workspaces(folder.resolve("hooks-workspaces")), allHooks, hooksRunner, clones = null)
+        val callerEnv = mapOf(WorkspaceManager.WORKSPACE_GIT_VARIABLE to "clone")
+        val hooksWs = runBlocking { hooksManager.prepare(key, callerEnv) }.getOrThrow()
+        runBlocking {
+            hooksManager.beforeRun(hooksWs, callerEnv)
+            hooksManager.afterRun(hooksWs, callerEnv)
+            hooksManager.onTokenThreshold(hooksWs, project, callerEnv)
+            hooksManager.onBudgetWarning(hooksWs, project, callerEnv)
+            hooksManager.remove(key, callerEnv).getOrThrow()
+        }
+        assertEquals(
+            listOf<Pair<HookName, String?>>(
+                HookName.AFTER_CREATE to null,
+                HookName.BEFORE_RUN to null,
+                HookName.AFTER_RUN to null,
+                HookName.ON_TOKEN_THRESHOLD to null,
+                HookName.ON_BUDGET_WARNING to null,
+                HookName.BEFORE_REMOVE to null,
+            ),
+            seenHooks,
+        )
+    }
 }

@@ -261,6 +261,9 @@ class GitStart(
         /** The git commands that write the work tree, after which the denials are read whatever the exit. */
         private val WRITES = setOf("merge", "restore", "reset", "checkout", "worktree", "clone", "read-tree")
 
+        private const val SPARSE_CHECKOUT = "sparse-checkout"
+        private const val SPARSE_LIST = "list"
+
         /**
          * Fails with an [IOException] when git, wrapped, exited [code] with [stderr] the way the wrapper fails, not git:
          * 65 or 71 with a `sandbox-exec:` line. Git uses neither code.
@@ -274,11 +277,22 @@ class GitStart(
             throw IOException("the sandbox could not run Loop's git, exit $code: ${line.take(LINE_MAX)}")
         }
 
-        /** Whether the denials of a git that ran [args] and exited [code] are read: a non zero exit, or a write. */
+        /**
+         * Whether the denials of a git that ran [args] and exited [code] are read: a non zero exit, or a write.
+         * Loop-304: `sparse-checkout` counts as a write for every subcommand except `list`, so a denial on
+         * `sparse-checkout set` that exits 0 is recorded without paying a denial read on every read only `list`.
+         */
         fun readsDenials(
             args: List<String>,
             code: Int,
-        ): Boolean = code != 0 || args.any { it in WRITES }
+        ): Boolean = code != 0 || args.any { it in WRITES } || isSparseCheckoutWrite(args)
+
+        private fun isSparseCheckoutWrite(args: List<String>): Boolean {
+            val index = args.indexOf(SPARSE_CHECKOUT)
+            if (index < 0) return false
+            val subcommand = args.drop(index + 1).firstOrNull { !it.startsWith("-") }
+            return subcommand != SPARSE_LIST
+        }
 
         private const val LINE_MAX = 300
     }

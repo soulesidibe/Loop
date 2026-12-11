@@ -9,6 +9,7 @@ import loop.core.verify.CloneRoots
 import loop.core.verify.CoreChecks
 import loop.core.verify.GitSandbox
 import loop.core.verify.GitSandboxes
+import loop.core.verify.GitStart
 import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
@@ -345,6 +346,33 @@ class GitSandboxTest {
         assertEquals(listOf(listOf(denial), listOf(denial)), recorded.map { it.denials })
         assertEquals(listOf(workspace, workspace), recorded.map { it.workspace })
         assertEquals(3, fake.released.get())
+    }
+
+    @Test
+    fun `Loop-304 denials are read after sparse-checkout writes and never after sparse-checkout list that exits 0`() {
+        repository(workspace)
+        val denial = SandboxDenial("file-read-data", "/outside")
+        val fake = FakeSandbox(denials = listOf(denial))
+        val git = WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(gitSandbox(fake)))
+
+        assertEquals(0, git.run(workspace, "sparse-checkout", "set", "--no-cone", "/*", "!/.loop/issues/").code)
+        assertEquals(1, fake.read.get())
+
+        assertEquals(0, git.run(workspace, "sparse-checkout", "list").code)
+        assertEquals(1, fake.read.get())
+
+        assertEquals(0, git.run(workspace, "sparse-checkout", "disable").code)
+        assertEquals(2, fake.read.get())
+
+        assertEquals(listOf(listOf(denial), listOf(denial)), recorded.map { it.denials })
+        assertEquals(3, fake.released.get())
+
+        assertFalse(GitStart.readsDenials(listOf("sparse-checkout", "list"), 0))
+        assertTrue(GitStart.readsDenials(listOf("sparse-checkout", "list"), 1))
+        assertTrue(GitStart.readsDenials(listOf("sparse-checkout", "set", "--no-cone", "list"), 0))
+        assertTrue(GitStart.readsDenials(listOf("sparse-checkout", "reapply"), 0))
+        assertTrue(GitStart.readsDenials(listOf("sparse-checkout", "init"), 0))
+        assertTrue(GitStart.readsDenials(listOf("sparse-checkout"), 0))
     }
 
     @Test

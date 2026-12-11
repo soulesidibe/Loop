@@ -118,6 +118,14 @@ public abstract class CloneLayoutContract {
     }
 
     @Test
+    public fun `a symbolic link under info`() {
+        clone()
+        val link = Files.createDirectories(dotGit.resolve("info")).resolve("sparse-checkout")
+        Files.createSymbolicLink(link, outside.resolve("sparse-checkout"))
+        assertEquals("$link is a symbolic link, which git writes through", check())
+    }
+
+    @Test
     public fun `a hard link under refs is allowed, git replaces a ref file and never rewrites it in place`() {
         clone()
         val target = Files.writeString(outside.resolve("ref"), "0".repeat(40) + "\n")

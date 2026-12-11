@@ -2,8 +2,8 @@
 # Loop after_create hook: makes the workspace (the current directory) a git
 # worktree of the project repository, on the branch loop/<workspace key>, without
 # the .loop/issues/ folder. A workspace Loop made a clone of the project
-# (workspace.git: clone) only gets the branch checked out and the folder hidden,
-# with no lock. See docs/workspaces.md.
+# (workspace.git: clone) is left as it is: Loop's own git checks it out (Loop-304).
+# See docs/workspaces.md.
 #
 # The repository is the folder of $LOOP_WORKFLOW. A new branch starts from
 # $LOOP_BASE_REF, else main, else origin/HEAD, else HEAD. An existing branch is
@@ -21,6 +21,13 @@ set -eu
 
 : "${LOOP_WORKFLOW:?LOOP_WORKFLOW is not set}"
 : "${LOOP_WORKSPACE_KEY:?LOOP_WORKSPACE_KEY is not set}"
+
+# Loop-304: in clone mode Loop's own git creates and checks out the clone before
+# any hook runs, and sets LOOP_WORKSPACE_GIT=clone. Exit before inspecting .git
+# or running git in the workspace, so a leftover agent process cannot race it.
+if [ "${LOOP_WORKSPACE_GIT:-}" = clone ]; then
+    exit 0
+fi
 
 repo=$(cd "$(dirname "$LOOP_WORKFLOW")" && pwd -P)
 workspace=$(pwd -P)
@@ -49,16 +56,11 @@ sparse_set() {
 }
 
 # bl-28: with workspace.git: clone, Loop made the workspace a clone of the project
-# before this hook, its files checked out on loop/<workspace key>. The hook checks
-# the branch out again if HEAD left it and hides .loop/issues/: no worktree add, no
-# lock, since the clone shares no metadata or config with the project.
+# before this hook. Loop-304: Loop's own git checks it out on loop/<workspace key>
+# and hides .loop/issues/, when it makes the clone and before every attempt, so the
+# hook stops here and runs no git in it: the clone's config is the agent's, and a
+# filter it names would run in the hook profile, which reads the project.
 if is_clone "$workspace" "$repo"; then
-    if [ "$(clone_git "$workspace" symbolic-ref --quiet --short HEAD || true)" != "$branch" ]; then
-        clone_git "$workspace" checkout --quiet "$branch"
-    fi
-    if ! clone_git "$workspace" sparse-checkout list 2>/dev/null | grep -qxF '!/.loop/issues/'; then
-        clone_git "$workspace" sparse-checkout set --no-cone '/*' '!/.loop/issues/'
-    fi
     exit 0
 fi
 

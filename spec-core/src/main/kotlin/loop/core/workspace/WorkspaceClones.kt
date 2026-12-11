@@ -40,7 +40,8 @@ class WorkspaceClones(
      * starts at the project's `refs/heads/loop/<key>` when it exists, else at [base] resolved in the project, else at
      * the project's `HEAD`; the clone's own `loop/<key>`, which `git clone` makes when the project has it checked out,
      * is reset there (bl-246). The clone gets no `origin` remote, the project's local `user.name` and `user.email` when
-     * set, and the project the keep ref of [key] at the start commit. No sparse pattern: that is the hooks' job.
+     * set, the sparse pattern that leaves `.loop/issues/` out (Loop-304, the hooks' job before), and the project the keep
+     * ref of [key] at the start commit.
      * Loop-221: a clone that does not start at the project's `loop/<key>` deletes the base keep ref of [key] a removed
      * clone left ([baseKeepRef]), so no check reads that stale base as this clone's.
      *
@@ -109,6 +110,7 @@ class WorkspaceClones(
                 git.run(building, "checkout", "--quiet", "-B", branch, start, cancellation = cancellation),
                 "check out $branch in the clone",
             )
+            sparse(building, cancellation)
             cancellation?.check()
             Files.deleteIfExists(workspace)
             Files.move(building, workspace, StandardCopyOption.ATOMIC_MOVE)
@@ -122,8 +124,9 @@ class WorkspaceClones(
      * Checks that [workspace], a clone of the project ([state]), still holds what [create] made, before it is reused
      * as it is: a remote is removed, so a push by name cannot reach the project; a missing `loop/<key>` branch fails
      * with an [IOException] naming it, since the clone was not finished; a missing keep ref is written back at the
-     * newest commit on the first parent line of `loop/<key>` that the project has. Where `HEAD` stands is the agent's
-     * and the hooks' (`before_run` checks the branch out). A git older than 2.45 fails it, as in [create].
+     * newest commit on the first parent line of `loop/<key>` that the project has. Loop-304: a `HEAD` that left
+     * `loop/<key>` is checked out on it again and a missing sparse pattern set again ([onBranch]), by Loop's git, no
+     * longer by `before_run` in the hook profile. A git older than 2.45 fails it, as in [create].
      * [cancellation] stops the running git.
      */
     fun reuse(
@@ -151,6 +154,7 @@ class WorkspaceClones(
                 ?: throw IOException(
                     "the clone $workspace has no branch $branch, it was not finished, remove the workspace so Loop makes a new one",
                 )
+        onBranch(workspace, branch, cancellation)
         if (projectCommit(keepRef(key), cancellation) != null) return
         val line = git.run(workspace, "rev-list", "--first-parent", "--max-count=$KEEP_SEARCH_MAX", tip, cancellation = cancellation)
         check(line, "read the history of $branch in the clone")
@@ -165,6 +169,35 @@ class WorkspaceClones(
                         "so Loop makes a new one",
                 )
         check(git.run(projectDir, "update-ref", keepRef(key), kept, cancellation = cancellation), "write ${keepRef(key)}")
+    }
+
+    /**
+     * Loop-304: puts the clone [workspace] back on [branch] with Loop's sparse pattern, the job the clone branch of the
+     * hooks did in the hook profile, where a filter of the clone's config read the project. Here Loop's own [git] runs
+     * it, pinned and in the git profile of the sandbox in effect. A `HEAD` that left [branch] is checked out again, never
+     * reset: a switch that would lose local changes fails with an [IOException] and leaves them. A missing pattern is set.
+     */
+    private fun onBranch(
+        workspace: Path,
+        branch: String,
+        cancellation: WorkspaceGit.Cancellation?,
+    ) {
+        val head = git.run(workspace, "symbolic-ref", "--quiet", "--short", "HEAD", cancellation = cancellation)
+        if (head.code != 0 || head.stdout.trim() != branch) {
+            check(git.run(workspace, "checkout", "--quiet", branch, cancellation = cancellation), "check out $branch in the clone")
+        }
+        val listed = git.run(workspace, "sparse-checkout", "list", cancellation = cancellation)
+        if (listed.code == 0 && listed.stdout.lines().any { it == ISSUES_LEFT_OUT }) return
+        sparse(workspace, cancellation)
+    }
+
+    /** Leaves `.loop/issues/` out of the clone [workspace] with Loop's sparse pattern ([SPARSE_PATTERN]), as the hooks did. */
+    private fun sparse(
+        workspace: Path,
+        cancellation: WorkspaceGit.Cancellation?,
+    ) {
+        val set = listOf("sparse-checkout", "set", "--no-cone") + SPARSE_PATTERN
+        check(git.run(workspace, *set.toTypedArray(), cancellation = cancellation), "leave .loop/issues/ out of the clone")
     }
 
     /**
@@ -584,6 +617,12 @@ class WorkspaceClones(
         private const val IMPORTED_REF = "refs/heads/loop-imported"
 
         private val IDENTITY = listOf("user.name", "user.email")
+
+        /** Loop-304: the sparse pattern of a clone, every path but `.loop/issues/`, the one the worktree hooks set. */
+        private val SPARSE_PATTERN = listOf("/*", "!/.loop/issues/")
+
+        /** The line of [SPARSE_PATTERN] whose presence tells the pattern is set, as the hooks check it. */
+        private const val ISSUES_LEFT_OUT = "!/.loop/issues/"
 
         /** Neither the user's nor the system's git config, for the processes of the import repository. */
         private val NO_CONFIG_FILES =

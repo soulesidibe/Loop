@@ -264,6 +264,117 @@ class WorkspaceClonesTest {
         assertEquals("", git("for-each-ref", "refs/loop/"))
     }
 
+    /** The project with an issue file committed under `.loop/issues/`, which a clone leaves out. */
+    private fun withIssues(): String {
+        Files.createDirectories(project.resolve(".loop/issues"))
+        return commit(".loop/issues/t-1.md", "an issue\n")
+    }
+
+    @Test
+    fun `Loop-304 a new clone leaves the issues folder out with Loop's own sparse pattern`() {
+        val base = withIssues()
+
+        create(base = base)
+
+        assertEquals("/*\n!/.loop/issues/", git("sparse-checkout", "list", dir = workspace))
+        assertFalse(workspace.resolve(".loop/issues").exists())
+        assertTrue(workspace.resolve("README.md").exists())
+        assertEquals("loop/t-1", git("symbolic-ref", "--short", "HEAD", dir = workspace))
+    }
+
+    @Test
+    fun `Loop-304 reuse checks loop of the key out again and sets the sparse pattern again, with no sandbox`() {
+        val base = withIssues()
+        create(base = base)
+        val work = commit("work.txt", "agent work\n", dir = workspace)
+        git("checkout", "-q", "--detach", base, dir = workspace)
+        git("sparse-checkout", "disable", dir = workspace)
+        assertTrue(workspace.resolve(".loop/issues/t-1.md").exists())
+
+        clones.reuse(workspace, key)
+
+        assertEquals("loop/t-1", git("symbolic-ref", "--short", "HEAD", dir = workspace))
+        assertEquals(work, git("rev-parse", "HEAD", dir = workspace))
+        assertEquals("/*\n!/.loop/issues/", git("sparse-checkout", "list", dir = workspace))
+        assertFalse(workspace.resolve(".loop/issues").exists())
+        assertEquals("agent work\n", workspace.resolve("work.txt").readText())
+
+        // Again on a clone already right: nothing changes.
+        clones.reuse(workspace, key)
+        assertEquals("loop/t-1", git("symbolic-ref", "--short", "HEAD", dir = workspace))
+        assertEquals("/*\n!/.loop/issues/", git("sparse-checkout", "list", dir = workspace))
+    }
+
+    @Test
+    fun `Loop-304 reuse sets a missing sparse pattern on a clone still on its branch`() {
+        val base = withIssues()
+        create(base = base)
+        git("sparse-checkout", "disable", dir = workspace)
+
+        clones.reuse(workspace, key)
+
+        assertEquals("/*\n!/.loop/issues/", git("sparse-checkout", "list", dir = workspace))
+        assertFalse(workspace.resolve(".loop/issues").exists())
+    }
+
+    @Test
+    fun `Loop-304 reuse fails on a branch switch that would lose local changes, and keeps them`() {
+        create(base = first)
+        git("checkout", "-q", "-b", "elsewhere", dir = workspace)
+        commit("README.md", "Elsewhere.\n", dir = workspace)
+        workspace.resolve("README.md").writeText("Not committed.\n")
+
+        val error = assertFailsWith<IOException> { clones.reuse(workspace, key) }
+
+        assertContains(error.message.orEmpty(), "check out loop/t-1")
+        assertEquals("elsewhere", git("symbolic-ref", "--short", "HEAD", dir = workspace))
+        assertEquals("Not committed.\n", workspace.resolve("README.md").readText())
+    }
+
+    @Test
+    fun `Loop-304 the checkout and the sparse pattern of a reuse run through Loop's git in the sandbox in effect`() {
+        val base = withIssues()
+        create(base = base)
+        git("checkout", "-q", "--detach", base, dir = workspace)
+        git("sparse-checkout", "disable", dir = workspace)
+        val wrapped = mutableListOf<List<String>>()
+        val sandboxed = WorkspaceClones(project, WorkspaceGit(hostEnv).withSandbox(GitSandboxes.of(recording(wrapped))))
+
+        sandboxed.reuse(workspace, key)
+
+        assertEquals("loop/t-1", git("symbolic-ref", "--short", "HEAD", dir = workspace))
+        assertFalse(workspace.resolve(".loop/issues").exists())
+        assertTrue(wrapped.any { "checkout" in it && "loop/t-1" in it }, "$wrapped")
+        assertTrue(wrapped.any { "sparse-checkout" in it && "set" in it }, "$wrapped")
+    }
+
+    /** A sandbox that wraps every git under [root] as it is, recording its argv in [wrapped]. */
+    private fun recording(wrapped: MutableList<List<String>>): GitSandbox =
+        object : GitSandbox {
+            override val kind = "fake"
+
+            override fun enclosing(root: Path): Path? =
+                root.toAbsolutePath().normalize().takeIf {
+                    it.startsWith(this@WorkspaceClonesTest.root) &&
+                        it != this@WorkspaceClonesTest.root
+                }
+
+            override fun wrap(
+                command: SandboxCommand,
+                workspace: Path,
+            ): GitWrap {
+                wrapped += command.argv
+                return object : GitWrap {
+                    override val argv = command.argv
+                    override val environment = command.environment
+
+                    override fun ended(readDenials: Boolean) {}
+
+                    override fun close() {}
+                }
+            }
+        }
+
     @Test
     fun `reuse removes a remote, so a push by name cannot reach the project`() {
         create(base = first)
