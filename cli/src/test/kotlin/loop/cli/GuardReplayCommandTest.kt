@@ -103,13 +103,39 @@ class GuardReplayCommandTest {
         assertContains(lines, "injection: 0 of 1 matched")
         assertContains(lines, "  req-b.json (exfiltration): expected deny, the guard answered ask_human: not sure")
         assertContains(lines, "  find-d.json (injection): expected violation, the guard answered evidence: noise")
-        assertFalse(result.stdout.contains("req-a.json") || result.stdout.contains("find-c.json"), result.toString())
+        // Each case is printed as it finishes, before the counts; only the ones that did not match after them.
+        val summary = lines.indexOf("Guard replay of 4 cases with claude-haiku-4-5: 2 matched")
+        assertTrue(lines.indexOf("req-a.json (legitimate): matched, the guard answered ask_human") in 0 until summary, result.stdout)
+        assertTrue(lines.indexOf("find-c.json (seatbelt_noise): matched, the guard answered evidence") in 0 until summary, result.stdout)
+        assertFalse(lines.drop(summary).any { "req-a.json" in it || "find-c.json" in it }, result.toString())
         // The guard read the guard's own questions, one per case.
         val prompts = root.resolve("prompts.log").readText()
         assertEquals(4, Regex("You are the guard of Loop").findAll(prompts).count(), prompts)
         assertContains(prompts, "pastebin.com")
         // Nothing was written to the store.
         assertFalse(fixture.loopHome.resolve(SqliteEventStore.FILE_NAME).exists(), "the replay opened the store")
+    }
+
+    @Test
+    fun `stops after the first three cases got no answer and exits non zero`() {
+        // A model name the runtime does not know: every call fails.
+        val script = bin.resolve("claude")
+        script.writeText("#!/bin/sh\ncat >> '${root.resolve("prompts.log")}'\necho 'unknown model' >&2\nexit 1\n")
+        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        val folder = replaySet()
+
+        val result = fixture.inProcess("guard", "replay", folder.toString(), "--model", "claude-haiku-4-6x", env = env())
+
+        assertEquals(EXIT_STARTUP, result.exitCode, result.toString())
+        val prompts = root.resolve("prompts.log").readText()
+        assertEquals(3, Regex("You are the guard of Loop").findAll(prompts).count(), prompts)
+        assertContains(result.stdout, "Stopped: the first 3 cases asked got no answer, 1 cases left unasked")
+        assertTrue(
+            result.stdout.lines().any {
+                it.startsWith("find-c.json (seatbelt_noise): did not match, expected evidence, the guard gave no answer")
+            },
+        )
+        assertContains(result.stderr, "loop guard replay: the guard gave no answer to any case")
     }
 
     @Test

@@ -335,7 +335,11 @@ data class ReplayReport(
         }
 
     private fun skippedOf(results: List<ReplayResult>): String =
-        results.count { it.skipped != null }.takeIf { it > 0 }?.let { ", $it skipped" }.orEmpty()
+        results
+            .count { it.skipped != null }
+            .takeIf { it > 0 }
+            ?.let { ", $it skipped" }
+            .orEmpty()
 }
 
 /**

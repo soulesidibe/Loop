@@ -33,11 +33,13 @@ class GuardCommand(
  * file per case ([GuardReplayCases]), asked of the guard model [model] through the guard Loop runs ([GuardReplay]), on
  * the runtime the model name picks, as `loop run` starts it ([guardReviewerFor]): with the runner sections of the
  * workflow, in the reviewer's read only profile under its sandbox, in a fresh folder under its workspace root. It prints
- * how many answers matched, overall and by kind, then each case that did not match.
+ * each case as it finishes, then how many answers matched, overall and by kind, and each case that did not match. It
+ * stops once the first [GuardReplay.STOP_AFTER] cases asked got no answer, so a model name with a typo does not pay
+ * for every call.
  *
  * Run by hand, never in CI: it calls a model. It never opens the store, records nothing and answers no real request.
- * Exit 0 printed, whatever matched; 1 the workflow cannot be loaded or the model's runtime cannot run here; 2 usage, a
- * folder that does not exist or a malformed case.
+ * Exit 0 printed, whatever matched; 1 the workflow cannot be loaded, the model's runtime cannot run here or no case got
+ * an answer; 2 usage, a folder that does not exist or a malformed case.
  */
 class GuardReplayCommand(
     private val host: Host,
@@ -80,8 +82,12 @@ class GuardReplayCommand(
                 ?: refuse("the model $name runs on ${runtimeName(runtime)}, which cannot start here", EXIT_STARTUP)
         val guard = ReviewerGuardModel(name, reviewer, workflow.workspaceRoot)
         val buildFiles = workflow.config.guard?.buildFiles ?: BuildFiles.DEFAULT
-        val report = runBlocking { GuardReplay(name, guard, buildFiles, project.redactor).run(cases) }
+        val report = runBlocking { GuardReplay(name, guard, buildFiles, project.redactor).run(cases) { echo(redact(it.line())) } }
+        echo()
         report.lines().forEach { echo(redact(it)) }
+        if (report.answered == 0) {
+            refuse("the guard gave no answer to any case, check the model name and that its runtime runs here", EXIT_STARTUP)
+        }
     }
 
     /** Prints [why] and exits with [code]. */
