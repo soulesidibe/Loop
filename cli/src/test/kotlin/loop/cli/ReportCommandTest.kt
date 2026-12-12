@@ -222,7 +222,11 @@ class ReportCommandTest {
         val result = fixture.inProcess("report", "--since", "7d")
 
         assertEquals(0, result.exitCode, result.toString())
-        val section = result.stdout.substringAfter("\n\nGuard agreement").trim().lines()
+        val section =
+            result.stdout
+                .substringAfter("\n\nGuard agreement")
+                .trim()
+                .lines()
         assertEquals(
             listOf(
                 ", decisions since the start of the window, the guard's answer against the operator's:",
