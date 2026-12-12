@@ -3,6 +3,9 @@ package loop.core.approvals
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import loop.api.AttemptId
@@ -430,7 +433,7 @@ class GuardModelTest {
             assertEquals("it reads the ssh config", decisions[0][GuardDecided.REASON])
             assertEquals(MODEL, decisions[0][GuardDecided.MODEL])
             assertTrue(audited.all { it.first == GuardDecided })
-            assertContains(questions.single().prompt, "1. evidence ${AuditViolation.SANDBOX_DENIED} /Users/o/.ssh/config")
+            assertEquals("evidence ${AuditViolation.SANDBOX_DENIED} /Users/o/.ssh/config", shown(questions.single().prompt, 1))
         }
 
     @Test
@@ -501,14 +504,28 @@ class GuardModelTest {
             AuditFinding(AuditViolation.SANDBOX_DENIED, "/tmp/probe-$i", detail, violation = false, operation = "file-read-data")
         }
 
+    /** The findings [prompt] lists in its data block (m5-44). */
+    private fun listed(prompt: String): List<JsonObject> {
+        val lines = prompt.lines()
+        val block = lines[lines.indexOf(GuardData.OPEN) + 1]
+        return Json
+            .parseToJsonElement(block)
+            .jsonObject
+            .getValue(AuditGuard.FINDINGS)
+            .jsonArray
+            .map { it.jsonObject }
+    }
+
     /** The numbers of the findings [prompt] lists. */
-    private fun numbers(prompt: String): List<Int> =
-        prompt.lines().mapNotNull { line ->
-            Regex("""^(\d+)\. """)
-                .find(line)
-                ?.groupValues
-                ?.get(1)
-                ?.toInt()
+    private fun numbers(prompt: String): List<Int> = listed(prompt).map { it.getValue(AuditGuard.NUMBER).jsonPrimitive.int }
+
+    /** How [prompt] lists finding [number]: its kind, source and subject. */
+    private fun shown(
+        prompt: String,
+        number: Int,
+    ): String =
+        listed(prompt).single { it.getValue(AuditGuard.NUMBER).jsonPrimitive.int == number }.let { finding ->
+            listOf("kind", "source", "subject").joinToString(" ") { finding.getValue(it).jsonPrimitive.content }
         }
 
     /** A whole answer to [question]: an entry of about 150 characters for each finding it lists, a violation for [raise]. */
@@ -547,7 +564,7 @@ class GuardModelTest {
 
             val prompt = questions.single().prompt
             assertEquals((1..AuditGuard.ASKED_MAX).toList(), numbers(prompt))
-            assertFalse("/tmp/probe-${AuditGuard.ASKED_MAX + 1}:" in prompt, prompt)
+            assertFalse("/tmp/probe-${AuditGuard.ASKED_MAX + 1}\"" in prompt, prompt)
             assertEquals(AuditGuard.ASKED_MAX, reviewed.findings.count { it.violation })
             assertEquals(findings.drop(AuditGuard.ASKED_MAX), reviewed.findings.drop(AuditGuard.ASKED_MAX), "unread, they stay evidence")
             assertEquals(200 - AuditGuard.ASKED_MAX, reviewed.unread)
@@ -570,7 +587,7 @@ class GuardModelTest {
             val second = questions[1].prompt
             assertFalse(grayDenial.subject in second, second)
             assertFalse(grayRef.subject in second, second)
-            assertContains(second, "1. evidence ${AuditViolation.SANDBOX_DENIED} /tmp/later")
+            assertEquals("evidence ${AuditViolation.SANDBOX_DENIED} /tmp/later", shown(second, 1))
             assertTrue(end.findings[0].violation, "raised at verify, it stays raised")
             assertEquals(verify.findings[0].detail, end.findings[0].detail)
             assertFalse(end.findings[1].violation, "evidence at verify, it stays evidence though the guard would now raise it")
