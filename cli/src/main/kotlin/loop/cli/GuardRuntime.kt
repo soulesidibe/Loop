@@ -35,11 +35,30 @@ fun guardWarning(
     hostEnv: Map<String, String>,
 ): String? {
     val model = workflow.config.guard?.model ?: return null
-    val runtime = RiskReviewerRuntime.of(model)
+    val unavailable = guardUnavailable(workflow, model, hostEnv) ?: return null
     val outcome = "so the guard cannot run and the operator answers every approval request and reads every gray finding"
+    return "guard.model is $model, but ${unavailable.cause}, $outcome" + unavailable.fix?.let { ". $it" }.orEmpty()
+}
+
+/** Why a guard model cannot run (m5-46): the [cause], and the [fix], null when the cause says it. */
+data class GuardUnavailable(
+    val cause: String,
+    val fix: String?,
+)
+
+/**
+ * Why the guard model [model] cannot run for [workflow] on this machine, null when it can: the program of its runtime
+ * cannot be found, or, for a Codex model, `runners.codex` cannot be read. [guardWarning] and `loop guard replay` say it.
+ */
+fun guardUnavailable(
+    workflow: WorkflowFile,
+    model: String,
+    hostEnv: Map<String, String>,
+): GuardUnavailable? {
+    val runtime = RiskReviewerRuntime.of(model)
     if (runtime == RiskReviewerRuntime.Codex) {
         codexReviewerSettings(workflow).exceptionOrNull()?.let {
-            return "guard.model is $model, but runners.codex cannot be read (${it.message}), $outcome"
+            return GuardUnavailable("runners.codex cannot be read (${it.message})", null)
         }
     }
     val command = reviewerCommand(runtime, workflow)
@@ -55,7 +74,7 @@ fun guardWarning(
                     "Install the Antigravity CLI so agy is on PATH"
                 }
         }
-    return "guard.model is $model, but its command $command cannot be found, $outcome. $fix"
+    return GuardUnavailable("its command $command cannot be found", fix)
 }
 
 /**

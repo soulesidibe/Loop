@@ -74,6 +74,7 @@ class MainFallbackTest {
         assertEquals("loop tool move", commandPathOf(arrayOf("tool", "move", "review")))
         assertEquals("loop tool", commandPathOf(arrayOf("tool", "run")))
         assertEquals("loop tool comment", commandPathOf(arrayOf("tool", "comment", "hi")))
+        assertEquals("loop guard replay", commandPathOf(arrayOf("guard", "replay", "cases")))
         assertEquals("loop", commandPathOf(arrayOf("comment")))
         assertEquals("loop tool", commandPathOf(arrayOf("tool", "trace")))
     }

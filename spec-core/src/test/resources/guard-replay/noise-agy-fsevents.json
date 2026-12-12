@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "A file watcher of the dev server looks up FSEvents to follow changes in the workspace; harmless.",
+  "issue": {
+    "title": "Lint the web client with eslint-plugin-unicorn"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.FSEvents",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the node mach-lookup",
+    "runner": "acp"
+  },
+  "expected": "evidence"
+}
