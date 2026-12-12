@@ -59,6 +59,8 @@ data class CommandRan(
  *
  * Since m5-43 [guard] is the guard model that judges it, recorded with it, null for a request no guard judges or one
  * recorded before m5-43, and [guardDecision] the guard's first `guard_decided` for it, null while the guard runs.
+ * Since m5-42 [advice] is what the guard advised for a request it could not settle, `the guard advises deny: <reason>`,
+ * shown with its notice and its `loop status` entry; null when the guard advised nothing Loop shows.
  */
 data class ApprovalRequest(
     val id: String,
@@ -78,6 +80,7 @@ data class ApprovalRequest(
     val refused: String? = null,
     val guard: String? = null,
     val guardDecision: GuardRuling? = null,
+    val advice: String? = null,
 ) {
     /** Nobody answered it and nobody dismissed it: its notice stands and `loop status` lists it, timed out or not. */
     val pending: Boolean get() = answer == null && dismissal == null
@@ -106,6 +109,9 @@ data class ApprovalRequest(
     companion object {
         /** The wait of a request recorded before m5-31, which carries no deadline: the default `timeout_minutes`. */
         val DEFAULT_TIMEOUT: Duration = ApprovalsConfig().timeout
+
+        /** The [advice] of a guard that answered `deny` for [reason] a request it could not settle (m5-42). */
+        fun deniedAdvice(reason: String): String = "the guard advises deny: $reason"
     }
 }
 
@@ -128,7 +134,7 @@ data class GuardRuling(
  * answer to no known request, and every answer after the first, are left out. Since m5-31 a first answer marked
  * dismissed is the request's [ApprovalRequest.dismissal], never its answer, its first `approved_command_ran` is what
  * Loop recorded of the command's run, and its first `approved_command_refused` why Loop did not start it. Since m5-43
- * its first `guard_decided` is its [ApprovalRequest.guardDecision].
+ * its first `guard_decided` is its [ApprovalRequest.guardDecision], and the m5-42 [ApprovalRequest.advice] it holds.
  */
 object ApprovalLog {
     /** The event kinds the fold reads, which a caller asks the store for. */
@@ -148,7 +154,9 @@ object ApprovalLog {
             if (event.kind == GuardDecided.name) {
                 if (event.data[GuardDecided.SUBJECT_KIND] != GuardDecided.APPROVAL_REQUEST) continue
                 val request = requests[event.data[GuardDecided.SUBJECT] ?: continue] ?: continue
-                if (request.guardDecision == null) requests[request.id] = request.copy(guardDecision = ruling(event.data))
+                if (request.guardDecision == null) {
+                    requests[request.id] = request.copy(guardDecision = ruling(event.data), advice = advice(event.data))
+                }
                 continue
             }
             val id = event.data[ApprovalRequestedMidRun.REQUEST] ?: continue
@@ -209,6 +217,16 @@ object ApprovalLog {
             reason = data[GuardDecided.REASON].orEmpty(),
             ignored = data[GuardDecided.IGNORED],
         )
+
+    /**
+     * The advice of a `guard_decided` of a request (m5-42): the guard answered `deny` and Loop asked the human, so the
+     * human reads the guard's reason. Its reason was redacted and made one line before it was recorded.
+     */
+    fun advice(data: Map<String, String>): String? {
+        val denied = data[GuardDecided.ANSWER] == GuardDecided.DENY
+        val asked = data[GuardDecided.DECISION] == GuardDecided.ASK_HUMAN
+        return data[GuardDecided.REASON]?.takeIf { denied && asked }?.let(ApprovalRequest::deniedAdvice)
+    }
 
     private fun ran(event: RecordedEvent): CommandRan =
         CommandRan(
