@@ -14,6 +14,7 @@ import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
+import loop.core.approvals.GuardQuestion
 import loop.core.events.SandboxDenied
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.PreflightResult
@@ -54,6 +55,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * m5-21, story 150: Codex under `sandbox.kind: seatbelt`, with a real `sandbox-exec` and a temporary `HOME`, whose
@@ -225,6 +227,38 @@ class CodexSeatbeltTest {
             },
             "no reviewer denial of the write to $written in $recorded",
         )
+    }
+
+    @Test
+    fun `Loop-361 a Codex guard runs read only in its own folder under the workspace root, the checkout unwritable, the folder gone after`() {
+        val root = base.resolve("guard").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val project = root.resolve("project")
+        val inCheckout = project.createDirectories().resolve("guard-wrote.txt")
+        val probes =
+            listOf(
+                Probe("run in a guard folder under the workspace root", "case \"\$PWD\" in */workspaces/guard-*) true ;; *) false ;; esac", ok = true),
+                Probe("write in its own folder", ": > guard-wrote.txt", ok = false),
+                Probe.write(inCheckout, ok = false),
+            )
+        val codex = fakeCodex(root.resolve("codex-bin"), probes, record = null, toolCall = false)
+        val env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
+        val workflow = reviewedWorkflow(project, codex, env, guard = "gpt-6.1-sol")
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        signedIn(CodexAgentHome.of(host.loopHome))
+        val sandbox = runnerSandboxFor(workflow, host).getOrThrow()
+        val guard =
+            guardModels({ workflow }) { wf, model -> guardReviewerFor(wf, model, env, agentEnvAllowedNames(wf), sandbox = sandbox) }
+                .of("gpt-6.1-sol") ?: fail("no guard for $workflow")
+
+        val answer =
+            runBlocking {
+                guard.ask(GuardQuestion("Judge this.", 60.seconds, null, null, AttemptId("a-1")))
+            }
+
+        assertEquals(probes.joinToString(";", transform = Probe::expected), answer.getOrElse { fail("the guard failed: $it") })
+        assertFalse(inCheckout.exists(), "the guard wrote $inCheckout")
+        assertEquals(emptyList(), Files.list(workflow.workspaceRoot).use { it.toList() }, "the guard's folder is still there")
     }
 
     @Test
@@ -959,6 +993,7 @@ class CodexSeatbeltTest {
         project: Path,
         codex: Path,
         env: Map<String, String>,
+        guard: String? = null,
     ): WorkflowFile {
         val file = project.resolve("WORKFLOW.md")
         file.writeText(
@@ -992,6 +1027,7 @@ class CodexSeatbeltTest {
             |      on_delivered: { move_to: done }
             |    verify:
             |      checks: []
+            |${guard?.let { "guard: { model: $it }" }.orEmpty()}
             |---
             |Prompt
             """.trimMargin(),

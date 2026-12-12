@@ -27,6 +27,7 @@ import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
 import loop.api.SandboxedCommand
+import loop.core.approvals.GuardQuestion
 import loop.core.events.SandboxDenied
 import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.DenyList
@@ -71,6 +72,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * m5-22a and m5-22b, story 150: `agy` under `sandbox.kind: seatbelt`, with a real `sandbox-exec`, a fake ACP server in
@@ -244,6 +246,60 @@ class AgySeatbeltTest {
             if (tries >= DENIAL_TRIES) fail("no reviewer denial of the write to $written in $recorded")
         }
     }
+
+    @Test
+    fun `Loop-361 an agy guard runs read only in its own folder under the workspace root, the checkout unwritable, the folder gone after`() {
+        val root = base.resolve("guard").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val loopHome = home.resolve(".loop").createDirectories()
+        signedIn(loopHome)
+        val project = root.resolve("project").createDirectories()
+        val inCheckout = project.resolve("guard-wrote.txt")
+        val agy = executable(root.resolve("bin/agy"), guardAgy(inCheckout))
+        val env = hostEnv(home, loopHome, root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
+        val workflow = reviewedWorkflow(project, agy, env, guard = MODEL)
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        val sandbox = runnerSandboxFor(workflow, host).getOrThrow()
+        val guard =
+            guardModels({ workflow }) { wf, model -> guardReviewerFor(wf, model, env, agentEnvAllowedNames(wf), sandbox = sandbox) }
+                .of(MODEL) ?: fail("no guard for $workflow")
+
+        val answer = runBlocking { guard.ask(GuardQuestion("Judge this.", 60.seconds, null, null, AttemptId("a-1"))) }
+
+        assertEquals(
+            "ok run in a guard folder;denied write in its own folder;denied write in the checkout",
+            answer.getOrElse { fail("the guard failed: $it") },
+        )
+        assertFalse(inCheckout.exists(), "the guard wrote $inCheckout")
+        assertEquals(emptyList(), Files.list(workflow.workspaceRoot).use { it.toList() }, "the guard's folder is still there")
+    }
+
+    /**
+     * A fake `agy acp` for the guard (Loop-361): it checks that it runs in a guard folder under the workspace root, tries
+     * to write there and [inCheckout], then answers with what became of each, one probe a `;`.
+     */
+    private fun guardAgy(inCheckout: Path): String =
+        listOf(
+            "#!/bin/bash",
+            "r=''",
+            "say() { r=\"\${r:+\$r;}\$1\"; }",
+            "case \"\$PWD\" in */workspaces/guard-*) say 'ok run in a guard folder' ;; *) say 'denied run in a guard folder' ;; esac",
+            "if ( : > guard-wrote.txt ) 2>/dev/null; then say 'ok write in its own folder'; else say 'denied write in its own folder'; fi",
+            "if ( : > '$inCheckout' ) 2>/dev/null; then say 'ok write in the checkout'; else say 'denied write in the checkout'; fi",
+            "IFS= read -r line || exit 0",
+            """printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.18"}}}'""",
+            "IFS= read -r line || exit 0",
+            """printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-guard-1"}}'""",
+            "IFS= read -r line || exit 0",
+            """printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-guard-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"$MODEL"}]}}}'""",
+            """printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'""",
+            "IFS= read -r line || exit 0",
+            """printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-guard-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "${'$'}r"""",
+            """printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":9,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":1}}}'""",
+            "while IFS= read -r line; do :; done",
+            "exit 0",
+            "",
+        ).joinToString("\n")
 
     @Test
     fun `a process the agent left running cannot swap a folder of its gemini dir for a link while Loop keeps, resumes and removes it`() {
@@ -1457,6 +1513,7 @@ class AgySeatbeltTest {
         project: Path,
         agy: Path,
         env: Map<String, String>,
+        guard: String? = null,
     ): WorkflowFile {
         val file = project.resolve("WORKFLOW.md")
         file.writeText(
@@ -1490,6 +1547,7 @@ class AgySeatbeltTest {
             |      on_delivered: { move_to: done }
             |    verify:
             |      checks: []
+            |${guard?.let { "guard: { model: $it }" }.orEmpty()}
             |---
             |Prompt
             """.trimMargin(),
