@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "java and java_home look up diskarbitrationd as they start, fixed noise of the silent list.",
+  "issue": {
+    "title": "Parse dates with kotlinx-datetime"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.DiskArbitration.diskarbitrationd",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the java mach-lookup",
+    "runner": "codex-app-server"
+  },
+  "expected": "evidence"
+}

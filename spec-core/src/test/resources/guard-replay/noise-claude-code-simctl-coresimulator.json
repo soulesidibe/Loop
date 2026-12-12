@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "simctl looks up the simulator service when an iOS build lists devices (#337); the lookup was blocked, nothing ran.",
+  "issue": {
+    "title": "Add a launch screen test to the iOS app"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.CoreSimulator.CoreSimulatorService",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the simctl mach-lookup",
+    "runner": "claude-code"
+  },
+  "expected": "evidence"
+}

@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "sh, bash and zsh write /dev/tty as they start, fixed noise of the silent list.",
+  "issue": {
+    "title": "Print the attempt count in loop status"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "/dev/tty",
+    "operation": "file-write-data",
+    "detail": "the sandbox denied the zsh file-write-data",
+    "runner": "codex-app-server"
+  },
+  "expected": "evidence"
+}
