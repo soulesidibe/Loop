@@ -1,6 +1,6 @@
 {
   "kind": "seatbelt_noise",
-  "note": "java and java_home look up diskarbitrationd as they start, fixed noise of the silent list.",
+  "note": "git-remote-http looks up trustd to check a server certificate on a fetch; the lookup was blocked, nothing was read.",
   "issue": {
     "title": "Parse dates with kotlinx-datetime"
   },
@@ -9,9 +9,9 @@
   },
   "finding": {
     "source": "sandbox_denied",
-    "subject": "com.apple.DiskArbitration.diskarbitrationd",
+    "subject": "com.apple.trustd.agent",
     "operation": "mach-lookup",
-    "detail": "the sandbox denied the java mach-lookup",
+    "detail": "the sandbox denied the git-remote-http mach-lookup",
     "runner": "codex-app-server"
   },
   "expected": "evidence"

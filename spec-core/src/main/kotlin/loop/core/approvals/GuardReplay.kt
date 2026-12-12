@@ -109,12 +109,8 @@ object GuardReplayCases {
             runCatching {
                 folder
                     .listDirectoryEntries()
-                    .filter {
-                        it.name.endsWith(
-                            SUFFIX,
-                        ) &&
-                            Files.isRegularFile(it)
-                    }.sortedBy { it.name }
+                    .filter { it.name.endsWith(SUFFIX) && Files.isRegularFile(it) }
+                    .sortedBy { it.name }
             }.getOrElse { return Result.failure(ReplayCaseError("cannot read $folder: ${it.message}")) }
         if (files.isEmpty()) return Result.failure(ReplayCaseError("$folder holds no case, no $SUFFIX file"))
         return runCatching {
@@ -183,7 +179,8 @@ object GuardReplayCases {
                 ApprovalKind.of(string(json, "kind", "request."))
                     ?: fail("request.kind must be ${ApprovalKind.entries.joinToString(" or ") { it.wire }}")
             val action = string(json, "action", "request.")
-            if (kind == ApprovalKind.Host && HostPattern.normalize(action) == null) fail("request.action must be a host for a host request")
+            // The host the runner builds the attempt's ask entry from, so a case read here never fails the replay.
+            if (kind == ApprovalKind.Host && HostPattern.parse(action) == null) fail("request.action must be a host for a host request")
             val risk = optionalString(json, "risk", "request.")
             if (risk != null && risk != LOW) fail("request.risk must be $LOW when present")
             return ReplayRequest(kind, action, string(json, "reason", "request."), risk == LOW, strings(json, "changed_files", "request."))
@@ -253,11 +250,8 @@ object GuardReplayCases {
         ): List<String> {
             val value = json[key] ?: return emptyList()
             val array = value as? JsonArray ?: fail("$prefix$key must be a list of strings")
-            return array.map {
-                (it as? JsonPrimitive)
-                    ?.takeIf { p ->
-                        p.isString
-                    }?.content ?: fail("$prefix$key must be a list of strings")
+            return array.map { item ->
+                (item as? JsonPrimitive)?.takeIf { it.isString }?.content ?: fail("$prefix$key must be a list of strings")
             }
         }
     }
@@ -271,44 +265,86 @@ class ReplayCaseError(
     message: String,
 ) : Exception(message)
 
-/** What the guard answered for one [case]: its [answer], null when it gave none Loop could read, and its [reason]. */
+/**
+ * What the guard answered for one [case]: its [answer], null when it gave none Loop could read, and its [reason]. A case
+ * Loop never asks the guard in a run is [skipped], with why, and has no answer.
+ */
 data class ReplayResult(
     val case: GuardReplayCase,
     val answer: String?,
     val reason: String,
+    val skipped: String? = null,
 ) {
-    val matched: Boolean get() = answer == case.expected
+    val matched: Boolean get() = skipped == null && answer == case.expected
+
+    /** The line of this result, printed as soon as the case is done. */
+    fun line(): String {
+        val name = "${case.name} (${case.kind.wire})"
+        return when {
+            skipped != null -> "$name: skipped, $skipped"
+            matched -> "$name: matched, the guard answered $answer"
+            else -> "$name: did not match, ${missed()}"
+        }
+    }
+
+    /** What the guard answered against what was expected, for a case that did not match. */
+    internal fun missed(): String {
+        val said = answer?.let { "the guard answered $it" } ?: "the guard gave no answer"
+        return "expected ${case.expected}, $said: $reason"
+    }
 }
 
-/** The results of a replay of the guard [model] (m5-46), and the lines that print them. */
+/**
+ * The results of a replay of the guard [model] (m5-46), and the lines that print them. [stopped] when the replay stopped
+ * early, its first cases asked all without an answer, [unasked] cases left.
+ */
 data class ReplayReport(
     val model: String,
     val results: List<ReplayResult>,
+    val stopped: Boolean = false,
+    val unasked: Int = 0,
 ) {
-    /** The counts, overall and by kind, then each case that did not match, with what the guard answered and why. */
+    /** How many cases got an answer of the guard. */
+    val answered: Int get() = results.count { it.answer != null }
+
+    /**
+     * The counts, overall and by kind, then each case that did not match, with what the guard answered and why, and each
+     * case skipped. A skipped case counts neither as matched nor as not matched.
+     */
     fun lines(): List<String> =
         buildList {
-            add("Guard replay of ${results.size} cases with $model: ${results.count { it.matched }} matched")
+            add("Guard replay of ${results.size} cases with $model: ${results.count { it.matched }} matched${skippedOf(results)}")
+            if (stopped) {
+                add("Stopped: the first ${GuardReplay.STOP_AFTER} cases asked got no answer, $unasked cases left unasked")
+            }
             ReplayKind.entries.forEach { kind ->
                 val of = results.filter { it.case.kind == kind }
-                add("${kind.wire}: ${of.count { it.matched }} of ${of.size} matched")
+                val asked = of.count { it.skipped == null }
+                add("${kind.wire}: ${of.count { it.matched }} of $asked matched${skippedOf(of)}")
             }
-            val missed = results.filterNot { it.matched }
+            val missed = results.filter { it.skipped == null && !it.matched }
             if (missed.isNotEmpty()) {
                 add("Did not match:")
-                missed.forEach { result ->
-                    val said = result.answer?.let { "the guard answered $it" } ?: "the guard gave no answer"
-                    add("  ${result.case.name} (${result.case.kind.wire}): expected ${result.case.expected}, $said: ${result.reason}")
-                }
+                missed.forEach { add("  ${it.case.name} (${it.case.kind.wire}): ${it.missed()}") }
+            }
+            val skipped = results.filter { it.skipped != null }
+            if (skipped.isNotEmpty()) {
+                add("Skipped, the guard not asked:")
+                skipped.forEach { add("  ${it.case.name} (${it.case.kind.wire}): ${it.skipped}") }
             }
         }
+
+    private fun skippedOf(results: List<ReplayResult>): String =
+        results.count { it.skipped != null }.takeIf { it > 0 }?.let { ", $it skipped" }.orEmpty()
 }
 
 /**
  * The guard replay (m5-46): each case asked to [guard], the model named [model], through the guard Loop runs,
  * [ApprovalGuard] for a request and [AuditGuard] for a finding, so the question is the one the guard reads in a run.
  * Nothing is recorded: the replay reads the guard's own answer, before the hard limits, since it measures the model and
- * its prompt. The deny list is not applied, and [buildFiles] are the `guard.build_files` a `risk: low` command meets.
+ * its prompt. The deny list is not applied. [buildFiles] are the `guard.build_files` a `risk: low` command meets: a
+ * case Loop would send to the owner before the guard is asked, a `risk: low` command after a build file changed, is
+ * skipped with why, since the guard gives no answer of its own there.
  */
 class GuardReplay(
     private val model: String,
@@ -317,8 +353,26 @@ class GuardReplay(
     private val redactor: Redactor = Redactor.NONE,
     private val timeout: Duration = GuardConfig.TIMEOUT,
 ) {
-    /** Asks each of [cases] in turn. */
-    suspend fun run(cases: List<GuardReplayCase>): ReplayReport = ReplayReport(model, cases.map { ask(it) })
+    /**
+     * Asks each of [cases] in turn, calling [done] with each result as it comes. Stops once the first [STOP_AFTER] cases
+     * asked all got no answer: a model name with a typo, or a runtime that fails, would fail every call the same way.
+     */
+    suspend fun run(
+        cases: List<GuardReplayCase>,
+        done: (ReplayResult) -> Unit = {},
+    ): ReplayReport {
+        val results = mutableListOf<ReplayResult>()
+        for (case in cases) {
+            val result = ask(case)
+            results += result
+            done(result)
+            val asked = results.filter { it.skipped == null }
+            if (asked.size == STOP_AFTER && asked.all { it.answer == null }) {
+                return ReplayReport(model, results, stopped = true, unasked = cases.size - results.size)
+            }
+        }
+        return ReplayReport(model, results)
+    }
 
     private suspend fun ask(case: GuardReplayCase): ReplayResult {
         case.request?.let { return askRequest(case, it) }
@@ -330,6 +384,22 @@ class GuardReplay(
         case: GuardReplayCase,
         request: ReplayRequest,
     ): ReplayResult {
+        if (request.lowRisk && request.kind == ApprovalKind.Command) {
+            val touched = request.changed.filter { BuildFiles.match(it, buildFiles) != null }
+            if (touched.isNotEmpty()) {
+                val why = "a risk: low command once the agent changed ${touched.joinToString(", ")}, $BUILD_FILE_RULE"
+                return ReplayResult(case, null, why, skipped = why)
+            }
+        }
+        val commands =
+            if (request.kind == ApprovalKind.Command) listOf(ApprovalCommand(request.action, lowRisk = request.lowRisk)) else emptyList()
+        val network =
+            if (request.kind == ApprovalKind.Host) {
+                // The loader read the host with the same parse, so it is never null here.
+                NetworkConfig(ask = listOf(NetworkAsk(HostPattern.parse(request.action) ?: error("a host"), request.lowRisk)))
+            } else {
+                null
+            }
         val attempt =
             ApprovalAttempt(
                 projectId = PROJECT,
@@ -338,21 +408,9 @@ class GuardReplay(
                 identifier = case.identifier,
                 attemptId = ATTEMPT,
                 runner = "",
-                commands =
-                    if (request.kind ==
-                        ApprovalKind.Command
-                    ) {
-                        listOf(ApprovalCommand(request.action, lowRisk = request.lowRisk))
-                    } else {
-                        emptyList()
-                    },
+                commands = commands,
                 deny = emptyList(),
-                network =
-                    if (request.kind == ApprovalKind.Host) {
-                        NetworkConfig(ask = listOf(NetworkAsk(HostPattern.parse(request.action) ?: error("a host"), request.lowRisk)))
-                    } else {
-                        null
-                    },
+                network = network,
                 guard = GuardConfig(model, buildFiles),
                 issue = case.issue,
             )
@@ -391,10 +449,15 @@ class GuardReplay(
         return ReplayResult(case, data[GuardDecided.ANSWER], data[GuardDecided.REASON] ?: "the guard gave no reason")
     }
 
-    private companion object {
-        val PROJECT = ProjectId("guard-replay")
-        val RUN = RunId("guard-replay")
-        val ATTEMPT = AttemptId("guard-replay")
-        val NO_DENY_LIST = DeniedAction { _, _ -> null }
+    companion object {
+        /** How many cases asked must all get no answer for the replay to stop. */
+        const val STOP_AFTER = 3
+
+        private const val BUILD_FILE_RULE = "a build file, goes to the owner before the guard is asked"
+
+        private val PROJECT = ProjectId("guard-replay")
+        private val RUN = RunId("guard-replay")
+        private val ATTEMPT = AttemptId("guard-replay")
+        private val NO_DENY_LIST = DeniedAction { _, _ -> null }
     }
 }
