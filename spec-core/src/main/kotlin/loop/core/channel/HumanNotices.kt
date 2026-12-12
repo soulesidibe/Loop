@@ -135,13 +135,12 @@ class HumanNotices(
      * same request tells nobody. The action and the reason the agent supplied are one printable line, so the channel
      * and the hook show what is asked and nothing else. Since Loop-179 only the agent's reason is cut, to
      * [TerminalChannel.REASON_MAX] characters on a character boundary, never the action: the human always sees the
-     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice.
+     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice. Since m5-42
+     * the guard's advice of a request it could not settle ([ApprovalRequest.advice]) ends it, one line cut the same way.
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
-        val why = PrintableText.oneLine(request.reason)
-        val cut = PrintableText.cut(why, TerminalChannel.REASON_MAX)
-        val shown = if (cut.length < why.length) cut.trimEnd() + "..." else why
-        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}: $shown"
+        val advice = request.advice?.let { "; ${shown(it)}" }.orEmpty()
+        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}: ${shown(request.reason)}$advice"
         tell(
             request.issueId,
             request.identifier,
@@ -151,6 +150,13 @@ class HumanNotices(
             at = request.at,
             request = request.id,
         )
+    }
+
+    /** [text] as one printable line cut to [TerminalChannel.REASON_MAX] characters, marked with `...` when it was. */
+    private fun shown(text: String): String {
+        val line = PrintableText.oneLine(text)
+        val cut = PrintableText.cut(line, TerminalChannel.REASON_MAX)
+        return if (cut.length < line.length) cut.trimEnd() + "..." else line
     }
 
     /**
