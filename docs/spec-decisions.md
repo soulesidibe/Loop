@@ -4308,6 +4308,18 @@ A fix of m5-36 from the review of the guard on 2026-12-11. The guard runs in the
 
 Tests: `GuardModelTest` (a request the guard never settled before a stop is told once at the next start with its `guard_decided`, one past its deadline is not told, one settled or with no guard is left alone, an `ask_human` notice carries the guard's decision), `HumanNoticesTest` (the notice holds the guard's answer and reason, one line, redacted and cut), `StatusCommandTest` (guard checking, then the guard's reason), `cli` `HumanNoticeTest` (a `loop run` start tells a request a stop left, once, across two starts).
 
+### Guard shadow mode and its agreement in `loop report` (fix, m5-45)
+
+A fix of m5-36 from the review of the guard on 2026-12-11: nothing measured how often the guard is right before it answers for the owner. The replay set is m5-46.
+
+- **`guard.mode`**, `shadow` or `enforce`, `enforce` when absent, so a workflow with no `mode` behaves as before. Any other value fails the load with `invalid_config` (`GuardConfig.parse`).
+- **The requests.** In `shadow` the request records no `guard` field, so `loop status` never shows it as `guard checking` and a restart never settles it as stopped (m5-43). The operator is told at once, with no guard's decision and no advice, and the agent reads `A human was asked`. The guard then judges it as in `enforce`, hard limits included, and Loop records its `guard_decided` and takes nothing.
+- **The audit.** In `shadow` the audit's guard judges the gray findings once per fingerprint as in `enforce`, records each decision and raises none (`AuditGuard`).
+- **The event.** A `guard_decided` of a guard in shadow mode carries `mode: shadow`, and its `decision` is the one Loop would have taken in `enforce`, so a count compares like with like. A decision Loop took carries no `mode`, so the events recorded before m5-45 read as `enforce`. `ApprovalLog` leaves the shadow decisions out of its fold, so the notice and `loop status` read a shadow request as one with no guard. `loop trace` shows `would have decided ..., in shadow mode`.
+- **The agreement** (`GuardAgreement`, `loop report`). From the `approval_requested_mid_run`, `approval_request_answered` and `guard_decided` events of the window, for each request the guard judged and an operator then answered (not the guard, not a dismissal), the guard's own `answer`, before any hard limit, against the operator's: agreed, approved by the guard and denied, denied by the guard and approved, and `ask_human` or no answer. For the gray findings, how many the guard judged and raised; an answer about a finding that was already a violation is left out. Each count by mode. `loop report` prints the section only when the window holds guard decisions, so a project with no guard reads as before.
+
+Tests: `GuardShadowTest` (a shadow `approve` of a `risk: low` request stays pending, tells the operator and is marked shadow; a shadow violation stays evidence; no `mode` is `enforce` and an unknown one fails the load), `GuardAgreementTest` (the counts, shadow and enforce apart, an old event with no `mode` as enforce), `ReportCommandTest` (the report's section from recorded events, and none without guard decisions).
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.

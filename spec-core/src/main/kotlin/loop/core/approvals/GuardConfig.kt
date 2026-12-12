@@ -12,11 +12,13 @@ import kotlin.time.Duration.Companion.minutes
  * to the operator and the audit's findings stay as the audit found them. Its runtime follows the model name, as
  * `risk.reviewer`'s does. A guard that does not answer within [TIMEOUT] counts as `ask_human`. Since m5-44
  * [buildFiles], `build_files`, are the files whose change by the agent sends a `risk: low` command to the operator before
- * the guard is asked ([BuildFiles]), by default [BuildFiles.DEFAULT].
+ * the guard is asked ([BuildFiles]), by default [BuildFiles.DEFAULT]. Since m5-45 [mode] says whether Loop takes the
+ * guard's decisions ([GuardMode.Enforce], the default) or only records them ([GuardMode.Shadow]).
  */
 data class GuardConfig(
     val model: String,
     val buildFiles: List<String> = BuildFiles.DEFAULT,
+    val mode: GuardMode = GuardMode.Enforce,
 ) {
     companion object {
         /** How long the guard may take to answer one question. */
@@ -25,12 +27,15 @@ data class GuardConfig(
         private const val KEY = "guard"
         private const val MODEL = "model"
         private const val BUILD_FILES = "build_files"
+        private const val MODE = "mode"
+        private val KEYS = setOf(MODEL, BUILD_FILES, MODE)
 
         /**
          * The guard of the `guard:` value [guard] as written, null when absent. A value that is not a map, a key other
-         * than `model` and `build_files`, a `model` that is not a non blank string of one printable line, and a
-         * `build_files` that is not a list of such strings fail with [WorkflowError.InvalidConfig] naming the key. An
-         * empty `build_files` turns the rule off.
+         * than `model`, `build_files` and `mode`, a `model` that is not a non blank string of one printable line, a
+         * `build_files` that is not a list of such strings, and a `mode` other than `shadow` or `enforce` fail with
+         * [WorkflowError.InvalidConfig] naming the key. An empty `build_files` turns the rule off, and no `mode` is
+         * `enforce`.
          */
         fun parse(guard: Any?): GuardConfig? {
             val map =
@@ -39,8 +44,8 @@ data class GuardConfig(
                     is Map<*, *> -> guard.entries.associate { (k, v) -> k.toString() to v }
                     else -> throw WorkflowError.InvalidConfig("$KEY must be a map with $MODEL, such as { $MODEL: claude-haiku-4-5 }")
                 }
-            map.keys.firstOrNull { it != MODEL && it != BUILD_FILES }?.let { unknown ->
-                throw WorkflowError.InvalidConfig("$KEY.$unknown is not a key of $KEY, it takes $MODEL and $BUILD_FILES")
+            map.keys.firstOrNull { it !in KEYS }?.let { unknown ->
+                throw WorkflowError.InvalidConfig("$KEY.$unknown is not a key of $KEY, it takes $MODEL, $BUILD_FILES and $MODE")
             }
             val model =
                 (map[MODEL] as? String)?.trim()?.takeIf { it.isNotEmpty() }
@@ -48,7 +53,15 @@ data class GuardConfig(
             if (!PrintableText.isPrintable(model) || model.any { it.isWhitespace() }) {
                 throw WorkflowError.InvalidConfig("$KEY.$MODEL must be one word, with no blank or control character")
             }
-            return GuardConfig(model, buildFiles(map[BUILD_FILES], map.containsKey(BUILD_FILES)))
+            return GuardConfig(model, buildFiles(map[BUILD_FILES], map.containsKey(BUILD_FILES)), mode(map[MODE]))
+        }
+
+        /** The `mode` [value], [GuardMode.Enforce] when absent. */
+        private fun mode(value: Any?): GuardMode {
+            if (value == null) return GuardMode.Enforce
+            val text = PrintableText.oneLine(value.toString().trim())
+            return GuardMode.of(text)
+                ?: throw WorkflowError.InvalidConfig("$KEY.$MODE must be shadow or enforce, got \"${PrintableText.cut(text, 40)}\"")
         }
 
         /** The `build_files` list [value], [BuildFiles.DEFAULT] when the key is not [present]. */
@@ -86,6 +99,24 @@ data class GuardConfig(
             return "$entries marked ${RiskFlag.KEY}: ${RiskFlag.LOW}, but the workflow sets no $KEY, so the operator answers " +
                 "every request all the same. Add $KEY: { $MODEL: <name> } or drop the flag"
         }
+    }
+}
+
+/**
+ * How Loop uses the guard's decisions (m5-45): [Enforce], the default, takes them as m5-36 says. [Shadow] runs the guard
+ * and records each decision as a `guard_decided` marked shadow, but takes none: every request goes to the operator as if
+ * there were no guard, and no gray finding is raised. Shadow measures how often the guard agrees with the operator
+ * before it answers for them.
+ */
+enum class GuardMode(
+    val wire: String,
+) {
+    Enforce("enforce"),
+    Shadow("shadow"),
+    ;
+
+    companion object {
+        fun of(wire: String?): GuardMode? = entries.firstOrNull { it.wire == wire }
     }
 }
 

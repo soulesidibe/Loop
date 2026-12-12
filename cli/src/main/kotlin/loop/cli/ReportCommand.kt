@@ -7,6 +7,7 @@ import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
 import loop.api.ProjectId
+import loop.core.approvals.GuardAgreement
 import loop.core.events.CheckEvent
 import loop.core.events.CheckFinished
 import loop.core.events.IssueMoved
@@ -26,7 +27,8 @@ import kotlin.time.Instant
  * `loop report [--since <duration>] [--workflow WORKFLOW.md]` (m4-38, PLAN 6.8 and 10.4): what the project of the
  * workflow delivered and spent over the window, read from the ledger rows and the events of the store. An issue counts
  * as delivered when a verified move by host, an `issue_moved` with `by` = `host` and `verified` = `true`, falls in the
- * window; its cost is the sum of every attempt's cost, whatever their date. Read only: the store keeps
+ * window; its cost is the sum of every attempt's cost, whatever their date. Since m5-45 it counts how often the guard
+ * agreed with the operator ([GuardAgreement]) when the window holds guard decisions. Read only: the store keeps
  * [loop.api.Redactor.NONE] and is never created. Exit 0 printed, 1 startup failure, 2 usage, 3 store failure.
  */
 class ReportCommand(
@@ -90,7 +92,10 @@ class ReportCommand(
                     .filter { it.event.kind == Verdict.name && it.event.data[Verdict.VERDICT] == REFUTED }
                     .map { verdict -> refutationReason(verdict, eventsBefore(store, projectId, verdict)) }
             val attempts = store.attemptRowsSince(projectId, start).getOrThrow()
-            LedgerReport(projectId, start, since.label, delivered, refutations, attempts)
+            // m5-45: the guard's agreement with the operator, from the requests and decisions recorded in the window.
+            val guard =
+                GuardAgreement.of(store.eventsOfKindsSince(projectId, GuardAgreement.KINDS, start).getOrThrow().map { it.event })
+            LedgerReport(projectId, start, since.label, delivered, refutations, attempts, guard)
         }
 
     /** The events of the attempt of [verdict], or of its issue outside any attempt for a merge check with none. */

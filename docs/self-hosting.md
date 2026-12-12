@@ -357,6 +357,36 @@ Its limits hold whatever it answers:
 
 Each decision is a `guard_decided` event with the model, its answer, what Loop took and the guard's reason, and `ignored` when Loop did not take its answer; `loop trace` and the issue's timeline show it. Two things the guard's own run is not part of. Its network: like the merge risk reviewer, it reaches its model's API directly, not through the attempt's proxy, so the attempt's network audit covers the agent and its checks and never the guard. Its spend: the ledger has no row for it, see [the guard model](spec-decisions.md#the-guard-model-extension-m5-36) for why. Loop's own `WORKFLOW.md` sets no guard yet. Details in [the guard model](spec-decisions.md#the-guard-model-extension-m5-36).
 
+#### Shadow mode
+
+Nothing tells you how often the guard is right until you measure it, so start a new guard in shadow mode (m5-45):
+
+```yaml
+guard:
+  model: claude-haiku-4-5
+  mode: shadow
+```
+
+`mode` takes `shadow` or `enforce`. With no `mode` the guard is in `enforce`, as described above. Any other value fails the load of the workflow.
+
+In `shadow` the guard runs on every request and every audit as it would in `enforce`, but Loop takes none of its decisions:
+
+- Every request goes to you at once, as if there were no guard: the notice and `loop status` carry no guard's decision and no advice, and the agent is told a human was asked. A `risk: low` request the guard approves stays pending until you answer it.
+- No gray finding is raised: a finding the guard calls a violation stays evidence.
+- Each decision is still a `guard_decided` event, with `mode: shadow` and the decision Loop would have taken in `enforce`. `loop trace` shows it as `would have decided`. A `guard_decided` with no `mode` is a decision Loop took.
+
+`loop report` then compares the guard with you. When its window holds guard decisions, it ends with a `Guard agreement` section, one line per mode and kind:
+
+```
+Guard agreement, decisions since the start of the window, the guard's answer against the operator's:
+  shadow: 12 requests the operator answered, 10 agreed, 1 approved by the guard and denied, 0 denied by the guard and approved, 1 ask_human
+  shadow: 4 gray findings judged, 0 raised to a violation
+```
+
+For each request you answered after the guard judged it, the guard's own answer is compared with yours: the same answer agrees, an `approve` you denied and a `deny` you approved disagree, and an `ask_human`, or no answer at all, is counted apart. Requests the guard answered alone and requests nobody answered in time are left out. For the gray findings, it counts how many the guard judged and how many it raised. Shadow and enforce decisions are counted apart, since in `enforce` you only answer the requests the guard did not settle.
+
+Recommended: run a new guard, or a new guard model, in `shadow` for a while, through enough requests to judge it, before you switch it to `enforce`. Switch once the report shows no `approve` you denied. An `approve` you denied is the costly mistake, since in `enforce` the guard settles a `risk: low` request without you.
+
 ### Agent commands and the full build
 
 The full `./gradlew build` takes about 15 minutes, and one agent command may run at most 10 minutes, in the foreground or the background. Before bl-95 the prompt asked every agent to run the full build before handing off: agents started it in the background, ended their turn to wait, and went silent until the 15 minute `codex.stall_timeout_ms` stopped them. On the night of 2026-11-15 that was 11 stalled attempts, $35.73 and 397 minutes.
