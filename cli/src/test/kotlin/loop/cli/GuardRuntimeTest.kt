@@ -118,7 +118,7 @@ class GuardRuntimeTest {
     }
 
     @Test
-    fun `the guard runs read only, in plan mode with no tool, in a fresh folder outside the checkout, deleted after`() {
+    fun `the guard runs read only, in plan mode with read tools only, in a fresh folder outside the checkout, deleted after`() {
         val record = root.resolve("record")
         val claude =
             executable(
