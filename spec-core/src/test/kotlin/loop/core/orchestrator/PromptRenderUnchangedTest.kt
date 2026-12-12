@@ -37,7 +37,10 @@ import kotlin.test.assertEquals
  * a first turn renders as one more blank line; the golden file gained it, rendered by this test. On 2026-11-30
  * (m5-01) the root template stopped naming the branch `loop/<identifier>`, since a backlog issue's branch changed with
  * the move of Loop's tracker to GitHub, and named the parent spec for an issue of either tracker; the golden file
- * gained those three lines, rendered by this test. The rest of the golden file is still the prompt of fbf637a.
+ * gained those three lines, rendered by this test. On 2026-12-12 (m5-04) the root template's first line stopped saying
+ * nobody answers questions, and its product questions section gained the rule to call `ask` for a blocking question
+ * and to use `needs_info` otherwise; the golden file gained those lines, rendered by this test. The rest of the golden
+ * file is still the prompt of fbf637a.
  */
 class PromptRenderUnchangedTest {
     private val root: Path = createTempDirectory("loop-prompt-golden").toRealPath()
