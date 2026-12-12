@@ -243,10 +243,10 @@ class ApprovalRequests(
 
     /**
      * What happens to [request] of [attempt] once recorded (m5-36): with no guard the human is told at once. With one,
-     * the guard judges it first ([ApprovalGuard]). An `approve` or a `deny` answers the request as the guard, with no
-     * notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate], after
-     * the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer the
-     * store could not keep tell the human.
+     * the guard judges it first ([ApprovalGuard]). An `approve` or a `deny` Loop takes answers the request as the guard,
+     * with no notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate],
+     * after the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer
+     * the store could not keep tell the human; since m5-42 a `deny` Loop did not take tells the guard's reason with it.
      */
     private suspend fun settle(
         request: ApprovalRequest,
@@ -282,7 +282,11 @@ class ApprovalRequests(
         recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
             warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
         }
-        if (taken.verdict == GuardVerdict.AskHuman) tell(request)
+        if (taken.verdict == GuardVerdict.AskHuman) {
+            // m5-42: a deny Loop did not take reaches the human as the guard's advice, the reason as guard_decided keeps it.
+            val advice = data[GuardDecided.REASON]?.takeIf { taken.answer == GuardVerdict.Deny }?.let(ApprovalRequest::deniedAdvice)
+            tell(request.copy(advice = advice))
+        }
     }
 
     /**

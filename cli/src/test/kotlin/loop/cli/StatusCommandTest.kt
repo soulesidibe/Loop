@@ -254,6 +254,40 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `m5-42 status shows the guard's advice of a request it could not deny, after the agent's reason`() {
+        fixture.issue("t-1")
+        val requested = fixture.approvalRequested("3f9a1c2e", A2, "t-1").copy(ts = Instant.parse("2026-11-11T10:04:05Z"))
+        val decided =
+            requested.copy(
+                kind = "guard_decided",
+                data =
+                    mapOf(
+                        "model" to "claude-haiku-4-5",
+                        "subject_kind" to "approval_request",
+                        "subject" to "3f9a1c2e",
+                        "answer" to "deny",
+                        "decision" to "ask_human",
+                        "reason" to "the registry is not needed\nfor this issue",
+                        "ignored" to "no entry of the workflow marked risk: low covers the request, so the owner decides",
+                    ),
+            )
+        fixture.seed(fixture.attemptStarted(A2, "t-1"), requested, decided)
+
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, status.exitCode, status.toString())
+        val line = status.stdout.lines().single { it.startsWith("Approval request ") }
+        assertEquals(
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(
+                8,
+            )} host=\"registry.npmjs.org (ports 443 and 80)\" since=2026-11-11T10:04:05Z  " +
+                "answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
+                "reason=\"npm install needs the registry\"  the guard advises deny: the registry is not needed for this issue",
+            line,
+        )
+    }
+
+    @Test
     fun `m5-31 a request with no answer past its timeout stays listed as denied, until an operator answers it late`() {
         fixture.issue("t-1")
         val asked = Instant.parse("2026-11-11T10:04:05Z")
