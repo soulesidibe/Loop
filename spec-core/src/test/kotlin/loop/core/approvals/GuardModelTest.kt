@@ -201,7 +201,7 @@ class GuardModelTest {
         }
 
     @Test
-    fun `a guard deny of a low risk request answers the agent with the guard's reason and no notice`() =
+    fun `a guard deny answers the agent with the guard's reason and no notice`() =
         runTest {
             answer = { Result.success(json("deny", "the registry is not part of this issue")) }
             approvals.request(attempt, "registry.npmjs.org", "npm install")
