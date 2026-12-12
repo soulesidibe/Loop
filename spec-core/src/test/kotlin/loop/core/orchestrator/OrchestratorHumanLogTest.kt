@@ -14,6 +14,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.HumanLog
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
@@ -88,6 +89,7 @@ class OrchestratorHumanLogTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             observer = HumanLog(out = { humanLines += it }, clock = clock, redactor = Redactor.NONE, zone = ZoneOffset.UTC, base = root),
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

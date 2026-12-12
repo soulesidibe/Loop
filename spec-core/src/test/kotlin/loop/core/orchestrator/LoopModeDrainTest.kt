@@ -18,6 +18,7 @@ import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.TrackerError
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -160,6 +161,7 @@ class LoopModeDrainTest {
             evidence = evidence,
             fingerprinter = fingerprints,
             workspaceGit = WorkspaceGit(IsolatedGit.env()),
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
@@ -1286,6 +1288,7 @@ class LoopModeDrainTest {
                 checkRunnerFor = { ScriptedChecks(0) },
                 evidence = keeping,
                 fingerprinter = { Result.success(FINGERPRINT) },
+                audits = AttemptAudits.ofEmptyHome(),
             ).tick()
 
             assertEquals(listOf(doneResult), saved)

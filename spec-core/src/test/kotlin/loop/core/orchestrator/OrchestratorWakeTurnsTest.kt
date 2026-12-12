@@ -12,6 +12,7 @@ import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.api.TurnLedger
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.BudgetsConfig
@@ -92,6 +93,7 @@ class OrchestratorWakeTurnsTest {
                     ledgerLines += it
                     Result.success(Unit)
                 },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

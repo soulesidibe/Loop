@@ -14,6 +14,7 @@ import loop.api.SandboxProfile
 import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.audit.AttemptAudits
 import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.log.KeyValueLog
@@ -86,6 +87,7 @@ class SandboxDeniedEventTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { mapOf("LOOP_TRACKER_TOKEN" to secret) },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

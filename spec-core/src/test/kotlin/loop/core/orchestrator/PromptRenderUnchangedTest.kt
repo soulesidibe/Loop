@@ -6,6 +6,7 @@ import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.HooksConfig
@@ -112,6 +113,7 @@ class PromptRenderUnchangedTest {
                     parked = FakeParkedIssues(),
                     redactor = SecretRedactor(),
                     secretsOf = { emptyMap() },
+                    audits = AttemptAudits.ofEmptyHome(),
                 )
 
             orchestrator.tick()

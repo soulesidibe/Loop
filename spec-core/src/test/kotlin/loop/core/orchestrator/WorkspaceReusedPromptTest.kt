@@ -6,6 +6,7 @@ import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowFile
@@ -65,6 +66,7 @@ class WorkspaceReusedPromptTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
