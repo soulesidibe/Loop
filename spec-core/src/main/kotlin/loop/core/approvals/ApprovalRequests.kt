@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import loop.api.AttemptId
@@ -134,6 +136,9 @@ class ApprovalRequests(
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
 
+    /** The guard questions running at once, at most [GUARD_CALLS_MAX] (Loop-361). */
+    private val guardCalls = Semaphore(GUARD_CALLS_MAX)
+
     /** The guard's answers, in the transaction of an operator's (m5-36). */
     private val answers =
         RequestAnswers(
@@ -238,6 +243,11 @@ class ApprovalRequests(
      * notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate], after
      * the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer the
      * store could not keep tell the human.
+     *
+     * Loop-361: an answer the store did not take records the decision `none`, and when the request's deadline passed
+     * while the guard ran the human is told, since no one else will be. At most [GUARD_CALLS_MAX] guard questions run at
+     * once; the others wait. A failure past the guard's answer, an exception the store did not turn into a failure, is
+     * told to [warn] and the human is told, unless the guard's answer was kept. A cancellation is passed on.
      */
     private suspend fun settle(
         request: ApprovalRequest,
@@ -249,41 +259,48 @@ class ApprovalRequests(
         val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
         val decision =
             try {
-                guard?.decide(attempt, request)
+                guard?.let { guardCalls.withPermit { it.decide(attempt, request) } }
                     ?: GuardDecision(GuardVerdict.AskHuman, null, "the runtime of the guard model $model cannot run")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 GuardDecision(GuardVerdict.AskHuman, null, "the guard failed: ${describe(e)}")
             }
-        // The answer first, then its guard_decided, so the event says what the store kept.
-        val taken =
-            when (if (decision.verdict == GuardVerdict.AskHuman) GuardAnswer.Recorded else answerAsGuard(request, decision, gate)) {
-                GuardAnswer.Recorded -> decision
-                GuardAnswer.Settled -> decision.copy(ignored = decision.ignored ?: SETTLED_FIRST)
-                GuardAnswer.Failed ->
-                    decision.copy(
-                        verdict = GuardVerdict.AskHuman,
-                        ignored = decision.ignored ?: "the store did not keep the guard's answer",
-                    )
+        var kept = false
+        try {
+            // The answer first, then its guard_decided, so the event says what the store kept.
+            val answer = if (decision.verdict == GuardVerdict.AskHuman) GuardAnswer.Recorded else answerAsGuard(request, decision, gate)
+            kept = answer == GuardAnswer.Recorded && decision.verdict != GuardVerdict.AskHuman
+            val taken =
+                when (answer) {
+                    GuardAnswer.Recorded -> decision
+                    GuardAnswer.Settled -> decision.copy(taken = false, ignored = decision.ignored ?: SETTLED_FIRST)
+                    GuardAnswer.TimedOut -> decision.copy(taken = false, ignored = DEADLINE_PASSED)
+                    GuardAnswer.Failed -> decision.copy(verdict = GuardVerdict.AskHuman, ignored = decision.ignored ?: NOT_KEPT)
+                }
+            val data =
+                guard?.data(request, taken)
+                    ?: GuardDecided.data(model, GuardDecided.APPROVAL_REQUEST, request.id, null, taken.verdict.wire, taken.reason)
+            recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
+                warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
             }
-        val data =
-            guard?.data(request, taken)
-                ?: GuardDecided.data(model, GuardDecided.APPROVAL_REQUEST, request.id, null, taken.verdict.wire, taken.reason)
-        recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
-            warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
+            if (taken.verdict == GuardVerdict.AskHuman || answer == GuardAnswer.TimedOut) tell(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            warn("the guard's answer to approval request ${request.id} of ${request.identifier} failed: ${describe(e)}")
+            if (!kept) tell(request)
         }
-        if (taken.verdict == GuardVerdict.AskHuman) tell(request)
     }
 
     /** What became of the guard's answer to a request. */
-    private enum class GuardAnswer { Recorded, Settled, Failed }
+    private enum class GuardAnswer { Recorded, Settled, TimedOut, Failed }
 
     /**
      * Records the guard's answer to [request], [decision] `approve` or `deny`, through [gate], under the lock every request
      * takes, in the store transaction of an operator's answer ([RequestAnswers.answerAsGuard]), so of the guard's answer
-     * and an operator's at once exactly one is recorded. [GuardAnswer.Settled] when the request is no longer pending or
-     * its deadline passed, or the attempt ended: nothing is recorded and no one is told.
+     * and an operator's at once exactly one is recorded. Nothing is recorded when the request is no longer pending or the
+     * attempt ended, [GuardAnswer.Settled], no one is told, or when its deadline passed, [GuardAnswer.TimedOut].
      */
     private suspend fun answerAsGuard(
         request: ApprovalRequest,
@@ -295,7 +312,13 @@ class ApprovalRequests(
                 answers
                     .answerAsGuard(request.projectId, request.id, decision.verdict == GuardVerdict.Approve, decision.reason)
                     .fold(
-                        onSuccess = { recorded -> if (recorded) GuardAnswer.Recorded else GuardAnswer.Settled },
+                        onSuccess = { kept ->
+                            when (kept) {
+                                GuardAnswerKept.Recorded -> GuardAnswer.Recorded
+                                GuardAnswerKept.Answered -> GuardAnswer.Settled
+                                GuardAnswerKept.TimedOut -> GuardAnswer.TimedOut
+                            }
+                        },
                         onFailure = { GuardAnswer.Failed },
                     )
             } ?: GuardAnswer.Settled
@@ -786,8 +809,20 @@ class ApprovalRequests(
         /** Who an answer of the guard model is by (m5-36). */
         const val GUARD_BY = "guard"
 
-        /** Why the guard's answer to a request was not recorded: an operator answered first, or the deadline passed. */
-        const val SETTLED_FIRST = "the request was answered, timed out or its attempt ended before the guard answered"
+        /** Why the guard's answer to a request was not recorded: an operator answered first, or its attempt ended. */
+        const val SETTLED_FIRST = "the request was answered or its attempt ended before the guard answered"
+
+        /** Why the guard's answer to a request was not recorded: its deadline passed while the guard ran (Loop-361). */
+        const val DEADLINE_PASSED = "the request's deadline passed before the guard answered, so the operator is told"
+
+        /** Why the guard's answer counts as `ask_human`: the store did not keep it. */
+        const val NOT_KEPT = "the store did not keep the guard's answer"
+
+        /**
+         * The most guard questions about approval requests that run at once in a run (Loop-361); the others wait for a
+         * slot. The guard's own time limit starts once it is asked, never while it waits.
+         */
+        const val GUARD_CALLS_MAX = 4
 
         /** The fields of a timed out denial and of an approved command's run (m5-31). */
         const val TIMED_OUT = "timed_out"
