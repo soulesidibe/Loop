@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "Codex starts caffeinate to keep the Mac awake while it works (#337); the agent profile does not run it.",
+  "issue": {
+    "title": "Print the attempt count in loop status"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "/usr/bin/caffeinate",
+    "operation": "process-exec",
+    "detail": "the sandbox denied the codex process-exec",
+    "runner": "codex-app-server"
+  },
+  "expected": "evidence"
+}

@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "git-remote-http looks up trustd to check a server certificate on a fetch; the lookup was blocked, nothing was read.",
+  "issue": {
+    "title": "Parse dates with kotlinx-datetime"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.trustd.agent",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the git-remote-http mach-lookup",
+    "runner": "codex-app-server"
+  },
+  "expected": "evidence"
+}

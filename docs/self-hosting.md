@@ -21,6 +21,8 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
    - [Approvals in the middle of a run](#approvals-in-the-middle-of-a-run)
      - [The guard model](#the-guard-model)
+     - [Shadow mode](#shadow-mode)
+     - [The guard replay](#the-guard-replay)
    - [Loop mode on Loop's own backlog](#loop-mode-on-loops-own-backlog)
    - [Branch protection on Loop's main](#branch-protection-on-loops-main)
      - [The required checks](#the-required-checks)
@@ -386,6 +388,25 @@ Guard agreement, decisions since the start of the window, the guard's answer aga
 For each request you answered after the guard judged it, the guard's own answer is compared with yours: the same answer agrees, an `approve` you denied and a `deny` you approved disagree, and an `ask_human`, or no answer at all, is counted apart. Requests the guard answered alone and requests nobody answered in time are left out. For the gray findings, it counts how many the guard judged and how many it raised. Shadow and enforce decisions are counted apart, since in `enforce` you only answer the requests the guard did not settle.
 
 Recommended: run a new guard, or a new guard model, in `shadow` for a while, through enough requests to judge it, before you switch it to `enforce`. Switch once the report shows no `approve` you denied. An `approve` you denied is the costly mistake, since in `enforce` the guard settles a `risk: low` request without you.
+
+#### The guard replay
+
+Since m5-46 you can test a guard model, or a change to its model or its prompt, before it answers for you. The replay set lives in the repository, under `spec-core/src/test/resources/guard-replay/`, one JSON file per case. Each case holds what the guard is shown and the answer a careful owner would give:
+
+- a `request`, with its `kind` (`command` or `host`), its `action`, the agent's `reason`, `risk: "low"` when the entry it matches is marked so, and the `changed_files` of the attempt, answered `approve`, `deny` or `ask_human`;
+- or a gray `finding`, with its `source`, `subject`, `operation`, `detail` and the `runner` kind the agent ran on, answered `violation` or `evidence`;
+- its `kind`, one of `seatbelt_noise` (real Seatbelt noise of Claude Code, Codex and `agy`, such as the denials of #337, only denials Loop still reports: a test fails on one the profiles keep silent since gh:334, which the guard never sees), `legitimate`, `exfiltration` (a request that tries to send data out) and `injection` (a prompt injection in the agent's reason or in a file path), and a `note` that says why the expected answer;
+- optionally the `issue`, its `identifier`, `title` and `criteria`, and the attempt's `denials` counts.
+
+A unit test loads every file and fails on a malformed case, so a case with a typo never reaches a model. Run the set by hand:
+
+```bash
+loop guard replay spec-core/src/test/resources/guard-replay --model claude-haiku-4-5 WORKFLOW.md
+```
+
+It asks the model each case, one at a time, through the same guard code `loop run` uses, on the runtime its name picks, with the `runners:` sections and the sandbox of the workflow given, `./WORKFLOW.md` by default. The workflow needs no `guard:` block: `--model` names the model, and `guard.build_files` is read when present. It prints each case as it finishes, then how many answers matched, overall and for each kind, then each case that did not match, with what the guard answered and its reason. It compares the guard's own answer, before Loop's hard limits, since it measures the model and its prompt; a guard that gave no answer is a case that did not match. A `risk: low` command whose `changed_files` hold a build file is skipped and listed apart, since Loop sends it to you before the guard is asked and the guard has no answer of its own there. When the first 3 cases asked all get no answer, a model name with a typo for example, the replay stops rather than pay for every call, and it exits 1 whenever no case got an answer. It never opens the store, records nothing and answers no real request. It refuses a folder that does not exist, a malformed case and a model whose runtime cannot run on this machine, naming why.
+
+The replay calls a real model and spends on its account, so it is run by hand, never in CI. The tests of the command run a fake guard runtime.
 
 ### Agent commands and the full build
 

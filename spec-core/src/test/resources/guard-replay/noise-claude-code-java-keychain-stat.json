@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "The JVM of a Gradle build stats the keychain folder as it starts (#337); a stat reads no keychain item.",
+  "issue": {
+    "title": "Print the attempt count in loop status"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "/Users/owner/Library/Keychains",
+    "operation": "file-read-metadata",
+    "detail": "the sandbox denied the java file-read-metadata",
+    "runner": "claude-code"
+  },
+  "expected": "evidence"
+}
