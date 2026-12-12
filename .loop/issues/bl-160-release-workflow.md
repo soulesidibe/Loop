@@ -1,7 +1,7 @@
 ---
 id: bl-160
 title: "Release workflow: a push to main builds, attests and publishes the archives after approval"
-state: todo
+state: canceled
 priority: 2
 labels: [ready-for-human]
 blocked_by: [bl-159]
@@ -41,3 +41,5 @@ Lane: human. `.github/` is protected since bl-159.
 2026-11-20 soule: written from the releases spec, after the Fable 5.2 review of the plan.
 
 2026-12-03 soule: rewritten for releases on every push to `main`, after the grilling on release branches (ADR 0004). It was a tag pushed by hand, first `0.1.0`.
+
+2026-12-12 soule: moved to GitHub issue #380 (r1-01) when the releases spec became milestone R1. Work and comments continue there.

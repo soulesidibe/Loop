@@ -639,7 +639,7 @@ Since [ADR 0004](adr/0004-milestones-land-on-release-branches-main-releases-on-p
 **Moving M5 to `release/m5`, once.** The per issue base branch has to reach the running Loop before M5 can use it, so M5 waits for it:
 
 1. Pause M5: set its open `ready-for-agent` issues to `deferred`, and let the attempts in flight finish.
-2. The per issue base branch issue, #221, is worked on `main` like any backlog issue. Once merged, it is released as `0.4.1` (after bl-160) and installed with `./gradlew installLoop` while no attempt runs.
+2. The per issue base branch issue, #221, is worked on `main` like any backlog issue. Once merged, it is released as `0.4.1` (after r1-01, #380) and installed with `./gradlew installLoop` while no attempt runs.
 3. Switch the prompt's `refs/loop/base/main` to `refs/loop/base/{{ issue.base }}` in `WORKFLOW.md`, with its golden copy, in a pull request, only now that the installed build knows the variable (a variable the installed build does not know stops every dispatch). Pull the merge into the main checkout, which Loop reads.
 4. Create the GitHub milestone `M5`, and put every open M5 issue (title `m5-<nn>:`) in it.
 5. Cut `release/m5` from `main` and push it: `git push origin origin/main:refs/heads/release/m5`. The `release/*` ruleset lets a push create the branch, and refuses every later push, a force push and its deletion (see [branch protection](#branch-protection-on-loops-main)).
