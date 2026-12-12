@@ -61,6 +61,7 @@ import loop.api.TurnLedger
 import loop.api.WaitReason
 import loop.api.WaitingIssues
 import loop.core.approvals.ApprovalRequest
+import loop.core.approvals.IssueFacts
 import loop.core.audit.AttemptAudit
 import loop.core.audit.AttemptAudits
 import loop.core.audit.AuditedSession
@@ -2466,6 +2467,20 @@ class Orchestrator(
 
         /** Set once the workspace exists, for `after_run`. */
         private var workspace: Workspace? = null
+
+        /** The commit `HEAD` of the workspace was at before the agent's first turn, null until then or when not read (m5-44). */
+        @Volatile private var startCommit: String? = null
+
+        /**
+         * The files the agent changed in the workspace since [startCommit] (m5-44), which the guard reads: none before the
+         * workspace exists, null when they cannot be read, so a `risk: low` command then goes to the operator.
+         */
+        private suspend fun changedFiles(): List<String>? {
+            val path = workspace?.path ?: return emptyList()
+            val since = startCommit ?: return null
+            return withContext(io) { runCatching { scopedGit.changedSince(path, since) }.getOrNull() }
+        }
+
         private var env: Map<String, String> = emptyMap()
 
         /** The attempt directory (m1-23): the tool config snapshot and the request queue, outside the workspace. */
@@ -2514,6 +2529,11 @@ class Orchestrator(
                             workflow.config.sandbox
                                 ?.takeUnless { it.none }
                                 ?.network,
+                        // m5-36: the guard model judges its approval requests first.
+                        guard = workflow.config.guard,
+                        // m5-44: what the guard reads of the issue and of the agent's work.
+                        issue = IssueFacts.of(issue.title, issue.description),
+                        changedFiles = ::changedFiles,
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
@@ -3350,6 +3370,8 @@ class Orchestrator(
             val beforeRun = workspaces.beforeRun(workspace, hookEnv, hooks)
             // Spec 9.4 and spec-decisions answer 2: fatal to this attempt only.
             beforeRun?.reason?.let { return Executed(AttemptOutcome.Failed, it) }
+            // m5-44: the commit the agent starts from, against which the guard reads the files it changed.
+            startCommit = withContext(io) { runCatching { scopedGit.head(workspace.path) }.getOrNull() }
             discardStaleResult(workspace.path)?.let { return Executed(AttemptOutcome.Failed, it) }
 
             // Null on a first dispatch, including the first after a resume or a restart; the spec attempt on a retry.
@@ -4208,6 +4230,8 @@ class Orchestrator(
                 executor = executorFor(workflow).takeIf { issueBase != null },
                 workspace = path,
                 issueId = issue.id,
+                identifier = issue.identifier,
+                title = issue.title,
             )
 
         /**

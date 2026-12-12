@@ -38,7 +38,8 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
  * m5-30: an operator answered the mid run approval [REQUEST] with [ANSWER], [APPROVED] or [DENIED], as [BY], with the
  * [REASON] of a `loop deny` when one was given. The first answer of a request stands; a later one is refused. Since
  * m5-31 an answer given once the request's deadline passed has [DISMISSED] `true`: it only clears the notice, and the
- * request stays denied for want of an answer.
+ * request stays denied for want of an answer. Since m5-36 an answer of the guard model has [GUARD] `true` and [BY]
+ * `guard`; no human gave it, so it is no human touch.
  */
 object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
     const val REQUEST = ApprovalRequestedMidRun.REQUEST
@@ -48,6 +49,7 @@ object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
     const val APPROVED = "approved"
     const val DENIED = "denied"
     const val DISMISSED = "dismissed"
+    const val GUARD = "guard"
 
     override val trace = TraceShow.TIMELINE_AND_ISSUE_LEVEL
     override val human = HumanShow.ISSUE

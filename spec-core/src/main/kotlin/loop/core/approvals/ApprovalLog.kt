@@ -8,6 +8,7 @@ import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
 import loop.core.events.ApprovedCommandRefused
+import loop.core.events.GuardDecided
 import loop.core.sandbox.HostPattern
 import kotlin.time.Duration
 import kotlin.time.Instant
@@ -25,12 +26,16 @@ enum class ApprovalKind(
     }
 }
 
-/** The answer an operator gave a request (m5-30): [approved] or denied, by [by], with the [reason] of a denial. */
+/**
+ * The answer an operator gave a request (m5-30): [approved] or denied, by [by], with the [reason] of a denial. Since m5-36
+ * [guard] is true for an answer of the guard model, which no human gave.
+ */
 data class ApprovalAnswer(
     val approved: Boolean,
     val by: String,
     val reason: String?,
     val at: Instant,
+    val guard: Boolean = false,
 )
 
 /**
@@ -51,6 +56,9 @@ data class CommandRan(
  * `loop status` entry stay until an operator answers it late: that answer is its [dismissal], which clears both and
  * changes nothing else, so the request stays denied. [ran] is what Loop recorded of its run of an approved command, and
  * [refused] why Loop did not start it: a request so refused is over, and the same action asked again is a new request.
+ *
+ * Since m5-42 [advice] is what the guard advised for a request it could not settle, `the guard advises deny: <reason>`,
+ * shown with its notice and its `loop status` entry; null when the guard advised nothing Loop shows.
  */
 data class ApprovalRequest(
     val id: String,
@@ -68,6 +76,7 @@ data class ApprovalRequest(
     val dismissal: ApprovalAnswer? = null,
     val ran: CommandRan? = null,
     val refused: String? = null,
+    val advice: String? = null,
 ) {
     /** Nobody answered it and nobody dismissed it: its notice stands and `loop status` lists it, timed out or not. */
     val pending: Boolean get() = answer == null && dismissal == null
@@ -93,6 +102,9 @@ data class ApprovalRequest(
     companion object {
         /** The wait of a request recorded before m5-31, which carries no deadline: the default `timeout_minutes`. */
         val DEFAULT_TIMEOUT: Duration = ApprovalsConfig().timeout
+
+        /** The [advice] of a guard that answered `deny` for [reason] a request it could not settle (m5-42). */
+        fun deniedAdvice(reason: String): String = "the guard advises deny: $reason"
     }
 }
 
@@ -106,12 +118,24 @@ data class ApprovalRequest(
 object ApprovalLog {
     /** The event kinds the fold reads, which a caller asks the store for. */
     val KINDS: Set<String> =
-        setOf(ApprovalRequestedMidRun.name, ApprovalRequestAnswered.name, ApprovedCommandRan.name, ApprovedCommandRefused.name)
+        setOf(
+            ApprovalRequestedMidRun.name,
+            ApprovalRequestAnswered.name,
+            ApprovedCommandRan.name,
+            ApprovedCommandRefused.name,
+            GuardDecided.name,
+        )
 
     /** Every request of [events], in the order asked, each with its first answer. */
     fun requests(events: List<RecordedEvent>): List<ApprovalRequest> {
         val requests = linkedMapOf<String, ApprovalRequest>()
         for (event in events) {
+            if (event.kind == GuardDecided.name) {
+                val id = event.data[GuardDecided.SUBJECT]?.takeIf { event.data[GuardDecided.SUBJECT_KIND] == GuardDecided.APPROVAL_REQUEST }
+                val request = id?.let { requests[it] } ?: continue
+                advice(event)?.let { if (request.advice == null) requests[id] = request.copy(advice = it) }
+                continue
+            }
             val id = event.data[ApprovalRequestedMidRun.REQUEST] ?: continue
             when (event.kind) {
                 ApprovalRequestedMidRun.name -> if (id !in requests) request(event, id)?.let { requests[id] = it }
@@ -160,6 +184,16 @@ object ApprovalLog {
         )
     }
 
+    /**
+     * The advice of a `guard_decided` of a request (m5-42): the guard answered `deny` and Loop asked the human, so the
+     * human reads the guard's reason. Its reason was redacted and made one line before it was recorded.
+     */
+    private fun advice(event: RecordedEvent): String? {
+        val denied = event.data[GuardDecided.ANSWER] == GuardDecided.DENY
+        val asked = event.data[GuardDecided.DECISION] == GuardDecided.ASK_HUMAN
+        return event.data[GuardDecided.REASON]?.takeIf { denied && asked }?.let(ApprovalRequest::deniedAdvice)
+    }
+
     private fun ran(event: RecordedEvent): CommandRan =
         CommandRan(
             exitCode = event.data[ApprovedCommandRan.EXIT_CODE]?.toIntOrNull(),
@@ -179,6 +213,7 @@ object ApprovalLog {
             event.data[ApprovalRequestAnswered.BY].orEmpty(),
             event.data[ApprovalRequestAnswered.REASON],
             event.ts,
+            guard = event.data[ApprovalRequestAnswered.GUARD] == "true",
         )
     }
 }

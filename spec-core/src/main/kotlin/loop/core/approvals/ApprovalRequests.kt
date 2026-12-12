@@ -12,12 +12,14 @@ import loop.api.DenyEntry
 import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
+import loop.api.Redactor
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
 import loop.core.events.ApprovedCommandRefused
+import loop.core.events.GuardDecided
 import loop.core.events.PolicyDenied
 import loop.core.events.PrintableText
 import loop.core.sandbox.HostPattern
@@ -47,7 +49,9 @@ fun interface DeniedAction {
  * the [timeout] of `approvals.timeout_minutes`, after which a request nobody answered is denied, its [workspace],
  * where an approved command runs, null before it exists, and its [checks], the check runner an approved command runs
  * through, null for none. [network] is that workflow's `sandbox.network` when the attempt runs in the sandbox behind a
- * network proxy (m5-33), null when not.
+ * network proxy (m5-33), null when not. [guard] is that workflow's `guard:` (m5-36), null for none. Since m5-44 the
+ * guard also reads the [issue]'s title and criteria, and [changedFiles], the files the agent changed in the workspace
+ * since the attempt started, null when they cannot be read.
  */
 data class ApprovalAttempt(
     val projectId: ProjectId,
@@ -62,6 +66,9 @@ data class ApprovalAttempt(
     val workspace: Path? = null,
     val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
+    val guard: GuardConfig? = null,
+    val issue: IssueFacts = IssueFacts.NONE,
+    val changedFiles: suspend () -> List<String>? = { emptyList() },
 )
 
 /** One answer to `request_approval`: its JSON text, the one the agent reads, and the error code of a structured failure. */
@@ -118,9 +125,32 @@ class ApprovalRequests(
     private val notices: CoroutineScope? = null,
     /** The runs of approved commands (m5-31); null runs none. */
     private val runs: ApprovedRuns? = null,
+    /** The guard models (m5-36), which judge a request of an attempt whose workflow names a guard; null runs none. */
+    private val guards: GuardModels? = null,
+    /** Redacts what the guard answered before it is recorded or shown (m5-36). */
+    private val redactor: Redactor = Redactor.NONE,
+    /**
+     * The store transaction an operator's answer runs in ([RequestAnswers]), which the guard's answer runs in too
+     * (m5-36); null reads [history] and records through [sink], which only a store of one process may use.
+     */
+    transaction: ApprovalTransaction? = null,
+    /**
+     * The events the guard counts the attempt's denials in (m5-44), at least those of [AttemptDenials.KINDS]: [history]
+     * when it holds every event, as the tests' does.
+     */
+    private val denials: suspend (ProjectId) -> Result<List<RecordedEvent>> = history,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
+
+    /** The guard's answers, in the transaction of an operator's (m5-36). */
+    private val answers =
+        RequestAnswers(
+            transaction ?: ApprovalTransaction { projectId, decide ->
+                history(projectId).mapCatching { events -> decide(events).forEach { sink.record(it).getOrThrow() } }
+            },
+            clock,
+        )
 
     /**
      * One `request_approval` of [action] for [reason] by [attempt], both already redacted, its records through [gate].
@@ -185,7 +215,7 @@ class ApprovalRequests(
                     answerOf(request, attempt, gate)
                 }
             } ?: return ended()
-        recorded?.let { request -> notices?.launch { tell(request) } ?: tell(request) }
+        recorded?.let { request -> notices?.launch { settle(request, attempt, gate) } ?: settle(request, attempt, gate) }
         return reply
     }
 
@@ -210,6 +240,105 @@ class ApprovalRequests(
     fun forget(attemptId: AttemptId) {
         runs?.forget(attemptId)
     }
+
+    /**
+     * What happens to [request] of [attempt] once recorded (m5-36): with no guard the human is told at once. With one,
+     * the guard judges it first ([ApprovalGuard]). An `approve` or a `deny` Loop takes answers the request as the guard,
+     * with no notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate],
+     * after the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer
+     * the store could not keep tell the human; since m5-42 a `deny` Loop did not take tells the guard's reason with it.
+     */
+    private suspend fun settle(
+        request: ApprovalRequest,
+        attempt: ApprovalAttempt,
+        gate: AttemptGate,
+    ) {
+        val model = attempt.guard?.model ?: return tell(request)
+        val runtime = runCatching { guards?.of(model) }.getOrNull()
+        val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
+        val decision =
+            try {
+                guard?.decide(attempt, request, facts(attempt, request))
+                    ?: GuardDecision(GuardVerdict.AskHuman, null, "the runtime of the guard model $model cannot run")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                GuardDecision(GuardVerdict.AskHuman, null, "the guard failed: ${describe(e)}")
+            }
+        // The answer first, then its guard_decided, so the event says what the store kept.
+        val taken =
+            when (if (decision.verdict == GuardVerdict.AskHuman) GuardAnswer.Recorded else answerAsGuard(request, decision, gate)) {
+                GuardAnswer.Recorded -> decision
+                GuardAnswer.Settled -> decision.copy(ignored = decision.ignored ?: SETTLED_FIRST)
+                GuardAnswer.Failed ->
+                    decision.copy(
+                        verdict = GuardVerdict.AskHuman,
+                        ignored = decision.ignored ?: "the store did not keep the guard's answer",
+                    )
+            }
+        val data =
+            guard?.data(request, taken)
+                ?: GuardDecided.data(model, GuardDecided.APPROVAL_REQUEST, request.id, null, taken.verdict.wire, taken.reason)
+        recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
+            warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
+        }
+        if (taken.verdict == GuardVerdict.AskHuman) {
+            // m5-42: a deny Loop did not take reaches the human as the guard's advice, the reason as guard_decided keeps it.
+            val advice = data[GuardDecided.REASON]?.takeIf { taken.answer == GuardVerdict.Deny }?.let(ApprovalRequest::deniedAdvice)
+            tell(request.copy(advice = advice))
+        }
+    }
+
+    /**
+     * What the guard reads of [attempt] besides [request] (m5-44): the issue, the files the agent changed, the attempt's
+     * denials and its other requests. A fact that cannot be read is null, which the guard is told.
+     */
+    private suspend fun facts(
+        attempt: ApprovalAttempt,
+        request: ApprovalRequest,
+    ): ApprovalFacts {
+        val changed =
+            try {
+                attempt.changedFiles()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        val denied = denials(attempt.projectId).getOrNull()?.let { AttemptDenials.of(it, attempt.attemptId) }
+        val earlier =
+            history(attempt.projectId)
+                .getOrNull()
+                ?.let(ApprovalLog::requests)
+                .orEmpty()
+                .filter { it.attemptId == attempt.attemptId && it.id != request.id }
+        return ApprovalFacts(attempt.issue, changed, denied, earlier)
+    }
+
+    /** What became of the guard's answer to a request. */
+    private enum class GuardAnswer { Recorded, Settled, Failed }
+
+    /**
+     * Records the guard's answer to [request], [decision] `approve` or `deny`, through [gate], under the lock every request
+     * takes, in the store transaction of an operator's answer ([RequestAnswers.answerAsGuard]), so of the guard's answer
+     * and an operator's at once exactly one is recorded. [GuardAnswer.Settled] when the request is no longer pending or
+     * its deadline passed, or the attempt ended: nothing is recorded and no one is told.
+     */
+    private suspend fun answerAsGuard(
+        request: ApprovalRequest,
+        decision: GuardDecision,
+        gate: AttemptGate,
+    ): GuardAnswer =
+        serial.withLock {
+            gate.write {
+                answers
+                    .answerAsGuard(request.projectId, request.id, decision.verdict == GuardVerdict.Approve, decision.reason)
+                    .fold(
+                        onSuccess = { recorded -> if (recorded) GuardAnswer.Recorded else GuardAnswer.Settled },
+                        onFailure = { GuardAnswer.Failed },
+                    )
+            } ?: GuardAnswer.Settled
+        }
 
     /** Tells the human about [request] through [notify]. The request stands and `loop status` lists it whatever happens. */
     private suspend fun tell(request: ApprovalRequest) {
@@ -384,7 +513,7 @@ class ApprovalRequests(
                 ApprovalReply(
                     json(
                         STATUS_PENDING,
-                        "A human was asked to approve $what, request ${request.id}. Nothing is done until they answer. " +
+                        "${asked(attempt)} to approve $what, request ${request.id}. Nothing is done until it is answered. " +
                             "Go on with the rest of your work, then call request_approval again later with the same action to " +
                             "get the answer.",
                         *ids,
@@ -392,12 +521,12 @@ class ApprovalRequests(
                 )
             !answer.approved -> {
                 val reason = answer.reason?.let { ": $it" }.orEmpty()
-                ApprovalReply(json(STATUS_DENIED, "A human denied $what, request ${request.id}$reason. $GO_ON", *ids))
+                ApprovalReply(json(STATUS_DENIED, "${who(answer)} denied $what, request ${request.id}$reason. $GO_ON", *ids))
             }
             request.kind == ApprovalKind.Command && runs != null -> commandAnswer(request, attempt, gate, ids, runs)
             else -> {
                 val acted = actedOn(request.kind, proxied = attempt.network != null)
-                ApprovalReply(json(STATUS_APPROVED, "A human approved $what, request ${request.id}. $acted", *ids))
+                ApprovalReply(json(STATUS_APPROVED, "${who(answer)} approved $what, request ${request.id}. $acted", *ids))
             }
         }
     }
@@ -416,7 +545,7 @@ class ApprovalRequests(
         ids: Array<Pair<String, String>>,
         runs: ApprovedRuns,
     ): ApprovalReply {
-        val approved = "A human approved command ${request.action}, request ${request.id}"
+        val approved = "${request.answer?.let(::who) ?: "A human"} approved command ${request.action}, request ${request.id}"
         val run =
             runs.of(request.id) ?: run {
                 request.ran?.let { return ranBefore(approved, it, ids) }
@@ -509,6 +638,13 @@ class ApprovalRequests(
             ),
         )
     }
+
+    /** Who the agent is told answered: the guard model (m5-36), or a human, never which one. */
+    private fun who(answer: ApprovalAnswer): String = if (answer.guard) "Loop's guard model" else "A human"
+
+    /** Who a pending request waits for: a human, or with a guard (m5-36) the guard first. */
+    private fun asked(attempt: ApprovalAttempt): String =
+        if (attempt.guard == null) "A human was asked" else "Loop's guard model, then a human if it cannot settle it, was asked"
 
     private fun stopped(why: RunStop?): String = if (why == RunStop.AttemptEnded) "your attempt ended" else "your turn ended"
 
@@ -685,6 +821,12 @@ class ApprovalRequests(
         const val STATUS_APPROVED = "approved"
         const val STATUS_DENIED = "denied"
         const val STATUS_ERROR = "error"
+
+        /** Who an answer of the guard model is by (m5-36). */
+        const val GUARD_BY = "guard"
+
+        /** Why the guard's answer to a request was not recorded: an operator answered first, or the deadline passed. */
+        const val SETTLED_FIRST = "the request was answered, timed out or its attempt ended before the guard answered"
 
         /** The fields of a timed out denial and of an approved command's run (m5-31). */
         const val TIMED_OUT = "timed_out"
