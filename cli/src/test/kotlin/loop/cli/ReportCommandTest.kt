@@ -26,6 +26,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /** m4-38: `loop report --since`, read from the ledger rows and the events of the store. */
@@ -201,6 +202,97 @@ class ReportCommandTest {
         assertContains(result.stdout, "Nothing delivered since ")
         assertFalse(fixture.storeFile.exists(), "the report created the store")
     }
+
+    @Test
+    fun `m5-45 the report counts the guard's agreement with the operator from recorded events, shadow and enforce apart`() {
+        val at = now - 1.days
+        // Shadow: the guard approved what the operator approved, and approved what the operator denied.
+        guardPair("s1", "approve", approved = true, shadow = true, at = at)
+        guardPair("s2", "approve", approved = false, shadow = true, at = at)
+        // Enforce: a deny Loop did not take, which the operator approved, and an ask_human the operator denied.
+        guardPair("e1", "deny", approved = true, shadow = false, at = at)
+        guardPair("e2", "ask_human", approved = false, shadow = false, at = at)
+        // Before the window: left out.
+        guardPair("old", "approve", approved = false, shadow = true, at = now - 9.days)
+        seedEvents(
+            decided("audit_finding", "sandbox_denied /a", "violation", shadow = true, at = at),
+            decided("audit_finding", "refs refs/heads/x", "evidence", shadow = false, at = at),
+        )
+
+        val result = fixture.inProcess("report", "--since", "7d")
+
+        assertEquals(0, result.exitCode, result.toString())
+        val section = result.stdout.substringAfter("\n\nGuard agreement").trim().lines()
+        assertEquals(
+            listOf(
+                ", decisions since the start of the window, the guard's answer against the operator's:",
+                "  shadow: 2 requests the operator answered, 1 agreed, 1 approved by the guard and denied, " +
+                    "0 denied by the guard and approved, 0 ask_human",
+                "  shadow: 1 gray finding judged, 1 raised to a violation",
+                "  enforce: 2 requests the operator answered, 0 agreed, 0 approved by the guard and denied, " +
+                    "1 denied by the guard and approved, 1 ask_human",
+                "  enforce: 1 gray finding judged, 0 raised to a violation",
+            ),
+            section,
+            result.stdout,
+        )
+    }
+
+    @Test
+    fun `m5-45 a window with no guard decision prints no guard section`() {
+        seedWeek()
+
+        val result = fixture.inProcess("report", "--since", "7d")
+
+        assertFalse("Guard agreement" in result.stdout, result.stdout)
+    }
+
+    /** A request [id] the guard answered [guard], then the operator [approved] or denied. */
+    private fun guardPair(
+        id: String,
+        guard: String,
+        approved: Boolean,
+        shadow: Boolean,
+        at: Instant,
+    ) = seedEvents(
+        event(
+            "approval_requested_mid_run",
+            "g1",
+            "t-9",
+            at,
+            mapOf("request" to id, "action_kind" to "command", "action" to "make $id", "reason" to "to deliver"),
+        ),
+        decided("approval_request", id, guard, shadow, at + 1.minutes),
+        event(
+            "approval_request_answered",
+            "g1",
+            "t-9",
+            at + 2.minutes,
+            mapOf("request" to id, "answer" to if (approved) "approved" else "denied", "by" to "owner"),
+        ),
+    )
+
+    private fun decided(
+        subjectKind: String,
+        subject: String,
+        answer: String,
+        shadow: Boolean,
+        at: Instant,
+    ) = event(
+        "guard_decided",
+        "g1",
+        "t-9",
+        at,
+        buildMap {
+            put("model", "claude-haiku-4-5")
+            put("subject_kind", subjectKind)
+            put("subject", subject)
+            put("answer", answer)
+            put("decision", answer)
+            put("reason", "a reason")
+            if (shadow) put("mode", "shadow")
+        },
+    )
 
     @Test
     fun `the report writes nothing to the store`() {

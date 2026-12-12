@@ -2,6 +2,8 @@ package loop.cli
 
 import loop.api.LedgerRow
 import loop.api.ProjectId
+import loop.core.approvals.GuardAgreement
+import loop.core.approvals.GuardMode
 import loop.core.merge.RiskReviewRow
 import java.util.Locale
 import kotlin.time.Instant
@@ -23,9 +25,10 @@ internal fun isReview(row: LedgerRow): Boolean = row.attempt.setup.runner == Ris
 
 /**
  * What `loop report` prints (m4-38, PLAN 6.8) for the window that starts at [start], typed as [label]: the [delivered]
- * issues, the reasons of the refuted verdicts in the window ([refutations], one per verdict) and the ledger rows of the
- * [attempts] that finished in it. A measure nobody reported prints as not reported, never zero, and stays out of every
- * average, which says how many attempts it rests on. Human touches print with the not reliable mark until bl-64.
+ * issues, the reasons of the refuted verdicts in the window ([refutations], one per verdict), the ledger rows of the
+ * [attempts] that finished in it, and since m5-45 the [guard]'s agreement with the operator. A measure nobody reported
+ * prints as not reported, never zero, and stays out of every average, which says how many attempts it rests on. Human
+ * touches print with the not reliable mark until bl-64.
  */
 internal class LedgerReport(
     private val projectId: ProjectId,
@@ -34,10 +37,11 @@ internal class LedgerReport(
     private val delivered: List<DeliveredIssue>,
     private val refutations: List<String>,
     private val attempts: List<LedgerRow>,
+    private val guard: GuardAgreement = GuardAgreement(emptyMap(), emptyMap()),
 ) {
     fun render(): String {
         val since = "${Instant.fromEpochSeconds(start.epochSeconds)} ($label)"
-        val sections = listOf(deliveredLines(since), refutationLines(), comparisonLines())
+        val sections = listOf(deliveredLines(since), refutationLines(), comparisonLines(), guardLines()).filter { it.isNotEmpty() }
         return (listOf("Report of project ${projectId.value} since $since") + sections.flatMap { listOf("") + it })
             .joinToString("\n")
     }
@@ -112,6 +116,28 @@ internal class LedgerReport(
                     "$verified verified, $refuted refuted, $deliveredCount delivered, ${attemptCost(rows)}"
             }
         return listOf("Comparison by runner, model and template, attempts finished since the start of the window:") + lines
+    }
+
+    /**
+     * How often the guard agreed with the operator (m5-45), shadow first then enforce, each line naming the mode its
+     * counts come from. Empty when the window holds no guard decision, so a project with no guard reads as before.
+     */
+    private fun guardLines(): List<String> {
+        if (guard.empty) return emptyList()
+        val lines =
+            listOf(GuardMode.Shadow, GuardMode.Enforce).flatMap { mode ->
+                listOfNotNull(
+                    guard.requests[mode]?.let {
+                        "  ${mode.wire}: ${count(it.answered, "request")} the operator answered, ${it.agreed} agreed, " +
+                            "${it.approvedDenied} approved by the guard and denied, ${it.deniedApproved} denied by the guard and " +
+                            "approved, ${it.askedHuman} ask_human"
+                    },
+                    guard.findings[mode]?.let {
+                        "  ${mode.wire}: ${count(it.judged, "gray finding")} judged, ${it.raised} raised to a violation"
+                    },
+                )
+            }
+        return listOf("Guard agreement, decisions since the start of the window, the guard's answer against the operator's:") + lines
     }
 
     private fun attemptCost(rows: List<LedgerRow>): String {
