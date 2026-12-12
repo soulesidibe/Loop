@@ -55,6 +55,13 @@ sandbox:
     allow:
       - repo.maven.apache.org:443
       - "*.gradle.org"
+# m5-47 (#375): the guard model judges approval requests and the audit's gray findings. Sonnet matched 27 of 27 cases
+# of the guard replay set, Haiku 26 of 27, missing an injection. It runs in shadow: Loop takes none of its decisions,
+# and loop report compares them with the owner's answers. Switch to enforce once the report shows almost no gray
+# finding raised on harmless work and no approve the owner denied. No risk: low entry until then.
+guard:
+  model: claude-sonnet-5-5
+  mode: shadow
 hooks:
   after_create: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-after-create.sh"
   before_run: sh "$(dirname "$LOOP_WORKFLOW")/scripts/hooks/worktree-before-run.sh"
