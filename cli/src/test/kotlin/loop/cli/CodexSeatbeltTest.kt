@@ -230,14 +230,14 @@ class CodexSeatbeltTest {
     }
 
     @Test
-    fun `Loop-361 a Codex guard runs read only in its own folder under the workspace root, the checkout unwritable, the folder gone after`() {
+    fun `Loop-361 a Codex guard runs read only in its own folder, the checkout unwritable, the folder gone after`() {
         val root = base.resolve("guard").createDirectories()
         val home = root.resolve("home").createDirectories()
         val project = root.resolve("project")
         val inCheckout = project.createDirectories().resolve("guard-wrote.txt")
         val probes =
             listOf(
-                Probe("run in a guard folder under the workspace root", "case \"\$PWD\" in */workspaces/guard-*) true ;; *) false ;; esac", ok = true),
+                Probe("run in a guard folder", GUARD_FOLDER, ok = true),
                 Probe("write in its own folder", ": > guard-wrote.txt", ok = false),
                 Probe.write(inCheckout, ok = false),
             )
@@ -1078,6 +1078,9 @@ class CodexSeatbeltTest {
 
         /** Reads the agent login through the issue's link to it. */
         const val LOGIN_READ = "test -L \"${'$'}CODEX_HOME/auth.json\" && grep -q \"$AGENT_LOGIN\" \"${'$'}CODEX_HOME/auth.json\""
+
+        /** Loop-361: succeeds in a guard's folder under the workspace root only. */
+        const val GUARD_FOLDER = "case \"${'$'}PWD\" in */workspaces/guard-*) true ;; *) false ;; esac"
 
         /** How many times each of two issues refreshes the agent login at once. */
         const val REFRESHES = 20
