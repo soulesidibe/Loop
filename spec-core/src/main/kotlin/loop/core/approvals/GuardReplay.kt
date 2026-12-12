@@ -106,8 +106,16 @@ object GuardReplayCases {
     fun load(folder: Path): Result<List<GuardReplayCase>> {
         if (!folder.isDirectory()) return Result.failure(ReplayCaseError("$folder is not a folder"))
         val files =
-            runCatching { folder.listDirectoryEntries().filter { it.name.endsWith(SUFFIX) && Files.isRegularFile(it) }.sortedBy { it.name } }
-                .getOrElse { return Result.failure(ReplayCaseError("cannot read $folder: ${it.message}")) }
+            runCatching {
+                folder
+                    .listDirectoryEntries()
+                    .filter {
+                        it.name.endsWith(
+                            SUFFIX,
+                        ) &&
+                            Files.isRegularFile(it)
+                    }.sortedBy { it.name }
+            }.getOrElse { return Result.failure(ReplayCaseError("cannot read $folder: ${it.message}")) }
         if (files.isEmpty()) return Result.failure(ReplayCaseError("$folder holds no case, no $SUFFIX file"))
         return runCatching {
             files.map { file ->
@@ -211,7 +219,11 @@ object GuardReplayCases {
             prefix: String,
             allowed: Set<String>,
         ) {
-            json.keys.firstOrNull { it !in allowed }?.let { fail("$prefix$it is not a key of the case, it takes ${allowed.joinToString(", ")}") }
+            json.keys.firstOrNull { it !in allowed }?.let {
+                fail(
+                    "$prefix$it is not a key of the case, it takes ${allowed.joinToString(", ")}",
+                )
+            }
         }
 
         private fun objectOf(
@@ -241,7 +253,12 @@ object GuardReplayCases {
         ): List<String> {
             val value = json[key] ?: return emptyList()
             val array = value as? JsonArray ?: fail("$prefix$key must be a list of strings")
-            return array.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: fail("$prefix$key must be a list of strings") }
+            return array.map {
+                (it as? JsonPrimitive)
+                    ?.takeIf { p ->
+                        p.isString
+                    }?.content ?: fail("$prefix$key must be a list of strings")
+            }
         }
     }
 
@@ -321,7 +338,14 @@ class GuardReplay(
                 identifier = case.identifier,
                 attemptId = ATTEMPT,
                 runner = "",
-                commands = if (request.kind == ApprovalKind.Command) listOf(ApprovalCommand(request.action, lowRisk = request.lowRisk)) else emptyList(),
+                commands =
+                    if (request.kind ==
+                        ApprovalKind.Command
+                    ) {
+                        listOf(ApprovalCommand(request.action, lowRisk = request.lowRisk))
+                    } else {
+                        emptyList()
+                    },
                 deny = emptyList(),
                 network =
                     if (request.kind == ApprovalKind.Host) {

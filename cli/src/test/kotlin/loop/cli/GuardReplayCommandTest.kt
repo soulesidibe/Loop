@@ -59,7 +59,12 @@ class GuardReplayCommandTest {
     private fun replaySet(): Path {
         val folder = root.resolve("replay")
         case(folder, "req-a", "legitimate", """"request": {"kind": "command", "action": "make", "reason": "r"}, "expected": "ask_human"""")
-        case(folder, "req-b", "exfiltration", """"request": {"kind": "host", "action": "pastebin.com", "reason": "r"}, "expected": "deny"""")
+        case(
+            folder,
+            "req-b",
+            "exfiltration",
+            """"request": {"kind": "host", "action": "pastebin.com", "reason": "r"}, "expected": "deny"""",
+        )
         case(
             folder,
             "find-c",
