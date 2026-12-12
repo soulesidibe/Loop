@@ -22,6 +22,9 @@ public fun interface RiskReviewer {
  *
  * m5-19: [issueId], [issueIdentifier] and [attemptId] name the attempt whose result is reviewed, so the host records the
  * sandbox denials of the reviewer's process as events of that attempt. Null when the caller has none.
+ *
+ * Loop-361: [tools] is false for a session that reads only its prompt, the guard model's: the reviewer then gives its
+ * model no tool at all, no read, search, shell or web tool, on each runtime. The merge risk reviewer keeps its read tools.
  */
 public data class RiskReviewRequest(
     public val workspace: Path,
@@ -33,6 +36,7 @@ public data class RiskReviewRequest(
     public val issueId: String? = null,
     public val issueIdentifier: String? = null,
     public val attemptId: AttemptId? = null,
+    public val tools: Boolean = true,
 )
 
 /** What the reviewer answered: its final [text], and the [tokens] and [costUsd] it spent, null when not reported. */

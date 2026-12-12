@@ -31,8 +31,9 @@ import kotlin.io.path.writeText
  * --model <reviewer> --permission-mode plan --allowedTools Read,Grep,Glob --disallowedTools <writers> --settings <file>`
  * in the workspace, the prompt on stdin. Plan mode and the tool lists keep it from writing. The generated settings state
  * the workflow's [denyList], like an agent's (Loop-163), and deny reads under the holdout folder unless the sandbox
- * profile already denies it at the kernel level (leaving it out keeps Claude Code from probing it at startup). It is
- * isolated from the workspace it judges: `--setting-sources user` loads no project or local settings,
+ * profile already denies it at the kernel level (leaving it out keeps Claude Code from probing it at startup). A
+ * request with no [RiskReviewRequest.tools], the guard model's (Loop-361), gets `--tools ""` in place of
+ * `--allowedTools`, so its model has no built in tool, read tools included. It is isolated from the workspace it judges: `--setting-sources user` loads no project or local settings,
  * `--strict-mcp-config` with an empty `--mcp-config` starts no MCP server, `--disable-slash-commands` loads no skill,
  * and the env turns off CLAUDE.md and the auto memory. Its env is the agent
  * env policy, of [hostEnv] only the basic names, [allowedEnvNames] and [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11),
@@ -79,7 +80,7 @@ class ClaudeCodeRiskReviewer internal constructor(
             mcp.writeText(EMPTY_MCP_CONFIG)
             val argv =
                 listOf(command, "-p", "--output-format", "json", "--model", request.model, "--permission-mode", "plan") +
-                    listOf("--allowedTools", READ_TOOLS, "--disallowedTools", WRITE_TOOLS, "--settings", settings.toString()) +
+                    tools(request.tools) + listOf("--settings", settings.toString()) +
                     listOf("--setting-sources", "user", "--strict-mcp-config", "--mcp-config", mcp.toString(), "--disable-slash-commands")
             val allowed = allowedEnvNames + ClaudeCodeSettings.RUNTIME_ENV_NAMES
             val base = agentEnvironment(allowed = allowed, host = hostEnv) + ISOLATION_ENV + ClaudeCodeSettings.LOOP_ENV
@@ -141,6 +142,17 @@ class ClaudeCodeRiskReviewer internal constructor(
             deleteSettings(settingsDir)
         }
     }
+
+    /**
+     * The tool flags: the read tools allowed and the writers refused, or with no [tools] (Loop-361, the guard model) no
+     * built in tool at all, `--tools ""`, and every read tool and writer refused besides.
+     */
+    private fun tools(tools: Boolean): List<String> =
+        if (tools) {
+            listOf("--allowedTools", READ_TOOLS, "--disallowedTools", WRITE_TOOLS)
+        } else {
+            listOf("--tools", "", "--disallowedTools", "$READ_TOOLS,$WRITE_TOOLS")
+        }
 
     /**
      * The answer of [process]: the prompt is written on a thread of its own and the exit is awaited without blocking, so

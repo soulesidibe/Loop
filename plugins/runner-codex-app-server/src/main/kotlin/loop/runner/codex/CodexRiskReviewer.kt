@@ -28,7 +28,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * command and file change approval is declined, and the holdout folder of [settings] is refused by the runner's rules.
  * Codex still runs the commands it holds as known safe (`cat`, `rg`, `git diff`, `git show`) without asking, which is
  * all a reviewer reads with; such a read of the holdout folder is not refused, the gap the Codex runner has (m3-20).
- * No Loop tool is declared, since the review's attempt env is empty.
+ * No Loop tool is declared, since the review's attempt env is empty. A request with no [RiskReviewRequest.tools], the
+ * guard model's (Loop-361), runs [CodexAppServerSettings.noTools]: its thread has no shell, image or web search tool.
  *
  * The answer is the text of the turn's last completed agent message, its `final_answer` phase preferred, with the
  * session's tokens from `thread/tokenUsage/updated` and no cost, which Codex does not report. A turn past
@@ -57,6 +58,7 @@ class CodexRiskReviewer(
             settings.copy(
                 model = request.model,
                 readOnly = true,
+                noTools = !request.tools,
                 turnTimeout = request.timeoutMs.coerceIn(1, CodexAppServerSettings.MAX_TIMEOUT_MS).milliseconds,
             )
         val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames, runnerSandbox = runnerSandbox)

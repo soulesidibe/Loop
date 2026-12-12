@@ -163,6 +163,12 @@ internal class StartupHandshake(
      * `AGENTS.md` and skills, so a planted one never reaches the review.
      */
     private val sandboxed: Boolean = false,
+    /**
+     * Loop-361: the guard model's thread, which reads only its prompt: its `config` turns off the features of the tools
+     * that read, [NO_TOOLS_FEATURES_OFF], and the web search. `shell_tool` off takes the shell away, `unified_exec`
+     * included. Checked on codex 0.167.0 with `codex -c features.shell_tool=false features list`.
+     */
+    private val noTools: Boolean = false,
 ) {
     private val codexReadOnly: Boolean get() = readOnly && !sandboxed
     private val sandbox: SandboxMode get() = if (codexReadOnly) READ_ONLY_SANDBOX else SANDBOX
@@ -442,7 +448,15 @@ internal class StartupHandshake(
                 put(PROJECT_DOC_MAX_BYTES, 0)
                 put(SKILLS, buildJsonObject { put(INCLUDE_INSTRUCTIONS, false) })
             }
+            // Loop-361: the guard's thread goes without the tools that read.
+            if (noTools) {
+                put(WEB_SEARCH, WEB_SEARCH_DISABLED)
+                put(FEATURES, features(NO_TOOLS_FEATURES_OFF))
+            }
         }
+
+    /** The `features` table that turns each of [names] off. */
+    private fun features(names: List<String>): JsonObject = buildJsonObject { names.forEach { put(it, false) } }
 
     /**
      * The `config` of a strict thread: [baseConfig], each of [names] disabled, and the features off that bring MCP
@@ -456,7 +470,7 @@ internal class StartupHandshake(
             baseConfig() +
                 mapOf(
                     MCP_SERVERS to JsonObject(names.sorted().associateWith { buildJsonObject { put("enabled", false) } }),
-                    "features" to buildJsonObject { STRICT_FEATURES_OFF.forEach { put(it, false) } },
+                    FEATURES to features(STRICT_FEATURES_OFF + if (noTools) NO_TOOLS_FEATURES_OFF else emptyList()),
                 ),
         )
 
@@ -553,6 +567,16 @@ internal class StartupHandshake(
 
         /** The Codex features a strict thread turns off, see [strictConfig]. */
         private val STRICT_FEATURES_OFF = listOf("apps", "plugins", "computer_use")
+
+        /** Loop-361: the features of the tools a guard's thread goes without, every one a read of the machine. */
+        private val NO_TOOLS_FEATURES_OFF = listOf("shell_tool", "unified_exec", "view_image", "image_generation", "browser_use")
+
+        /** The config table of Codex's features. */
+        private const val FEATURES = "features"
+
+        /** Loop-361: the config key of Codex's web search, and its value that turns it off. */
+        private const val WEB_SEARCH = "web_search"
+        private const val WEB_SEARCH_DISABLED = "disabled"
 
         /**
          * The member of `thread/start` and `thread/resume` that declares the client tools (m3-22, bl-212), experimental
