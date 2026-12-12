@@ -248,7 +248,7 @@ class AgySeatbeltTest {
     }
 
     @Test
-    fun `Loop-361 an agy guard runs read only in its own folder under the workspace root, the checkout unwritable, the folder gone after`() {
+    fun `Loop-361 an agy guard runs read only in its own folder, the checkout unwritable, the folder gone after`() {
         val root = base.resolve("guard").createDirectories()
         val home = root.resolve("home").createDirectories()
         val loopHome = home.resolve(".loop").createDirectories()
