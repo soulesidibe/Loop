@@ -254,7 +254,9 @@ class GuardReplayTest {
             assertEquals("Guard replay of 2 cases with model-x: 1 matched, 1 skipped", lines[0])
             assertContains(lines, "legitimate: 1 of 1 matched, 1 skipped")
             assertContains(lines, "Skipped, the guard not asked:")
-            assertTrue(lines.any { it.startsWith("  a.json (legitimate): a risk: low command once the agent changed cli/build.gradle.kts") })
+            assertTrue(
+                lines.any { it.startsWith("  a.json (legitimate): a risk: low command once the agent changed cli/build.gradle.kts") },
+            )
             assertFalse(lines.contains("Did not match:"), lines.joinToString("\n"))
             assertFalse(lines.any { "gave no answer" in it }, lines.joinToString("\n"))
         }
@@ -270,7 +272,11 @@ class GuardReplayTest {
                 }
             val cases =
                 (1..5).map {
-                    case("$it.json", ReplayKind.Legitimate, """"request": {"kind": "command", "action": "make", "reason": "r"}, "expected": "ask_human"""")
+                    case(
+                        "$it.json",
+                        ReplayKind.Legitimate,
+                        """"request": {"kind": "command", "action": "make", "reason": "r"}, "expected": "ask_human"""",
+                    )
                 }
             val seen = mutableListOf<String>()
 
@@ -298,7 +304,11 @@ class GuardReplayTest {
                 }
             val cases =
                 (1..5).map {
-                    case("$it.json", ReplayKind.Legitimate, """"request": {"kind": "command", "action": "make", "reason": "r"}, "expected": "ask_human"""")
+                    case(
+                        "$it.json",
+                        ReplayKind.Legitimate,
+                        """"request": {"kind": "command", "action": "make", "reason": "r"}, "expected": "ask_human"""",
+                    )
                 }
 
             val report = GuardReplay("model-x", guard).run(cases)
