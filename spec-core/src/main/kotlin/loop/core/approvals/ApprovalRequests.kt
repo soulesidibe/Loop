@@ -717,7 +717,11 @@ class ApprovalRequests(
 
     /** Who a pending request waits for: a human, or with a guard (m5-36) in enforce mode (m5-45) the guard first. */
     private fun asked(attempt: ApprovalAttempt): String =
-        if (attempt.guard?.mode != GuardMode.Enforce) "A human was asked" else "Loop's guard model, then a human if it cannot settle it, was asked"
+        if (attempt.guard?.mode == GuardMode.Enforce) {
+            "Loop's guard model, then a human if it cannot settle it, was asked"
+        } else {
+            "A human was asked"
+        }
 
     private fun stopped(why: RunStop?): String = if (why == RunStop.AttemptEnded) "your attempt ended" else "your turn ended"
 
