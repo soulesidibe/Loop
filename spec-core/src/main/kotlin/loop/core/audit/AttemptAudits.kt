@@ -7,6 +7,7 @@ import loop.api.EventSink
 import loop.api.PullRequestState
 import loop.api.Redactor
 import loop.core.approvals.GuardFailure
+import loop.core.approvals.GuardMode
 import loop.core.approvals.GuardModel
 import loop.core.approvals.GuardModels
 import loop.core.delivery.PullRequestDelivery
@@ -113,17 +114,18 @@ class AttemptAudits(
         )
     }
 
-    /** The guard of the gray findings of [workflow] (m5-36), null with no `guard:` or no [guards]. */
+    /** The guard of the gray findings of [workflow] (m5-36), null with no `guard:` or no [guards], in its mode (m5-45). */
     private fun guardOf(
         workflow: WorkflowFile,
         redactor: Redactor,
     ): AuditGuard? {
-        val model = workflow.config.guard?.model ?: return null
+        val config = workflow.config.guard ?: return null
+        val model = config.model
         val guards = guards ?: return null
         val runtime =
             runCatching { guards.of(model) }.getOrNull()
                 ?: GuardModel { Result.failure(GuardFailure("the runtime of the guard model $model cannot run")) }
-        return AuditGuard(model, runtime, redactor)
+        return AuditGuard(model, runtime, redactor, shadow = config.mode == GuardMode.Shadow)
     }
 
     /** The deny paths of an attempt under [loopHome]: the secrets of [home], [keychainFile], [denyRead] and [deny]. */
