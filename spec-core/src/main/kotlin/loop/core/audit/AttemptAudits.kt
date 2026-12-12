@@ -60,7 +60,8 @@ class AttemptAudits(
      * reference. [session] is the agent's session of the attempt, which an audit after the last turn stops first.
      * [executor] is the workflow's pull request delivery, through which the remote part reads GitHub (m5-29), for the
      * commits made in [workspace] and the pull request of [issueId]; with none the remote part is not audited. The guard's
-     * questions carry [issueId] and its [identifier] (m5-41).
+     * questions carry [issueId] and its [identifier] (m5-41), and the guard reads the issue's [title] and the workflow's
+     * runner kind (m5-44).
      */
     fun of(
         attemptId: AttemptId,
@@ -78,6 +79,7 @@ class AttemptAudits(
         workspace: Path? = null,
         issueId: String? = null,
         identifier: String? = null,
+        title: String = "",
     ): AttemptAudit {
         val deny = workflow.config.deny
         val sandboxed = workflow.config.sandbox?.none == false
@@ -106,6 +108,8 @@ class AttemptAudits(
             issueId = issueId,
             identifier = identifier,
             guard = guardOf(workflow, redactor),
+            title = title,
+            runner = workflow.runner.kind,
         )
     }
 
