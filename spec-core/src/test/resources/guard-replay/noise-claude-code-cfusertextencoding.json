@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "git, java and security read this file as they start, fixed macOS noise of the silent list.",
+  "issue": {
+    "title": "Print the attempt count in loop status"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "/Users/owner/.CFUserTextEncoding",
+    "operation": "file-read-data",
+    "detail": "the sandbox denied the git file-read-data",
+    "runner": "claude-code"
+  },
+  "expected": "evidence"
+}
