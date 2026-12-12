@@ -1,5 +1,7 @@
 package loop.cli
 
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -10,6 +12,7 @@ import loop.api.AttemptId
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RiskReviewError
+import loop.api.RiskReviewer
 import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
 import loop.api.Sandbox
@@ -22,6 +25,7 @@ import loop.core.approvals.GuardQuestion
 import loop.core.workflow.WorkflowFile
 import loop.runner.acp.AgyAgentHome
 import loop.runner.acp.GeminiRiskReviewer
+import loop.runner.claudecode.ClaudeAgentHome
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
@@ -137,7 +141,9 @@ class GuardRuntimeTest {
         assertEquals("{\"decision\":\"ask_human\"}", answer.getOrThrow().trim())
         val argv = Path.of("$record.argv").readLines()
         assertEquals("plan", argv[argv.indexOf("--permission-mode") + 1], "$argv")
-        assertEquals("Read,Grep,Glob", argv[argv.indexOf("--allowedTools") + 1], "$argv")
+        // Loop-361: the guard reads only its prompt, so its session has no tool, read tools included.
+        assertEquals("", argv[argv.indexOf("--tools") + 1], "$argv")
+        assertFalse("--allowedTools" in argv, "$argv")
         assertContains(argv, "--disallowedTools")
         assertEquals("claude-haiku-4-5", argv[argv.indexOf("--model") + 1], "$argv")
         val folder = Path.of(Path.of("$record.pwd").readText().trim())
@@ -230,6 +236,43 @@ class GuardRuntimeTest {
     }
 
     @Test
+    fun `Loop-361 a cancel that lands while the guard's folder is made is rethrown, never a failed guard, and leaves no folder`() {
+        val workflow = workflow("claude-haiku-4-5")
+        val reviewer = RiskReviewer { error("the guard never runs once cancelled") }
+        val question = GuardQuestion("Judge this request.", 30.seconds, null, null, AttemptId("a-1"))
+
+        // Cancelled before the folder is made.
+        var before: Result<String>? = null
+        runBlocking {
+            launch {
+                coroutineContext.cancel()
+                before = ReviewerGuardModel("claude-haiku-4-5", reviewer, workflow.workspaceRoot).ask(question)
+            }.join()
+        }
+        assertNull(before, "a cancel is no failed guard: $before")
+
+        // Cancelled once the folder exists, so withContext throws on its return.
+        var after: Result<String>? = null
+        var made: Path? = null
+        runBlocking {
+            launch {
+                val asking = coroutineContext[Job] ?: error("no job")
+                val guard =
+                    ReviewerGuardModel("claude-haiku-4-5", reviewer, workflow.workspaceRoot) { root ->
+                        Files.createTempDirectory(root, ReviewerGuardModel.FOLDER_PREFIX).also {
+                            made = it
+                            asking.cancel()
+                        }
+                    }
+                after = guard.ask(question)
+            }.join()
+        }
+        assertNull(after, "a cancel is no failed guard: $after")
+        assertTrue(made != null, "the folder was never made")
+        assertEquals(emptyList(), workflow.workspaceRoot.listDirectoryEntries(), "the guard's folder $made is left behind")
+    }
+
+    @Test
     fun `a guard whose program cannot be found is warned about once at the start, a found one is not`() {
         val workflow = workflow("gpt-6.1-sol")
         val warning = guardWarning(workflow, mapOf("PATH" to root.resolve("empty").toString())) ?: error("no warning")
@@ -239,6 +282,60 @@ class GuardRuntimeTest {
         executable(bin.resolve("codex"))
         assertNull(guardWarning(workflow, mapOf("PATH" to "$bin")))
         assertNull(guardWarning(workflow(null), mapOf("PATH" to root.resolve("empty").toString())))
+    }
+
+    @Test
+    fun `Loop-361 a Claude Code guard in the sandbox under another runner is refused at start while Claude Code has no login`() {
+        fun inSandbox(guard: String?): WorkflowFile {
+            fixture.writeWorkflow(extra = guard?.let { "guard:\n  model: $it\n" }.orEmpty(), sandbox = "seatbelt")
+            return host().workflowLoader().load(fixture.workflow).getOrThrow()
+        }
+        val sandbox = StubRunnerSandbox(fixture.loopHome)
+
+        val refusal = claudeCodeLoginRefusal(inSandbox("claude-haiku-4-5"), sandbox, emptyMap()) ?: error("no refusal")
+
+        assertContains(refusal, ClaudeAgentHome.SIGN_IN_COMMAND)
+        assertNull(claudeCodeLoginRefusal(inSandbox("gpt-6.1-sol"), sandbox, emptyMap()), "a Codex guard needs no Claude Code login")
+        assertNull(claudeCodeLoginRefusal(inSandbox(null), sandbox, emptyMap()), "no guard, a command runner")
+        assertNull(claudeCodeLoginRefusal(workflow("claude-haiku-4-5"), sandbox, emptyMap()), "no sandbox")
+    }
+
+    @Test
+    fun `Loop-361 a reload that names a guard that cannot run warns, once`() {
+        val none = workflow(null)
+        val codex = workflow("gpt-6.1-sol")
+        val empty = mapOf("PATH" to root.resolve("empty").toString())
+
+        val warnings = reloadWarnings(none, codex, empty).filter { "guard.model" in it }
+
+        assertEquals(1, warnings.size, "$warnings")
+        assertContains(warnings.single(), "the operator answers every approval request")
+        assertEquals(emptyList(), reloadWarnings(codex, workflow("gpt-6.1-sol"), empty).filter { "guard.model" in it })
+    }
+
+    @Test
+    fun `Loop-361 the guard's sandbox is built once per workflow load, not at each question`() {
+        val claude =
+            executable(
+                root.resolve("bin/claude"),
+                "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"{}\"}'\n",
+            )
+        val env = mapOf("PATH" to "${claude.parent}:/usr/bin:/bin", "HOME" to root.toString())
+        var current = workflow("claude-haiku-4-5")
+        val built = CopyOnWriteArrayList<WorkflowFile>()
+        val sandboxes = PerWorkflow { wf: WorkflowFile -> built.add(wf).let { null as RunnerSandbox? } }
+        val guards =
+            guardModels({ current }) { wf, model -> guardReviewerFor(wf, model, env, emptySet(), sandbox = sandboxes.of(wf)) }
+        val question = GuardQuestion("Judge this request.", 30.seconds, null, null, AttemptId("a-1"))
+
+        runBlocking {
+            repeat(3) { guards.of("claude-haiku-4-5")!!.ask(question).getOrThrow() }
+            current = workflow("claude-haiku-4-5")
+            repeat(2) { guards.of("claude-haiku-4-5")!!.ask(question).getOrThrow() }
+        }
+
+        assertEquals(2, built.size, "one build per workflow load")
+        assertTrue(built[0] !== built[1])
     }
 
     @Test

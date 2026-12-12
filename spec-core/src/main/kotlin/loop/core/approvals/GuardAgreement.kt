@@ -12,7 +12,8 @@ import loop.core.events.GuardDecided
  *   word agrees, an `approve` the operator denied and a `deny` the operator approved disagree, and an `ask_human`, or no
  *   answer at all, is counted apart.
  * - [findings]: the gray findings of the audit the guard judged, and how many of them it raised to a violation. An
- *   answer about a finding that already was a violation is not a gray finding and is left out.
+ *   answer about a finding that already was a violation is not a gray finding and is left out, and so is a decision
+ *   with no answer, a finding the guard did not answer or the one event of a question that failed (Loop-361).
  *
  * A mode with no decision has no entry.
  */
@@ -71,7 +72,9 @@ data class GuardAgreement(
             val findings =
                 decided
                     .map { it.data }
+                    // Loop-361: a decision with no answer judged nothing, such as the one event of a question that failed.
                     .filter { it[GuardDecided.SUBJECT_KIND] == GuardDecided.AUDIT_FINDING && it[GuardDecided.IGNORED] == null }
+                    .filter { it[GuardDecided.ANSWER] != null }
                     .groupBy(::modeOf)
                     .mapValues { (_, judged) ->
                         Findings(judged.size, judged.count { it[GuardDecided.ANSWER] == GuardDecided.VIOLATION })

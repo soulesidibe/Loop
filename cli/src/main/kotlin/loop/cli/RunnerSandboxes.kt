@@ -421,6 +421,9 @@ class ReviewerDenials(
  * than `none`, `loop run` refuses to start while Claude Code's agent home under `LOOP_HOME` has no keychain, or its
  * keychain holds no login item, see [agentLoginRefusal]. Never through `claude auth status`, which loads the home's
  * config. Null when Claude Code can start.
+ *
+ * Loop-361: a Claude Code merge risk reviewer that runs or a Claude Code guard model ([reviewerRuntimes]) is checked
+ * too, whatever the runner, since it reads its login from the same agent keychain.
  */
 fun claudeCodeLoginRefusal(
     workflow: WorkflowFile,
@@ -428,7 +431,8 @@ fun claudeCodeLoginRefusal(
     hostEnv: Map<String, String>,
     security: ((AgentHome) -> SecurityCommand)? = null,
 ): String? {
-    if (workflow.runner.kind != ClaudeCodeSettings.KIND) return null
+    val reviewer = RiskReviewerRuntime.ClaudeCode in reviewerRuntimes(workflow)
+    if (workflow.runner.kind != ClaudeCodeSettings.KIND && !reviewer) return null
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
     return agentLoginRefusal(ClaudeAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
 }

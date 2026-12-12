@@ -1055,7 +1055,9 @@ fun reloadWarnings(
         shortSecretNames(reloaded, env)
             .filter { it !in known }
             .map(::shortSecretWarning)
-    return tracker + unknown + short
+    // Loop-361: a guard model a reload names that cannot run is warned about as at startup, once while it stays so.
+    val guard = guardWarning(reloaded, env)?.takeIf { it != guardWarning(previous, env) }
+    return tracker + unknown + short + listOfNotNull(guard)
 }
 
 private fun secretRefs(

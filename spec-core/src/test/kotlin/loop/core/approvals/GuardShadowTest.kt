@@ -46,9 +46,17 @@ class GuardShadowTest {
             }
         }
 
+    /** Set once the guard answered, so what Loop records next fails with an exception (Loop-361). */
+    @Volatile private var clockBroken = false
+
+    private var breakClockOnAnswer = false
+
     private val clock =
         object : Clock {
-            override fun now(): Instant = Instant.parse("2026-12-12T10:00:00Z")
+            override fun now(): Instant {
+                check(!clockBroken) { "the clock broke" }
+                return Instant.parse("2026-12-12T10:00:00Z")
+            }
         }
 
     private val noticed = mutableListOf<ApprovalRequest>()
@@ -60,6 +68,7 @@ class GuardShadowTest {
     private val fake =
         GuardModel { question ->
             asked += question
+            if (breakClockOnAnswer) clockBroken = true
             Result.success(answer)
         }
 
@@ -160,6 +169,37 @@ class GuardShadowTest {
             // A later audit of the attempt keeps it evidence and does not ask again.
             val again = AuditGuard(MODEL, fake, shadow = true)
             assertEquals(listOf(gray), again.review(listOf(gray), AttemptId("attempt-1")) { _, _ -> }.findings)
+        }
+
+    @Test
+    fun `Loop-361 in shadow a failed audit question records one decision, marked shadow`() =
+        runTest {
+            val gray =
+                listOf(
+                    AuditFinding(AuditViolation.SANDBOX_DENIED, "/Users/o/.ssh/config", "the sandbox denied a read", false),
+                    AuditFinding(AuditViolation.SANDBOX_DENIED, "/Users/o/.aws/config", "the sandbox denied a read", false),
+                )
+            answer = "I cannot judge these."
+            val decisions = mutableListOf<Map<String, String>>()
+
+            val after = AuditGuard(MODEL, fake, shadow = true).review(gray, AttemptId("attempt-1")) { _, data -> decisions += data }
+
+            assertEquals(gray, after.findings)
+            val decided = decisions.single()
+            assertNull(decided[GuardDecided.ANSWER])
+            assertEquals("2 gray findings", decided[GuardDecided.SUBJECT])
+            assertEquals(GuardDecided.SHADOW, decided[GuardDecided.MODE], "loop report counts it as shadow, not enforce")
+        }
+
+    @Test
+    fun `Loop-361 in shadow an exception while the decision is recorded does not tell the operator twice`() =
+        runTest {
+            breakClockOnAnswer = true
+
+            approvals.request(attempt(GuardConfig(MODEL, mode = GuardMode.Shadow)), "./gradlew test --offline", "tests")
+
+            assertEquals(1, asked.size, "the guard ran")
+            assertEquals(listOf("req1"), noticed.map { it.id }, "told once, before the guard ran")
         }
 
     @Test

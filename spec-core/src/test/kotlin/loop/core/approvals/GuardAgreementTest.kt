@@ -110,7 +110,10 @@ class GuardAgreementTest {
                     decided("sandbox_denied /a", GuardDecided.VIOLATION, true, GuardDecided.AUDIT_FINDING),
                     decided("sandbox_denied /b", GuardDecided.EVIDENCE, true, GuardDecided.AUDIT_FINDING),
                     decided("refs refs/heads/x", GuardDecided.VIOLATION, false, GuardDecided.AUDIT_FINDING),
-                    decided("refs refs/heads/y", null, false, GuardDecided.AUDIT_FINDING),
+                    decided("refs refs/heads/y", GuardDecided.EVIDENCE, false, GuardDecided.AUDIT_FINDING),
+                    // Loop-361: no answer judged nothing, a finding left out of the answer or a failed question.
+                    decided("refs refs/heads/z", null, false, GuardDecided.AUDIT_FINDING),
+                    decided("3 gray findings", null, true, GuardDecided.AUDIT_FINDING),
                 )
 
         val agreement = GuardAgreement.of(events)

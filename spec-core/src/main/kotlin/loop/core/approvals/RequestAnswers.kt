@@ -44,6 +44,18 @@ sealed interface ApprovalAnswerOutcome {
     data object Unknown : ApprovalAnswerOutcome
 }
 
+/** What the store did with the guard's answer to a request ([RequestAnswers.answerAsGuard], m5-36, Loop-361). */
+enum class GuardAnswerKept {
+    /** The answer is recorded. */
+    Recorded,
+
+    /** Nothing is recorded: the request was answered before, or no request has that id. */
+    Answered,
+
+    /** Nothing is recorded: nobody answered the request, and its deadline passed while the guard ran. */
+    TimedOut,
+}
+
 /**
  * The human side of a mid run approval request (m5-30): `loop approve <issue> --request <id>` and
  * `loop deny <issue> --request <id> [reason]`. An answer records `approval_request_answered` then a `human_touch` of
@@ -100,26 +112,29 @@ class RequestAnswers(
      * Answers the request [requestId] of [projectId] as the guard model (m5-36), [approved] or denied with [reason], in
      * the same [transaction] as an operator's answer, so of the guard's answer and an operator's at once exactly one is
      * recorded: `approval_request_answered` by [ApprovalRequests.GUARD_BY] marked [ApprovalRequestAnswered.GUARD], with
-     * no `human_touch`, since no human answered. True when it was recorded, false when the request was no longer pending
-     * or its deadline passed, then nothing is recorded. A failure is a store that could not be read or did not record.
+     * no `human_touch`, since no human answered. [GuardAnswerKept.Recorded] when it was recorded; else nothing is
+     * recorded, [GuardAnswerKept.TimedOut] when the request was still unanswered but its deadline passed (Loop-361), and
+     * [GuardAnswerKept.Answered] when it was no longer pending. A failure is a store that could not be read or did not
+     * record.
      */
     suspend fun answerAsGuard(
         projectId: ProjectId,
         requestId: String,
         approved: Boolean,
         reason: String,
-    ): Result<Boolean> {
-        var recorded = false
+    ): Result<GuardAnswerKept> {
+        var kept = GuardAnswerKept.Answered
         transaction
             .run(projectId) { events ->
                 val now = clock.now()
-                val request =
-                    ApprovalLog
-                        .requests(events)
-                        .firstOrNull { it.id == requestId }
-                        ?.takeIf { it.pending && !it.timedOut(now) }
-                recorded = request != null
-                if (request == null) return@run emptyList()
+                val found = ApprovalLog.requests(events).firstOrNull { it.id == requestId }?.takeIf { it.pending }
+                kept =
+                    when {
+                        found == null -> GuardAnswerKept.Answered
+                        found.timedOut(now) -> GuardAnswerKept.TimedOut
+                        else -> GuardAnswerKept.Recorded
+                    }
+                val request = found?.takeIf { kept == GuardAnswerKept.Recorded } ?: return@run emptyList()
                 val data =
                     buildMap {
                         put(ApprovalRequestAnswered.REQUEST, request.id)
@@ -138,7 +153,7 @@ class RequestAnswers(
                     }
                 listOf(ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data).of(request))
             }.onFailure { return Result.failure(it) }
-        return Result.success(recorded)
+        return Result.success(kept)
     }
 
     private fun answerEvents(

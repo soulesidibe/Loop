@@ -507,7 +507,9 @@ class RunCommand(
         val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.runs, workflow.config.deny.entries, denyMatch)
         approvalWarnings.forEach { warn(redactor.redact(it)) }
         // m5-36: the guard model, run as a read only reviewer of the runtime its name picks, in the reviewer profile.
-        // Its sandbox denials are recorded as events of the attempt it judges.
+        // Its sandbox denials are recorded as events of the attempt it judges. Loop-361: its sandbox is built once per
+        // workflow load.
+        val guardSandboxes = PerWorkflow { wf: WorkflowFile -> runnerSandboxFor(wf, host) }
         val guards =
             guardModels({ guardWorkflow.get() }) { wf, model ->
                 guardReviewerFor(
@@ -516,7 +518,7 @@ class RunCommand(
                     host.rawEnv,
                     agentEnvAllowedNames(wf),
                     holdoutDir,
-                    sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+                    sandbox = guardSandboxes.of(wf).getOrThrow(),
                     denials =
                         ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
                             sink.record(event).onFailure { error ->
@@ -632,7 +634,7 @@ class RunCommand(
                         allowedAt.set(agentEnvAllowedNames(reloaded))
                         guardWorkflow.set(reloaded)
                         // Loop-179: a command a reload adds to approvals.commands and the deny list is warned about too.
-                        reloadWarnings(previous, reloaded, host.rawEnv) +
+                        reloadWarnings(previous, reloaded, host.rawEnv).map(redactor::redact) +
                             approvalReloadWarnings(previous.config, reloaded.config, denyMatch).map(redactor::redact)
                     },
                     // m2-02: the retry queue, its counters and the claims survive a restart.

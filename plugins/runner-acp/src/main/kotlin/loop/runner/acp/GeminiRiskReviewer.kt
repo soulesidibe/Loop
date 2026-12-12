@@ -26,7 +26,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * strict MCP, the protected roots check and the env policy (of [hostEnv] the basic names and [allowedEnvNames], m5-11) are the runner's. Each
  * review sets the model of the request with `session/set_model` and runs [AcpSettings.readOnly]: every command and every
  * write, edit, delete or move is declined, reads and searches are allowed except under the holdout folder of [settings],
- * and no Loop tool is passed. A review never resumes, and its isolated folder is removed when it ends.
+ * and no Loop tool is passed. A request with no [RiskReviewRequest.tools], the guard model's (Loop-361), runs
+ * [AcpSettings.noTools]: every tool call is declined, reads and searches included. A review never resumes, and its isolated folder is removed when it ends.
  *
  * The answer is the text of the turn's last agent message, as for the Codex reviewer, with the session's tokens and no
  * cost, which ACP does not report. A message is a run of `agent_message_chunk` texts; a tool call, an update of one or a
@@ -52,6 +53,7 @@ class GeminiRiskReviewer(
                 model = request.model.trim().lowercase(Locale.ROOT),
                 strictMcp = true,
                 readOnly = true,
+                noTools = !request.tools,
                 turnTimeout = request.timeoutMs.coerceIn(1, AcpSettings.MAX_TIMEOUT_MS).milliseconds,
             )
         val runner = AcpRunner(reviewSettings, hostEnv, allowedEnvNames, runnerSandbox = runnerSandbox)

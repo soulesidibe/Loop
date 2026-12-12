@@ -285,6 +285,7 @@ class AcpRunner internal constructor(
                 // Loop-234: with no sandbox the agent's TMPDIR is the host's, shared, so only the workspace holds probes.
                 // The agent may split a command another way than a shell, so only a plain line of single spaces is read.
                 probes = KeychainProbes.of(ctx.workspace, hostEnv, quoted = false),
+                noTools = settings.noTools,
             )
         private val telemetry = AcpTelemetry(isAgyPreset = settings.isAgyPreset)
 
