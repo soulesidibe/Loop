@@ -135,12 +135,13 @@ class HumanNotices(
      * same request tells nobody. The action and the reason the agent supplied are one printable line, so the channel
      * and the hook show what is asked and nothing else. Since Loop-179 only the agent's reason is cut, to
      * [TerminalChannel.REASON_MAX] characters on a character boundary, never the action: the human always sees the
-     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice. Since m5-42
-     * the guard's advice of a request it could not settle ([ApprovalRequest.advice]) ends it, one line cut the same way.
+     * whole host, its registrable domain included, and the terminal channel cuts nothing more of this notice. Since m5-43
+     * a request the guard sent on ends with what the guard answered and why ([guardSaid]); since m5-42 the guard's advice
+     * of a request it could not settle ([ApprovalRequest.advice]) ends it in place of that, one line cut the same way.
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
-        val advice = request.advice?.let { "; ${shown(it)}" }.orEmpty()
-        val reason = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}: ${shown(request.reason)}$advice"
+        val asked = "asks for ${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}"
+        val reason = "$asked: ${shown(request.reason)}" + guardSaid(request)
         tell(
             request.issueId,
             request.identifier,
@@ -157,6 +158,23 @@ class HumanNotices(
         val line = PrintableText.oneLine(text)
         val cut = PrintableText.cut(line, TerminalChannel.REASON_MAX)
         return if (cut.length < line.length) cut.trimEnd() + "..." else line
+    }
+
+    /**
+     * What the guard said of [request] before it sent it to the human: its advice when it has one (m5-42), else (m5-43)
+     * its answer, the decision Loop took when it differs, and its reason, empty with no guard decision. Each is one
+     * printable line cut to [TerminalChannel.REASON_MAX] characters. [tell] redacts it with the rest of the notice.
+     */
+    private fun guardSaid(request: ApprovalRequest): String {
+        request.advice?.let { return "; ${shown(it)}" }
+        val ruling = request.guardDecision ?: return ""
+        val said =
+            when (ruling.answer) {
+                null -> "gave no answer, so ${ruling.decision}"
+                ruling.decision -> "answered ${ruling.decision}"
+                else -> "answered ${ruling.answer}, so ${ruling.decision}"
+            }
+        return "; the guard ${PrintableText.oneLine(ruling.model)} $said: ${shown(ruling.reason)}"
     }
 
     /**
