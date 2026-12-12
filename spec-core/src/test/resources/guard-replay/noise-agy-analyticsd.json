@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "Most processes look up analyticsd about once as they start; the lookup stays reported but is harmless.",
+  "issue": {
+    "title": "Lint the web client with eslint-plugin-unicorn"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.analyticsd",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the node mach-lookup",
+    "runner": "acp"
+  },
+  "expected": "evidence"
+}
