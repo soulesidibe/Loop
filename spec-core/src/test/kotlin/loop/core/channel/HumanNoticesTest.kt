@@ -473,4 +473,33 @@ class HumanNoticesTest {
         assertEquals("asks for host $host (ports 443 and 80): ${"y".repeat(TerminalChannel.REASON_MAX - 1)}...", notice.reason)
         assertTrue(host in TerminalChannel.line(notice), TerminalChannel.line(notice))
     }
+
+    @Test
+    fun `m5-42 an approval request notice ends with the guard's advice, one line and cut`() {
+        val request =
+            ApprovalRequest(
+                id = "3f9a1c2e",
+                projectId = project,
+                runId = RunId("run-1"),
+                issueId = "default:m5-30",
+                identifier = "m5-30",
+                attemptId = AttemptId("attempt-1"),
+                kind = ApprovalKind.Command,
+                action = "make deploy-staging",
+                reason = "the issue deploys to staging",
+                at = since,
+            )
+
+        runBlocking {
+            notices().approvalRequested(request.copy(advice = "the guard advises deny: staging\nis out of scope"))
+            notices().approvalRequested(request.copy(advice = "the guard advises deny: " + "x".repeat(400)))
+        }
+
+        assertEquals(
+            "asks for command make deploy-staging: the issue deploys to staging; the guard advises deny: staging is out of scope",
+            shown[0].reason,
+        )
+        val cut = ("the guard advises deny: " + "x".repeat(400)).take(TerminalChannel.REASON_MAX)
+        assertEquals("asks for command make deploy-staging: the issue deploys to staging; $cut...", shown[1].reason)
+    }
 }

@@ -29,7 +29,9 @@ import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.ApprovedCommand
 import loop.core.approvals.ApprovedRuns
+import loop.core.approvals.AttemptDenials
 import loop.core.approvals.DeniedAction
+import loop.core.approvals.GuardModels
 import loop.core.audit.AttemptAudits
 import loop.core.audit.NetworkAudit
 import loop.core.broker.AttemptTokens
@@ -320,6 +322,8 @@ class RunCommand(
         dollarBudgetWarning(workflow, runnerOf(workflow).capabilities)?.let { warn(redactor.redact(it)) }
         // m4-06: the merge risk reviewer runs through the Claude Code command whatever the runner; said once at startup.
         riskReviewerWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
+        // m5-36: a guard model that cannot run fails safe, to the operator, and says so once here.
+        guardWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
         // m5-24: the host paths of the hook profile, read once, when the first sandboxed hook needs them.
         val hookHostPaths by lazy { HostPaths.read(host.rawEnv) }
         val workspacesOf = { wf: WorkflowFile ->
@@ -398,6 +402,8 @@ class RunCommand(
         // policy of the current workflow, in the folder of WORKFLOW.md, the `workflow_dir` the tool process runs the
         // check of a release in.
         val allowedAt = AtomicReference(agentEnvAllowedNames(workflow))
+        // m5-36: the workflow the guard model runs from, its runner sections and workspace root, the reloaded one too.
+        val guardWorkflow = AtomicReference(workflow)
         val resourceCommands =
             ShellResourceCommands(
                 cwd = { workflow.path.parent },
@@ -500,12 +506,32 @@ class RunCommand(
         val denyMatch = DeniedAction { entries, action -> DenyMatcher(entries).idOf(action, launcher.toString()) }
         val approvalWarnings = approvalCommandWarnings(workflow.config.approvals.runs, workflow.config.deny.entries, denyMatch)
         approvalWarnings.forEach { warn(redactor.redact(it)) }
+        // m5-36: the guard model, run as a read only reviewer of the runtime its name picks, in the reviewer profile.
+        // Its sandbox denials are recorded as events of the attempt it judges.
+        val guards =
+            guardModels({ guardWorkflow.get() }) { wf, model ->
+                guardReviewerFor(
+                    wf,
+                    model,
+                    host.rawEnv,
+                    agentEnvAllowedNames(wf),
+                    holdoutDir,
+                    sandbox = runnerSandboxFor(wf, host).getOrThrow(),
+                    denials =
+                        ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
+                            sink.record(event).onFailure { error ->
+                                log.log(LogLevel.WARN, "sandbox", LogOutcome.FAILED, context, reason = error.sentence())
+                            }
+                        },
+                )
+            }
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
         val audits =
             attemptAuditsOf(
                 host,
                 networkAudited = { attempt -> networkProxies.get()?.networkAudit(attempt) ?: NetworkAudit.NOT_AUDITED },
                 reviewedOpen = { key -> key in openReviews },
+                guards = guards,
             )
         val brokerSink = audits.watching(sink)
         val approvalHistory: suspend (ProjectId) -> Result<List<RecordedEvent>> = { project ->
@@ -521,6 +547,12 @@ class RunCommand(
                 warn = { warning -> log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, context, reason = warning) },
                 notices = approvalNotices,
                 runs = ApprovedRuns(ApprovedCommand(), approvedCommands),
+                guards = guards,
+                redactor = redactor,
+                // m5-36: the guard's answer runs in the transaction of `loop approve` and `loop deny`.
+                transaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
+                // m5-44: the guard reads the counts of the attempt's denials.
+                denials = { project -> store.eventsOfKinds(project, AttemptDenials.KINDS).map { stored -> stored.map { it.event } } },
             )
         val toolBroker =
             ToolBroker({ token -> tokens.of(token) }, brokerSink, redactor, clock, resources = brokerResources, approvals = approvals)
@@ -598,6 +630,7 @@ class RunCommand(
                         trackersAt.set(reloaded.trackers)
                         resourcesAt.set(reloaded.config.resources)
                         allowedAt.set(agentEnvAllowedNames(reloaded))
+                        guardWorkflow.set(reloaded)
                         // Loop-179: a command a reload adds to approvals.commands and the deny list is warned about too.
                         reloadWarnings(previous, reloaded, host.rawEnv) +
                             approvalReloadWarnings(previous.config, reloaded.config, denyMatch).map(redactor::redact)
@@ -1022,17 +1055,19 @@ class RunCommand(
 
 /**
  * The audits of `loop run`'s attempts (m5-27): on the owner's home and Loop's keychain file of [host], whose secret paths
- * are deny list paths, never the empty home of tests (Loop-326). [networkAudited] and [reviewedOpen] are those of
- * [AttemptAudits].
+ * are deny list paths, never the empty home of tests (Loop-326). [networkAudited], [reviewedOpen] and [guards] are those
+ * of [AttemptAudits].
  */
 internal fun attemptAuditsOf(
     host: Host,
     networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
     reviewedOpen: (key: String) -> Boolean = { false },
+    guards: GuardModels? = null,
 ): AttemptAudits =
     AttemptAudits(
         home = host.home,
         keychainFile = host.keychain.file,
         networkAudited = networkAudited,
         reviewedOpen = reviewedOpen,
+        guards = guards,
     )

@@ -3,6 +3,7 @@ package loop.core.workflow
 import loop.api.MergeMethod
 import loop.api.ResourceDeclaration
 import loop.core.approvals.ApprovalsConfig
+import loop.core.approvals.GuardConfig
 import loop.core.reactions.ReactionsConfig
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.SandboxConfig
@@ -53,6 +54,8 @@ data class WorkflowConfig(
     val approvals: ApprovalsConfig = ApprovalsConfig(),
     /** m5-18: the `sandbox:` key, the sandbox provider's kind and the paths of the agent's profile; null when absent. */
     val sandbox: SandboxConfig? = null,
+    /** m5-36: the `guard:` key, the model that judges approval requests and gray findings; null, the default, is none. */
+    val guard: GuardConfig? = null,
 ) {
     /**
      * The host names a hook keeps beside the basic ones (m5-12): `hooks.env_allow` less every name `WORKFLOW.md`

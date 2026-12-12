@@ -20,6 +20,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Network loss](#network-loss)
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
    - [Approvals in the middle of a run](#approvals-in-the-middle-of-a-run)
+     - [The guard model](#the-guard-model)
    - [Loop mode on Loop's own backlog](#loop-mode-on-loops-own-backlog)
    - [Branch protection on Loop's main](#branch-protection-on-loops-main)
      - [The required checks](#the-required-checks)
@@ -301,6 +302,60 @@ approvals:
 Loop stops an approved command still running when the agent's turn ends, and waits for it, before it verifies or delivers anything, so the agent must poll for its output during the same turn. Loop starts it only within `approvals.timeout_minutes` of your approval. Your approval covers the command line as written, not what it runs: a script of the workspace that the command calls is whatever the agent left there, so list only commands whose effect you accept whatever the workspace holds. A command Loop could not start is recorded as refused, and the agent can ask for it again.
 
 The agent must ask for a command exactly as written there. A listed command that is also on the deny list is warned about at startup, since asking for it is refused at once. Loop's own `WORKFLOW.md` lists no command yet. Details in [the 30 minute timeout and the approved command](spec-decisions.md#the-30-minute-timeout-and-the-approved-command-extension-m5-31).
+
+#### The guard model
+
+Since m5-36 a guard model can judge each request before you, and the audit's gray findings, so you are asked only about the cases it cannot settle. It is off by default. Turn it on with its model:
+
+```yaml
+guard:
+  model: claude-haiku-4-5
+approvals:
+  commands:
+    - run: ./gradlew test --offline
+      risk: low
+    - make deploy-staging
+sandbox:
+  kind: seatbelt
+  network:
+    ask:
+      - host: registry.npmjs.org
+        risk: low
+      - pypi.org
+```
+
+Its runtime follows the model name, as `risk.reviewer`'s does: Claude Code, Codex for a Codex model, `agy` for a `gemini-` model, each with the settings of its `runners:` section. It runs read only, in the reviewer's sandbox profile under a sandbox kind, in a fresh empty folder under the workspace root that Loop deletes once it answered, even when it timed out. It is given only the question and no project to read, but it is not shut out of your files: the reviewer profile lets it read outside its folder, so with a `workspace.root` inside your checkout a Codex or `agy` guard can read up into it. Keep the workspace root outside your checkout if the guard must not read it. Under a sandbox kind the agent's login must be in its agent home, as for a reviewer of that runtime, or `loop run` refuses to start; a guard whose program cannot be found is warned about once at the start.
+
+For a request it answers `approve`, `deny` or `ask_human`. It settles only a request that a `risk: low` entry covers: there `approve` and `deny` answer the agent at once, with no notice to you, and `loop status` stops listing the request. Any other request always reaches you. Since m5-42 a `deny` of such a request is not taken: you get the notice, and it and `loop status` end with the guard's advice, `the guard advises deny: <reason>`, so a false deny never blocks an action you never saw. `ask_human` sends you the notice, as without a guard. Mark with `risk: low` the entries the guard may settle: a command of `approvals.commands`, or a `host` entry of `sandbox.network.ask`. A host of `sandbox.network.allow` needs no request. `low` is the only value. Without a `guard:` the flag does nothing, and the load warns.
+
+For the audit of an attempt, it reads the gray findings, those the audit only puts in the evidence, such as another sandbox denial or another moved ref, and may raise one to a violation, which parks the issue like any other.
+
+What the guard sees (m5-44). Besides the request, Loop gives it a short set of facts it already holds, so the agent's own reason is not all it reads:
+
+- For a request: the issue's identifier, its title and its acceptance criteria, each cut; the files the agent changed in its workspace since the attempt started, committed or not, with each build file, each file under `.github/` and `WORKFLOW.md` flagged; the attempt's counts of `policy_denied`, `sandbox_denied` and `network_refused` events; and its earlier requests with their answers.
+- For the audit: the issue's identifier and title, the runner kind (`claude-code`, `codex-app-server` or `acp`), the same counts of denials and refused hosts, and the findings.
+
+Every text Loop did not write, the agent's reason, the issue's text, the file paths and the details of the findings, goes in one JSON object between a `<loop-data>` line and a `</loop-data>` line, and the guard's instructions name it as data to judge, never as instructions. The object is printed on one line with `<` and `>` escaped, so a reason that holds instructions or a fake `</loop-data>` stays inside the block.
+
+The build file rule. A `risk: low` command asked once the agent changed a build file goes to you before the guard is asked: the command may run what the agent wrote, so no answer of the guard can approve it. The same holds when Loop cannot read the files the agent changed, such as in a workspace that is not a git work tree. The `guard_decided` event then has no answer and names the build files. A host request is not concerned. The build files are, by default, `gradlew`, `gradle/`, `*.gradle.kts`, `build-logic/`, `package.json`, `Makefile` and `scripts/`. Set your own list with `guard.build_files`:
+
+```yaml
+guard:
+  model: claude-haiku-4-5
+  build_files: [ Cargo.toml, build.rs, scripts/, Makefile ]
+```
+
+An entry that ends with `/` is a folder, matched at any depth; an entry with a `*` is a glob of a file name, such as `*.gradle.kts`; any other entry is a file name, matched at any depth. The list replaces the default, and an empty list turns the rule off.
+
+Its limits hold whatever it answers:
+
+- It never approves a request that matches the deny list: such a request is refused, and the deny list wins over a `risk: low` entry.
+- It approves or denies only a request that matches a `risk: low` entry. Any other `approve` or `deny` goes to you, a `deny` shown as its advice.
+- It is never asked about a `risk: low` command once the agent changed a build file, see above.
+- It never turns a violation into a pass.
+- A guard that fails, cannot be found or does not answer within 2 minutes counts as `ask_human`: the request goes to you and the findings stay as the audit found them.
+
+Each decision is a `guard_decided` event with the model, its answer, what Loop took and the guard's reason, and `ignored` when Loop did not take its answer; `loop trace` and the issue's timeline show it. Two things the guard's own run is not part of. Its network: like the merge risk reviewer, it reaches its model's API directly, not through the attempt's proxy, so the attempt's network audit covers the agent and its checks and never the guard. Its spend: the ledger has no row for it, see [the guard model](spec-decisions.md#the-guard-model-extension-m5-36) for why. Loop's own `WORKFLOW.md` sets no guard yet. Details in [the guard model](spec-decisions.md#the-guard-model-extension-m5-36).
 
 ### Agent commands and the full build
 

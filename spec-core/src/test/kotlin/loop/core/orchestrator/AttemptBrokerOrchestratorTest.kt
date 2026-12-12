@@ -14,6 +14,7 @@ import loop.api.ResourceLockUpdate
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.approvals.IssueFacts
 import loop.core.audit.AttemptAudits
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
@@ -35,6 +36,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -219,6 +221,28 @@ class AttemptBrokerOrchestratorTest {
 
             assertEquals(listOf("late but ok"), tracker.comments.map { it.second.text })
             assertEquals(emptyList(), sink.events.filter { it.kind == "tool_request_dropped" })
+        }
+
+    @Test
+    fun `the grant gives the guard the issue's title and criteria, and no changed files of a workspace git cannot read`() =
+        runTest {
+            val broker = RecordingBroker()
+            var changed: List<String>? = listOf("not read")
+            val runner =
+                FakeRunner { _, _ ->
+                    flow {
+                        // m5-44: read in the turn, as the guard reads it; the plain workspace is no git work tree.
+                        changed = assertNotNull(broker.granted).changedFiles()
+                        emit(RunnerEvent.SessionStarted(SESSION, threadId = "th1", turnId = TURN))
+                        emit(RunnerEvent.TurnCompleted(SESSION, TURN, exitCode = 0))
+                    }
+                }
+            val issue = issue("m5-44", description = "## Acceptance criteria\n\n- [ ] The guard sees the issue.\n")
+
+            orchestrator(FakeTracker(listOf(issue)), runner, broker).tick()
+
+            assertEquals(IssueFacts("Title of m5-44", listOf("The guard sees the issue.")), assertNotNull(broker.granted).issue)
+            assertNull(changed, "unread changed files send a risk: low command to the operator")
         }
 
     @Test

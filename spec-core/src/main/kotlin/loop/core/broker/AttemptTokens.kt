@@ -6,6 +6,8 @@ import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.RunId
 import loop.core.approvals.ApprovalsConfig
+import loop.core.approvals.GuardConfig
+import loop.core.approvals.IssueFacts
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.NetworkConfig
 import loop.core.verify.CheckRunner
@@ -24,6 +26,9 @@ import java.util.concurrent.ConcurrentHashMap
  * [workspace] gives the attempt's workspace once it exists, where an approved command runs, and [checks] the check
  * runner of the attempt's workflow, which runs it. Since m5-33 [network] is the `sandbox.network` of that workflow when
  * its processes run in the sandbox, null when they do not: the attempt then gets a network proxy ([NetworkProxyBroker]).
+ * Since m5-36 [guard] is that workflow's `guard:`, which judges its approval requests first, null for none. Since m5-44
+ * the guard reads the [issue]'s title and criteria, and [changedFiles], the files the agent changed in the workspace
+ * since the attempt started, null when they cannot be read.
  */
 data class AttemptGrant(
     val projectId: ProjectId,
@@ -40,6 +45,9 @@ data class AttemptGrant(
     val workspace: () -> Path? = { null },
     val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
+    val guard: GuardConfig? = null,
+    val issue: IssueFacts = IssueFacts.NONE,
+    val changedFiles: suspend () -> List<String>? = { emptyList() },
 )
 
 /**
