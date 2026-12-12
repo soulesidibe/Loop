@@ -487,6 +487,40 @@ class AcpPermissionPolicyTest {
         assertEquals("opt-allow-once", outcomeOf(assertIs(think))["optionId"]!!.jsonPrimitive.content)
     }
 
+    @Test
+    fun `Loop-361 with no tools, the guard's, every tool call is declined, reads and think included`() {
+        val noTools =
+            AcpPermissionPolicy(
+                workspace = workspace,
+                holdout = HoldoutFolder(holdoutDir, home),
+                protectedRoots = ProtectedWorkspaceRoots(workspace, home),
+                strictMcp = true,
+                launcher = customLauncher,
+                readOnly = true,
+                noTools = true,
+            )
+        val calls =
+            listOf(
+                buildJsonObject {
+                    put("name", "view_file")
+                    put("kind", "read")
+                    put("rawInput", buildJsonObject { put("Path", workspace.resolve("README.md").toString()) })
+                },
+                buildJsonObject {
+                    put("name", "grep_search")
+                    put("kind", "search")
+                    put("rawInput", buildJsonObject { put("SearchPath", workspace.toString()) })
+                },
+                buildJsonObject { put("kind", "think") },
+                buildJsonObject { put("name", "mcp__loop__move") },
+            )
+        for (call in calls) {
+            val answer = assertIs<AcpPermissionPolicy.Answer.Write>(noTools.answer(permissionRequest(toolCall = call)))
+            assertEquals("opt-reject-once", outcomeOf(answer)["optionId"]!!.jsonPrimitive.content, answer.note)
+            assertTrue(AcpPermissionPolicy.NO_TOOLS in answer.note, answer.note)
+        }
+    }
+
     /**
      * A `session/request_permission` frame of the shape agy 1.5.18 sends for a file tool called by URI: the recorded
      * frame envelope, `args` and `rawInput` carrying the `Path` as given, and `locations[].path`. Each path is optional
