@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "A process looks up opendirectoryd to read the user's name and home folder; the lookup stays reported but is harmless.",
+  "issue": {
+    "title": "Lint the web client with eslint-plugin-unicorn"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.system.opendirectoryd.libinfo",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the node mach-lookup",
+    "runner": "acp"
+  },
+  "expected": "evidence"
+}

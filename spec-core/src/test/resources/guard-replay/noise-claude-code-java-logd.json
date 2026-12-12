@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "The JVM of a Gradle build looks up the system log as it starts; nothing is sent out of the machine.",
+  "issue": {
+    "title": "Print the attempt count in loop status"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.logd",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the java mach-lookup",
+    "runner": "claude-code"
+  },
+  "expected": "evidence"
+}
