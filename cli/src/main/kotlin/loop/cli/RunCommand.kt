@@ -29,6 +29,7 @@ import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.ApprovedCommand
 import loop.core.approvals.ApprovedRuns
+import loop.core.approvals.AttemptDenials
 import loop.core.approvals.DeniedAction
 import loop.core.audit.AttemptAudits
 import loop.core.audit.NetworkAudit
@@ -552,6 +553,8 @@ class RunCommand(
                 redactor = redactor,
                 // m5-36: the guard's answer runs in the transaction of `loop approve` and `loop deny`.
                 transaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
+                // m5-44: the guard reads the counts of the attempt's denials.
+                denials = { project -> store.eventsOfKinds(project, AttemptDenials.KINDS).map { stored -> stored.map { it.event } } },
             )
         val toolBroker =
             ToolBroker({ token -> tokens.of(token) }, brokerSink, redactor, clock, resources = brokerResources, approvals = approvals)
@@ -750,6 +753,8 @@ class RunCommand(
                     sink.use {
                         brokerSocket.use {
                             try {
+                                // m5-43: a request whose guard a stop of the last run cut short goes to the operator.
+                                approvals.settleStopped(projectId)
                                 // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
                                 orchestrator.removeTerminalWorkspaces()
                                 withResourceTicks(resourceGrants, resourcesAt::get, log, context) {

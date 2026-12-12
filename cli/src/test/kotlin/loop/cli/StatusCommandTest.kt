@@ -254,6 +254,90 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `m5-42 status shows the guard's advice of a request it could not deny, after the agent's reason`() {
+        fixture.issue("t-1")
+        val requested = fixture.approvalRequested("3f9a1c2e", A2, "t-1").copy(ts = Instant.parse("2026-11-11T10:04:05Z"))
+        val decided =
+            requested.copy(
+                kind = "guard_decided",
+                data =
+                    mapOf(
+                        "model" to "claude-haiku-4-5",
+                        "subject_kind" to "approval_request",
+                        "subject" to "3f9a1c2e",
+                        "answer" to "deny",
+                        "decision" to "ask_human",
+                        "reason" to "the registry is not needed\nfor this issue",
+                        "ignored" to "no entry of the workflow marked risk: low covers the request, so the owner decides",
+                    ),
+            )
+        fixture.seed(fixture.attemptStarted(A2, "t-1"), requested, decided)
+
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, status.exitCode, status.toString())
+        val line = status.stdout.lines().single { it.startsWith("Approval request ") }
+        assertEquals(
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(
+                8,
+            )} host=\"registry.npmjs.org (ports 443 and 80)\" since=2026-11-11T10:04:05Z  " +
+                "answer with loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e  " +
+                "reason=\"npm install needs the registry\"  the guard advises deny: the registry is not needed for this issue",
+            line,
+        )
+    }
+
+    @Test
+    fun `m5-43 status shows guard checking for a request the guard judges, then the guard's reason once it said ask_human`() {
+        fixture.issue("t-1")
+        val requested = fixture.approvalRequested("3f9a1c2e", A2, "t-1").copy(ts = Instant.parse("2026-11-11T10:04:05Z"))
+        val guarded = requested.copy(data = requested.data + ("guard" to "claude-haiku-4-5"))
+        fixture.seed(fixture.attemptStarted(A2, "t-1"), guarded)
+        val commands = "loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e"
+        val head =
+            "Approval request 3f9a1c2e  issue=t-1 attempt=${A2.take(8)} host=\"registry.npmjs.org (ports 443 and 80)\" " +
+                "since=2026-11-11T10:04:05Z"
+
+        val checking = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, checking.exitCode, checking.toString())
+        assertEquals(
+            "$head  guard checking, or answer now with $commands  reason=\"npm install needs the registry\"",
+            checking.stdout.lines().single { it.startsWith("Approval request ") },
+        )
+
+        val decided =
+            fixture.attemptStarted(A2, "t-1").copy(
+                kind = "guard_decided",
+                data =
+                    mapOf(
+                        "model" to "claude-haiku-4-5",
+                        "subject_kind" to "approval_request",
+                        "subject" to "3f9a1c2e",
+                        "answer" to "ask_human",
+                        "decision" to "ask_human",
+                        "reason" to "the agent's reason\u001b[2J does not say why " + "z".repeat(400),
+                    ),
+            )
+        fixture.seed(decided)
+
+        val asked = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, asked.exitCode, asked.toString())
+        val line = asked.stdout.lines().single { it.startsWith("Approval request ") }
+        assertTrue(
+            line.startsWith(
+                "$head  answer with $commands  reason=\"npm install needs the registry\"  " +
+                    "guard=\"claude-haiku-4-5 answered ask_human: the agent's reason",
+            ),
+            line,
+        )
+        assertTrue(line.endsWith("z...\""), line)
+        assertFalse("z".repeat(201) in line, line)
+        assertFalse('\u001b' in line, line)
+    }
+
+    @Test
     fun `m5-31 a request with no answer past its timeout stays listed as denied, until an operator answers it late`() {
         fixture.issue("t-1")
         val asked = Instant.parse("2026-11-11T10:04:05Z")

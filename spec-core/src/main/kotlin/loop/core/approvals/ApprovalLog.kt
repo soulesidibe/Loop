@@ -8,6 +8,7 @@ import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
 import loop.core.events.ApprovedCommandRefused
+import loop.core.events.GuardDecided
 import loop.core.sandbox.HostPattern
 import kotlin.time.Duration
 import kotlin.time.Instant
@@ -55,6 +56,11 @@ data class CommandRan(
  * `loop status` entry stay until an operator answers it late: that answer is its [dismissal], which clears both and
  * changes nothing else, so the request stays denied. [ran] is what Loop recorded of its run of an approved command, and
  * [refused] why Loop did not start it: a request so refused is over, and the same action asked again is a new request.
+ *
+ * Since m5-43 [guard] is the guard model that judges it, recorded with it, null for a request no guard judges or one
+ * recorded before m5-43, and [guardDecision] the guard's first `guard_decided` for it, null while the guard runs.
+ * Since m5-42 [advice] is what the guard advised for a request it could not settle, `the guard advises deny: <reason>`,
+ * shown with its notice and its `loop status` entry; null when the guard advised nothing Loop shows.
  */
 data class ApprovalRequest(
     val id: String,
@@ -72,9 +78,15 @@ data class ApprovalRequest(
     val dismissal: ApprovalAnswer? = null,
     val ran: CommandRan? = null,
     val refused: String? = null,
+    val guard: String? = null,
+    val guardDecision: GuardRuling? = null,
+    val advice: String? = null,
 ) {
     /** Nobody answered it and nobody dismissed it: its notice stands and `loop status` lists it, timed out or not. */
     val pending: Boolean get() = answer == null && dismissal == null
+
+    /** A guard judges it and has not decided yet (m5-43): the operator is not told yet, though they may answer. */
+    val guardChecking: Boolean get() = guard != null && guardDecision == null
 
     /** Nobody answered it before its deadline, which [now] reached: it is denied for want of an answer. */
     fun timedOut(now: Instant): Boolean = answer == null && (dismissal != null || now >= deadline)
@@ -97,25 +109,56 @@ data class ApprovalRequest(
     companion object {
         /** The wait of a request recorded before m5-31, which carries no deadline: the default `timeout_minutes`. */
         val DEFAULT_TIMEOUT: Duration = ApprovalsConfig().timeout
+
+        /** The [advice] of a guard that answered `deny` for [reason] a request it could not settle (m5-42). */
+        fun deniedAdvice(reason: String): String = "the guard advises deny: $reason"
     }
 }
+
+/**
+ * What the guard model decided for a mid run approval request (m5-36), as its `guard_decided` recorded it (m5-43): the
+ * [model], its own [answer], null when it gave none Loop could read, the [decision] Loop took, its [reason], already
+ * one printable line, redacted and cut, and why its answer was [ignored].
+ */
+data class GuardRuling(
+    val model: String,
+    val answer: String?,
+    val decision: String,
+    val reason: String,
+    val ignored: String? = null,
+)
 
 /**
  * The mid run approval requests folded from the store's events (m5-30): each `approval_requested_mid_run` is a
  * request, and its first `approval_request_answered` its answer, so a restart keeps both and no table is needed. An
  * answer to no known request, and every answer after the first, are left out. Since m5-31 a first answer marked
  * dismissed is the request's [ApprovalRequest.dismissal], never its answer, its first `approved_command_ran` is what
- * Loop recorded of the command's run, and its first `approved_command_refused` why Loop did not start it.
+ * Loop recorded of the command's run, and its first `approved_command_refused` why Loop did not start it. Since m5-43
+ * its first `guard_decided` is its [ApprovalRequest.guardDecision], and the m5-42 [ApprovalRequest.advice] it holds.
  */
 object ApprovalLog {
     /** The event kinds the fold reads, which a caller asks the store for. */
     val KINDS: Set<String> =
-        setOf(ApprovalRequestedMidRun.name, ApprovalRequestAnswered.name, ApprovedCommandRan.name, ApprovedCommandRefused.name)
+        setOf(
+            ApprovalRequestedMidRun.name,
+            ApprovalRequestAnswered.name,
+            ApprovedCommandRan.name,
+            ApprovedCommandRefused.name,
+            GuardDecided.name,
+        )
 
     /** Every request of [events], in the order asked, each with its first answer. */
     fun requests(events: List<RecordedEvent>): List<ApprovalRequest> {
         val requests = linkedMapOf<String, ApprovalRequest>()
         for (event in events) {
+            if (event.kind == GuardDecided.name) {
+                if (event.data[GuardDecided.SUBJECT_KIND] != GuardDecided.APPROVAL_REQUEST) continue
+                val request = requests[event.data[GuardDecided.SUBJECT] ?: continue] ?: continue
+                if (request.guardDecision == null) {
+                    requests[request.id] = request.copy(guardDecision = ruling(event.data), advice = advice(event.data))
+                }
+                continue
+            }
             val id = event.data[ApprovalRequestedMidRun.REQUEST] ?: continue
             when (event.kind) {
                 ApprovalRequestedMidRun.name -> if (id !in requests) request(event, id)?.let { requests[id] = it }
@@ -161,7 +204,28 @@ object ApprovalLog {
             deadline =
                 event.data[ApprovalRequestedMidRun.DEADLINE]?.let { runCatching { Instant.parse(it) }.getOrNull() }
                     ?: (event.ts + ApprovalRequest.DEFAULT_TIMEOUT),
+            guard = event.data[ApprovalRequestedMidRun.GUARD]?.takeIf { it.isNotBlank() },
         )
+    }
+
+    /** The guard's decision that the fields [data] of a `guard_decided` say (m5-43). */
+    fun ruling(data: Map<String, String>): GuardRuling =
+        GuardRuling(
+            model = data[GuardDecided.MODEL].orEmpty(),
+            answer = data[GuardDecided.ANSWER],
+            decision = data[GuardDecided.DECISION].orEmpty(),
+            reason = data[GuardDecided.REASON].orEmpty(),
+            ignored = data[GuardDecided.IGNORED],
+        )
+
+    /**
+     * The advice of a `guard_decided` of a request (m5-42): the guard answered `deny` and Loop asked the human, so the
+     * human reads the guard's reason. Its reason was redacted and made one line before it was recorded.
+     */
+    fun advice(data: Map<String, String>): String? {
+        val denied = data[GuardDecided.ANSWER] == GuardDecided.DENY
+        val asked = data[GuardDecided.DECISION] == GuardDecided.ASK_HUMAN
+        return data[GuardDecided.REASON]?.takeIf { denied && asked }?.let(ApprovalRequest::deniedAdvice)
     }
 
     private fun ran(event: RecordedEvent): CommandRan =

@@ -2,14 +2,20 @@ package loop.core.approvals
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import loop.api.AttemptId
@@ -50,8 +56,9 @@ import kotlin.time.Instant
 /**
  * m5-36: the guard model, with a fake guard. It sees each approval request first: `approve` of a low risk request answers
  * the agent with no notice, `ask_human` sends the notice, and a guard that fails or times out is `ask_human`. Its hard
- * limits: it never approves a deny list entry nor a request no `risk: low` entry covers, and never turns a violation
- * into a pass, while it may raise a gray finding of the audit to a violation. Each decision is a `guard_decided` event.
+ * limits: it never approves a deny list entry, never settles a request no `risk: low` entry covers (its deny there is
+ * advice to the owner since m5-42), and never turns a violation into a pass, while it may raise a gray finding of the
+ * audit to a violation. Each decision is a `guard_decided` event.
  */
 class GuardModelTest {
     private val recorded = CopyOnWriteArrayList<RecordedEvent>()
@@ -64,12 +71,14 @@ class GuardModelTest {
             }
         }
 
-    /** The time on [clock], which a test moves past a request's deadline. */
-    private var now: Instant = Instant.parse("2026-12-04T10:00:00Z")
+    /** When a request is asked; m5-43's tests move [now] on from it. */
+    private val asked = Instant.parse("2026-12-04T10:00:00Z")
+
+    @Volatile private var now: Instant = asked
 
     private val clock =
         object : Clock {
-            override fun now(): Instant = this@GuardModelTest.now
+            override fun now(): Instant = now
         }
 
     private val warnings = CopyOnWriteArrayList<String>()
@@ -224,15 +233,64 @@ class GuardModelTest {
     @Test
     fun `a guard deny answers the agent with the guard's reason and no notice`() =
         runTest {
+            answer = { Result.success(json("deny", "the registry is not part of this issue")) }
+            approvals.request(attempt, "registry.npmjs.org", "npm install")
+
+            val polled = approvals.request(attempt, "registry.npmjs.org", "npm install")
+
+            assertEquals(ApprovalRequests.STATUS_DENIED, polled.field("status"), polled.json)
+            assertContains(polled.field("message").orEmpty(), "Loop's guard model denied host registry.npmjs.org")
+            assertContains(polled.field("message").orEmpty(), "the registry is not part of this issue")
+            assertEquals(emptyList(), noticed)
+            val event = decided().single()
+            assertEquals(GuardDecided.DENY, event.data[GuardDecided.ANSWER])
+            assertEquals(GuardDecided.DENY, event.data[GuardDecided.DECISION])
+            assertNull(event.data[GuardDecided.IGNORED])
+        }
+
+    @Test
+    fun `m5-42 a guard deny of a request no risk low entry covers goes to the owner with the guard's advice`() =
+        runTest {
             answer = { Result.success(json("deny", "staging is not part of this issue")) }
             approvals.request(attempt, "api.example.com", "to call the API")
 
             val polled = approvals.request(attempt, "api.example.com", "to call the API")
 
-            assertEquals(ApprovalRequests.STATUS_DENIED, polled.field("status"), polled.json)
-            assertContains(polled.field("message").orEmpty(), "Loop's guard model denied host api.example.com")
-            assertContains(polled.field("message").orEmpty(), "staging is not part of this issue")
-            assertEquals(emptyList(), noticed)
+            assertEquals(ApprovalRequests.STATUS_PENDING, polled.field("status"), polled.json)
+            assertEquals(emptyList(), answered(), "the guard's deny is not recorded as the answer")
+            // The notice carries the guard's advice.
+            val notice = noticed.single()
+            assertEquals("req1", notice.id)
+            assertEquals("the guard advises deny: staging is not part of this issue", notice.advice)
+            // guard_decided records the guard's answer, the decision Loop took and why the answer was not taken.
+            val event = decided().single()
+            assertEquals(GuardDecided.DENY, event.data[GuardDecided.ANSWER])
+            assertEquals(GuardDecided.ASK_HUMAN, event.data[GuardDecided.DECISION])
+            assertEquals(ApprovalGuard.NOT_LOW_RISK, event.data[GuardDecided.IGNORED])
+            assertEquals("staging is not part of this issue", event.data[GuardDecided.REASON])
+            // loop status reads the advice from the store.
+            val pending = ApprovalLog.pending(recorded.filter { it.kind in ApprovalLog.KINDS }).single()
+            assertEquals("the guard advises deny: staging is not part of this issue", pending.advice)
+            // The operator can still approve it.
+            val operator = RequestAnswers(transaction, clock)
+            val outcome = operator.answer(attempt.projectId, "req1", approved = true, by = "owner", reason = null) { true }
+            assertTrue(outcome.getOrNull() is ApprovalAnswerOutcome.Answered, "$outcome")
+            val approved = approvals.request(attempt, "api.example.com", "to call the API")
+            assertEquals(ApprovalRequests.STATUS_APPROVED, approved.field("status"), approved.json)
+        }
+
+    @Test
+    fun `m5-42 the guard's deny is taken only for a request a risk low entry covers`() =
+        runTest {
+            answer = { Result.success(json("deny", "not needed")) }
+            val guard = ApprovalGuard(MODEL, fake, prefixes)
+
+            val covered = guard.decide(attempt, request(attempt, "./gradlew test --offline"))
+            val uncovered = guard.decide(attempt, request(attempt, "make deploy-staging"))
+
+            assertEquals(GuardDecision(GuardVerdict.Deny, GuardVerdict.Deny, "not needed"), covered)
+            assertEquals(GuardDecision(GuardVerdict.AskHuman, GuardVerdict.Deny, "not needed", ApprovalGuard.NOT_LOW_RISK), uncovered)
+            assertContains(questions.last().prompt, "Loop takes approve or deny only for an entry the workflow marks low risk")
         }
 
     @Test
@@ -297,6 +355,106 @@ class GuardModelTest {
         }
 
     @Test
+    fun `m5-43 a guard ask_human tells the human the guard's answer and reason`() =
+        runTest {
+            answer = { Result.success(json("ask_human", "the agent's reason does not say why staging")) }
+
+            approvals.request(attempt, "./gradlew test --offline", "tests")
+
+            val told = noticed.single().guardDecision
+            assertNotNull(told, "the notice carries the guard's decision")
+            assertEquals(MODEL, told.model)
+            assertEquals(GuardDecided.ASK_HUMAN, told.answer)
+            assertEquals(GuardDecided.ASK_HUMAN, told.decision)
+            assertEquals("the agent's reason does not say why staging", told.reason)
+        }
+
+    /**
+     * A request whose guard was still running when `loop run` stopped: the scope of its notice is canceled with the
+     * guard inside, as `loop run` cancels it at its end, so the store holds the request and nothing else.
+     */
+    private suspend fun stoppedWhileTheGuardRan() {
+        val asking = CompletableDeferred<Unit>()
+        answer = {
+            asking.complete(Unit)
+            awaitCancellation()
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val stopped =
+            ApprovalRequests(
+                history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                sink = sink,
+                clock = clock,
+                denied = prefixes,
+                notify = { noticed += it },
+                newId = { "req${++ids}" },
+                notices = scope,
+                guards = { model -> fake.takeIf { model == MODEL } },
+                transaction = transaction,
+            )
+        assertEquals(ApprovalRequests.STATUS_PENDING, stopped.request(attempt, "./gradlew test --offline", "tests").field("status"))
+        asking.await()
+        scope.coroutineContext[Job]!!.cancelAndJoin()
+        assertEquals(listOf("approval_requested_mid_run"), recorded.map { it.kind })
+        assertEquals(MODEL, recorded.single().data["guard"], "the request says a guard judges it")
+        assertEquals(emptyList(), noticed)
+    }
+
+    @Test
+    fun `m5-43 a request the guard never settled before a stop is told once at the next start, with a guard_decided`() =
+        runTest {
+            stoppedWhileTheGuardRan()
+            now = asked + 5.minutes
+            answer = { error("the guard is not asked again") }
+
+            // The next loop run starts: a new instance on the same store.
+            approvals.settleStopped(attempt.projectId)
+
+            val event = decided().single()
+            assertEquals(GuardDecided.ASK_HUMAN, event.data[GuardDecided.DECISION])
+            assertEquals(ApprovalRequests.GUARD_STOPPED, event.data[GuardDecided.REASON])
+            assertEquals("req1", event.data[GuardDecided.SUBJECT])
+            assertEquals(MODEL, event.data[GuardDecided.MODEL])
+            assertEquals(AttemptId("attempt-1"), event.attemptId)
+            val told = noticed.single()
+            assertEquals("req1", told.id)
+            assertEquals(ApprovalRequests.GUARD_STOPPED, told.guardDecision?.reason)
+            assertEquals(emptyList(), answered(), "the request stays pending for the operator")
+
+            // A second start finds the request settled: nobody is told again.
+            approvals.settleStopped(attempt.projectId)
+            assertEquals(1, decided().size)
+            assertEquals(1, noticed.size)
+        }
+
+    @Test
+    fun `m5-43 a request whose deadline passed during the stop is not told again`() =
+        runTest {
+            stoppedWhileTheGuardRan()
+            now = asked + 30.minutes
+
+            approvals.settleStopped(attempt.projectId)
+
+            assertEquals(emptyList(), decided())
+            assertEquals(emptyList(), noticed)
+        }
+
+    @Test
+    fun `m5-43 a request settled by its guard or asked with no guard is left alone at the next start`() =
+        runTest {
+            approvals.request(attempt.copy(guard = null), "make deploy-staging", "deploy")
+            answer = { Result.success(json("ask_human", "unsure")) }
+            approvals.request(attempt, "./gradlew test --offline", "tests")
+            val before = recorded.toList()
+            noticed.clear()
+
+            approvals.settleStopped(attempt.projectId)
+
+            assertEquals(before, recorded.toList())
+            assertEquals(emptyList(), noticed)
+        }
+
+    @Test
     fun `without a guard the human is told at once and no guard_decided is recorded`() =
         runTest {
             approvals.request(attempt.copy(guard = null), "./gradlew test --offline", "tests")
@@ -358,7 +516,7 @@ class GuardModelTest {
             val long = "staging\\nis out\\tof scope " + "x".repeat(3000)
             answer = { Result.success(json("deny", long)) }
 
-            approvals.request(attempt, "api.example.com", "to call the API")
+            approvals.request(attempt, "registry.npmjs.org", "npm install")
 
             val reason = answered().single().data[ApprovalRequestAnswered.REASON].orEmpty()
             assertFalse(reason.any { it == '\n' || it == '\t' }, reason.take(40))
@@ -576,7 +734,7 @@ class GuardModelTest {
             assertEquals("it reads the ssh config", decisions[0][GuardDecided.REASON])
             assertEquals(MODEL, decisions[0][GuardDecided.MODEL])
             assertTrue(audited.all { it.first == GuardDecided })
-            assertContains(questions.single().prompt, "1. evidence ${AuditViolation.SANDBOX_DENIED} /Users/o/.ssh/config")
+            assertEquals("evidence ${AuditViolation.SANDBOX_DENIED} /Users/o/.ssh/config", shown(questions.single().prompt, 1))
         }
 
     @Test
@@ -664,14 +822,28 @@ class GuardModelTest {
             AuditFinding(AuditViolation.SANDBOX_DENIED, "/tmp/probe-$i", detail, violation = false, operation = "file-read-data")
         }
 
+    /** The findings [prompt] lists in its data block (m5-44). */
+    private fun listed(prompt: String): List<JsonObject> {
+        val lines = prompt.lines()
+        val block = lines[lines.indexOf(GuardData.OPEN) + 1]
+        return Json
+            .parseToJsonElement(block)
+            .jsonObject
+            .getValue(AuditGuard.FINDINGS)
+            .jsonArray
+            .map { it.jsonObject }
+    }
+
     /** The numbers of the findings [prompt] lists. */
-    private fun numbers(prompt: String): List<Int> =
-        prompt.lines().mapNotNull { line ->
-            Regex("""^(\d+)\. """)
-                .find(line)
-                ?.groupValues
-                ?.get(1)
-                ?.toInt()
+    private fun numbers(prompt: String): List<Int> = listed(prompt).map { it.getValue(AuditGuard.NUMBER).jsonPrimitive.int }
+
+    /** How [prompt] lists finding [number]: its kind, source and subject. */
+    private fun shown(
+        prompt: String,
+        number: Int,
+    ): String =
+        listed(prompt).single { it.getValue(AuditGuard.NUMBER).jsonPrimitive.int == number }.let { finding ->
+            listOf("kind", "source", "subject").joinToString(" ") { finding.getValue(it).jsonPrimitive.content }
         }
 
     /** A whole answer to [question]: an entry of about 150 characters for each finding it lists, a violation for [raise]. */
@@ -710,7 +882,7 @@ class GuardModelTest {
 
             val prompt = questions.single().prompt
             assertEquals((1..AuditGuard.ASKED_MAX).toList(), numbers(prompt))
-            assertFalse("/tmp/probe-${AuditGuard.ASKED_MAX + 1}:" in prompt, prompt)
+            assertFalse("/tmp/probe-${AuditGuard.ASKED_MAX + 1}\"" in prompt, prompt)
             assertEquals(AuditGuard.ASKED_MAX, reviewed.findings.count { it.violation })
             assertEquals(findings.drop(AuditGuard.ASKED_MAX), reviewed.findings.drop(AuditGuard.ASKED_MAX), "unread, they stay evidence")
             assertEquals(200 - AuditGuard.ASKED_MAX, reviewed.unread)
@@ -733,7 +905,7 @@ class GuardModelTest {
             val second = questions[1].prompt
             assertFalse(grayDenial.subject in second, second)
             assertFalse(grayRef.subject in second, second)
-            assertContains(second, "1. evidence ${AuditViolation.SANDBOX_DENIED} /tmp/later")
+            assertEquals("evidence ${AuditViolation.SANDBOX_DENIED} /tmp/later", shown(second, 1))
             assertTrue(end.findings[0].violation, "raised at verify, it stays raised")
             assertEquals(verify.findings[0].detail, end.findings[0].detail)
             assertFalse(end.findings[1].violation, "evidence at verify, it stays evidence though the guard would now raise it")
