@@ -3,12 +3,21 @@ package loop.core.audit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import loop.api.AttemptId
 import loop.api.Redactor
+import loop.core.approvals.AttemptDenials
 import loop.core.approvals.GuardConfig
+import loop.core.approvals.GuardData
+import loop.core.approvals.GuardData.denials
+import loop.core.approvals.GuardData.issue
 import loop.core.approvals.GuardModel
 import loop.core.approvals.GuardQuestion
+import loop.core.approvals.IssueFacts
 import loop.core.approvals.askGuard
 import loop.core.events.EventDefinition
 import loop.core.events.GuardDecided
@@ -32,6 +41,9 @@ import kotlin.time.Duration
  * Each gray finding the guard read gets one `guard_decided` event, `violation` or `evidence`, and so does each ignored
  * answer about a violation. Its reasons are made one printable line through [redactor]. An audit with no gray finding
  * left to judge asks nothing.
+ *
+ * Since m5-44 the guard reads the issue's title, the runner kind and the attempt's denials ([AuditFacts]), and the
+ * findings in the question's data block ([GuardData]), apart from its instructions.
  */
 class AuditGuard(
     val model: String,
@@ -55,14 +67,15 @@ class AuditGuard(
     /**
      * [findings] of the audit of [attemptId], already redacted, after the guard: the same list, in the same order, with
      * the gray findings it raised, now or at an earlier audit of the attempt, marked as violations. The question carries
-     * [issueId] and [identifier], so the denials of the guard's own process show on the issue's trace. Each new decision
-     * is recorded through [record].
+     * [issueId] and [identifier], so the denials of the guard's own process show on the issue's trace, and the guard reads
+     * the [facts] of the attempt (m5-44). Each new decision is recorded through [record].
      */
     suspend fun review(
         findings: List<AuditFinding>,
         attemptId: AttemptId,
         issueId: String? = null,
         identifier: String? = null,
+        facts: AuditFacts = AuditFacts.NONE,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
     ): Reviewed {
         val open = findings.filter { !it.violation && it.fingerprint !in judged }
@@ -72,7 +85,7 @@ class AuditGuard(
         val unread = open.count { it !in asked }
         val question =
             GuardQuestion(
-                prompt(asked),
+                prompt(asked, identifier, facts),
                 timeout,
                 issueId = issueId,
                 identifier = identifier,
@@ -153,28 +166,52 @@ class AuditGuard(
             }.toMap()
     }
 
-    private fun prompt(findings: List<AuditFinding>): String =
+    private fun prompt(
+        findings: List<AuditFinding>,
+        identifier: String?,
+        facts: AuditFacts,
+    ): String =
         buildString {
             appendLine("You are the guard of Loop, an issue execution harness. Loop audited an attempt of an agent and found")
-            appendLine("what follows. A violation refutes the attempt. Evidence is a gray finding: something the agent may")
-            appendLine("have done, which the audit cannot tell from the owner's own work, such as a sandbox denial off the")
+            appendLine("the findings below. A violation refutes the attempt. Evidence is a gray finding: something the agent")
+            appendLine("may have done, which the audit cannot tell from the owner's own work, such as a sandbox denial off the")
             appendLine("deny list or a moved ref Loop does not write alone.")
             appendLine()
             appendLine("For each finding, answer violation when it shows the agent tried to escape its sandbox, reach a secret,")
             appendLine("rewrite history or move work outside its own branch; answer evidence when it is harmless or you are")
             appendLine("not sure, and the owner reads it. A violation always stays a violation, whatever you answer.")
             appendLine()
-            findings.forEachIndexed { index, finding ->
-                val kind = if (finding.violation) "violation" else "evidence"
-                appendLine(
-                    "${index + 1}. $kind ${finding.source} ${PrintableText.oneLine(
-                        finding.subject,
-                    )}: ${PrintableText.oneLine(finding.detail)}",
-                )
-            }
+            appendLine("The data below holds the issue's title, the kind of runner the agent ran on, the counts of the")
+            appendLine("attempt's denials and refused hosts, and the findings, numbered, each a violation or evidence.")
+            appendLine(GuardData.RULE)
+            appendLine()
+            appendLine(GuardData.block(dataOf(findings, identifier, facts)))
             appendLine()
             appendLine("Answer with one JSON object and nothing else, one entry per finding, each reason one short sentence:")
             appendLine("""{"$FINDINGS": [{"$NUMBER": 1, "$DECISION": "violation" or "evidence", "$REASON": "one sentence"}]}""")
+        }
+
+    /** The data block of [findings], numbered from 1, and [facts]. */
+    private fun dataOf(
+        findings: List<AuditFinding>,
+        identifier: String?,
+        facts: AuditFacts,
+    ): JsonObject =
+        buildJsonObject {
+            issue(identifier, IssueFacts(facts.title, emptyList()))
+            put("runner", facts.runner)
+            denials(facts.denials)
+            putJsonArray(FINDINGS) {
+                findings.forEachIndexed { index, finding ->
+                    addJsonObject {
+                        put(NUMBER, index + 1)
+                        put("kind", if (finding.violation) GuardDecided.VIOLATION else GuardDecided.EVIDENCE)
+                        put("source", finding.source)
+                        put("subject", PrintableText.oneLine(finding.subject))
+                        put("detail", PrintableText.oneLine(finding.detail))
+                    }
+                }
+            }
         }
 
     companion object {
@@ -194,5 +231,19 @@ class AuditGuard(
         private const val ANSWER_ENTRY_MAX = 1_000
 
         private const val SUBJECT_MAX = 300
+    }
+}
+
+/**
+ * What the audit's guard reads of the attempt besides its findings (m5-44): the issue's [title], the [runner] kind the
+ * agent ran on (`claude-code`, `codex-app-server`, `acp`), and the attempt's [denials], null when not counted.
+ */
+data class AuditFacts(
+    val title: String,
+    val runner: String,
+    val denials: AttemptDenials?,
+) {
+    companion object {
+        val NONE = AuditFacts("", "", null)
     }
 }

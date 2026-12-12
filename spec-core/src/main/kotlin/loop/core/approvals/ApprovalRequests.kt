@@ -49,7 +49,9 @@ fun interface DeniedAction {
  * the [timeout] of `approvals.timeout_minutes`, after which a request nobody answered is denied, its [workspace],
  * where an approved command runs, null before it exists, and its [checks], the check runner an approved command runs
  * through, null for none. [network] is that workflow's `sandbox.network` when the attempt runs in the sandbox behind a
- * network proxy (m5-33), null when not. [guard] is that workflow's `guard:` (m5-36), null for none.
+ * network proxy (m5-33), null when not. [guard] is that workflow's `guard:` (m5-36), null for none. Since m5-44 the
+ * guard also reads the [issue]'s title and criteria, and [changedFiles], the files the agent changed in the workspace
+ * since the attempt started, null when they cannot be read.
  */
 data class ApprovalAttempt(
     val projectId: ProjectId,
@@ -65,6 +67,8 @@ data class ApprovalAttempt(
     val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
     val guard: GuardConfig? = null,
+    val issue: IssueFacts = IssueFacts.NONE,
+    val changedFiles: suspend () -> List<String>? = { emptyList() },
 )
 
 /** One answer to `request_approval`: its JSON text, the one the agent reads, and the error code of a structured failure. */
@@ -130,6 +134,11 @@ class ApprovalRequests(
      * (m5-36); null reads [history] and records through [sink], which only a store of one process may use.
      */
     transaction: ApprovalTransaction? = null,
+    /**
+     * The events the guard counts the attempt's denials in (m5-44), at least those of [AttemptDenials.KINDS]: [history]
+     * when it holds every event, as the tests' does.
+     */
+    private val denials: suspend (ProjectId) -> Result<List<RecordedEvent>> = history,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
@@ -249,7 +258,7 @@ class ApprovalRequests(
         val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
         val decision =
             try {
-                guard?.decide(attempt, request)
+                guard?.decide(attempt, request, facts(attempt, request))
                     ?: GuardDecision(GuardVerdict.AskHuman, null, "the runtime of the guard model $model cannot run")
             } catch (e: CancellationException) {
                 throw e
@@ -278,6 +287,32 @@ class ApprovalRequests(
             val advice = data[GuardDecided.REASON]?.takeIf { taken.answer == GuardVerdict.Deny }?.let(ApprovalRequest::deniedAdvice)
             tell(request.copy(advice = advice))
         }
+    }
+
+    /**
+     * What the guard reads of [attempt] besides [request] (m5-44): the issue, the files the agent changed, the attempt's
+     * denials and its other requests. A fact that cannot be read is null, which the guard is told.
+     */
+    private suspend fun facts(
+        attempt: ApprovalAttempt,
+        request: ApprovalRequest,
+    ): ApprovalFacts {
+        val changed =
+            try {
+                attempt.changedFiles()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        val denied = denials(attempt.projectId).getOrNull()?.let { AttemptDenials.of(it, attempt.attemptId) }
+        val earlier =
+            history(attempt.projectId)
+                .getOrNull()
+                ?.let(ApprovalLog::requests)
+                .orEmpty()
+                .filter { it.attemptId == attempt.attemptId && it.id != request.id }
+        return ApprovalFacts(attempt.issue, changed, denied, earlier)
     }
 
     /** What became of the guard's answer to a request. */

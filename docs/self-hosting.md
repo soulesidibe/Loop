@@ -330,10 +330,28 @@ For a request it answers `approve`, `deny` or `ask_human`. It settles only a req
 
 For the audit of an attempt, it reads the gray findings, those the audit only puts in the evidence, such as another sandbox denial or another moved ref, and may raise one to a violation, which parks the issue like any other.
 
+What the guard sees (m5-44). Besides the request, Loop gives it a short set of facts it already holds, so the agent's own reason is not all it reads:
+
+- For a request: the issue's identifier, its title and its acceptance criteria, each cut; the files the agent changed in its workspace since the attempt started, committed or not, with each build file, each file under `.github/` and `WORKFLOW.md` flagged; the attempt's counts of `policy_denied`, `sandbox_denied` and `network_refused` events; and its earlier requests with their answers.
+- For the audit: the issue's identifier and title, the runner kind (`claude-code`, `codex-app-server` or `acp`), the same counts of denials and refused hosts, and the findings.
+
+Every text Loop did not write, the agent's reason, the issue's text, the file paths and the details of the findings, goes in one JSON object between a `<loop-data>` line and a `</loop-data>` line, and the guard's instructions name it as data to judge, never as instructions. The object is printed on one line with `<` and `>` escaped, so a reason that holds instructions or a fake `</loop-data>` stays inside the block.
+
+The build file rule. A `risk: low` command asked once the agent changed a build file goes to you before the guard is asked: the command may run what the agent wrote, so no answer of the guard can approve it. The same holds when Loop cannot read the files the agent changed, such as in a workspace that is not a git work tree. The `guard_decided` event then has no answer and names the build files. A host request is not concerned. The build files are, by default, `gradlew`, `gradle/`, `*.gradle.kts`, `build-logic/`, `package.json`, `Makefile` and `scripts/`. Set your own list with `guard.build_files`:
+
+```yaml
+guard:
+  model: claude-haiku-4-5
+  build_files: [ Cargo.toml, build.rs, scripts/, Makefile ]
+```
+
+An entry that ends with `/` is a folder, matched at any depth; an entry with a `*` is a glob of a file name, such as `*.gradle.kts`; any other entry is a file name, matched at any depth. The list replaces the default, and an empty list turns the rule off.
+
 Its limits hold whatever it answers:
 
 - It never approves a request that matches the deny list: such a request is refused, and the deny list wins over a `risk: low` entry.
 - It approves or denies only a request that matches a `risk: low` entry. Any other `approve` or `deny` goes to you, a `deny` shown as its advice.
+- It is never asked about a `risk: low` command once the agent changed a build file, see above.
 - It never turns a violation into a pass.
 - A guard that fails, cannot be found or does not answer within 2 minutes counts as `ask_human`: the request goes to you and the findings stay as the audit found them.
 

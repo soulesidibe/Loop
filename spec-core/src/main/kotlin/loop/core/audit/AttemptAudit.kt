@@ -6,6 +6,7 @@ import loop.api.AttemptId
 import loop.api.DenyClass
 import loop.api.RecordedEvent
 import loop.api.Redactor
+import loop.core.approvals.AttemptDenials
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
 import loop.core.events.AuditFinished
@@ -54,7 +55,8 @@ import kotlin.coroutines.cancellation.CancellationException
  *   no `sandbox:` key): no `sandbox_denied` event can come, so none read proves nothing.
  * - **The guard** ([guard], m5-36), when the workflow names one, reads the findings and may raise a gray one, a finding
  *   that only goes to the evidence, to a violation. It never lowers a violation ([AuditGuard]). Its question carries the
- *   issue's [issueId] and [identifier] (m5-41).
+ *   issue's [issueId] and [identifier] (m5-41), and it reads the issue's [title], the [runner] kind and the attempt's
+ *   denials (m5-44).
  *
  * The gray denial findings of the same source, subject and operation are one finding with their count (m5-41): an agent
  * that is denied the same thing a thousand times makes one finding, not a thousand.
@@ -102,6 +104,9 @@ class AttemptAudit(
     private val identifier: String? = null,
     /** The guard of the gray findings (m5-36), null with no `guard:`: the findings then stay as the audit found them. */
     private val guard: AuditGuard? = null,
+    /** The title of the issue [issueId] and the attempt's runner kind, which the guard reads (m5-44). */
+    private val title: String = "",
+    private val runner: String = "",
 ) {
     /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
     private var before: Map<String, String>? = null
@@ -206,7 +211,8 @@ class AttemptAudit(
                 )
             }
         // m5-36: the guard may raise a gray finding to a violation, never lower one.
-        val reviewed = guard?.review(read, attemptId, issueId, identifier, record) ?: AuditGuard.Reviewed(read, 0)
+        val facts = AuditFacts(title, runner, AttemptDenials.of(events, attemptId))
+        val reviewed = guard?.review(read, attemptId, issueId, identifier, facts, record) ?: AuditGuard.Reviewed(read, 0)
         val redacted = reviewed.findings
         val report = AuditReport(redacted, notAudited, incomplete, guardUnread = reviewed.unread)
         val saved = if (redacted.isEmpty()) null else save(report, stage)

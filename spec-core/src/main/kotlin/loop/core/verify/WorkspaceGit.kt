@@ -320,6 +320,22 @@ class WorkspaceGit(
     }
 
     /**
+     * The paths of the files the working tree of [root] changed since [commit] (m5-44): those committed since, those
+     * changed and not committed, and the untracked files git does not ignore, each once and sorted. No rename detection,
+     * so a renamed file counts under both of its paths. A git failure is an [IOException].
+     */
+    fun changedSince(
+        root: Path,
+        commit: String,
+    ): List<String> {
+        val diff = run(root, *NO_ATTRIBUTES, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", commit, "--")
+        if (diff.code != 0) throw IOException("git diff exited with code ${diff.code}: ${diff.firstLine()}")
+        val untracked = run(root, "ls-files", "--others", "--exclude-standard", "-z")
+        if (untracked.code != 0) throw IOException("git ls-files exited with code ${untracked.code}: ${untracked.firstLine()}")
+        return (diff.stdout.split('\u0000') + untracked.stdout.split('\u0000')).filter { it.isNotEmpty() }.distinct().sorted()
+    }
+
+    /**
      * The paths of the files [commit] holds under the folder [dir] (m2-28), read from the commit, not the work tree;
      * empty when it holds none. A git failure is an [IOException].
      */
