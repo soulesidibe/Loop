@@ -1,5 +1,6 @@
 package loop.cli
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -82,38 +83,46 @@ fun guardReviewerFor(
 /**
  * The guard model [model] run through [reviewer] (m5-36). Each question gets a new empty folder under [root], the
  * workflow's workspace root, outside the operator's checkout: the guard reads only its prompt, so it is given no project
- * and no workspace to read. The folder is deleted once it answered. Its answer is the reviewer's final text.
+ * and no workspace to read, and its session has no tool (Loop-361, [RiskReviewRequest.tools]). The folder is deleted
+ * once it answered. Its answer is the reviewer's final text.
+ *
+ * Loop-361: the folder is made by [makeFolder] inside the `try` that deletes it, and kept as soon as it exists, so a
+ * cancel that lands when `withContext` returns leaves no folder behind; a cancel is rethrown, never a failed guard.
  */
 class ReviewerGuardModel(
     private val model: String,
     private val reviewer: RiskReviewer,
     private val root: Path,
+    private val makeFolder: (Path) -> Path = { Files.createTempDirectory(it, FOLDER_PREFIX) },
 ) : GuardModel {
     override suspend fun ask(question: GuardQuestion): Result<String> {
-        val folder =
+        var folder: Path? = null
+        try {
             try {
                 withContext(Dispatchers.IO) {
                     Files.createDirectories(root)
-                    Files.createTempDirectory(root, FOLDER_PREFIX)
+                    folder = makeFolder(root)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return Result.failure(e)
             }
-        try {
             val request =
                 RiskReviewRequest(
-                    workspace = folder,
+                    workspace = folder ?: return Result.failure(IllegalStateException("no folder for the guard")),
                     model = model,
                     prompt = question.prompt,
                     timeoutMs = question.timeout.inWholeMilliseconds,
                     issueId = question.issueId,
                     issueIdentifier = question.identifier,
                     attemptId = question.attemptId,
+                    tools = false,
                 )
             return reviewer.review(request).map { it.text }
         } finally {
             // A guard that timed out or was cancelled leaves no folder behind either.
-            withContext(NonCancellable + Dispatchers.IO) { delete(folder) }
+            folder?.let { withContext(NonCancellable + Dispatchers.IO) { delete(it) } }
         }
     }
 
@@ -125,6 +134,24 @@ class ReviewerGuardModel(
     companion object {
         /** The name of a guard's folder starts with it. */
         const val FOLDER_PREFIX = "guard-"
+    }
+}
+
+/**
+ * Loop-361: one value per workflow in effect, built by [build] when the workflow asked for is not the one asked for
+ * last. `loop run` keeps one [WorkflowFile] until a reload, so the guard's runner sandbox, whose build spawns `getconf`
+ * and `git`, is built once per workflow load rather than at each guard question.
+ */
+class PerWorkflow<T>(
+    private val build: (WorkflowFile) -> T,
+) {
+    private var last: Pair<WorkflowFile, T>? = null
+
+    /** The value of [workflow], built when [workflow] is not the one asked for last. */
+    @Synchronized
+    fun of(workflow: WorkflowFile): T {
+        last?.takeIf { it.first === workflow }?.let { return it.second }
+        return build(workflow).also { last = workflow to it }
     }
 }
 
