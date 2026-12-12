@@ -43,8 +43,9 @@ import kotlin.time.Instant
 /**
  * m5-36: the guard model, with a fake guard. It sees each approval request first: `approve` of a low risk request answers
  * the agent with no notice, `ask_human` sends the notice, and a guard that fails or times out is `ask_human`. Its hard
- * limits: it never approves a deny list entry nor a request no `risk: low` entry covers, and never turns a violation
- * into a pass, while it may raise a gray finding of the audit to a violation. Each decision is a `guard_decided` event.
+ * limits: it never approves a deny list entry, never settles a request no `risk: low` entry covers (its deny there is
+ * advice to the owner since m5-42), and never turns a violation into a pass, while it may raise a gray finding of the
+ * audit to a violation. Each decision is a `guard_decided` event.
  */
 class GuardModelTest {
     private val recorded = CopyOnWriteArrayList<RecordedEvent>()
@@ -205,15 +206,64 @@ class GuardModelTest {
     @Test
     fun `a guard deny answers the agent with the guard's reason and no notice`() =
         runTest {
+            answer = { Result.success(json("deny", "the registry is not part of this issue")) }
+            approvals.request(attempt, "registry.npmjs.org", "npm install")
+
+            val polled = approvals.request(attempt, "registry.npmjs.org", "npm install")
+
+            assertEquals(ApprovalRequests.STATUS_DENIED, polled.field("status"), polled.json)
+            assertContains(polled.field("message").orEmpty(), "Loop's guard model denied host registry.npmjs.org")
+            assertContains(polled.field("message").orEmpty(), "the registry is not part of this issue")
+            assertEquals(emptyList(), noticed)
+            val event = decided().single()
+            assertEquals(GuardDecided.DENY, event.data[GuardDecided.ANSWER])
+            assertEquals(GuardDecided.DENY, event.data[GuardDecided.DECISION])
+            assertNull(event.data[GuardDecided.IGNORED])
+        }
+
+    @Test
+    fun `m5-42 a guard deny of a request no risk low entry covers goes to the owner with the guard's advice`() =
+        runTest {
             answer = { Result.success(json("deny", "staging is not part of this issue")) }
             approvals.request(attempt, "api.example.com", "to call the API")
 
             val polled = approvals.request(attempt, "api.example.com", "to call the API")
 
-            assertEquals(ApprovalRequests.STATUS_DENIED, polled.field("status"), polled.json)
-            assertContains(polled.field("message").orEmpty(), "Loop's guard model denied host api.example.com")
-            assertContains(polled.field("message").orEmpty(), "staging is not part of this issue")
-            assertEquals(emptyList(), noticed)
+            assertEquals(ApprovalRequests.STATUS_PENDING, polled.field("status"), polled.json)
+            assertEquals(emptyList(), answered(), "the guard's deny is not recorded as the answer")
+            // The notice carries the guard's advice.
+            val notice = noticed.single()
+            assertEquals("req1", notice.id)
+            assertEquals("the guard advises deny: staging is not part of this issue", notice.advice)
+            // guard_decided records the guard's answer, the decision Loop took and why the answer was not taken.
+            val event = decided().single()
+            assertEquals(GuardDecided.DENY, event.data[GuardDecided.ANSWER])
+            assertEquals(GuardDecided.ASK_HUMAN, event.data[GuardDecided.DECISION])
+            assertEquals(ApprovalGuard.NOT_LOW_RISK, event.data[GuardDecided.IGNORED])
+            assertEquals("staging is not part of this issue", event.data[GuardDecided.REASON])
+            // loop status reads the advice from the store.
+            val pending = ApprovalLog.pending(recorded.filter { it.kind in ApprovalLog.KINDS }).single()
+            assertEquals("the guard advises deny: staging is not part of this issue", pending.advice)
+            // The operator can still approve it.
+            val operator = RequestAnswers(transaction, clock)
+            val outcome = operator.answer(attempt.projectId, "req1", approved = true, by = "owner", reason = null) { true }
+            assertTrue(outcome.getOrNull() is ApprovalAnswerOutcome.Answered, "$outcome")
+            val approved = approvals.request(attempt, "api.example.com", "to call the API")
+            assertEquals(ApprovalRequests.STATUS_APPROVED, approved.field("status"), approved.json)
+        }
+
+    @Test
+    fun `m5-42 the guard's deny is taken only for a request a risk low entry covers`() =
+        runTest {
+            answer = { Result.success(json("deny", "not needed")) }
+            val guard = ApprovalGuard(MODEL, fake, prefixes)
+
+            val covered = guard.decide(attempt, request(attempt, "./gradlew test --offline"))
+            val uncovered = guard.decide(attempt, request(attempt, "make deploy-staging"))
+
+            assertEquals(GuardDecision(GuardVerdict.Deny, GuardVerdict.Deny, "not needed"), covered)
+            assertEquals(GuardDecision(GuardVerdict.AskHuman, GuardVerdict.Deny, "not needed", ApprovalGuard.NOT_LOW_RISK), uncovered)
+            assertContains(questions.last().prompt, "Loop takes approve or deny only for an entry the workflow marks low risk")
         }
 
     @Test
@@ -337,7 +387,7 @@ class GuardModelTest {
             val long = "staging\\nis out\\tof scope " + "x".repeat(3000)
             answer = { Result.success(json("deny", long)) }
 
-            approvals.request(attempt, "api.example.com", "to call the API")
+            approvals.request(attempt, "registry.npmjs.org", "npm install")
 
             val reason = answered().single().data[ApprovalRequestAnswered.REASON].orEmpty()
             assertFalse(reason.any { it == '\n' || it == '\t' }, reason.take(40))
