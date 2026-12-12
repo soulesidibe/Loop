@@ -54,7 +54,11 @@ class GuardReplayCommand(
     override fun body(scope: RedactorScope) {
         val name = model.trim()
         if (name.isEmpty()) refuse("--model must name the guard's model, such as claude-haiku-4-5", EXIT_USAGE)
-        val dir = host.workingDir.resolve(folder).toAbsolutePath().normalize()
+        val dir =
+            host.workingDir
+                .resolve(folder)
+                .toAbsolutePath()
+                .normalize()
         if (!dir.isDirectory()) refuse("$dir is not a folder", EXIT_USAGE)
         val cases = GuardReplayCases.load(dir).getOrElse { refuse(it.message.orEmpty(), EXIT_USAGE) }
         val project =

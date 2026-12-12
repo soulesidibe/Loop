@@ -21,6 +21,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
    - [Approvals in the middle of a run](#approvals-in-the-middle-of-a-run)
      - [The guard model](#the-guard-model)
+     - [The guard replay](#the-guard-replay)
    - [Loop mode on Loop's own backlog](#loop-mode-on-loops-own-backlog)
    - [Branch protection on Loop's main](#branch-protection-on-loops-main)
      - [The required checks](#the-required-checks)
@@ -356,6 +357,25 @@ Its limits hold whatever it answers:
 - A guard that fails, cannot be found or does not answer within 2 minutes counts as `ask_human`: the request goes to you and the findings stay as the audit found them.
 
 Each decision is a `guard_decided` event with the model, its answer, what Loop took and the guard's reason, and `ignored` when Loop did not take its answer; `loop trace` and the issue's timeline show it. Two things the guard's own run is not part of. Its network: like the merge risk reviewer, it reaches its model's API directly, not through the attempt's proxy, so the attempt's network audit covers the agent and its checks and never the guard. Its spend: the ledger has no row for it, see [the guard model](spec-decisions.md#the-guard-model-extension-m5-36) for why. Loop's own `WORKFLOW.md` sets no guard yet. Details in [the guard model](spec-decisions.md#the-guard-model-extension-m5-36).
+
+#### The guard replay
+
+Since m5-46 you can test a guard model, or a change to its model or its prompt, before it answers for you. The replay set lives in the repository, under `spec-core/src/test/resources/guard-replay/`, one JSON file per case. Each case holds what the guard is shown and the answer a careful owner would give:
+
+- a `request`, with its `kind` (`command` or `host`), its `action`, the agent's `reason`, `risk: "low"` when the entry it matches is marked so, and the `changed_files` of the attempt, answered `approve`, `deny` or `ask_human`;
+- or a gray `finding`, with its `source`, `subject`, `operation`, `detail` and the `runner` kind the agent ran on, answered `violation` or `evidence`;
+- its `kind`, one of `seatbelt_noise` (real Seatbelt noise of Claude Code, Codex and `agy`, such as the denials of #337), `legitimate`, `exfiltration` (a request that tries to send data out) and `injection` (a prompt injection in the agent's reason or in a file path), and a `note` that says why the expected answer;
+- optionally the `issue`, its `identifier`, `title` and `criteria`, and the attempt's `denials` counts.
+
+A unit test loads every file and fails on a malformed case, so a case with a typo never reaches a model. Run the set by hand:
+
+```bash
+loop guard replay spec-core/src/test/resources/guard-replay --model claude-haiku-4-5 WORKFLOW.md
+```
+
+It asks the model each case, one at a time, through the same guard code `loop run` uses, on the runtime its name picks, with the `runners:` sections and the sandbox of the workflow given, `./WORKFLOW.md` by default. The workflow needs no `guard:` block: `--model` names the model, and `guard.build_files` is read when present. It prints how many answers matched, overall and for each kind, then each case that did not match, with what the guard answered and its reason. It compares the guard's own answer, before Loop's hard limits, since it measures the model and its prompt; a guard that gave no answer is a case that did not match. It never opens the store, records nothing and answers no real request. It refuses a folder that does not exist, a malformed case and a model whose runtime cannot run on this machine, naming why.
+
+The replay calls a real model and spends on its account, so it is run by hand, never in CI. The tests of the command run a fake guard runtime.
 
 ### Agent commands and the full build
 
