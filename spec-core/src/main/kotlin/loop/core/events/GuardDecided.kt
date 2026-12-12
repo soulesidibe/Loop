@@ -10,8 +10,11 @@ import loop.api.RecordedEvent
  * what the guard answered, absent when it gave no answer, failed or timed out, which Loop takes as [ASK_HUMAN] for a
  * request and leaves a finding as the audit found it. [IGNORED] says why Loop did not take the guard's answer: an
  * approval or a denial of a request no `risk: low` entry covers (a denial since m5-42), an approval of one that matches
- * a deny list entry, or an answer that would turn a violation into a pass. [REASON] is the guard's own reason, redacted and cut at [REASON_MAX] characters, or why it gave
- * none. One event per decision.
+ * a deny list entry, or an answer that would turn a violation into a pass. [REASON] is the guard's own reason, redacted
+ * and cut at [REASON_MAX] characters, or why it gave none. One event per decision.
+ *
+ * Since m5-45 [MODE] is [SHADOW] for a decision of a guard in shadow mode, which Loop recorded and did not take: its
+ * [DECISION] is the one Loop would have taken in enforce mode. A decision with no [MODE] is one Loop took, enforce.
  */
 object GuardDecided : EventDefinition("guard_decided") {
     const val MODEL = "model"
@@ -21,6 +24,7 @@ object GuardDecided : EventDefinition("guard_decided") {
     const val DECISION = "decision"
     const val REASON = "reason"
     const val IGNORED = "ignored"
+    const val MODE = "mode"
 
     const val APPROVAL_REQUEST = "approval_request"
     const val AUDIT_FINDING = "audit_finding"
@@ -30,6 +34,9 @@ object GuardDecided : EventDefinition("guard_decided") {
     const val ASK_HUMAN = "ask_human"
     const val VIOLATION = "violation"
     const val EVIDENCE = "evidence"
+
+    /** The value of [MODE] of a decision Loop did not take, the guard in shadow mode (m5-45). */
+    const val SHADOW = "shadow"
 
     /** The longest reason kept. */
     const val REASON_MAX = 500
@@ -55,6 +62,7 @@ object GuardDecided : EventDefinition("guard_decided") {
         decision: String,
         reason: String,
         ignored: String? = null,
+        shadow: Boolean = false,
     ): Map<String, String> =
         buildMap {
             put(MODEL, model)
@@ -64,6 +72,7 @@ object GuardDecided : EventDefinition("guard_decided") {
             put(DECISION, decision)
             put(REASON, PrintableText.cut(PrintableText.oneLine(reason), REASON_MAX))
             ignored?.let { put(IGNORED, it) }
+            if (shadow) put(MODE, SHADOW)
         }
 
     override fun traceDetails(
@@ -76,16 +85,27 @@ object GuardDecided : EventDefinition("guard_decided") {
         add(ANSWER, event.data[ANSWER])
         add(DECISION, event.data[DECISION])
         add(IGNORED, event.data[IGNORED])
+        add(MODE, event.data[MODE])
         add(REASON, event.data[REASON])
     }
 
-    /** `the guard claude-haiku-4-5 decided approve for approval request 3f9a1c2e`, with `, its answer ignored` when it was. */
+    /**
+     * `the guard claude-haiku-4-5 decided approve for approval request 3f9a1c2e`, with `, its answer ignored` when it was.
+     * In shadow mode (m5-45) `would have decided`, ending `, in shadow mode`.
+     */
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
     ): String {
         val what = if (data[SUBJECT_KIND] == AUDIT_FINDING) "audit finding" else "approval request"
-        val ignored = if (data[IGNORED].isNullOrEmpty()) "" else ", its answer ignored"
-        return "the guard ${data[MODEL] ?: "model"} decided ${data[DECISION] ?: "nothing"} for $what ${data[SUBJECT].orEmpty()}$ignored"
+        val shadow = data[MODE] == SHADOW
+        val verb = if (shadow) "would have decided" else "decided"
+        val end =
+            when {
+                shadow -> ", in shadow mode"
+                data[IGNORED].isNullOrEmpty() -> ""
+                else -> ", its answer ignored"
+            }
+        return "the guard ${data[MODEL] ?: "model"} $verb ${data[DECISION] ?: "nothing"} for $what ${data[SUBJECT].orEmpty()}$end"
     }
 }
