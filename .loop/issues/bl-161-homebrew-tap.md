@@ -1,7 +1,7 @@
 ---
 id: bl-161
 title: "Homebrew tap: brew install soulesidibe/tap/loop, with the bundled Java runtime and self updates"
-state: todo
+state: canceled
 priority: 2
 labels: [ready-for-human]
 blocked_by: [bl-160]
@@ -38,3 +38,5 @@ Amended 2026-12-04: Homebrew is now an optional path, not the main one. It no lo
 2026-11-20 soule: written from the releases spec, after the Fable 5.2 review of the plan.
 
 2026-12-04: amended after setting Loop up on an Intel Mac. Homebrew refused to install there, and Java 21 crashed `loop` in a terminal (#233). The formula now installs the platform archives of #237, with their bundled runtime, and the one line installer (#238) is the main path.
+
+2026-12-12 soule: moved to GitHub issue #381 (r1-05) when the releases spec became milestone R1. Work and comments continue there.

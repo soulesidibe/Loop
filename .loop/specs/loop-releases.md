@@ -1,6 +1,6 @@
 ---
 id: spec-loop-releases
-title: Loop, ready to install builds through GitHub releases and Homebrew
+title: Loop, ready to install builds (R1)
 labels: [ready-for-human]
 ---
 
@@ -80,11 +80,23 @@ Everything under `.github/`, the build scripts and the tap repository is human l
 
 ## Issues
 
-- bl-159 (ready-for-human): versions from tags, the `runtime/` lookup, the release archives, `.github/` protected, the repository settings (environment, tag ruleset).
-- bl-160 (ready-for-human, after bl-159): `release.yml` on pushes to `main`, `build.yml` skipping tags, the tag ruleset letting the release workflow create version tags, then the first release `0.4.0`.
-- bl-161 (ready-for-human, after bl-160): the tap repository, the formula and its self update workflow.
-- bl-162 (ready-for-agent, after bl-161): the README and `docs/self-hosting.md` install paths.
-- Added 2026-12-04: #237 (platform archives with a bundled runtime, after bl-160), #238 (the one line installer, after #237), #239 (`loop doctor`), #240 (`loop token add`), #241 (`loop init`, after #239 and #240). #233 adds a launcher check of the Java version for builds from source.
+Milestone R1 since 2026-12-12, after M5 (it was backlog until then). Its issues are GitHub issues whose titles open with `r1-NN:`, in the order they block each other:
+
+- r1-01, #380 (ready-for-human): `release.yml` on pushes to `main`, `build.yml` skipping tags, the tag ruleset letting the release workflow create version tags, then the first release `0.4.0`. Moved from `default:bl-160`.
+- r1-02, #233: the Java 21 crash in a terminal, which sets the Java version the archives bundle, and a launcher check of the Java version for builds from source.
+- r1-03, #237: platform archives with a bundled runtime, after r1-01 and r1-02.
+- r1-04, #238: the one line installer, after r1-03.
+- r1-05, #381 (ready-for-human): the tap repository, the formula over the platform archives and its self update workflow, after r1-03. Moved from `default:bl-161`. Homebrew no longer installs on Intel Macs, so it is an optional path.
+- r1-06, #239: `loop doctor`.
+- r1-07, #240: `loop token add`.
+- r1-08, #241: `loop init`, after r1-06 and r1-07.
+- r1-09, #382 (deferred): the README and `docs/self-hosting.md` install paths, after r1-04, r1-05 and r1-08. Moved from `default:bl-162`.
+
+bl-159 (versions from tags, the `runtime/` lookup, the release archives, `.github/` protected, the repository settings) was done before R1.
+
+## Exit
+
+A tagged release installs on a clean Mac and on a Linux machine with the one line installer. There, `loop init` writes a starter `WORKFLOW.md`, `loop doctor` passes, and `loop run` starts.
 
 ## Testing decisions
 
