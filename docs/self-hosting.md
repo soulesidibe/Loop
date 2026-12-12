@@ -324,7 +324,7 @@ sandbox:
       - pypi.org
 ```
 
-Its runtime follows the model name, as `risk.reviewer`'s does: Claude Code, Codex for a Codex model, `agy` for a `gemini-` model, each with the settings of its `runners:` section. It runs read only, in the reviewer's sandbox profile under a sandbox kind, in a fresh empty folder under the workspace root that Loop deletes once it answered, even when it timed out. It is given only the question and no project to read, and its session has no tool on any runtime, so it reads nothing but the question. Under a sandbox kind the agent's login must be in its agent home, as for a reviewer of that runtime, or `loop run` refuses to start; a guard whose program cannot be found is warned about once at the start, and again when a reload names one.
+Its runtime follows the model name, as `risk.reviewer`'s does: Claude Code, Codex for a Codex model, `agy` for a `gemini-` model, each with the settings of its `runners:` section. It runs read only, in the reviewer's sandbox profile under a sandbox kind, in a fresh empty folder under the workspace root that Loop deletes once it answered, even when it timed out. It is given only the question and no project to read, and its session is started with no tool on any runtime: Claude Code with no tool, Codex with its shell, image viewer and web search turned off and every MCP server off whatever `strict_mcp` says, `agy` with every tool call declined. That rests on each runtime honoring those settings, and the reviewer profile still lets the guard's process read outside its folder, so with a `workspace.root` inside your checkout a guard that got a tool anyway could read up into it. Keep the workspace root outside your checkout if the guard must not read it. Under a sandbox kind the agent's login must be in its agent home, as for a reviewer of that runtime, or `loop run` refuses to start; a guard whose program cannot be found is warned about once at the start, and again when a reload names one. The guard's sandbox is built once per workflow load: when that build fails, every guard question fails, and so counts as `ask_human`, until the next reload of `WORKFLOW.md` builds it again.
 
 For a request it answers `approve`, `deny` or `ask_human`. It settles only a request that a `risk: low` entry covers: there `approve` and `deny` answer the agent at once, with no notice to you, and `loop status` stops listing the request. Any other request always reaches you. Since m5-42 a `deny` of such a request is not taken: you get the notice, and it and `loop status` end with the guard's advice, `the guard advises deny: <reason>`, so a false deny never blocks an action you never saw. `ask_human` sends you the notice, as without a guard. Mark with `risk: low` the entries the guard may settle: a command of `approvals.commands`, or a `host` entry of `sandbox.network.ask`. A host of `sandbox.network.allow` needs no request. `low` is the only value. Without a `guard:` the flag does nothing, and the load warns.
 
@@ -356,6 +356,36 @@ Its limits hold whatever it answers:
 - A guard that fails, cannot be found or does not answer within 2 minutes counts as `ask_human`: the request goes to you and the findings stay as the audit found them.
 
 Each decision is a `guard_decided` event with the model, its answer, what Loop took and the guard's reason, and `ignored` when Loop did not take its answer; `loop trace` and the issue's timeline show it. Two things the guard's own run is not part of. Its network: like the merge risk reviewer, it reaches its model's API directly, not through the attempt's proxy, so the attempt's network audit covers the agent and its checks and never the guard. Its spend: the ledger has no row for it, see [the guard model](spec-decisions.md#the-guard-model-extension-m5-36) for why. Loop's own `WORKFLOW.md` sets no guard yet. Details in [the guard model](spec-decisions.md#the-guard-model-extension-m5-36).
+
+#### Shadow mode
+
+Nothing tells you how often the guard is right until you measure it, so start a new guard in shadow mode (m5-45):
+
+```yaml
+guard:
+  model: claude-haiku-4-5
+  mode: shadow
+```
+
+`mode` takes `shadow` or `enforce`. With no `mode` the guard is in `enforce`, as described above. Any other value fails the load of the workflow.
+
+In `shadow` the guard runs on every request and every audit as it would in `enforce`, but Loop takes none of its decisions:
+
+- Every request goes to you at once, as if there were no guard: the notice and `loop status` carry no guard's decision and no advice, and the agent is told a human was asked. A `risk: low` request the guard approves stays pending until you answer it.
+- No gray finding is raised: a finding the guard calls a violation stays evidence.
+- Each decision is still a `guard_decided` event, with `mode: shadow` and the decision Loop would have taken in `enforce`. `loop trace` shows it as `would have decided`. A `guard_decided` with no `mode` is a decision Loop took.
+
+`loop report` then compares the guard with you. When its window holds guard decisions, it ends with a `Guard agreement` section, one line per mode and kind:
+
+```
+Guard agreement, decisions since the start of the window, the guard's answer against the operator's:
+  shadow: 12 requests the operator answered, 10 agreed, 1 approved by the guard and denied, 0 denied by the guard and approved, 1 ask_human
+  shadow: 4 gray findings judged, 0 raised to a violation
+```
+
+For each request you answered after the guard judged it, the guard's own answer is compared with yours: the same answer agrees, an `approve` you denied and a `deny` you approved disagree, and an `ask_human`, or no answer at all, is counted apart. Requests the guard answered alone and requests nobody answered in time are left out. For the gray findings, it counts how many the guard judged and how many it raised. Shadow and enforce decisions are counted apart, since in `enforce` you only answer the requests the guard did not settle.
+
+Recommended: run a new guard, or a new guard model, in `shadow` for a while, through enough requests to judge it, before you switch it to `enforce`. Switch once the report shows no `approve` you denied. An `approve` you denied is the costly mistake, since in `enforce` the guard settles a `risk: low` request without you.
 
 ### Agent commands and the full build
 

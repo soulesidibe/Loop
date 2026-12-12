@@ -78,8 +78,11 @@ class GuardModelTest {
 
     private val clock =
         object : Clock {
-            override fun now(): Instant = now
+            override fun now(): Instant = if (clockBroken) throw IllegalStateException("the clock broke") else now
         }
+
+    /** Set by a test once the guard answered, so what Loop records next fails with an exception (Loop-361). */
+    @Volatile private var clockBroken = false
 
     private val warnings = CopyOnWriteArrayList<String>()
 
@@ -542,6 +545,8 @@ class GuardModelTest {
             assertEquals(GuardDecided.NONE, event.data[GuardDecided.DECISION])
             assertEquals(ApprovalRequests.DEADLINE_PASSED, event.data[GuardDecided.IGNORED])
             assertEquals(listOf("req1"), noticed.map { it.id }, "the operator is told of the request the guard could not settle")
+            // The notice says the deadline passed, not that the request waits for an answer.
+            assertEquals(GuardDecided.NONE, noticed.single().guardDecision?.decision)
             val line = GuardDecided.humanSentence(event.data, HumanFacts.NONE)
             assertFalse("decided approve" in line, line)
             assertContains(line, "nothing taken")
@@ -571,6 +576,27 @@ class GuardModelTest {
 
             assertEquals(listOf("req1"), noticed.map { it.id }, "the request reaches the operator")
             assertTrue(warnings.any { "the store's connection is closed" in it }, "$warnings")
+        }
+
+    @Test
+    fun `an exception past an answer an operator gave first tells no one, since no one is left to answer`() =
+        runTest {
+            val operator = RequestAnswers(transaction, clock)
+            answer = {
+                operator.answer(attempt.projectId, "req1", approved = true, by = "owner", reason = "fine") { true }
+                Result.success(json("approve", "it is low risk"))
+            }
+            // The guard's answer finds the request settled, then what Loop records next throws.
+            val breaking =
+                ApprovalTransaction { project, decide ->
+                    transaction.run(project, decide).also { clockBroken = true }
+                }
+
+            approvals(answers = breaking).request(attempt, "./gradlew test --offline", "tests")
+
+            assertEquals("owner", answered().single().data[ApprovalRequestAnswered.BY])
+            assertTrue(warnings.any { "the clock broke" in it }, "$warnings")
+            assertEquals(emptyList(), noticed, "no notice for a request nobody can answer")
         }
 
     @Test
@@ -648,6 +674,20 @@ class GuardModelTest {
             val ms = (System.nanoTime() - started) / 1_000_000
             assertTrue(ms < 10_000, "the read took $ms ms")
             assertEquals(GuardDecided.ASK_HUMAN, decided().single().data[GuardDecided.DECISION])
+        }
+
+    @Test
+    fun `an answer whose braces outlast the parse cap is ask_human, so a later decision is never missed`() =
+        runTest {
+            answer = { Result.success(json("approve", "fine") + " {".repeat(PARSES_MAX) + " " + json("deny", "no")) }
+
+            approvals.request(attempt, "./gradlew test --offline", "tests")
+
+            assertEquals(emptyList(), answered(), "the first decision is not taken alone")
+            val event = decided().single()
+            assertNull(event.data[GuardDecided.ANSWER])
+            assertEquals(GuardDecided.ASK_HUMAN, event.data[GuardDecided.DECISION])
+            assertContains(event.data[GuardDecided.REASON].orEmpty(), "more braces")
         }
 
     @Test

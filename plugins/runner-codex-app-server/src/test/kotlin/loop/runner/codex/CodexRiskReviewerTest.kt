@@ -147,6 +147,40 @@ class CodexRiskReviewerTest {
     }
 
     @Test
+    fun `Loop-361 a review with no tools turns every MCP server off even with strict_mcp false`() {
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                notification(agentMessage("msg-1", verdict, "final_answer"))
+                turnCompleted()
+            }
+        val lenient = CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false)
+
+        reviewWith(lenient, tools = false).getOrThrow()
+
+        val lines = received(server)
+        assertEquals(1, lines.count { it["method"]?.jsonPrimitive?.content == "config/read" }, "the MCP servers are read: $lines")
+        val params = lines.single { it["method"]?.jsonPrimitive?.content == "thread/start" }.getValue("params").jsonObject
+        val servers =
+            params
+                .getValue("config")
+                .jsonObject
+                .getValue("mcp_servers")
+                .jsonObject
+        assertTrue(servers.isNotEmpty(), "$params")
+        servers.values.forEach {
+            assertEquals(
+                false,
+                it.jsonObject
+                    .getValue("enabled")
+                    .jsonPrimitive.boolean,
+                "$servers",
+            )
+        }
+        assertEquals(emptyList(), schema.problems("v2/ThreadStartParams", params))
+    }
+
+    @Test
     fun `bl-214 every command approval is declined, even a plain read, so the reviewer never runs what Codex does not hold safe`() {
         val server =
             FakeAppServer.write(dir) {

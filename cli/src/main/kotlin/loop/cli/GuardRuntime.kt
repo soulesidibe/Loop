@@ -140,7 +140,8 @@ class ReviewerGuardModel(
 /**
  * Loop-361: one value per workflow in effect, built by [build] when the workflow asked for is not the one asked for
  * last. `loop run` keeps one [WorkflowFile] until a reload, so the guard's runner sandbox, whose build spawns `getconf`
- * and `git`, is built once per workflow load rather than at each guard question.
+ * and `git`, is built once per workflow load rather than at each guard question. A value that is a failure is kept too,
+ * until the next load: each guard question then fails, which Loop takes as `ask_human`, so it fails safe.
  */
 class PerWorkflow<T>(
     private val build: (WorkflowFile) -> T,

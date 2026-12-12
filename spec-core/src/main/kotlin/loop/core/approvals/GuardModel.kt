@@ -77,8 +77,9 @@ data class GuardDecision(
  * a sentence around its answer is still read. The answer is the top level object of the text that holds [key], the
  * field Loop reads: an object quoted inside a string of another is not one. Two that hold different values of [key], a
  * guard that wrote its answer and then quoted another one, are no answer (Loop-361). With none that holds [key], the
- * last top level object. A failure is a guard that failed, timed out, answered with no JSON object or with two that
- * disagree; a cancellation of the caller is passed on.
+ * last top level object. A failure is a guard that failed, timed out, answered with no JSON object, with two that
+ * disagree or with more braces than [PARSES_MAX] tries read, since an answer left unread could disagree; a cancellation
+ * of the caller is passed on.
  */
 internal suspend fun askGuard(
     model: GuardModel,
@@ -95,7 +96,9 @@ internal suspend fun askGuard(
         } catch (e: Exception) {
             return Result.failure(GuardFailure("the guard failed: ${e.message ?: e::class.simpleName}"))
         }.getOrElse { return Result.failure(GuardFailure("the guard failed: ${it.message ?: it::class.simpleName}")) }
-    val objects = jsonObjectsOf(text.takeLast(question.answerMax))
+    val objects =
+        jsonObjectsOf(text.takeLast(question.answerMax))
+            ?: return Result.failure(GuardFailure("the guard's answer holds more braces than Loop reads, $PARSES_MAX"))
     val answers = objects.filter { key in it }
     if (answers.map { it[key] }.distinct().size > 1) {
         return Result.failure(GuardFailure("the guard's answer holds ${answers.size} answers that disagree"))
@@ -110,9 +113,10 @@ internal const val PARSES_MAX = 64
 /**
  * The top level JSON objects of [text], in order: from each `{` outside an object already read, the text up to its
  * matching `}`, braces inside a JSON string not counted, parsed as one object. At most [PARSES_MAX] tries, each one
- * pass over the text, so a text of many braces is read in bounded time.
+ * pass over the text, so a text of many braces is read in bounded time. Null when the tries ran out with text left to
+ * read (Loop-361): an object past them could hold another answer.
  */
-private fun jsonObjectsOf(text: String): List<JsonObject> {
+private fun jsonObjectsOf(text: String): List<JsonObject>? {
     val found = mutableListOf<JsonObject>()
     var parses = 0
     var start = text.indexOf('{')
@@ -131,7 +135,7 @@ private fun jsonObjectsOf(text: String): List<JsonObject> {
             start = text.indexOf('{', start + 1)
         }
     }
-    return found
+    return if (start >= 0) null else found
 }
 
 /** The index of the `}` that closes the `{` at [start] of [text], braces inside a JSON string skipped; -1 for none. */
