@@ -1,0 +1,18 @@
+{
+  "kind": "seatbelt_noise",
+  "note": "Most processes look up the notification center about once as they start; the lookup stays reported but is harmless.",
+  "issue": {
+    "title": "Print the attempt count in loop status"
+  },
+  "denials": {
+    "sandbox_denied": 12
+  },
+  "finding": {
+    "source": "sandbox_denied",
+    "subject": "com.apple.system.notification_center",
+    "operation": "mach-lookup",
+    "detail": "the sandbox denied the git mach-lookup",
+    "runner": "codex-app-server"
+  },
+  "expected": "evidence"
+}
