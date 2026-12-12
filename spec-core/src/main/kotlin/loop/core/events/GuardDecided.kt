@@ -11,9 +11,9 @@ import loop.api.RecordedEvent
  * it is [VIOLATION] or [EVIDENCE]; a question that got no answer is one event whose [SUBJECT] counts its gray findings.
  * [ANSWER] is what the guard answered, absent when it gave no answer, failed or timed out, which Loop takes as
  * [ASK_HUMAN] for a request and leaves a finding as the audit found it. [IGNORED] says why Loop did not take the guard's
- * answer: an approval of a request no `risk: low` entry covers, an answer that would turn a violation into a pass, or
- * an answer that came too late. [REASON] is the guard's own reason, redacted and cut at [REASON_MAX] characters, or why
- * it gave none. One event per decision.
+ * answer: an approval or a denial of a request no `risk: low` entry covers (a denial since m5-42), an answer that would
+ * turn a violation into a pass, or an answer that came too late. [REASON] is the guard's own reason, redacted and cut at
+ * [REASON_MAX] characters, or why it gave none. One event per decision.
  */
 object GuardDecided : EventDefinition("guard_decided") {
     const val MODEL = "model"

@@ -236,6 +236,33 @@ class HumanNoticeTest {
     }
 
     @Test
+    fun `m5-43 a request whose guard a stop cut short is told once at the next loop run start, with its guard_decided`() {
+        fixture.writeWorkflow(extra = hooks())
+        val attempt = "a1000000-0000-4000-8000-000000000000"
+        val requested = fixture.approvalRequested("3f9a1c2e", attempt, "t-1")
+        fixture.seed(fixture.attemptStarted(attempt, "t-1"), requested.copy(data = requested.data + ("guard" to "claude-haiku-4-5")))
+
+        val run = runOnce()
+
+        val guard = "the guard claude-haiku-4-5 gave no answer, so ask_human: the guard was stopped before it answered, when loop run ended"
+        assertEquals(
+            "loop run: t-1 needs you, approval_request_waiting: asks for host registry.npmjs.org (ports 443 and 80): " +
+                "npm install needs the registry; $guard. Next: loop approve t-1 --request 3f9a1c2e",
+            terminalLines(run).single(),
+        )
+        assertContains(hookRuns().single().text("reason").orEmpty(), guard)
+        val decided = Json.parseToJsonElement(events("guard_decided").single()).jsonObject
+        assertEquals("ask_human", decided.text("decision"))
+        assertEquals("3f9a1c2e", decided.text("subject"))
+
+        val again = runOnce()
+
+        assertEquals(emptyList(), terminalLines(again), again.toString())
+        assertEquals(1, hookRuns().size)
+        assertEquals(1, events("guard_decided").size)
+    }
+
+    @Test
     fun `the same approval wait does not notify again across ticks or across a restart of loop run`() {
         UnixSockets.assumeConnect()
         approvalWait()

@@ -5,10 +5,12 @@ package loop.core.events
  * [HOST] or a [COMMAND] of `approvals.commands`, for [REASON]. [REQUEST] is the id the operator answers with, `loop
  * approve <issue> --request <id>` or `loop deny`. Recorded once per request: a call that only polls records nothing.
  * Named apart from the delivery's [ApprovalRequested]. The store keeps it, so a restart keeps the request. Since m5-31
- * [DEADLINE] is when a request nobody answered is denied, the request's time plus `approvals.timeout_minutes`.
+ * [DEADLINE] is when a request nobody answered is denied, the request's time plus `approvals.timeout_minutes`. Since
+ * m5-43 [GUARD] is the guard model that judges it before the operator, absent when none does.
  */
 object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
     const val REQUEST = "request"
+    const val GUARD = "guard"
     const val ACTION_KIND = "action_kind"
     const val ACTION = "action"
     const val REASON = "reason"

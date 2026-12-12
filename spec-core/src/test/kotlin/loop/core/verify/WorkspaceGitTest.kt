@@ -35,6 +35,22 @@ class WorkspaceGitTest {
         assertEquals(2, process.failures.get())
     }
 
+    @Test
+    fun `the files changed since a commit are the committed, the uncommitted and the untracked ones`() {
+        git("init", "-q", "-b", "main")
+        val start = commit("a.txt", "one\n", "first")
+        commit("build.gradle.kts", "plugins {}\n", "build")
+        repo.resolve("a.txt").writeText("two\n")
+        Files.createDirectories(repo.resolve("scripts")).resolve("run.sh").writeText("echo\n")
+        repo.resolve(".gitignore").writeText("ignored.txt\n")
+        repo.resolve("ignored.txt").writeText("ignored\n")
+
+        val changed = workspaceGit.changedSince(repo, start)
+
+        assertEquals(listOf(".gitignore", "a.txt", "build.gradle.kts", "scripts/run.sh"), changed)
+        assertFailsWith<IOException> { workspaceGit.changedSince(repo, "0000000000000000000000000000000000000000") }
+    }
+
     private val folder: Path = createTempDirectory("loop-workspace-git").toRealPath()
     private val home: Path = Files.createDirectories(folder.resolve("home"))
     private val repo: Path = Files.createDirectories(folder.resolve("repo"))

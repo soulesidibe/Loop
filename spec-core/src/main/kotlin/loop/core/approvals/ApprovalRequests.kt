@@ -51,7 +51,9 @@ fun interface DeniedAction {
  * the [timeout] of `approvals.timeout_minutes`, after which a request nobody answered is denied, its [workspace],
  * where an approved command runs, null before it exists, and its [checks], the check runner an approved command runs
  * through, null for none. [network] is that workflow's `sandbox.network` when the attempt runs in the sandbox behind a
- * network proxy (m5-33), null when not. [guard] is that workflow's `guard:` (m5-36), null for none.
+ * network proxy (m5-33), null when not. [guard] is that workflow's `guard:` (m5-36), null for none. Since m5-44 the
+ * guard also reads the [issue]'s title and criteria, and [changedFiles], the files the agent changed in the workspace
+ * since the attempt started, null when they cannot be read.
  */
 data class ApprovalAttempt(
     val projectId: ProjectId,
@@ -67,6 +69,8 @@ data class ApprovalAttempt(
     val checks: () -> CheckRunner? = { null },
     val network: NetworkConfig? = null,
     val guard: GuardConfig? = null,
+    val issue: IssueFacts = IssueFacts.NONE,
+    val changedFiles: suspend () -> List<String>? = { emptyList() },
 )
 
 /** One answer to `request_approval`: its JSON text, the one the agent reads, and the error code of a structured failure. */
@@ -132,6 +136,11 @@ class ApprovalRequests(
      * (m5-36); null reads [history] and records through [sink], which only a store of one process may use.
      */
     transaction: ApprovalTransaction? = null,
+    /**
+     * The events the guard counts the attempt's denials in (m5-44), at least those of [AttemptDenials.KINDS]: [history]
+     * when it holds every event, as the tests' does.
+     */
+    private val denials: suspend (ProjectId) -> Result<List<RecordedEvent>> = history,
 ) {
     /** Held while a request counts and records, so two at once cannot both pass the bound. Never held by a notice. */
     private val serial = Mutex()
@@ -139,14 +148,14 @@ class ApprovalRequests(
     /** The guard questions running at once, at most [GUARD_CALLS_MAX] (Loop-361). */
     private val guardCalls = Semaphore(GUARD_CALLS_MAX)
 
+    /** The store transaction of the answers, and of the guard decisions a restart records (m5-43). */
+    private val transaction: ApprovalTransaction =
+        transaction ?: ApprovalTransaction { projectId, decide ->
+            history(projectId).mapCatching { events -> decide(events).forEach { sink.record(it).getOrThrow() } }
+        }
+
     /** The guard's answers, in the transaction of an operator's (m5-36). */
-    private val answers =
-        RequestAnswers(
-            transaction ?: ApprovalTransaction { projectId, decide ->
-                history(projectId).mapCatching { events -> decide(events).forEach { sink.record(it).getOrThrow() } }
-            },
-            clock,
-        )
+    private val answers = RequestAnswers(this.transaction, clock)
 
     /**
      * One `request_approval` of [action] for [reason] by [attempt], both already redacted, its records through [gate].
@@ -205,6 +214,7 @@ class ApprovalRequests(
                             reason = why,
                             at = at,
                             deadline = at + attempt.timeout,
+                            guard = attempt.guard?.model,
                         )
                     record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
@@ -239,15 +249,16 @@ class ApprovalRequests(
 
     /**
      * What happens to [request] of [attempt] once recorded (m5-36): with no guard the human is told at once. With one,
-     * the guard judges it first ([ApprovalGuard]). An `approve` or a `deny` answers the request as the guard, with no
-     * notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate], after
-     * the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer the
-     * store could not keep tell the human.
+     * the guard judges it first ([ApprovalGuard]). An `approve` or a `deny` Loop takes answers the request as the guard,
+     * with no notice, unless an operator answered first. Its decision is then recorded as `guard_decided` through [gate],
+     * after the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer
+     * the store could not keep tell the human; since m5-42 a `deny` Loop did not take tells the guard's reason with it.
      *
      * Loop-361: an answer the store did not take records the decision `none`, and when the request's deadline passed
      * while the guard ran the human is told, since no one else will be. At most [GUARD_CALLS_MAX] guard questions run at
      * once; the others wait. A failure past the guard's answer, an exception the store did not turn into a failure, is
-     * told to [warn] and the human is told, unless the guard's answer was kept. A cancellation is passed on.
+     * told to [warn] and the human is told, unless the guard's answer was kept or the human was told already. A
+     * cancellation is passed on.
      */
     private suspend fun settle(
         request: ApprovalRequest,
@@ -259,18 +270,19 @@ class ApprovalRequests(
         val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
         val decision =
             try {
-                guard?.let { guardCalls.withPermit { it.decide(attempt, request) } }
+                guard?.let { guardCalls.withPermit { it.decide(attempt, request, facts(attempt, request)) } }
                     ?: GuardDecision(GuardVerdict.AskHuman, null, "the runtime of the guard model $model cannot run")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 GuardDecision(GuardVerdict.AskHuman, null, "the guard failed: ${describe(e)}")
             }
-        var kept = false
+        // Whether the guard's answer was kept or the human told, so a failure past it tells no one again.
+        var done = false
         try {
             // The answer first, then its guard_decided, so the event says what the store kept.
             val answer = if (decision.verdict == GuardVerdict.AskHuman) GuardAnswer.Recorded else answerAsGuard(request, decision, gate)
-            kept = answer == GuardAnswer.Recorded && decision.verdict != GuardVerdict.AskHuman
+            done = answer == GuardAnswer.Recorded && decision.verdict != GuardVerdict.AskHuman
             val taken =
                 when (answer) {
                     GuardAnswer.Recorded -> decision
@@ -284,13 +296,84 @@ class ApprovalRequests(
             recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
                 warn("the guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
             }
-            if (taken.verdict == GuardVerdict.AskHuman || answer == GuardAnswer.TimedOut) tell(request)
+            // m5-43: the human reads why the guard sent the request on, as the event keeps it; m5-42: a deny Loop did not
+            // take reaches the human as the guard's advice.
+            if (taken.verdict == GuardVerdict.AskHuman || answer == GuardAnswer.TimedOut) {
+                done = true
+                tell(request.copy(guardDecision = ApprovalLog.ruling(data), advice = ApprovalLog.advice(data)))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             warn("the guard's answer to approval request ${request.id} of ${request.identifier} failed: ${describe(e)}")
-            if (!kept) tell(request)
+            if (!done) tell(request)
         }
+    }
+
+    /**
+     * Settles at `loop run`'s start the requests of [projectId] whose guard never decided (m5-43): the guard runs in the
+     * scope of the notices, which `loop run` cancels at its end, so a stop or a crash while it ran leaves a request with
+     * no answer, no `guard_decided` and no notice. Each such request still pending before its deadline gets a
+     * `guard_decided` of `ask_human` saying the guard was stopped ([GUARD_STOPPED]), recorded in the answers'
+     * transaction so a request is taken once, then the operator is told, once. The guard is not asked again: its
+     * attempt ended with the run. A request past its deadline is left denied, as it stands, and one no guard judges was
+     * told when it was asked. A store that fails is told to [warn].
+     */
+    suspend fun settleStopped(projectId: ProjectId) {
+        var stopped = emptyList<ApprovalRequest>()
+        transaction
+            .run(projectId) { events ->
+                val now = clock.now()
+                val settled =
+                    ApprovalLog
+                        .requests(events)
+                        .filter { it.guardChecking && it.pending && !it.timedOut(now) }
+                        .map { request ->
+                            val data =
+                                GuardDecided.data(
+                                    model = request.guard.orEmpty(),
+                                    subjectKind = GuardDecided.APPROVAL_REQUEST,
+                                    subject = request.id,
+                                    answer = null,
+                                    decision = GuardDecided.ASK_HUMAN,
+                                    reason = GUARD_STOPPED,
+                                )
+                            GuardDecided.event(ts = now, projectId = projectId, data = data).of(request) to
+                                request.copy(guardDecision = ApprovalLog.ruling(data))
+                        }
+                stopped = settled.map { it.second }
+                settled.map { it.first }
+            }.onFailure {
+                warn("the approval requests whose guard was stopped by the end of the last loop run were not settled: ${describe(it)}")
+                return
+            }
+        stopped.forEach { tell(it) }
+    }
+
+    /**
+     * What the guard reads of [attempt] besides [request] (m5-44): the issue, the files the agent changed, the attempt's
+     * denials and its other requests. A fact that cannot be read is null, which the guard is told.
+     */
+    private suspend fun facts(
+        attempt: ApprovalAttempt,
+        request: ApprovalRequest,
+    ): ApprovalFacts {
+        val changed =
+            try {
+                attempt.changedFiles()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        val denied = denials(attempt.projectId).getOrNull()?.let { AttemptDenials.of(it, attempt.attemptId) }
+        val earlier =
+            history(attempt.projectId)
+                .getOrNull()
+                ?.let(ApprovalLog::requests)
+                .orEmpty()
+                .filter { it.attemptId == attempt.attemptId && it.id != request.id }
+        return ApprovalFacts(attempt.issue, changed, denied, earlier)
     }
 
     /** What became of the guard's answer to a request. */
@@ -776,13 +859,15 @@ class ApprovalRequests(
                 ts = request.at,
                 projectId = request.projectId,
                 data =
-                    mapOf(
-                        ApprovalRequestedMidRun.REQUEST to request.id,
-                        ApprovalRequestedMidRun.ACTION_KIND to request.kind.wire,
-                        ApprovalRequestedMidRun.ACTION to request.action,
-                        ApprovalRequestedMidRun.REASON to request.reason,
-                        ApprovalRequestedMidRun.DEADLINE to request.deadline.toString(),
-                    ),
+                    buildMap {
+                        put(ApprovalRequestedMidRun.REQUEST, request.id)
+                        put(ApprovalRequestedMidRun.ACTION_KIND, request.kind.wire)
+                        put(ApprovalRequestedMidRun.ACTION, request.action)
+                        put(ApprovalRequestedMidRun.REASON, request.reason)
+                        put(ApprovalRequestedMidRun.DEADLINE, request.deadline.toString())
+                        // m5-43: so loop status shows the guard checking it, and a restart finds it when the guard never ended.
+                        request.guard?.let { put(ApprovalRequestedMidRun.GUARD, it) }
+                    },
             ).of(request)
 
     /** Records [event]; the failure, null when it was recorded. */
@@ -823,6 +908,9 @@ class ApprovalRequests(
          * slot. The guard's own time limit starts once it is asked, never while it waits.
          */
         const val GUARD_CALLS_MAX = 4
+
+        /** Why a request whose guard a stop of `loop run` cut short goes to the operator (m5-43). */
+        const val GUARD_STOPPED = "the guard was stopped before it answered, when loop run ended"
 
         /** The fields of a timed out denial and of an approved command's run (m5-31). */
         const val TIMED_OUT = "timed_out"
