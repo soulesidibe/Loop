@@ -13,7 +13,7 @@ Every issue has a namespaced id, `<tracker>:<id>`: `gh:12` for GitHub issue #12,
 
 ## GitHub issues (`gh`)
 
-- **Titles.** A milestone issue's title opens with its id, `m5-02: <title>`. A backlog issue has no id prefix: its number is its id.
+- **Titles.** A milestone issue's title opens with its id, `m5-02: <title>`, or `r1-01: <title>` for R1, the releases milestone. A backlog issue has no id prefix: its number is its id.
 - **Body.** The same sections as a file issue: `## Parent` (a path to the spec under `.loop/specs/`, or "None. Backlog, not scheduled in a milestone."), `## What`, `## Acceptance criteria`. Comments are GitHub comments, not a `## Comments` section. The runnable criteria rule below applies, see [runnable criteria](#runnable-criteria): the tracker trusts only the owner's text (`trusted_associations: [OWNER]`), so acceptance commands run.
 - **Labels.** One triage label and one `priority:1` to `priority:4` label. An issue with no priority sorts last, behind the ready backlog. Only the owner applies labels, so `ready-for-agent` stays the dispatch gate.
 - **Blockers.** Native "blocked by" links replace `blocked_by`, see [the GitHub tracker profile](../plugins/tracker-github.md#blockers). To wait for a file issue, write a column 0 line in the body, `Blocked by default:bl-47`, see [blockers across trackers](#blockers-across-trackers).
@@ -113,7 +113,7 @@ Loop runs the command of a criterion as a check when the kind declares `{ type: 
 
 - A spec: create `.loop/specs/<slug>.md`.
 - An issue: create a GitHub issue, `gh issue create --repo soulesidibe/Loop --title "<title>" --body-file <file> --label needs-triage --label priority:<n>`, with the body sections above. Publish blockers first, then add the native "blocked by" links.
-- A milestone issue's title opens with `m<n>-<nn>: `. An issue not scheduled in any milestone has no prefix and writes "None. Backlog, not scheduled in a milestone." under `## Parent`.
+- A milestone issue's title opens with `m<n>-<nn>: `, or `r1-<nn>: ` for R1. An issue not scheduled in any milestone has no prefix and writes "None. Backlog, not scheduled in a milestone." under `## Parent`.
 - Never write a new issue in `.loop/issues/`.
 
 ## When a skill says "fetch the relevant ticket"

@@ -1,7 +1,7 @@
 ---
 id: bl-162
 title: "Install docs: the one line installer, Homebrew, the release archive and building from source"
-state: todo
+state: canceled
 priority: 3
 labels: [deferred]
 blocked_by: [bl-161]
@@ -43,3 +43,5 @@ Area: `README.md` (Requirements and Install sections), `docs/self-hosting.md` (I
 2026-11-20 soule: written from the releases spec, after the Fable 5.2 review of the plan.
 
 2026-12-04: amended after setting Loop up on an Intel Mac. The one line installer is the first path, Homebrew is optional, and the release archive carries its own Java.
+
+2026-12-12 soule: moved to GitHub issue #382 (r1-09) when the releases spec became milestone R1. Work and comments continue there.
