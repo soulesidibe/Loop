@@ -15,6 +15,7 @@ import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.TrackerError
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.trackers.NamespacedId
 import loop.core.trackers.TrackerEntry
@@ -126,6 +127,7 @@ class MultiTrackerOrchestratorTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

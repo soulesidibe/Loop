@@ -23,6 +23,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.MergeCheck
 import loop.core.events.BranchPushed
 import loop.core.events.IssueParked
@@ -287,6 +288,7 @@ class MergeConflictReactionTest {
                     )
                 },
                 retryEventsBefore = { Result.success(sink.events.filter { it.kind in ReactionMarks.KINDS }) },
+                audits = AttemptAudits.ofEmptyHome(),
             )
         }
 

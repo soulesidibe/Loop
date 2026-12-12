@@ -18,6 +18,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.MergeCheck
 import loop.core.log.KeyValueLog
 import loop.core.reactions.Reaction
@@ -284,6 +285,7 @@ class MilestoneBaseOrchestratorTest {
                 )
             },
             workspaceGit = workspaceGit,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

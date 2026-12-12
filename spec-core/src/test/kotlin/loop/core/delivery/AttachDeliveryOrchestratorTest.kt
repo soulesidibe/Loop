@@ -11,6 +11,7 @@ import loop.api.SecretRedactor
 import loop.api.TrackerError
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.kinds.DeliverableFile
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.FakeHookRunner
@@ -154,6 +155,7 @@ class AttachDeliveryOrchestratorTest {
             waiting = waiting,
             evidence = EvidenceFiles(loopHome, Redactor.NONE),
             deliveryFor = { null },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

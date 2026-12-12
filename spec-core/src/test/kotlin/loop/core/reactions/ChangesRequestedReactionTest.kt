@@ -32,6 +32,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.MergeCheck
 import loop.core.events.BranchPushed
 import loop.core.events.DeliveryFailed
@@ -336,6 +337,7 @@ class ChangesRequestedReactionTest {
                 reactionsBefore = { Result.success(stored()) },
                 retryStates = retryStates,
                 channel = channel,
+                audits = AttemptAudits.ofEmptyHome(),
             )
         }
     }

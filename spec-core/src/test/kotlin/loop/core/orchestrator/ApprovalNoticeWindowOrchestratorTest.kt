@@ -13,6 +13,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.events.HumanNotified
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
@@ -130,6 +131,7 @@ class ApprovalNoticeWindowOrchestratorTest {
                     checkRunnerFor = { CheckRunner { _, _, _ -> CheckResult(0, timedOut = false, durationMs = 1200) } },
                     waiting = waiting,
                     fingerprinter = Fingerprinter { Result.success("tree:abc") },
+                    audits = AttemptAudits.ofEmptyHome(),
                 )
             }
 

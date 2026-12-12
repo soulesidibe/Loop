@@ -20,6 +20,7 @@ import loop.api.SessionId
 import loop.api.TrackerError
 import loop.api.TurnId
 import loop.api.TurnLedger
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -122,6 +123,7 @@ class OrchestratorRotationTest {
                 },
             checkRunnerFor = { checks },
             fingerprinter = Fingerprinter { Result.success("fp") },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

@@ -31,6 +31,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.CiVerdict
 import loop.core.delivery.CiWait
 import loop.core.delivery.MergeCheck
@@ -342,6 +343,7 @@ class CiFailedReactionTest {
                 workspaceGit = workspaceGit,
                 reactionsBefore = reactionsBefore ?: { Result.success(emptyList()) },
                 retryStates = retryStates,
+                audits = AttemptAudits.ofEmptyHome(),
             )
         }
     }

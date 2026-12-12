@@ -20,6 +20,7 @@ import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TrackerAdapter
 import loop.api.TurnId
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.Orchestrator
 import loop.core.template.TemplateEngine
@@ -189,6 +190,7 @@ class ReloadConformanceTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             workspacesFor = { WorkspaceManager(Workspaces(it.workspaceRoot), it.config.hooks, ShellHookRunner()) },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
