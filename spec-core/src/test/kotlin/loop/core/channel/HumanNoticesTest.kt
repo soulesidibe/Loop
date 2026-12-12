@@ -477,6 +477,35 @@ class HumanNoticesTest {
     }
 
     @Test
+    fun `m5-42 an approval request notice ends with the guard's advice, one line and cut`() {
+        val request =
+            ApprovalRequest(
+                id = "3f9a1c2e",
+                projectId = project,
+                runId = RunId("run-1"),
+                issueId = "default:m5-30",
+                identifier = "m5-30",
+                attemptId = AttemptId("attempt-1"),
+                kind = ApprovalKind.Command,
+                action = "make deploy-staging",
+                reason = "the issue deploys to staging",
+                at = since,
+            )
+
+        runBlocking {
+            notices().approvalRequested(request.copy(advice = "the guard advises deny: staging\nis out of scope"))
+            notices().approvalRequested(request.copy(advice = "the guard advises deny: " + "x".repeat(400)))
+        }
+
+        assertEquals(
+            "asks for command make deploy-staging: the issue deploys to staging; the guard advises deny: staging is out of scope",
+            shown[0].reason,
+        )
+        val cut = ("the guard advises deny: " + "x".repeat(400)).take(TerminalChannel.REASON_MAX)
+        assertEquals("asks for command make deploy-staging: the issue deploys to staging; $cut...", shown[1].reason)
+    }
+
+    @Test
     fun `m5-43 the notice of a request the guard sent to the human holds the guard's answer and reason, one line, redacted and cut`() {
         val stdin = folder.resolve("stdin.json")
         val guardReason = "the token ghp_secret\nis not\u001b[31m needed " + "w".repeat(1_000)

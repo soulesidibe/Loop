@@ -280,7 +280,8 @@ class StatusCommand(
      * Since m5-31 a request whose deadline passed by [now] with no answer stays listed, `denied` with no answer in its
      * minutes, until an operator answers it late, which only clears the line. Since m5-43 a request a guard judges and
      * has not decided yet says `guard checking`, and once the guard sent it on, its answer and reason come last, one
-     * printable line cut to [REASON_SHOWN] characters; `loop status` redacts every line it prints.
+     * printable line cut to [REASON_SHOWN] characters; `loop status` redacts every line it prints. Since m5-42 the guard's
+     * advice of a request it could not settle, `the guard advises deny: <reason>`, ends the line in place of that answer.
      */
     private fun approvalLines(
         pending: List<ApprovalRequest>,
@@ -298,14 +299,20 @@ class StatusCommand(
                     "since" to seconds(request.at),
                     "denied" to if (timedOut) seconds(request.deadline) else null,
                 )
-            val reason = details("reason" to shownCut(request.reason))
-            // m5-43: what the guard said once it sent the request on, after the agent's reason, since it read the agent's words.
+            val reason = details("reason" to shown(request.reason))
+            // m5-42: the guard's advice of a deny Loop did not take. m5-43: else what the guard said once it sent the request
+            // on, after the agent's reason, since it read the agent's words.
+            val ruling = request.guardDecision
+            val advice = request.advice
             val guard =
-                request.guardDecision
-                    ?.let { ruling ->
+                when {
+                    advice != null -> "  ${shown(advice)}"
+                    ruling != null -> {
                         val said = if (ruling.answer == null || ruling.answer == ruling.decision) "" else "${ruling.answer}, so "
-                        "  " + details("guard" to shownCut("${ruling.model} answered $said${ruling.decision}: ${ruling.reason}"))
-                    }.orEmpty()
+                        "  " + details("guard" to shown("${ruling.model} answered $said${ruling.decision}: ${ruling.reason}"))
+                    }
+                    else -> ""
+                }
             val commands = "loop approve $issue --request ${request.id} or loop deny $issue --request ${request.id}"
             when {
                 timedOut ->
@@ -317,10 +324,10 @@ class StatusCommand(
         }
 
     /** [text] as one printable line cut to [REASON_SHOWN] characters, marked with `...` when it was. */
-    private fun shownCut(text: String): String {
-        val why = PrintableText.oneLine(text)
-        val cut = PrintableText.cut(why, REASON_SHOWN)
-        return if (cut.length < why.length) cut.trimEnd() + "..." else why
+    private fun shown(text: String): String {
+        val line = PrintableText.oneLine(text)
+        val cut = PrintableText.cut(line, REASON_SHOWN)
+        return if (cut.length < line.length) cut.trimEnd() + "..." else line
     }
 
     /**

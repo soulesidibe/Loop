@@ -9,8 +9,8 @@ import loop.api.RecordedEvent
  * For a request [DECISION] is [APPROVE], [DENY] or [ASK_HUMAN]; for a finding [VIOLATION] or [EVIDENCE]. [ANSWER] is
  * what the guard answered, absent when it gave no answer, failed or timed out, which Loop takes as [ASK_HUMAN] for a
  * request and leaves a finding as the audit found it. [IGNORED] says why Loop did not take the guard's answer: an
- * approval of a request no `risk: low` entry covers, or that matches a deny list entry, or an answer that would turn a
- * violation into a pass. [REASON] is the guard's own reason, redacted and cut at [REASON_MAX] characters, or why it gave
+ * approval or a denial of a request no `risk: low` entry covers (a denial since m5-42), an approval of one that matches
+ * a deny list entry, or an answer that would turn a violation into a pass. [REASON] is the guard's own reason, redacted and cut at [REASON_MAX] characters, or why it gave
  * none. One event per decision.
  */
 object GuardDecided : EventDefinition("guard_decided") {
