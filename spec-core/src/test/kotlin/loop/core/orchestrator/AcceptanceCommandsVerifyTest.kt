@@ -11,6 +11,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.TrackerAdapter
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerPoll
@@ -176,6 +177,7 @@ class AcceptanceCommandsVerifyTest {
             fingerprinter = Fingerprinter { Result.success(FINGERPRINT) },
             frozenCommands = frozen,
             preflight = preflight,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

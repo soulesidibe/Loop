@@ -22,6 +22,7 @@ import loop.api.SessionId
 import loop.api.TurnId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.waiting.Wait
 import loop.core.workflow.AgentConfig
@@ -107,6 +108,7 @@ class CarriedWaitOrchestratorTest {
             secretsOf = { emptyMap() },
             attemptLedger = ledger,
             waiting = waiting,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

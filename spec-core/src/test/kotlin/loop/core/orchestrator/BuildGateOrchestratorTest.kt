@@ -15,6 +15,7 @@ import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
@@ -108,6 +109,7 @@ class BuildGateOrchestratorTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             checkRunnerFor = { checks },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

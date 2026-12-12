@@ -31,6 +31,7 @@ import loop.core.approvals.ApprovedCommand
 import loop.core.approvals.ApprovedRuns
 import loop.core.approvals.AttemptDenials
 import loop.core.approvals.DeniedAction
+import loop.core.approvals.GuardModels
 import loop.core.audit.AttemptAudits
 import loop.core.audit.NetworkAudit
 import loop.core.broker.AttemptTokens
@@ -526,9 +527,8 @@ class RunCommand(
             }
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
         val audits =
-            AttemptAudits(
-                home = host.home,
-                keychainFile = host.keychain.file,
+            attemptAuditsOf(
+                host,
                 networkAudited = { attempt -> networkProxies.get()?.networkAudit(attempt) ?: NetworkAudit.NOT_AUDITED },
                 reviewedOpen = { key -> key in openReviews },
                 guards = guards,
@@ -1054,3 +1054,22 @@ class RunCommand(
         const val CONTEXT_OCCUPANCY = "context_occupancy"
     }
 }
+
+/**
+ * The audits of `loop run`'s attempts (m5-27): on the owner's home and Loop's keychain file of [host], whose secret paths
+ * are deny list paths, never the empty home of tests (Loop-326). [networkAudited], [reviewedOpen] and [guards] are those
+ * of [AttemptAudits].
+ */
+internal fun attemptAuditsOf(
+    host: Host,
+    networkAudited: (AttemptId) -> NetworkAudit = { NetworkAudit.NOT_AUDITED },
+    reviewedOpen: (key: String) -> Boolean = { false },
+    guards: GuardModels? = null,
+): AttemptAudits =
+    AttemptAudits(
+        home = host.home,
+        keychainFile = host.keychain.file,
+        networkAudited = networkAudited,
+        reviewedOpen = reviewedOpen,
+        guards = guards,
+    )

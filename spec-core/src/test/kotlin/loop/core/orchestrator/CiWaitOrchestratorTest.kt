@@ -34,6 +34,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.delivery.MergeCheck
 import loop.core.events.CiFinished
 import loop.core.events.CiWaiting
@@ -385,6 +386,7 @@ class CiWaitOrchestratorTest {
             deliveryFor = { remote },
             workspaceGit = workspaceGit,
             queuePausedBefore = { pausedBefore },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

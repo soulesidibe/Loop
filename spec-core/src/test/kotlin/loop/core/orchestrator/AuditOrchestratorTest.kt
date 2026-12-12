@@ -26,6 +26,7 @@ import loop.api.SessionId
 import loop.api.TrackerError
 import loop.api.TurnId
 import loop.core.audit.AttemptAudit
+import loop.core.audit.AttemptAudits
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.log.KeyValueLog
@@ -262,6 +263,7 @@ class AuditOrchestratorTest {
             channel = channel,
             workspaceGit = WorkspaceGit(gitEnv),
             deliveryFor = { remote },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

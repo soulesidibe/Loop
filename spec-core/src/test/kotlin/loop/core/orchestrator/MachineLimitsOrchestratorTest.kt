@@ -22,6 +22,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.machine.MachineConfigError
 import loop.core.machine.MachineLimits
@@ -102,6 +103,7 @@ class MachineLimitsOrchestratorTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             machine = machine,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

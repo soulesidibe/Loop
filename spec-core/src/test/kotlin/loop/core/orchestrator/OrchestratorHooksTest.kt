@@ -16,6 +16,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowConfig
@@ -90,6 +91,7 @@ class OrchestratorHooksTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
