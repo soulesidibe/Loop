@@ -44,12 +44,16 @@ import kotlin.time.Duration
  *
  * Since m5-44 the guard reads the issue's title, the runner kind and the attempt's denials ([AuditFacts]), and the
  * findings in the question's data block ([GuardData]), apart from its instructions.
+ *
+ * Since m5-45 a guard in [shadow] mode judges the gray findings and records each decision marked shadow, the one Loop
+ * would have taken, but raises none: every finding stays as the audit found it.
  */
 class AuditGuard(
     val model: String,
     private val guard: GuardModel,
     private val redactor: Redactor = Redactor.NONE,
     private val timeout: Duration = GuardConfig.TIMEOUT,
+    private val shadow: Boolean = false,
 ) {
     /** The decision of each gray finding the guard judged in this attempt: the reason it raised it, null for evidence. */
     private val judged = mutableMapOf<AuditFinding.Fingerprint, Judged>()
@@ -127,9 +131,11 @@ class AuditGuard(
         return Reviewed(findings.map(::asJudged), unread)
     }
 
-    /** [finding] as the guard judged it in this attempt: raised when it raised it, else as the audit found it. */
+    /** [finding] as the guard judged it in this attempt: raised when it raised it, else as the audit found it, and as the
+     * audit found it in shadow mode (m5-45).
+     */
     private fun asJudged(finding: AuditFinding): AuditFinding {
-        if (finding.violation) return finding
+        if (finding.violation || shadow) return finding
         val why = judged[finding.fingerprint]?.raisedWhy ?: return finding
         return finding.copy(detail = "${finding.detail}; raised to a violation by the guard $model: $why", violation = true)
     }
@@ -149,6 +155,7 @@ class AuditGuard(
             decision = decision,
             reason = reason,
             ignored = ignored,
+            shadow = shadow,
         )
 
     /** The answer of each finding by its number, the guard's word and its reason; a finding it did not name is left out. */
