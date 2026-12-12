@@ -1,6 +1,12 @@
 package loop.core.approvals
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -38,6 +44,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /**
@@ -58,9 +65,14 @@ class GuardModelTest {
             }
         }
 
+    /** When a request is asked; m5-43's tests move [now] on from it. */
+    private val asked = Instant.parse("2026-12-04T10:00:00Z")
+
+    @Volatile private var now: Instant = asked
+
     private val clock =
         object : Clock {
-            override fun now(): Instant = Instant.parse("2026-12-04T10:00:00Z")
+            override fun now(): Instant = now
         }
 
     private val noticed = mutableListOf<ApprovalRequest>()
@@ -325,6 +337,106 @@ class GuardModelTest {
             val event = decided().single()
             assertEquals(GuardDecided.ASK_HUMAN, event.data[GuardDecided.DECISION])
             assertContains(event.data[GuardDecided.REASON].orEmpty(), "did not answer within ${GuardConfig.TIMEOUT}")
+        }
+
+    @Test
+    fun `m5-43 a guard ask_human tells the human the guard's answer and reason`() =
+        runTest {
+            answer = { Result.success(json("ask_human", "the agent's reason does not say why staging")) }
+
+            approvals.request(attempt, "./gradlew test --offline", "tests")
+
+            val told = noticed.single().guardDecision
+            assertNotNull(told, "the notice carries the guard's decision")
+            assertEquals(MODEL, told.model)
+            assertEquals(GuardDecided.ASK_HUMAN, told.answer)
+            assertEquals(GuardDecided.ASK_HUMAN, told.decision)
+            assertEquals("the agent's reason does not say why staging", told.reason)
+        }
+
+    /**
+     * A request whose guard was still running when `loop run` stopped: the scope of its notice is canceled with the
+     * guard inside, as `loop run` cancels it at its end, so the store holds the request and nothing else.
+     */
+    private suspend fun stoppedWhileTheGuardRan() {
+        val asking = CompletableDeferred<Unit>()
+        answer = {
+            asking.complete(Unit)
+            awaitCancellation()
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val stopped =
+            ApprovalRequests(
+                history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                sink = sink,
+                clock = clock,
+                denied = prefixes,
+                notify = { noticed += it },
+                newId = { "req${++ids}" },
+                notices = scope,
+                guards = { model -> fake.takeIf { model == MODEL } },
+                transaction = transaction,
+            )
+        assertEquals(ApprovalRequests.STATUS_PENDING, stopped.request(attempt, "./gradlew test --offline", "tests").field("status"))
+        asking.await()
+        scope.coroutineContext[Job]!!.cancelAndJoin()
+        assertEquals(listOf("approval_requested_mid_run"), recorded.map { it.kind })
+        assertEquals(MODEL, recorded.single().data["guard"], "the request says a guard judges it")
+        assertEquals(emptyList(), noticed)
+    }
+
+    @Test
+    fun `m5-43 a request the guard never settled before a stop is told once at the next start, with a guard_decided`() =
+        runTest {
+            stoppedWhileTheGuardRan()
+            now = asked + 5.minutes
+            answer = { error("the guard is not asked again") }
+
+            // The next loop run starts: a new instance on the same store.
+            approvals.settleStopped(attempt.projectId)
+
+            val event = decided().single()
+            assertEquals(GuardDecided.ASK_HUMAN, event.data[GuardDecided.DECISION])
+            assertEquals(ApprovalRequests.GUARD_STOPPED, event.data[GuardDecided.REASON])
+            assertEquals("req1", event.data[GuardDecided.SUBJECT])
+            assertEquals(MODEL, event.data[GuardDecided.MODEL])
+            assertEquals(AttemptId("attempt-1"), event.attemptId)
+            val told = noticed.single()
+            assertEquals("req1", told.id)
+            assertEquals(ApprovalRequests.GUARD_STOPPED, told.guardDecision?.reason)
+            assertEquals(emptyList(), answered(), "the request stays pending for the operator")
+
+            // A second start finds the request settled: nobody is told again.
+            approvals.settleStopped(attempt.projectId)
+            assertEquals(1, decided().size)
+            assertEquals(1, noticed.size)
+        }
+
+    @Test
+    fun `m5-43 a request whose deadline passed during the stop is not told again`() =
+        runTest {
+            stoppedWhileTheGuardRan()
+            now = asked + 30.minutes
+
+            approvals.settleStopped(attempt.projectId)
+
+            assertEquals(emptyList(), decided())
+            assertEquals(emptyList(), noticed)
+        }
+
+    @Test
+    fun `m5-43 a request settled by its guard or asked with no guard is left alone at the next start`() =
+        runTest {
+            approvals.request(attempt.copy(guard = null), "make deploy-staging", "deploy")
+            answer = { Result.success(json("ask_human", "unsure")) }
+            approvals.request(attempt, "./gradlew test --offline", "tests")
+            val before = recorded.toList()
+            noticed.clear()
+
+            approvals.settleStopped(attempt.projectId)
+
+            assertEquals(before, recorded.toList())
+            assertEquals(emptyList(), noticed)
         }
 
     @Test
