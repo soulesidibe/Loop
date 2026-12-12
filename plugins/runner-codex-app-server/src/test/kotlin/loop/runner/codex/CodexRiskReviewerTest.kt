@@ -119,6 +119,68 @@ class CodexRiskReviewerTest {
     }
 
     @Test
+    fun `Loop-361 a review with no tools, the guard's, turns off the shell, the image viewer and the web search`() {
+        for (tools in listOf(false, true)) {
+            val server =
+                FakeAppServer.write(dir.resolve("tools-$tools").createDirectories()) {
+                    strictHandshake()
+                    notification(agentMessage("msg-1", verdict, "final_answer"))
+                    turnCompleted()
+                }
+
+            reviewWith(CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT), tools = tools).getOrThrow()
+
+            val params = received(server).single { it["method"]?.jsonPrimitive?.content == "thread/start" }.getValue("params").jsonObject
+            val config = params.getValue("config").jsonObject
+            val features = config.getValue("features").jsonObject
+            val off = listOf("shell_tool", "unified_exec", "view_image")
+            if (tools) {
+                assertTrue(off.none { it in features }, "the merge risk reviewer keeps its tools: $features")
+                assertTrue("web_search" !in config, "$config")
+            } else {
+                off.forEach { assertEquals(false, features.getValue(it).jsonPrimitive.boolean, "$it in $features") }
+                assertEquals(false, features.getValue("apps").jsonPrimitive.boolean, "the strict features stay off: $features")
+                assertEquals("disabled", config.getValue("web_search").jsonPrimitive.content)
+            }
+            assertEquals(emptyList(), schema.problems("v2/ThreadStartParams", params))
+        }
+    }
+
+    @Test
+    fun `Loop-361 a review with no tools turns every MCP server off even with strict_mcp false`() {
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                notification(agentMessage("msg-1", verdict, "final_answer"))
+                turnCompleted()
+            }
+        val lenient = CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = false)
+
+        reviewWith(lenient, tools = false).getOrThrow()
+
+        val lines = received(server)
+        assertEquals(1, lines.count { it["method"]?.jsonPrimitive?.content == "config/read" }, "the MCP servers are read: $lines")
+        val params = lines.single { it["method"]?.jsonPrimitive?.content == "thread/start" }.getValue("params").jsonObject
+        val servers =
+            params
+                .getValue("config")
+                .jsonObject
+                .getValue("mcp_servers")
+                .jsonObject
+        assertTrue(servers.isNotEmpty(), "$params")
+        servers.values.forEach {
+            assertEquals(
+                false,
+                it.jsonObject
+                    .getValue("enabled")
+                    .jsonPrimitive.boolean,
+                "$servers",
+            )
+        }
+        assertEquals(emptyList(), schema.problems("v2/ThreadStartParams", params))
+    }
+
+    @Test
     fun `bl-214 every command approval is declined, even a plain read, so the reviewer never runs what Codex does not hold safe`() {
         val server =
             FakeAppServer.write(dir) {
@@ -438,11 +500,12 @@ class CodexRiskReviewerTest {
         settings: CodexAppServerSettings,
         model: String = "gpt-6.1-sol",
         timeoutMs: Long = 30_000,
+        tools: Boolean = true,
     ) = CompletableFuture
         .supplyAsync {
             runBlocking {
                 CodexRiskReviewer(settings, mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()))
-                    .review(RiskReviewRequest(workspace, model, "Review this pull request.", timeoutMs))
+                    .review(RiskReviewRequest(workspace, model, "Review this pull request.", timeoutMs, tools = tools))
             }
         }.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
 

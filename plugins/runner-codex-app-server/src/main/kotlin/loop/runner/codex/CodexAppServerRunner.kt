@@ -67,6 +67,8 @@ import kotlin.time.TimeSource
  * the workflow names rather than the one of the operator's Codex config; null sends none and keeps Codex's choice.
  * [readOnly] (bl-214, no profile key) is the posture of the merge risk reviewer, [CodexRiskReviewer]: the thread runs
  * on the `read-only` sandbox and every command and file change approval is declined, see [ServerRequestPolicy].
+ * [noTools] (Loop-361, no profile key) is the guard model's: a read only thread whose `config` turns off the shell, the
+ * image viewer and the web search, so the model reads only its prompt, see [StartupHandshake].
  * [denyList] is the deny list the core hands over (m5-09), which the approval answers and the exec policy rules check
  * state and each `policy_denied` event names an entry of; the shared [DeniedCommands] list when the runner is built
  * without it.
@@ -80,6 +82,7 @@ data class CodexAppServerSettings(
     val model: String? = null,
     val readOnly: Boolean = false,
     val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    val noTools: Boolean = false,
 ) {
     /** [command] split into the words the runner launches, see [CommandWords]; throws [RunnerConfigException]. */
     val argv: List<String> get() = CommandWords.of(command, "runners.$SECTION.command")
@@ -502,6 +505,7 @@ class CodexAppServerRunner internal constructor(
                     settings.model,
                     settings.readOnly,
                     sandboxed = boxed != null,
+                    noTools = settings.noTools,
                 )
             val environment = boxed?.environment ?: agentEnv()
             val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED), handshake, boxed?.launch, environment)

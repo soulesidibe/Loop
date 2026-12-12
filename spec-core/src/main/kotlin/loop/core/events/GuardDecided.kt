@@ -6,12 +6,15 @@ import loop.api.RecordedEvent
  * m5-36: the guard [MODEL] judged a [SUBJECT] of [SUBJECT_KIND], a mid run approval request ([APPROVAL_REQUEST], its
  * id) or a finding of the audit ([AUDIT_FINDING], its source and subject), and Loop took [DECISION] for [REASON].
  *
- * For a request [DECISION] is [APPROVE], [DENY] or [ASK_HUMAN]; for a finding [VIOLATION] or [EVIDENCE]. [ANSWER] is
- * what the guard answered, absent when it gave no answer, failed or timed out, which Loop takes as [ASK_HUMAN] for a
- * request and leaves a finding as the audit found it. [IGNORED] says why Loop did not take the guard's answer: an
- * approval or a denial of a request no `risk: low` entry covers (a denial since m5-42), an approval of one that matches
- * a deny list entry, or an answer that would turn a violation into a pass. [REASON] is the guard's own reason, redacted
- * and cut at [REASON_MAX] characters, or why it gave none. One event per decision.
+ * For a request [DECISION] is [APPROVE], [DENY] or [ASK_HUMAN], or [NONE] when the store kept nothing of the guard's
+ * answer since an operator answered first, the request's deadline passed or its attempt ended (Loop-361). For a finding
+ * it is [VIOLATION] or [EVIDENCE]; a question that got no answer is one event whose [SUBJECT] counts its gray findings.
+ * [ANSWER] is what the guard answered, absent when it gave no answer, failed or timed out, which Loop takes as
+ * [ASK_HUMAN] for a request and leaves a finding as the audit found it. [IGNORED] says why Loop did not take the guard's
+ * answer: an approval or a denial of a request no `risk: low` entry covers (a denial since m5-42), an approval of one
+ * that matches a deny list entry, an answer that would turn a violation into a pass, or an answer that came too late.
+ * [REASON] is the guard's own reason, redacted and cut at [REASON_MAX] characters, or why it gave none. One event per
+ * decision.
  *
  * Since m5-45 [MODE] is [SHADOW] for a decision of a guard in shadow mode, which Loop recorded and did not take: its
  * [DECISION] is the one Loop would have taken in enforce mode. A decision with no [MODE] is one Loop took, enforce.
@@ -32,6 +35,7 @@ object GuardDecided : EventDefinition("guard_decided") {
     const val APPROVE = "approve"
     const val DENY = "deny"
     const val ASK_HUMAN = "ask_human"
+    const val NONE = "none"
     const val VIOLATION = "violation"
     const val EVIDENCE = "evidence"
 
@@ -90,8 +94,9 @@ object GuardDecided : EventDefinition("guard_decided") {
     }
 
     /**
-     * `the guard claude-haiku-4-5 decided approve for approval request 3f9a1c2e`, with `, its answer ignored` when it was.
-     * In shadow mode (m5-45) `would have decided`, ending `, in shadow mode`.
+     * `the guard claude-haiku-4-5 decided approve for approval request 3f9a1c2e`, with `, its answer ignored` when it was;
+     * `the guard claude-haiku-4-5 answered approve for approval request 3f9a1c2e, nothing taken` for [NONE]. In shadow
+     * mode (m5-45) `would have decided`, ending `, in shadow mode`.
      */
     override fun humanSentence(
         data: Map<String, String>,
@@ -99,13 +104,17 @@ object GuardDecided : EventDefinition("guard_decided") {
     ): String {
         val what = if (data[SUBJECT_KIND] == AUDIT_FINDING) "audit finding" else "approval request"
         val shadow = data[MODE] == SHADOW
+        val guard = "the guard ${data[MODEL] ?: "model"}"
+        val subject = "$what ${data[SUBJECT].orEmpty()}"
+        val mode = if (shadow) ", in shadow mode" else ""
+        if (data[DECISION] == NONE) return "$guard answered ${data[ANSWER] ?: "nothing"} for $subject, nothing taken$mode"
         val verb = if (shadow) "would have decided" else "decided"
         val end =
             when {
-                shadow -> ", in shadow mode"
+                shadow -> mode
                 data[IGNORED].isNullOrEmpty() -> ""
                 else -> ", its answer ignored"
             }
-        return "the guard ${data[MODEL] ?: "model"} $verb ${data[DECISION] ?: "nothing"} for $what ${data[SUBJECT].orEmpty()}$end"
+        return "$guard $verb ${data[DECISION] ?: "nothing"} for $subject$end"
     }
 }

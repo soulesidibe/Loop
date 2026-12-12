@@ -61,22 +61,30 @@ enum class GuardVerdict(
 /**
  * What Loop decided of a request once the guard answered (m5-36): the [verdict] it acts on, the guard's own [answer],
  * null when it gave none, its [reason] or why it gave none, and why its answer was [ignored], null when it was taken.
+ * [taken] is false when the store kept nothing of [verdict] (Loop-361): an operator answered first, the request's
+ * deadline passed or its attempt ended while the guard ran; its `guard_decided` then records the decision `none`.
  */
 data class GuardDecision(
     val verdict: GuardVerdict,
     val answer: GuardVerdict?,
     val reason: String,
     val ignored: String? = null,
+    val taken: Boolean = true,
 )
 
 /**
- * Asks [model] the question [question] within its timeout and reads one JSON object of its answer: the fields of the last
- * object of the text, so a model that writes a sentence around its answer is still read. A failure is a guard that
- * failed, timed out or answered with no JSON object; a cancellation of the caller is passed on.
+ * Asks [model] the question [question] within its timeout and reads one JSON object of its answer, so a model that writes
+ * a sentence around its answer is still read. The answer is the top level object of the text that holds [key], the
+ * field Loop reads: an object quoted inside a string of another is not one. Two that hold different values of [key], a
+ * guard that wrote its answer and then quoted another one, are no answer (Loop-361). With none that holds [key], the
+ * last top level object. A failure is a guard that failed, timed out, answered with no JSON object, with two that
+ * disagree or with more braces than [PARSES_MAX] tries read, since an answer left unread could disagree; a cancellation
+ * of the caller is passed on.
  */
 internal suspend fun askGuard(
     model: GuardModel,
     question: GuardQuestion,
+    key: String,
 ): Result<JsonObject> {
     val text =
         try {
@@ -88,23 +96,68 @@ internal suspend fun askGuard(
         } catch (e: Exception) {
             return Result.failure(GuardFailure("the guard failed: ${e.message ?: e::class.simpleName}"))
         }.getOrElse { return Result.failure(GuardFailure("the guard failed: ${it.message ?: it::class.simpleName}")) }
-    return jsonObjectOf(text.takeLast(question.answerMax))?.let { Result.success(it) }
+    val objects =
+        jsonObjectsOf(text.takeLast(question.answerMax))
+            ?: return Result.failure(GuardFailure("the guard's answer holds more braces than Loop reads, $PARSES_MAX"))
+    val answers = objects.filter { key in it }
+    if (answers.map { it[key] }.distinct().size > 1) {
+        return Result.failure(GuardFailure("the guard's answer holds ${answers.size} answers that disagree"))
+    }
+    return (answers.firstOrNull() ?: objects.lastOrNull())?.let { Result.success(it) }
         ?: Result.failure(GuardFailure("the guard's answer holds no JSON object"))
 }
 
-/** The last JSON object [text] holds, null for none. */
-private fun jsonObjectOf(text: String): JsonObject? {
-    var end = text.lastIndexOf('}')
-    while (end >= 0) {
-        var start = text.lastIndexOf('{', end)
-        while (start >= 0) {
-            val parsed = runCatching { Json.parseToJsonElement(text.substring(start, end + 1)) }.getOrNull()
-            if (parsed is JsonObject) return parsed
-            start = text.lastIndexOf('{', start - 1)
+/** The most `{` [jsonObjectsOf] tries to read an object from in one answer, so the read of any text is bounded. */
+internal const val PARSES_MAX = 64
+
+/**
+ * The top level JSON objects of [text], in order: from each `{` outside an object already read, the text up to its
+ * matching `}`, braces inside a JSON string not counted, parsed as one object. At most [PARSES_MAX] tries, each one
+ * pass over the text, so a text of many braces is read in bounded time. Null when the tries ran out with text left to
+ * read (Loop-361): an object past them could hold another answer.
+ */
+private fun jsonObjectsOf(text: String): List<JsonObject>? {
+    val found = mutableListOf<JsonObject>()
+    var parses = 0
+    var start = text.indexOf('{')
+    while (start >= 0 && parses < PARSES_MAX) {
+        parses++
+        val end = closingBrace(text, start)
+        if (end < 0) {
+            start = text.indexOf('{', start + 1)
+            continue
         }
-        end = text.lastIndexOf('}', end - 1)
+        val parsed = runCatching { Json.parseToJsonElement(text.substring(start, end + 1)) }.getOrNull()
+        if (parsed is JsonObject) {
+            found += parsed
+            start = text.indexOf('{', end + 1)
+        } else {
+            start = text.indexOf('{', start + 1)
+        }
     }
-    return null
+    return if (start >= 0) null else found
+}
+
+/** The index of the `}` that closes the `{` at [start] of [text], braces inside a JSON string skipped; -1 for none. */
+private fun closingBrace(
+    text: String,
+    start: Int,
+): Int {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in start until text.length) {
+        val c = text[i]
+        when {
+            escaped -> escaped = false
+            inString && c == '\\' -> escaped = true
+            c == '"' -> inString = !inString
+            inString -> Unit
+            c == '{' -> depth++
+            c == '}' -> if (--depth == 0) return i
+        }
+    }
+    return -1
 }
 
 /** The text of field [key] of this object, null when absent or not a string. */

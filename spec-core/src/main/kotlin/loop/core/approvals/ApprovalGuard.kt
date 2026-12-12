@@ -17,8 +17,8 @@ import kotlin.time.Duration
  * The guard of the mid run approval requests (m5-36, story 163): [guard], the model named [model], reads each new request
  * before the operator and answers `approve`, `deny` or `ask_human`, and [decide] applies the hard limits to its answer:
  *
- * - A request whose action matches a deny list entry ([denied], the attempt's list) is denied, whatever the guard said:
- *   the deny list wins over every entry, and the guard can never approve it.
+ * - A request whose action matches a deny list entry ([denied], the attempt's list) is denied before the guard is asked
+ *   (Loop-361): the deny list wins over every entry, and the guard can never approve it.
  * - `approve` and `deny` are taken only for a request that matches an entry the workflow marks `risk: low`: a command
  *   of `approvals.commands` with `risk: low`, or a host a `sandbox.network.ask` entry with `risk: low` covers, at both
  *   443 and 80 for a host asked without its port. Any other `approve` or `deny` is ignored and the request goes to the
@@ -46,6 +46,10 @@ class ApprovalGuard(
         request: ApprovalRequest,
         facts: ApprovalFacts = ApprovalFacts.NONE,
     ): GuardDecision {
+        // Loop-361: the hard check first, so the model is never asked about an action no answer of its can lift.
+        denied.idOf(attempt.deny, request.action)?.let { id ->
+            return GuardDecision(GuardVerdict.Deny, null, "the action matches the deny list entry $id, which no approval lifts")
+        }
         val low = lowRisk(attempt, request)
         val buildFiles = attempt.guard?.buildFiles ?: BuildFiles.DEFAULT
         buildFileRule(request, low, facts, buildFiles)?.let { why ->
@@ -54,7 +58,7 @@ class ApprovalGuard(
         }
         val question =
             GuardQuestion(prompt(request, low, facts, buildFiles), timeout, request.issueId, request.identifier, request.attemptId)
-        val read = askGuard(guard, question)
+        val read = askGuard(guard, question, VERDICT)
         val answer = read.getOrNull()?.let { GuardVerdict.of(it.text(VERDICT)) }
         val reason =
             read
@@ -65,10 +69,6 @@ class ApprovalGuard(
                     onFailure = { it.message.orEmpty() },
                 ).let { redactor.redact(it) }
                 .ifBlank { "the guard gave no reason" }
-        denied.idOf(attempt.deny, request.action)?.let { id ->
-            val ignored = "the action matches the deny list entry $id, which no approval lifts".takeIf { answer != GuardVerdict.Deny }
-            return GuardDecision(GuardVerdict.Deny, answer, reason, ignored)
-        }
         return when (answer) {
             null -> GuardDecision(GuardVerdict.AskHuman, null, reason)
             GuardVerdict.AskHuman -> GuardDecision(GuardVerdict.AskHuman, answer, reason)
@@ -92,7 +92,7 @@ class ApprovalGuard(
             subjectKind = GuardDecided.APPROVAL_REQUEST,
             subject = request.id,
             answer = decision.answer?.wire,
-            decision = decision.verdict.wire,
+            decision = if (decision.taken) decision.verdict.wire else GuardDecided.NONE,
             reason = decision.reason,
             ignored = decision.ignored,
             shadow = shadow,

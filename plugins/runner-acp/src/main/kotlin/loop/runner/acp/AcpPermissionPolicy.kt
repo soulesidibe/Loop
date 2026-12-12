@@ -37,6 +37,9 @@ import java.util.Locale
  * With [readOnly], the mode of the Gemini merge risk reviewer (bl-205), every command, write, edit, delete, move and MCP
  * tool is declined, with [READ_ONLY] when no other rule refuses it first; reads and searches keep their rules, so only
  * the holdout folder is refused to them.
+ *
+ * With [noTools], the mode of the guard model (Loop-361), which reads only its prompt, every tool call is declined with
+ * [NO_TOOLS], reads, searches and `think` included; only a request for human input still ends the turn.
  */
 internal class AcpPermissionPolicy(
     private val workspace: Path,
@@ -53,6 +56,7 @@ internal class AcpPermissionPolicy(
      * the request is answered; null for none.
      */
     private val probes: KeychainProbes? = null,
+    private val noTools: Boolean = false,
 ) {
     private val matcher = DenyMatcher(denyList)
 
@@ -122,6 +126,7 @@ internal class AcpPermissionPolicy(
                 val locations = extractLocationPaths(toolCall["locations"])
                 val cwd = extractCwd(rawInput, args)
                 when {
+                    noTools -> Refusal(NO_TOOLS)
                     isMcpTool(name) -> (if (readOnly) READ_ONLY else evaluateMcp(name!!))?.let(::Refusal)
                     isCommandTool(name, kind) -> evaluateCommand(rawInput, args, locations, cwd) ?: Refusal(READ_ONLY).takeIf { readOnly }
                     isWriteTool(name, kind) -> evaluateFileWrite(rawInput, args, locations, cwd) ?: Refusal(READ_ONLY).takeIf { readOnly }
@@ -615,5 +620,6 @@ internal class AcpPermissionPolicy(
         const val UNSUPPORTED_TOOL: String = "the tool is not allowed by Loop's fail-closed permission policy"
         const val NO_ALLOW_OPTION: String = "no allow option was offered"
         const val READ_ONLY: String = "the merge risk reviewer runs read only"
+        const val NO_TOOLS: String = "the guard model reads only its prompt, so it has no tool"
     }
 }

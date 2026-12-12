@@ -23,6 +23,9 @@ import kotlin.time.Duration.Companion.milliseconds
  * declines every command, write, edit, delete, move and MCP tool, no Loop tool is passed and the isolated folder is
  * never kept.
  *
+ * [noTools], not a profile key either, is the mode of the guard model (Loop-361), on top of [readOnly]: the permission
+ * policy declines every tool call, reads and searches included, since the guard reads only its prompt.
+ *
  * [denyList], which is not a profile key either, is the deny list the core hands over (m5-10): the permission policy
  * refuses its commands and each refusal's `policy_denied` event names one of its ids. The shared `DeniedCommands` list
  * when the runner is built without it.
@@ -37,6 +40,7 @@ data class AcpSettings(
     val holdoutDir: Path? = null,
     val readOnly: Boolean = false,
     val denyList: List<DenyEntry> = DeniedCommands.ENTRIES,
+    val noTools: Boolean = false,
 ) {
     /** [command] split into the words the runner launches; throws [RunnerConfigException]. */
     val argv: List<String> get() = CommandWords.of(command, "runners.$SECTION.command")

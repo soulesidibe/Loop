@@ -454,6 +454,21 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
         }
 
     @Test
+    fun `Loop-361 a review with no tools, the guard's, gets no built in tool, read tools included`() =
+        runBlocking {
+            val claude = fakeClaude("cat > /dev/null\necho '{\"result\":\"ok\"}'")
+
+            ClaudeCodeRiskReviewer(claude.toString(), host).review(request().copy(tools = false)).getOrThrow()
+
+            val args = loggedArgs()
+            assertEquals("", args[args.indexOf("--tools") + 1], "no built in tool: $args")
+            assertFalse("--allowedTools" in args, "no tool allowed: $args")
+            val disallowed = args[args.indexOf("--disallowedTools") + 1].split(",")
+            assertTrue(listOf("Read", "Grep", "Glob", "Bash", "Edit", "Write").all { it in disallowed }, "$disallowed")
+            assertEquals("plan", args[args.indexOf("--permission-mode") + 1])
+        }
+
+    @Test
     fun `a reviewer that never reads its prompt still times out on time, and is stopped`() =
         runBlocking {
             val pid = folder.resolve("pid")

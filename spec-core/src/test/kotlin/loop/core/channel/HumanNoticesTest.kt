@@ -35,6 +35,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /**
@@ -550,5 +551,33 @@ class HumanNoticesTest {
                 ?.content
                 .orEmpty()
         assertContains(hookReason, "the guard claude-haiku-4-5 answered approve, so ask_human: the token [REDACTED] is not")
+    }
+
+    @Test
+    fun `Loop-361 the notice of a request whose deadline passed while the guard ran says it passed`() {
+        val request =
+            ApprovalRequest(
+                id = "3f9a1c2e",
+                projectId = project,
+                runId = RunId("run-1"),
+                issueId = "default:m5-43",
+                identifier = "m5-43",
+                attemptId = AttemptId("attempt-1"),
+                kind = ApprovalKind.Command,
+                action = "make deploy-staging",
+                reason = "the issue deploys to staging",
+                at = since,
+                deadline = since + 2.minutes,
+                guard = "claude-haiku-4-5",
+                guardDecision = GuardRuling("claude-haiku-4-5", answer = "approve", decision = "none", reason = "low risk"),
+            )
+
+        runBlocking { notices().approvalRequested(request) }
+
+        assertEquals(
+            "asks for command make deploy-staging: the issue deploys to staging; its deadline of 2 minutes passed while the " +
+                "guard claude-haiku-4-5 ran, so it was denied for want of an answer; the guard answered approve: low risk",
+            shown.single().reason,
+        )
     }
 }

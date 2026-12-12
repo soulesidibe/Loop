@@ -14,6 +14,7 @@ import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
+import loop.core.approvals.GuardQuestion
 import loop.core.events.SandboxDenied
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.PreflightResult
@@ -54,6 +55,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * m5-21, story 150: Codex under `sandbox.kind: seatbelt`, with a real `sandbox-exec` and a temporary `HOME`, whose
@@ -225,6 +227,38 @@ class CodexSeatbeltTest {
             },
             "no reviewer denial of the write to $written in $recorded",
         )
+    }
+
+    @Test
+    fun `Loop-361 a Codex guard runs read only in its own folder, the checkout unwritable, the folder gone after`() {
+        val root = base.resolve("guard").createDirectories()
+        val home = root.resolve("home").createDirectories()
+        val project = root.resolve("project")
+        val inCheckout = project.createDirectories().resolve("guard-wrote.txt")
+        val probes =
+            listOf(
+                Probe("run in a guard folder", GUARD_FOLDER, ok = true),
+                Probe("write in its own folder", ": > guard-wrote.txt", ok = false),
+                Probe.write(inCheckout, ok = false),
+            )
+        val codex = fakeCodex(root.resolve("codex-bin"), probes, record = null, toolCall = false, strictMcp = true)
+        val env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
+        val workflow = reviewedWorkflow(project, codex, env, guard = "gpt-6.1-sol")
+        val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
+        signedIn(CodexAgentHome.of(host.loopHome))
+        val sandbox = runnerSandboxFor(workflow, host).getOrThrow()
+        val guard =
+            guardModels({ workflow }) { wf, model -> guardReviewerFor(wf, model, env, agentEnvAllowedNames(wf), sandbox = sandbox) }
+                .of("gpt-6.1-sol") ?: fail("no guard for $workflow")
+
+        val answer =
+            runBlocking {
+                guard.ask(GuardQuestion("Judge this.", 60.seconds, null, null, AttemptId("a-1")))
+            }
+
+        assertEquals(probes.joinToString(";", transform = Probe::expected), answer.getOrElse { fail("the guard failed: $it") })
+        assertFalse(inCheckout.exists(), "the guard wrote $inCheckout")
+        assertEquals(emptyList(), Files.list(workflow.workspaceRoot).use { it.toList() }, "the guard's folder is still there")
     }
 
     @Test
@@ -851,13 +885,16 @@ class CodexSeatbeltTest {
      * Writes a scripted app server: it answers the startup with the real codex 0.167.0 answers, then runs each of
      * [probes] for real. With [record], the agent's, it writes what became of each to `probes` there, and its
      * `CODEX_HOME` to `codex-home`; with [toolCall] it calls Loop's `move` to review and waits for the answer. It ends the
-     * turn with an agent message of what became of each probe, which is the reviewer's answer.
+     * turn with an agent message of what became of each probe, which is the reviewer's answer. With [strictMcp], the
+     * guard's start (Loop-361), it answers `config/read` with the real codex 0.167.0 answer before `thread/start`, each
+     * later request id one up.
      */
     private fun fakeCodex(
         dir: Path,
         probes: List<Probe>,
         record: Path?,
         toolCall: Boolean,
+        strictMcp: Boolean = false,
     ): Path {
         dir.createDirectories()
         var files = 0
@@ -866,8 +903,16 @@ class CodexSeatbeltTest {
         val read = "IFS= read -r line || exit 0\n"
         val script = StringBuilder("#!/bin/bash\n")
         script.append(read).append("cat '${line(CodexClientToolsRunTest.INITIALIZE)}'\n")
-        script.append(read).append(read).append("cat '${line(CodexClientToolsRunTest.THREAD_START)}'\n")
-        script.append(read).append("cat '${line(CodexClientToolsRunTest.TURN_START)}'\n")
+        if (strictMcp) {
+            val threadStart = CodexClientToolsRunTest.THREAD_START.replaceFirst("{\"id\":2,", "{\"id\":3,")
+            val turnStart = CodexClientToolsRunTest.TURN_START.replaceFirst("{\"id\":3,", "{\"id\":4,")
+            script.append(read).append(read).append("cat '${line(CONFIG_READ.readText().trim())}'\n")
+            script.append(read).append("cat '${line(threadStart)}'\n")
+            script.append(read).append("cat '${line(turnStart)}'\n")
+        } else {
+            script.append(read).append(read).append("cat '${line(CodexClientToolsRunTest.THREAD_START)}'\n")
+            script.append(read).append("cat '${line(CodexClientToolsRunTest.TURN_START)}'\n")
+        }
         script.append("said=''\n")
         probes.forEach { probe ->
             script.append("if ( ${probe.command} ) >/dev/null 2>&1; then r='ok ${probe.label}'; else r='denied ${probe.label}'; fi\n")
@@ -959,6 +1004,7 @@ class CodexSeatbeltTest {
         project: Path,
         codex: Path,
         env: Map<String, String>,
+        guard: String? = null,
     ): WorkflowFile {
         val file = project.resolve("WORKFLOW.md")
         file.writeText(
@@ -992,6 +1038,7 @@ class CodexSeatbeltTest {
             |      on_delivered: { move_to: done }
             |    verify:
             |      checks: []
+            |${guard?.let { "guard: { model: $it }" }.orEmpty()}
             |---
             |Prompt
             """.trimMargin(),
@@ -1042,6 +1089,15 @@ class CodexSeatbeltTest {
 
         /** Reads the agent login through the issue's link to it. */
         const val LOGIN_READ = "test -L \"${'$'}CODEX_HOME/auth.json\" && grep -q \"$AGENT_LOGIN\" \"${'$'}CODEX_HOME/auth.json\""
+
+        /**
+         * Loop-361: the real `config/read` answer of codex 0.167.0 the Codex plugin's tests hold (m3-20). A guard's start
+         * reads it, since a review with no tools runs strict MCP.
+         */
+        val CONFIG_READ: Path = Path.of("../plugins/runner-codex-app-server/src/test/resources/real/config_read.json")
+
+        /** Loop-361: succeeds in a guard's folder under the workspace root only. */
+        const val GUARD_FOLDER = "case \"${'$'}PWD\" in */workspaces/guard-*) true ;; *) false ;; esac"
 
         /** How many times each of two issues refreshes the agent login at once. */
         const val REFRESHES = 20

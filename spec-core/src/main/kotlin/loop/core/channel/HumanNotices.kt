@@ -10,6 +10,7 @@ import loop.api.ParkReason
 import loop.api.ParkedIssue
 import loop.core.approvals.ApprovalRequest
 import loop.core.events.EventDefinition
+import loop.core.events.GuardDecided
 import loop.core.events.HookFailed
 import loop.core.events.HumanNotified
 import loop.core.events.PrintableText
@@ -164,10 +165,19 @@ class HumanNotices(
      * What the guard said of [request] before it sent it to the human: its advice when it has one (m5-42), else (m5-43)
      * its answer, the decision Loop took when it differs, and its reason, empty with no guard decision. Each is one
      * printable line cut to [TerminalChannel.REASON_MAX] characters. [tell] redacts it with the rest of the notice.
+     *
+     * Loop-361: a request told with a decision of [GuardDecided.NONE] is one whose deadline passed while the guard ran,
+     * so it was denied for want of an answer: the notice says so, and `loop approve` or `loop deny` only dismisses it.
      */
     private fun guardSaid(request: ApprovalRequest): String {
+        val ruling = request.guardDecision
+        if (ruling?.decision == GuardDecided.NONE) {
+            val said = ruling.answer?.let { "answered $it" } ?: "gave no answer"
+            return "; its deadline of ${request.timeoutMinutes} minutes passed while the guard ${PrintableText.oneLine(ruling.model)} " +
+                "ran, so it was denied for want of an answer; the guard $said: ${shown(ruling.reason)}"
+        }
         request.advice?.let { return "; ${shown(it)}" }
-        val ruling = request.guardDecision ?: return ""
+        if (ruling == null) return ""
         val said =
             when (ruling.answer) {
                 null -> "gave no answer, so ${ruling.decision}"

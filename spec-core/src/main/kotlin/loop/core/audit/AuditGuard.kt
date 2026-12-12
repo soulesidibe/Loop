@@ -39,7 +39,8 @@ import kotlin.time.Duration
  * in [Reviewed.unread], and a later audit of the attempt may ask them.
  *
  * Each gray finding the guard read gets one `guard_decided` event, `violation` or `evidence`, and so does each ignored
- * answer about a violation. Its reasons are made one printable line through [redactor]. An audit with no gray finding
+ * answer about a violation. A question that got no answer gets one event, `evidence`, whose subject counts the gray
+ * findings it held (Loop-361). Its reasons are made one printable line through [redactor]. An audit with no gray finding
  * left to judge asks nothing.
  *
  * Since m5-44 the guard reads the issue's title, the runner kind and the attempt's denials ([AuditFacts]), and the
@@ -96,13 +97,13 @@ class AuditGuard(
                 attemptId = attemptId,
                 answerMax = ASKED_MAX * ANSWER_ENTRY_MAX,
             )
-        val read = askGuard(guard, question)
+        val read = askGuard(guard, question, FINDINGS)
         val answers =
             read.getOrNull()?.let(::answersOf) ?: run {
+                // Loop-361: one decision for the failed question, not one per gray finding it held.
                 val why = redactor.redact(read.exceptionOrNull()?.message ?: "the guard's answer lists no finding")
-                asked.filterNot { it.violation }.forEach { finding ->
-                    record(GuardDecided, data(finding, null, GuardDecided.EVIDENCE, why))
-                }
+                val gray = asked.count { !it.violation }
+                record(GuardDecided, failed(gray, why))
                 return Reviewed(findings.map(::asJudged), unread)
             }
         asked.forEachIndexed { index, finding ->
@@ -155,6 +156,21 @@ class AuditGuard(
             decision = decision,
             reason = reason,
             ignored = ignored,
+            shadow = shadow,
+        )
+
+    /** The one decision of a question that got no answer: its [gray] findings stay evidence, for [reason]. */
+    private fun failed(
+        gray: Int,
+        reason: String,
+    ): Map<String, String> =
+        GuardDecided.data(
+            model = model,
+            subjectKind = GuardDecided.AUDIT_FINDING,
+            subject = if (gray == 1) "1 gray finding" else "$gray gray findings",
+            answer = null,
+            decision = GuardDecided.EVIDENCE,
+            reason = reason,
             shadow = shadow,
         )
 

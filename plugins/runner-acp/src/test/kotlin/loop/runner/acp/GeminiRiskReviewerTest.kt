@@ -209,6 +209,31 @@ class GeminiRiskReviewerTest {
     }
 
     @Test
+    fun `Loop-361 a review with no tools, the guard's, has its reads and searches in the workspace refused too`() {
+        val server =
+            FakeAcpServer.write(dir) {
+                handshake()
+                awaitClient()
+                permission(101, "view_file", "read", "rawInput" to buildJsonObject { put("Path", workspace.resolve("a.kt").toString()) })
+                awaitClient()
+                permission(
+                    102,
+                    "grep_search",
+                    "search",
+                    "rawInput" to buildJsonObject { put("SearchPath", workspace.toAbsolutePath().toString()) },
+                )
+                awaitClient()
+                agentChunk(verdict)
+                response(4, promptResult())
+            }
+
+        val request = RiskReviewRequest(workspace, MODEL, "Decide this request.", 15_000, tools = false)
+        assertEquals(verdict, reviewIn(server, request).getOrThrow().text)
+
+        assertEquals(mapOf("101" to "reject_once", "102" to "reject_once"), answers(server))
+    }
+
+    @Test
     fun `bl-205 a Loop MCP tool is declined, since a review passes none`() {
         val server =
             FakeAcpServer.write(dir) {
