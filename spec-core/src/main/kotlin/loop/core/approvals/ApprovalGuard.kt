@@ -81,10 +81,11 @@ class ApprovalGuard(
         }
     }
 
-    /** The fields of the `guard_decided` event of [decision] for [request]. */
+    /** The fields of the `guard_decided` event of [decision] for [request], marked [shadow] in shadow mode (m5-45). */
     fun data(
         request: ApprovalRequest,
         decision: GuardDecision,
+        shadow: Boolean = false,
     ): Map<String, String> =
         GuardDecided.data(
             model = model,
@@ -94,6 +95,7 @@ class ApprovalGuard(
             decision = if (decision.taken) decision.verdict.wire else GuardDecided.NONE,
             reason = decision.reason,
             ignored = decision.ignored,
+            shadow = shadow,
         )
 
     private fun prompt(

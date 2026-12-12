@@ -59,6 +59,8 @@ class CodexRiskReviewer(
                 model = request.model,
                 readOnly = true,
                 noTools = !request.tools,
+                // Loop-361: a review with no tools, the guard's, gets no MCP server either, whatever strict_mcp says.
+                strictMcp = settings.strictMcp || !request.tools,
                 turnTimeout = request.timeoutMs.coerceIn(1, CodexAppServerSettings.MAX_TIMEOUT_MS).milliseconds,
             )
         val runner = CodexAppServerRunner(reviewSettings, hostEnv, allowedEnvNames, runnerSandbox = runnerSandbox)

@@ -134,7 +134,8 @@ data class GuardRuling(
  * answer to no known request, and every answer after the first, are left out. Since m5-31 a first answer marked
  * dismissed is the request's [ApprovalRequest.dismissal], never its answer, its first `approved_command_ran` is what
  * Loop recorded of the command's run, and its first `approved_command_refused` why Loop did not start it. Since m5-43
- * its first `guard_decided` is its [ApprovalRequest.guardDecision], and the m5-42 [ApprovalRequest.advice] it holds.
+ * its first `guard_decided` is its [ApprovalRequest.guardDecision], and the m5-42 [ApprovalRequest.advice] it holds,
+ * a `guard_decided` of a guard in shadow mode (m5-45) left out.
  */
 object ApprovalLog {
     /** The event kinds the fold reads, which a caller asks the store for. */
@@ -153,6 +154,8 @@ object ApprovalLog {
         for (event in events) {
             if (event.kind == GuardDecided.name) {
                 if (event.data[GuardDecided.SUBJECT_KIND] != GuardDecided.APPROVAL_REQUEST) continue
+                // m5-45: a guard in shadow mode decided nothing, so the request reads as if there were no guard.
+                if (event.data[GuardDecided.MODE] == GuardDecided.SHADOW) continue
                 val request = requests[event.data[GuardDecided.SUBJECT] ?: continue] ?: continue
                 if (request.guardDecision == null) {
                     requests[request.id] = request.copy(guardDecision = ruling(event.data), advice = advice(event.data))

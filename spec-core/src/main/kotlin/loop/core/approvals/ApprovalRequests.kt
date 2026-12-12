@@ -214,7 +214,8 @@ class ApprovalRequests(
                             reason = why,
                             at = at,
                             deadline = at + attempt.timeout,
-                            guard = attempt.guard?.model,
+                            // m5-45: a guard in shadow mode never holds the request back from the operator.
+                            guard = attempt.guard?.takeIf { it.mode == GuardMode.Enforce }?.model,
                         )
                     record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
@@ -254,18 +255,25 @@ class ApprovalRequests(
      * after the answer, so it says what the store kept. An `ask_human`, a guard whose runtime cannot run, and an answer
      * the store could not keep tell the human; since m5-42 a `deny` Loop did not take tells the guard's reason with it.
      *
+     * Since m5-45 a guard in shadow mode takes nothing: the human is told at once, as with no guard, then the guard
+     * judges the request and its decision, the one Loop would have taken, is recorded as a `guard_decided` marked shadow.
+     *
      * Loop-361: an answer the store did not take records the decision `none`, and when the request's deadline passed
-     * while the guard ran the human is told, since no one else will be. At most [GUARD_CALLS_MAX] guard questions run at
-     * once; the others wait. A failure past the guard's answer, an exception the store did not turn into a failure, is
-     * told to [warn] and the human is told, unless the guard's answer was kept or the human was told already. A
-     * cancellation is passed on.
+     * while the guard ran the human is told that it passed, since no one else will be. At most [GUARD_CALLS_MAX] guard
+     * questions run at once; the others wait. A failure past the guard's answer, an exception the store did not turn
+     * into a failure, is told to [warn] and the human is told, unless the guard's answer was kept, the request was
+     * settled already (an operator answered first or the attempt ended) or the human was told already, as a request
+     * of a shadow guard is. A cancellation is passed on.
      */
     private suspend fun settle(
         request: ApprovalRequest,
         attempt: ApprovalAttempt,
         gate: AttemptGate,
     ) {
-        val model = attempt.guard?.model ?: return tell(request)
+        val config = attempt.guard ?: return tell(request)
+        val model = config.model
+        val shadow = config.mode == GuardMode.Shadow
+        if (shadow) tell(request)
         val runtime = runCatching { guards?.of(model) }.getOrNull()
         val guard = runtime?.let { ApprovalGuard(model, it, denied, redactor) }
         val decision =
@@ -277,12 +285,15 @@ class ApprovalRequests(
             } catch (e: Exception) {
                 GuardDecision(GuardVerdict.AskHuman, null, "the guard failed: ${describe(e)}")
             }
-        // Whether the guard's answer was kept or the human told, so a failure past it tells no one again.
-        var done = false
+        // Whether the guard's answer was kept, the request settled or the human told, so a failure past it tells no one
+        // again. A shadow guard's request was told before the guard ran.
+        var done = shadow
         try {
+            if (shadow) return recordShadow(request, guard, model, decision, gate)
             // The answer first, then its guard_decided, so the event says what the store kept.
             val answer = if (decision.verdict == GuardVerdict.AskHuman) GuardAnswer.Recorded else answerAsGuard(request, decision, gate)
-            done = answer == GuardAnswer.Recorded && decision.verdict != GuardVerdict.AskHuman
+            // Settled: an operator answered first or the attempt ended, so no one is left to answer a notice.
+            done = answer == GuardAnswer.Settled || (answer == GuardAnswer.Recorded && decision.verdict != GuardVerdict.AskHuman)
             val taken =
                 when (answer) {
                     GuardAnswer.Recorded -> decision
@@ -307,6 +318,30 @@ class ApprovalRequests(
         } catch (e: Exception) {
             warn("the guard's answer to approval request ${request.id} of ${request.identifier} failed: ${describe(e)}")
             if (!done) tell(request)
+        }
+    }
+
+    /** Records [decision] of the guard [model] for [request] as a `guard_decided` marked shadow, which Loop never takes. */
+    private suspend fun recordShadow(
+        request: ApprovalRequest,
+        guard: ApprovalGuard?,
+        model: String,
+        decision: GuardDecision,
+        gate: AttemptGate,
+    ) {
+        val data =
+            guard?.data(request, decision, shadow = true)
+                ?: GuardDecided.data(
+                    model,
+                    GuardDecided.APPROVAL_REQUEST,
+                    request.id,
+                    null,
+                    decision.verdict.wire,
+                    decision.reason,
+                    shadow = true,
+                )
+        recordThrough(gate, GuardDecided.event(ts = clock.now(), projectId = request.projectId, data = data).of(request))?.let {
+            warn("the shadow guard decision of approval request ${request.id} of ${request.identifier} was not recorded: $it")
         }
     }
 
@@ -709,9 +744,13 @@ class ApprovalRequests(
     /** Who the agent is told answered: the guard model (m5-36), or a human, never which one. */
     private fun who(answer: ApprovalAnswer): String = if (answer.guard) "Loop's guard model" else "A human"
 
-    /** Who a pending request waits for: a human, or with a guard (m5-36) the guard first. */
+    /** Who a pending request waits for: a human, or with a guard (m5-36) in enforce mode (m5-45) the guard first. */
     private fun asked(attempt: ApprovalAttempt): String =
-        if (attempt.guard == null) "A human was asked" else "Loop's guard model, then a human if it cannot settle it, was asked"
+        if (attempt.guard?.mode == GuardMode.Enforce) {
+            "Loop's guard model, then a human if it cannot settle it, was asked"
+        } else {
+            "A human was asked"
+        }
 
     private fun stopped(why: RunStop?): String = if (why == RunStop.AttemptEnded) "your attempt ended" else "your turn ended"
 
