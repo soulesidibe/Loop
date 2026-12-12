@@ -241,7 +241,7 @@ class CodexSeatbeltTest {
                 Probe("write in its own folder", ": > guard-wrote.txt", ok = false),
                 Probe.write(inCheckout, ok = false),
             )
-        val codex = fakeCodex(root.resolve("codex-bin"), probes, record = null, toolCall = false)
+        val codex = fakeCodex(root.resolve("codex-bin"), probes, record = null, toolCall = false, strictMcp = true)
         val env = hostEnv(home, root.resolve("loop-home"), root.resolve("tmp").createDirectories()) + ("WIDGETS_PR_TOKEN" to "not-a-token")
         val workflow = reviewedWorkflow(project, codex, env, guard = "gpt-6.1-sol")
         val host = Host(env = env, launcherProperty = launcher.toString(), userHome = home.toString())
@@ -885,13 +885,16 @@ class CodexSeatbeltTest {
      * Writes a scripted app server: it answers the startup with the real codex 0.167.0 answers, then runs each of
      * [probes] for real. With [record], the agent's, it writes what became of each to `probes` there, and its
      * `CODEX_HOME` to `codex-home`; with [toolCall] it calls Loop's `move` to review and waits for the answer. It ends the
-     * turn with an agent message of what became of each probe, which is the reviewer's answer.
+     * turn with an agent message of what became of each probe, which is the reviewer's answer. With [strictMcp], the
+     * guard's start (Loop-361), it answers `config/read` with the real codex 0.167.0 answer before `thread/start`, each
+     * later request id one up.
      */
     private fun fakeCodex(
         dir: Path,
         probes: List<Probe>,
         record: Path?,
         toolCall: Boolean,
+        strictMcp: Boolean = false,
     ): Path {
         dir.createDirectories()
         var files = 0
@@ -900,8 +903,16 @@ class CodexSeatbeltTest {
         val read = "IFS= read -r line || exit 0\n"
         val script = StringBuilder("#!/bin/bash\n")
         script.append(read).append("cat '${line(CodexClientToolsRunTest.INITIALIZE)}'\n")
-        script.append(read).append(read).append("cat '${line(CodexClientToolsRunTest.THREAD_START)}'\n")
-        script.append(read).append("cat '${line(CodexClientToolsRunTest.TURN_START)}'\n")
+        if (strictMcp) {
+            val threadStart = CodexClientToolsRunTest.THREAD_START.replaceFirst("{\"id\":2,", "{\"id\":3,")
+            val turnStart = CodexClientToolsRunTest.TURN_START.replaceFirst("{\"id\":3,", "{\"id\":4,")
+            script.append(read).append(read).append("cat '${line(CONFIG_READ.readText().trim())}'\n")
+            script.append(read).append("cat '${line(threadStart)}'\n")
+            script.append(read).append("cat '${line(turnStart)}'\n")
+        } else {
+            script.append(read).append(read).append("cat '${line(CodexClientToolsRunTest.THREAD_START)}'\n")
+            script.append(read).append("cat '${line(CodexClientToolsRunTest.TURN_START)}'\n")
+        }
         script.append("said=''\n")
         probes.forEach { probe ->
             script.append("if ( ${probe.command} ) >/dev/null 2>&1; then r='ok ${probe.label}'; else r='denied ${probe.label}'; fi\n")
@@ -1078,6 +1089,12 @@ class CodexSeatbeltTest {
 
         /** Reads the agent login through the issue's link to it. */
         const val LOGIN_READ = "test -L \"${'$'}CODEX_HOME/auth.json\" && grep -q \"$AGENT_LOGIN\" \"${'$'}CODEX_HOME/auth.json\""
+
+        /**
+         * Loop-361: the real `config/read` answer of codex 0.167.0 the Codex plugin's tests hold (m3-20). A guard's start
+         * reads it, since a review with no tools runs strict MCP.
+         */
+        val CONFIG_READ: Path = Path.of("../plugins/runner-codex-app-server/src/test/resources/real/config_read.json")
 
         /** Loop-361: succeeds in a guard's folder under the workspace root only. */
         const val GUARD_FOLDER = "case \"${'$'}PWD\" in */workspaces/guard-*) true ;; *) false ;; esac"
