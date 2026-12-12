@@ -236,7 +236,7 @@ class GuardModelTest {
         }
 
     @Test
-    fun `a deny list entry is denied by the guard, even one marked low risk, and refused`() =
+    fun `a guard approve of a deny list entry is ignored and refused`() =
         runTest {
             // The deny list entry is marked low risk too: the deny list wins over every entry.
             val listed = attempt.copy(commands = attempt.commands + ApprovalCommand("git push origin main", lowRisk = true))
@@ -245,6 +245,7 @@ class GuardModelTest {
 
             val decision = guard.decide(listed, request)
 
+            // Loop-361: the guard's own deny list check comes first, so the model's approve is never asked for.
             assertEquals(GuardVerdict.Deny, decision.verdict)
             assertContains(decision.reason, "push_base")
             assertEquals(GuardDecided.DENY, guard.data(request, decision)[GuardDecided.DECISION])
