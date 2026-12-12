@@ -326,14 +326,14 @@ sandbox:
 
 Its runtime follows the model name, as `risk.reviewer`'s does: Claude Code, Codex for a Codex model, `agy` for a `gemini-` model, each with the settings of its `runners:` section. It runs read only, in the reviewer's sandbox profile under a sandbox kind, in a fresh empty folder under the workspace root that Loop deletes once it answered, even when it timed out. It is given only the question and no project to read, but it is not shut out of your files: the reviewer profile lets it read outside its folder, so with a `workspace.root` inside your checkout a Codex or `agy` guard can read up into it. Keep the workspace root outside your checkout if the guard must not read it. Under a sandbox kind the agent's login must be in its agent home, as for a reviewer of that runtime, or `loop run` refuses to start; a guard whose program cannot be found is warned about once at the start.
 
-For a request it answers `approve`, `deny` or `ask_human`. `approve` and `deny` answer the agent at once, with no notice to you, and `loop status` stops listing the request. `ask_human` sends you the notice, as without a guard. Mark with `risk: low` the entries the guard may approve: a command of `approvals.commands`, or a `host` entry of `sandbox.network.ask`. A host of `sandbox.network.allow` needs no request. `low` is the only value. Without a `guard:` the flag does nothing, and the load warns.
+For a request it answers `approve`, `deny` or `ask_human`. It settles only a request that a `risk: low` entry covers: there `approve` and `deny` answer the agent at once, with no notice to you, and `loop status` stops listing the request. Any other request always reaches you. Since m5-42 a `deny` of such a request is not taken: you get the notice, and it and `loop status` end with the guard's advice, `the guard advises deny: <reason>`, so a false deny never blocks an action you never saw. `ask_human` sends you the notice, as without a guard. Mark with `risk: low` the entries the guard may settle: a command of `approvals.commands`, or a `host` entry of `sandbox.network.ask`. A host of `sandbox.network.allow` needs no request. `low` is the only value. Without a `guard:` the flag does nothing, and the load warns.
 
 For the audit of an attempt, it reads the gray findings, those the audit only puts in the evidence, such as another sandbox denial or another moved ref, and may raise one to a violation, which parks the issue like any other.
 
 Its limits hold whatever it answers:
 
 - It never approves a request that matches the deny list: such a request is refused, and the deny list wins over a `risk: low` entry.
-- It approves only a request that matches a `risk: low` entry. Any other `approve` goes to you.
+- It approves or denies only a request that matches a `risk: low` entry. Any other `approve` or `deny` goes to you, a `deny` shown as its advice.
 - It never turns a violation into a pass.
 - A guard that fails, cannot be found or does not answer within 2 minutes counts as `ask_human`: the request goes to you and the findings stay as the audit found them.
 
