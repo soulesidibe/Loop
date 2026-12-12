@@ -20,6 +20,7 @@ import loop.core.approvals.ApprovedCommand
 import loop.core.approvals.ApprovedOutcome
 import loop.core.approvals.ApprovedRuns
 import loop.core.approvals.RunStop
+import loop.core.audit.AttemptAudits
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
@@ -211,6 +212,7 @@ class ApprovedRunsOrchestratorTest {
                     evidence = EvidenceFiles(loopHome, Redactor.NONE),
                     deliveryFor = { null },
                     broker = RunningBroker(),
+                    audits = AttemptAudits.ofEmptyHome(),
                 )
 
             orchestrator.tick()

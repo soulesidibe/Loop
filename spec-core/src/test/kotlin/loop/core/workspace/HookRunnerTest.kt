@@ -19,6 +19,7 @@ import loop.api.SandboxException
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.events.SandboxDenied
 import loop.core.log.KeyValueLog
 import loop.core.orchestrator.FakeParkedIssues
@@ -536,6 +537,7 @@ class HookRunnerTest {
                     parked = FakeParkedIssues(),
                     redactor = SecretRedactor(),
                     secretsOf = { mapOf("LOOP_TRACKER_TOKEN" to secret) },
+                    audits = AttemptAudits.ofEmptyHome(),
                 )
 
             orchestrator.tick()

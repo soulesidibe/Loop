@@ -14,6 +14,7 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.BudgetsConfig
@@ -100,6 +101,7 @@ class OrchestratorTokenThresholdTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             recordedThreshold = recordedThreshold,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

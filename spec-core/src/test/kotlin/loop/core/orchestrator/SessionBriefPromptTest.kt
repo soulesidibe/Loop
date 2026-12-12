@@ -12,6 +12,7 @@ import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowFile
@@ -92,6 +93,7 @@ class SessionBriefPromptTest {
             secretsOf = { emptyMap() },
             attemptLedger = ledger,
             attemptEvents = { attempt -> Result.success(sink.events.filter { it.attemptId == attempt }) },
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 

@@ -825,6 +825,9 @@ class ResourceGrantsTest {
         assertEquals(emptyList(), provider.overlaps)
         assertEquals(emptyList(), freed)
         assertEquals(emptyList(), warnings.filter { "unexpected state" in it })
+        // The background prepare of ipad unlocks its mutex, then drops its key: [giving] may take the mutex and end in
+        // between, so the key goes only once that call ended.
+        grants.idle()
         assertEquals(emptyMap(), grants.kept())
     }
 

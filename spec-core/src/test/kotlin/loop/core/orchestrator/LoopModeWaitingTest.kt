@@ -19,6 +19,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckResult
@@ -129,6 +130,7 @@ class LoopModeWaitingTest {
             retryStates = retryStates,
             waiting = waiting,
             frozenCommands = frozen,
+            audits = AttemptAudits.ofEmptyHome(),
         )
     }
 
