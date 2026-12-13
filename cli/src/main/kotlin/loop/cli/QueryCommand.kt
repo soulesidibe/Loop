@@ -36,14 +36,17 @@ import kotlin.time.Duration.Companion.seconds
 class QueryCommand(
     private val host: Host,
 ) : GuardedCommand("query", host) {
-    private val sql by argument(name = "sql", help = "One SQL statement, only the first one runs").optional()
+    private val sql by argument(
+        name = "sql",
+        help = "One SQL statement. Only the first one runs, and a note on stderr says when the rest was ignored",
+    ).optional()
     private val tables by option("--tables", help = "List the tables of the store and their columns instead").flag()
     private val format by option("--format", help = "How the rows are printed, table by default")
         .choice(TABLE, JSON)
         .default(TABLE)
-    private val limit by option("--limit", metavar = "N", help = "At most N rows are printed, 1000 by default")
+    private val limit by option("--limit", metavar = "N", help = "At most N rows are printed, 1000 by default, $MAX_LIMIT at most")
         .int()
-        .restrictTo(min = 1)
+        .restrictTo(min = 1, max = MAX_LIMIT)
         .default(DEFAULT_LIMIT)
     private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md").default("WORKFLOW.md")
 
@@ -66,7 +69,10 @@ class QueryCommand(
                 return
             }
             when (val outcome = store.run(statement, limit, TIMEOUT)) {
-                is QueryOutcome.Rows -> echo(if (format == JSON) rowsJson(header, outcome) else rowsText(header, outcome))
+                is QueryOutcome.Rows -> {
+                    echo(if (format == JSON) rowsJson(header, outcome) else rowsText(header, outcome))
+                    if (outcome.restIgnored) echo("loop query: only the first statement ran, the rest was ignored.", err = true)
+                }
                 is QueryOutcome.Invalid -> fail(outcome.message, EXIT_USAGE)
                 is QueryOutcome.Refused -> fail("${outcome.message}. The store is opened read only, nothing changed", EXIT_REFUSED)
                 is QueryOutcome.TimedOut -> fail("the statement ran past ${outcome.timeout} and was stopped, nothing changed", EXIT_TIMEOUT)
@@ -155,6 +161,7 @@ class QueryCommand(
         const val TABLE = "table"
         const val JSON = "json"
         const val DEFAULT_LIMIT = 1000
+        const val MAX_LIMIT = 100_000
         const val SCOPE = "every project on this machine"
         const val EXIT_STORE = 3
         const val EXIT_REFUSED = 4
@@ -165,19 +172,35 @@ class QueryCommand(
     }
 }
 
-/** A value as a table cell: `NULL`, a blob as `x'<hex>'`, a line break or a tab written `\n`, `\r` or `\t` so a row stays on one line. */
+/**
+ * A value as a table cell: `NULL`, a blob as `x'<hex>'`, a line break or a tab written `\n`, `\r` or `\t` so a row
+ * stays on one line, any other C0 control character and DEL as `\u` and four hex digits, `\u001b` for ESC, so a
+ * stored text cannot drive the terminal. A cut cell ends with how much was left out.
+ */
 private fun text(value: QueryValue): String =
     when (value) {
         QueryValue.Null -> "NULL"
         is QueryValue.Integer -> value.value.toString()
         is QueryValue.Real -> value.value.toString()
-        is QueryValue.Text ->
-            value.value
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-        is QueryValue.Blob -> hex(value.bytes)
+        is QueryValue.Text -> escaped(value.value) + cut(value.more)
+        is QueryValue.Blob -> hex(value.bytes) + cut(value.more)
     }
+
+private fun escaped(text: String): String =
+    buildString(text.length) {
+        text.forEach { c ->
+            when {
+                c == '\n' -> append("\\n")
+                c == '\r' -> append("\\r")
+                c == '\t' -> append("\\t")
+                c < ' ' || c == '\u007f' -> append("\\u%04x".format(c.code))
+                else -> append(c)
+            }
+        }
+    }
+
+/** The end of a cell cut where it was read, empty when nothing was left out. */
+private fun cut(more: Int): String = if (more > 0) " [cut, $more more characters]" else ""
 
 /** A value as JSON, by its storage class; a blob as the `x'<hex>'` text, an infinite real, which JSON has not, as text. */
 private fun json(value: QueryValue): JsonElement =
@@ -185,8 +208,8 @@ private fun json(value: QueryValue): JsonElement =
         QueryValue.Null -> JsonNull
         is QueryValue.Integer -> JsonPrimitive(value.value)
         is QueryValue.Real -> if (value.value.isFinite()) JsonPrimitive(value.value) else JsonPrimitive(value.value.toString())
-        is QueryValue.Text -> JsonPrimitive(value.value)
-        is QueryValue.Blob -> JsonPrimitive(hex(value.bytes))
+        is QueryValue.Text -> JsonPrimitive(value.value + cut(value.more))
+        is QueryValue.Blob -> JsonPrimitive(hex(value.bytes) + cut(value.more))
     }
 
 private fun hex(bytes: ByteArray): String = bytes.joinToString("", prefix = "x'", postfix = "'") { "%02x".format(it) }
