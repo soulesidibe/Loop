@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.FakeRunnerSandbox
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RunId
@@ -168,6 +169,45 @@ class CodexAppServerRunnerTest {
         runAll(runner, env = mapOf("PROBE" to "probe-value"))
 
         assertEquals(listOf("kept", "unset", "$workspace/added", "probe-value", "unset", "$home/codex"), report.readLines())
+    }
+
+    /**
+     * Loop-384: Codex 0.167 syncs its curated plugins as soon as the app server starts, from hosts the proxy refuses, before
+     * the strict thread config turns `plugins` off. So with `strict_mcp` the config the process reads at start turns them
+     * off; without it the config holds no features table.
+     */
+    @Test
+    fun `Loop-384 in the sandbox the config the app server reads at start turns plugins off only with strict_mcp`() {
+        listOf(true, false).forEach { strict ->
+            val case = dir.resolve("strict-$strict").createDirectories()
+            val report = case.resolve("config.txt")
+            val sandbox = CodexSandbox(FakeRunnerSandbox(case.resolve("loop-home")), tempRoot = case.resolve("tmp").createDirectories())
+            val server =
+                FakeAppServer.write(case) {
+                    shell("cat \"\$CODEX_HOME/config.toml\" > '$report'")
+                    exit(0)
+                }
+            val runner =
+                CodexAppServerRunner(
+                    CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT, strictMcp = strict),
+                    hostEnv = hostEnv(),
+                    allowedEnvNames = emptySet(),
+                    addedEnv = emptyMap(),
+                    launchProcess = ProcessGroupLauncher()::launch,
+                    sandbox = sandbox,
+                )
+
+            runAll(runner)
+
+            val config = report.readText()
+            if (strict) {
+                assertEquals(CodexSandbox.CONFIG_TOML + CodexSandbox.STRICT_FEATURES_TOML, config)
+                assertTrue(config.contains("[features]\nplugins = false\n"), config)
+            } else {
+                assertEquals(CodexSandbox.CONFIG_TOML, config)
+                assertFalse(config.contains("[features]"), config)
+            }
+        }
     }
 
     @Test
