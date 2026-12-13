@@ -24,3 +24,5 @@ None. Backlog, not scheduled in a milestone. Low findings of the merge risk revi
 Noted, no action: `writeBase`, `import`, `CloneDelivery.push` and `Orchestrator.writeCloneBase` now refuse an Absent or Foreign workspace instead of skipping it. The reviewers traced the call sites and found no regression for normal clones, plain kinds or worktree mode. The check to process start window (TOCTOU) stays out of scope until the M5 sandbox.
 
 ## Comments
+
+2026-12-13 soule: the check to use (TOCTOU) note above moved to M5 and is answered by the sandbox: the agent's profile leaves the project unwritable, so no agent process can swap a file between Loop's check and a git process (`.loop/specs/loop-m5.md`, what M5 absorbs). Items 1 to 7 stay here.
