@@ -71,7 +71,7 @@ hooks:
   timeout_ms: 60000
 agent:
   max_concurrent_agents: 2
-  # m5-04 (#117): the files backlog only shrinks, so it takes one slot at most and the other stays for GitHub issues.
+  # m5-04 (#117): the files backlog only shrinks, so it takes one slot at most.
   max_concurrent_agents_by_tracker:
     default: 1
   # bl-188: one verification or merge check build at a time; two agents still work in parallel.
@@ -238,7 +238,7 @@ A product question is one where the issue and the docs leave the expected behavi
 Ask, when the question blocks the work and one short answer from a human lets you finish it:
 
 1. Commit the work done so far.
-2. Call `mcp__loop__ask` once, with kind `product`, the question, the options you see and the one you recommend. It posts the question on the issue itself, so do not comment it too. If the tool is not available, follow the `needs_info` steps below instead (`loop tool move needs_info`).
+2. Call `mcp__loop__ask` / `mcp_loop_ask` once, with kind `product`, the question, the options you see and the one you recommend. It posts the question on the issue itself, so do not comment it too. If the tool is not available, follow the `needs_info` steps below instead (`loop tool move needs_info`).
 3. End your turn, with no move and no result after the ask. Loop dispatches the issue again with the answer once a human gives it.
 
 Use `needs_info` otherwise, when the issue needs more than one answer, a change of its scope or a rewrite by a human:
