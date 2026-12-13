@@ -331,6 +331,49 @@ class SlotPlanTest {
     }
 
     @Test
+    fun `Loop-386 a skip held by its tracker's limit names the limit and the tracker, any other skip has no free slot`() {
+        data class Row(
+            val name: String,
+            val agent: AgentConfig,
+            val use: SlotUse,
+            val reason: String,
+        )
+        val issue = of("gh", "26", state = "in_progress")
+        val rows =
+            listOf(
+                Row(
+                    "the tracker is at its limit, the total and the state have room",
+                    AgentConfig(5, maxConcurrentAgentsByTracker = mapOf("gh" to 1)),
+                    SlotUse(listOf("todo"), mergeChecks = 0, attemptTrackers = listOf("gh")),
+                    "tracker_limit gh",
+                ),
+                Row(
+                    "the total is full, the tracker has room",
+                    AgentConfig(1, maxConcurrentAgentsByTracker = mapOf("gh" to 2)),
+                    SlotUse(listOf("todo"), mergeChecks = 0, attemptTrackers = listOf("local")),
+                    "no_available_slots",
+                ),
+                Row(
+                    "the total is full and the tracker is at its limit",
+                    AgentConfig(1, maxConcurrentAgentsByTracker = mapOf("gh" to 1)),
+                    SlotUse(listOf("todo"), mergeChecks = 0, attemptTrackers = listOf("gh")),
+                    "no_available_slots",
+                ),
+                Row(
+                    "the state is at its cap, the tracker has room",
+                    AgentConfig(5, maxConcurrentAgentsByState = mapOf("in_progress" to 1), maxConcurrentAgentsByTracker = mapOf("gh" to 2)),
+                    SlotUse(listOf("in_progress"), mergeChecks = 0, attemptTrackers = listOf("local")),
+                    "no_available_slots",
+                ),
+            )
+        for (row in rows) {
+            val slots = SlotPlan.attempts(row.agent, row.use, due = emptyList(), candidates = listOf(issue), trackerOf = trackerOf)
+            assertEquals(listOf("26"), slots.skips.map { it.identifier }, row.name)
+            assertEquals(mapOf("26" to row.reason), slots.skipReasons.mapKeys { it.key.identifier }, row.name)
+        }
+    }
+
+    @Test
     fun `a tracker limit caps attempts only, never the merge check slot`() {
         val agent = AgentConfig(maxConcurrentAgents = 3, maxConcurrentAgentsByTracker = mapOf("gh" to 1))
 

@@ -29,6 +29,11 @@ internal data class AttemptSlots(
     val skips: List<Issue>,
     /** m4-17: the issues the plan's `held` hook kept from a slot, each with its reason, such as `area_busy`. */
     val held: Map<Issue, String> = emptyMap(),
+    /**
+     * Loop-386: the reason of each of the [skips], [SlotPlan.TRACKER_LIMIT] and the tracker id when only its tracker's
+     * limit held it, else [SlotPlan.NO_AVAILABLE_SLOTS].
+     */
+    val skipReasons: Map<Issue, String> = emptyMap(),
 )
 
 /**
@@ -70,6 +75,7 @@ internal object SlotPlan {
         val launches = mutableListOf<Issue>()
         val requeues = mutableListOf<Issue>()
         val skips = mutableListOf<Issue>()
+        val skipReasons = mutableMapOf<Issue, String>()
         val holds = mutableMapOf<Issue, String>()
         for (issue in ordered) {
             val hold = held(issue, launches)
@@ -79,10 +85,8 @@ internal object SlotPlan {
             }
             val state = issue.state.normalized()
             val tracker = trackerOf(issue.id)
-            if (hasFreeSlot(agent, SlotUse(states, use.mergeChecks)) &&
-                stateHasRoom(agent, states, state) &&
-                TrackerSlots.hasRoom(agent.maxConcurrentAgentsByTracker, trackers, tracker)
-            ) {
+            val totalAndStateRoom = hasFreeSlot(agent, SlotUse(states, use.mergeChecks)) && stateHasRoom(agent, states, state)
+            if (totalAndStateRoom && TrackerSlots.hasRoom(agent.maxConcurrentAgentsByTracker, trackers, tracker)) {
                 launches += issue
                 states += state
                 tracker?.let { trackers += it }
@@ -90,10 +94,21 @@ internal object SlotPlan {
                 requeues += issue
             } else {
                 skips += issue
+                // Loop-386: the tracker's limit is named only when it alone holds the issue back.
+                skipReasons[issue] = if (totalAndStateRoom) "$TRACKER_LIMIT $tracker" else NO_AVAILABLE_SLOTS
             }
         }
-        return AttemptSlots(launches, requeues, skips, holds)
+        return AttemptSlots(launches, requeues, skips, holds, skipReasons)
     }
+
+    /** The `candidate_skipped` reason of a candidate with no free slot under the total or its state's cap. */
+    const val NO_AVAILABLE_SLOTS = "no_available_slots"
+
+    /**
+     * Loop-386: the `candidate_skipped` reason of a candidate that only its tracker's `max_concurrent_agents_by_tracker`
+     * limit held back, followed by the tracker id, such as `tracker_limit gh`.
+     */
+    const val TRACKER_LIMIT = "tracker_limit"
 
     /** The capacity rule: a running merge check holds a slot like an attempt. */
     private fun hasFreeSlot(
