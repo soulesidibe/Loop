@@ -182,12 +182,14 @@ class CodexSandbox(
      * 2026-12-04); the rest of [CONFIG] deleted, which an agent could plant by putting a folder of its own in place of the
      * Codex home, moved into Loop's own folder before it is deleted; `auth.json` a link to the agent login, remade when it
      * is anything else by a rename over it, so a process that recreates it meanwhile fails nothing ([HostFolders.link]). For an issue, [workspace] is
-     * recorded for the [sweep]. Throws when it cannot, or when a folder is a link.
+     * recorded for the [sweep]. With [strictMcp] the config also turns Codex's plugins off at process start
+     * ([STRICT_FEATURES_TOML], Loop-384). Throws when it cannot, or when a folder is a link.
      */
     fun prepare(
         folder: Folder,
         reviewed: Path?,
         workspace: Path? = null,
+        strictMcp: Boolean = false,
     ) {
         folder.nodes.forEach(HostFolders::check)
         agentHome.writeConfig()
@@ -197,7 +199,9 @@ class CodexSandbox(
                 .orEmpty()
                 .filterNotNull()
                 .distinct()
-        val config = CONFIG_TOML + untrusted.joinToString("") { "\n[projects.${tomlString(it.toString())}]\ntrust_level = \"untrusted\"\n" }
+        val features = if (strictMcp) STRICT_FEATURES_TOML else ""
+        val projects = untrusted.joinToString("") { "\n[projects.${tomlString(it.toString())}]\ntrust_level = \"untrusted\"\n" }
+        val config = CONFIG_TOML + features + projects
         HostFolders.replace(folder.home.resolve(CONFIG_FILE), config, staging = folder.loop)
         CONFIG.filter { it != CONFIG_FILE }.forEach { HostFolders.delete(folder.home.resolve(it), staging = folder.loop) }
         val link = folder.home.resolve(AUTH)
@@ -334,6 +338,15 @@ class CodexSandbox(
         const val CONFIG_TOML: String =
             "# Written by Loop before each start of Codex in the sandbox (m5-21). Never writable by Codex or its commands.\n" +
                 "cli_auth_credentials_store = \"file\"\n"
+
+        /**
+         * The features table of an issue's or a review's Codex home under `strict_mcp` (Loop-384): `plugins` off when the
+         * app server process starts. Codex 0.167 syncs its curated plugins at start, an archive from
+         * `chatgpt.com/backend-api/plugins/export/curated` served from `sdmntpr*.oaiusercontent.com`, with `api.github.com`
+         * and `files.openai.com` as fallbacks, hosts the proxy refuses, so the audit parked the attempt. The strict thread
+         * config turns `plugins` off too, but only on `thread/start`, after the sync ran. No host is added to [HOSTS].
+         */
+        const val STRICT_FEATURES_TOML: String = "\n[features]\nplugins = false\n"
 
         /**
          * What Codex loads as config, instructions or code at start in its home, never writable in any profile: its config
