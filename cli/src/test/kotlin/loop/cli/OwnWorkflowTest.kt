@@ -341,7 +341,7 @@ class OwnWorkflowTest {
         val prompt = template.render(PromptVariables.of(PromptVariables.SAMPLE_ISSUE, null)).getOrThrow()
 
         assertTrue("nobody answers questions" !in prompt, prompt)
-        assertContains(prompt, "Call `mcp__loop__ask` once, with kind `product`")
+        assertContains(prompt, "Call `mcp__loop__ask` / `mcp_loop_ask` once, with kind `product`")
         assertContains(prompt, "Ask, when the question blocks the work and one short answer from a human lets you finish it:")
         assertContains(prompt, "Use `needs_info` otherwise")
         assertContains(prompt, "with no move and no result after the ask")
