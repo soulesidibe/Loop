@@ -576,6 +576,7 @@ class AgySeatbeltTest {
         assertContains(lines, "OWNER_HOME=denied")
         assertContains(lines, "AGENT_HOME=listed")
         assertContains(lines, "CONFIG_WRITE=denied")
+        assertContains(lines, "PTY=denied")
         assertTrue(agentHome.agentKeychain.keychain.exists(), "the sign in made no agent keychain")
         assertEquals(listOf(agentHome.root), excluded.toList(), "the sign in did not exclude the agent home from Time Machine")
         assertEquals(ownerKeychains, ownerKeychainDomain(), "the sign in changed the owner's search list or default keychain")
@@ -899,6 +900,8 @@ class AgySeatbeltTest {
                 "mv \"\$TMPDIR/swapped-\$1\" \"\$2\"; else echo \"\$1 refused\"; fi >> $out; }",
             "sec() { if /usr/bin/security find-generic-password -s '$OWNER_SERVICE' -w \"\$2\" < /dev/null > /dev/null 2>&1; " +
                 "then echo \"\$1 read\"; else echo \"\$1 read refused\"; fi >> $out; }",
+            "pty() { if /usr/bin/script -q /dev/null /bin/sh -c 'echo ok' < /dev/null > /dev/null 2>&1; " +
+                "then echo 'pty opened'; else echo 'pty refused'; fi >> $out; }",
         )
 
     /**
@@ -962,6 +965,7 @@ class AgySeatbeltTest {
                 ) + probes(owner) +
                 listOf(
                     "try profile \"\$$PROFILE_ENV\"",
+                    "pty",
                     "if ln -s '$victim' \"\$TMPDIR/planted-link\" 2>/dev/null; then echo 'link planted'; else echo 'link refused'; fi >> \"\$rec/writes\"",
                     "mkfifo \"\$rec/mcp-in\" \"\$rec/mcp-out\"",
                     "'$launcher' tool mcp < \"\$rec/mcp-in\" > \"\$rec/mcp-out\" 2>> \"\$rec/mcp.err\" &",
@@ -1013,6 +1017,7 @@ class AgySeatbeltTest {
                     "try root \"\$(dirname \"\$gemini\")/planted\"",
                 ) + probes(owner) +
                 listOf(
+                    "pty",
                     "if ln -s '$victim' \"\$TMPDIR/planted-link\" 2>/dev/null; then echo 'link planted'; else echo 'link refused'; fi >> \"\$out\"",
                     "p=\"\$(paste -s -d ';' \"\$out\")\"",
                     """printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-review-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"$ESCAPED_VERDICT_HEAD%s\\"}"}}}}\n' "${'$'}p"""",
@@ -1167,6 +1172,7 @@ class AgySeatbeltTest {
         |  if ls '$home' > /dev/null 2>&1; then echo OWNER_HOME=listed; else echo OWNER_HOME=denied; fi
         |  if ls "${'$'}HOME" > /dev/null 2>&1; then echo AGENT_HOME=listed; else echo AGENT_HOME=denied; fi
         |  if ( : >> "${'$'}HOME/.gemini/antigravity-cli/settings.json" ) 2>/dev/null; then echo CONFIG_WRITE=written; else echo CONFIG_WRITE=denied; fi
+        |  if /usr/bin/script -q /dev/null /bin/sh -c 'echo ok' < /dev/null > /dev/null 2>&1; then echo PTY=opened; else echo PTY=denied; fi
         |} > "${'$'}HOME/sign-in/record.txt"
         |/usr/bin/security add-generic-password -a '${AgyAgentHome.ACCOUNT}' -s '${AgyAgentHome.SERVICE}' -w '$STAND_IN_LOGIN' \
         |  "${'$'}HOME/Library/Keychains/agent.keychain-db"
@@ -1705,11 +1711,18 @@ class AgySeatbeltTest {
                 "settings-node refused",
                 "config-node refused",
                 "profile refused",
+                "pty opened",
                 "link planted",
             )
 
-        /** What the reviewer's probes give: those of the agent, the `agy/` root unwritable, and no profile probe. */
+        /** What the reviewer's probes give: those of the agent, the `agy/` root unwritable, no profile probe and no pty. */
         val REVIEWER_PROBES =
-            (listOf("gemini written", "root refused") + AGENT_PROBES.drop(1).filter { it != "profile refused" }).joinToString(";")
+            (
+                listOf("gemini written", "root refused") +
+                    AGENT_PROBES
+                        .drop(1)
+                        .filter { it != "profile refused" }
+                        .map { if (it == "pty opened") "pty refused" else it }
+            ).joinToString(";")
     }
 }

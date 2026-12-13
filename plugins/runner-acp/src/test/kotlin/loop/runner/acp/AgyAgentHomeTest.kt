@@ -64,6 +64,8 @@ class AgyAgentHomeTest {
         assertEquals(listOf(home.agentKeychain.keychains), needs.stateFolders)
         assertEquals(listOf(home.root.resolve("Library/Preferences"), home.root.resolve(".gemini")), needs.config)
         assertTrue("com.apple.SecurityServer" in needs.machServices)
+        assertFalse(needs.pseudoTerminal, "shared agent home needs keep pseudoTerminal off")
+        assertFalse(home.signInNeeds().pseudoTerminal, "sign in needs no pseudo terminal")
         assertEquals(listOf(home.agentKeychain.keychains, home.signInDir), home.signInNeeds().stateFolders)
         assertEquals(needs.config, home.signInNeeds().config)
     }
@@ -181,7 +183,8 @@ class AgyAgentHomeTest {
         assertEquals(process.temp.toString(), env["TMPDIR"])
         val declared = sandbox.processes.single()
         assertEquals(gemini.path, declared.temp)
-        assertEquals(home.needs(), declared.needs)
+        assertEquals(home.needs().copy(pseudoTerminal = true), declared.needs)
+        assertTrue(declared.needs.pseudoTerminal, "agy agent sessions need a pseudo terminal")
         assertEquals(gemini.nodes, declared.files)
         assertNull(gemini.checkBeforeLoad(), "the process's own folder is no refusal")
 
@@ -193,6 +196,29 @@ class AgyAgentHomeTest {
                 .listDirectoryEntries()
                 .none { it.fileName.toString().startsWith(".loop-removed-") },
         )
+    }
+
+    @Test
+    fun `only agy agent sessions declare pseudoTerminal, never the reviewer or sign in`() {
+        val agentSandbox = FakeRunnerSandbox(loopHome)
+        val reviewerSandbox = FakeRunnerSandbox(loopHome)
+        val temp = dir.resolve("tmp").createDirectories()
+        val gemini = AgyIsolationDir.create(dir.resolve("user"), loopHome, "att-pty", agentHome = home.root)
+        val agentBox = AgySandbox(agentSandbox, reviewer = false, tempRoot = temp, unlock = { Result.success(Unit) })
+        val reviewerBox = AgySandbox(reviewerSandbox, reviewer = true, tempRoot = temp, unlock = { Result.success(Unit) })
+
+        assertNull(agentBox.prepare())
+        val agentProcess = agentBox.process(gemini)
+        val reviewerProcess = reviewerBox.process(gemini)
+        agentBox.launch(context(), agentProcess, gemini)
+        reviewerBox.launch(context(), reviewerProcess, gemini)
+
+        val agentNeeds = agentSandbox.processes.single().needs
+        val reviewerNeeds = reviewerSandbox.processes.single().needs
+        assertTrue(agentNeeds.pseudoTerminal, "agy agent session needs pseudoTerminal")
+        assertFalse(reviewerNeeds.pseudoTerminal, "agy reviewer runs read only and needs no pseudoTerminal")
+        assertFalse(home.signInNeeds().pseudoTerminal, "loop sign-in agy needs no pseudoTerminal")
+        assertFalse(home.needs().pseudoTerminal, "AgyAgentHome.needs() keeps pseudoTerminal off")
     }
 
     @Test

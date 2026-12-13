@@ -82,8 +82,9 @@ public interface ResourceProvider {
  * What a check holding a resource needs in its sandbox profile (m5-26), declared by the resource's provider
  * ([ResourceProvider.sandboxNeeds]): the [machServices] it looks up, beside those of every check, the absolute
  * folders it writes, [writable], beside the check's own, the [unixSockets] it connects to, each by its absolute path,
- * [pseudoTerminal] when it opens a pseudo terminal, `/dev/ptmx` and `/dev/ttys*` writable, and [otherProcesses] when it
- * inspects and signals processes outside the sandbox ([SandboxProfile.otherProcesses]).
+ * [pseudoTerminal] when it opens a pseudo terminal (`/dev/ptmx` and only the `/dev/ttys*` devices created inside its
+ * own sandbox, #405), and [otherProcesses] when it inspects and signals processes outside the sandbox
+ * ([SandboxProfile.otherProcesses]).
  */
 public data class ResourceSandboxNeeds(
     public val machServices: List<String> = emptyList(),
