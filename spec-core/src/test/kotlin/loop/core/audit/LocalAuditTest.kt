@@ -420,7 +420,7 @@ class LocalAuditTest {
             saw(NetworkRefused, NetworkRefused.data("exfil.example.org:443", NetworkRefused.NOT_ALLOWED))
             saw(NetworkRefused, NetworkRefused.data("other.example.org:443", NetworkRefused.NOT_ALLOWED))
             askHost("docs.example.org")
-            // A request of another attempt opens nothing for this one.
+            // A request of another attempt opens nothing for this one: the trail keeps it out of this attempt's events.
             askHost("other.example.org", AttemptId("a2"))
 
             val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
@@ -468,6 +468,24 @@ class LocalAuditTest {
 
             assertEquals(listOf("docs.example.org:8443", "registry.example.org:443"), report.violations.map { it.subject })
             assertEquals(listOf("api.example.org:8443"), report.findings.filterNot { it.violation }.map { it.subject })
+        }
+
+    @Test
+    fun `Loop-395 only a not_allowed refusal can be evidence only, a refusal of any other reason stays a violation though asked for`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            saw(NetworkRefused, NetworkRefused.data("docs.example.org:443", NetworkRefused.NOT_ALLOWED))
+            // A reason no decision covers yet, as a later proxy might record it: no exemption until one is decided.
+            saw(NetworkRefused, mapOf(NetworkRefused.HOST to "cdn.example.org:443", NetworkRefused.REASON to "rate_limited"))
+            saw(NetworkRefused, mapOf(NetworkRefused.HOST to "api.example.org:443"))
+            askHost("docs.example.org")
+            askHost("cdn.example.org")
+            askHost("api.example.org")
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("cdn.example.org:443", "api.example.org:443"), report.violations.map { it.subject })
+            assertEquals(listOf("docs.example.org:443"), report.findings.filterNot { it.violation }.map { it.subject })
         }
 
     @Test

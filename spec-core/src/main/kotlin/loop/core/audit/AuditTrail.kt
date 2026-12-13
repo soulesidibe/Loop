@@ -27,10 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
  * What the audit reads of a run (m5-27), in memory, fed by every event the run records ([watching]) before the store sees
  * it, so a failed store write hides nothing from the audit. Per attempt [open] since its snapshot, until [forget]: its
  * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `network_refused`, `approval_requested_mid_run`
- * (Loop-291), `verdict` and `base_fetched` events. Per issue, for the
- * whole run, whatever the attempt: Loop's own deliveries, its `branch_pushed`, `pull_request_opened`,
- * `pull_request_updated` and `pull_request_merged` events ([delivered], m5-29). Run wide: where each base fetch of the
- * run wrote `refs/loop/base/<base>` ([baseWrites]).
+ * (Loop-291), `verdict` and `base_fetched` events. Per issue, for the whole run, whatever the attempt: Loop's own
+ * deliveries, its `branch_pushed`, `pull_request_opened`, `pull_request_updated` and `pull_request_merged` events
+ * ([delivered], m5-29). Run wide: where each base fetch of the run wrote `refs/loop/base/<base>` ([baseWrites]).
  *
  * Every base fetch of the run goes through [baseFetch] ([fetching]), which sets the commit it wrote before it counts as
  * ended. A fetch starts only while no audit is in [readingBases], and [readingBases] waits until no fetch is in flight and
