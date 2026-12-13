@@ -27,6 +27,7 @@ import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
 import loop.core.verify.VerifyFindings
 import loop.core.verify.WorkspaceGit
+import loop.core.waiting.Asks
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.ContextConfig
@@ -137,6 +138,7 @@ class LoopModeDrainTest {
         sink: FakeSink = FakeSink(),
         workflow: WorkflowFile = workflow(),
         fingerprints: Fingerprinter = Fingerprinter { Result.success(FINGERPRINT) },
+        waiting: FakeWaitingIssues = FakeWaitingIssues(),
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -162,6 +164,7 @@ class LoopModeDrainTest {
             fingerprinter = fingerprints,
             workspaceGit = WorkspaceGit(IsolatedGit.env()),
             audits = AttemptAudits.ofEmptyHome(),
+            waiting = waiting,
         )
     }
 
@@ -273,6 +276,27 @@ class LoopModeDrainTest {
             orchestrator(active, queueing(ToolRequest.Move("in_progress")), checks).tick()
             assertEquals(listOf("id-m2-03" to "in_progress"), active.moves)
             assertEquals(0, checks.calls.size)
+        }
+
+    @Test
+    fun `Loop-386 an ask after a move applied in the same drain is refused, so the issue never waits in needs_info`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m2-03")))
+            val sink = FakeSink()
+            val waiting = FakeWaitingIssues()
+            val runner = queueing(ToolRequest.Move("needs_info"), ToolRequest.Ask("product", "Which one?"))
+
+            orchestrator(tracker, runner, ScriptedChecks(0), sink, waiting = waiting).tick()
+            // A second tick, as the one that ended a wait saved in needs_info as a human move.
+            orchestrator(tracker, FakeRunner(), ScriptedChecks(0), sink, waiting = waiting).tick()
+
+            assertEquals(listOf("id-m2-03" to "needs_info"), tracker.moves, "the move stands")
+            assertEquals(emptyList(), tracker.comments, "no question was posted")
+            assertEquals(emptyList(), waiting.history, "no ask wait was saved")
+            assertEquals(0, sink.events.count { it.kind == "question_asked" || it.kind == "human_touch" })
+            val failed = sink.events.single { it.kind == "tool_request_failed" }
+            assertEquals("ask", failed.data["request"])
+            assertEquals(Asks.MOVED_FIRST, failed.data["reason"])
         }
 
     @Test

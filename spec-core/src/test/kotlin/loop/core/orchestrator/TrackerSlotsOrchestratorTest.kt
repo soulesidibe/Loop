@@ -138,7 +138,7 @@ class TrackerSlotsOrchestratorTest {
             assertEquals(listOf("26", "l-1"), calls)
             val skipped = sink.events.single { it.kind == "candidate_skipped" }
             assertEquals("27", skipped.issueIdentifier)
-            assertEquals("no_available_slots", skipped.data["reason"])
+            assertEquals("tracker_limit gh", skipped.data["reason"]) // Loop-386
             hold.complete(Unit)
             tick.join()
         }
