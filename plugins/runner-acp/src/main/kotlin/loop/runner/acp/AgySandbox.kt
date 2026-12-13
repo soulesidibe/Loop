@@ -137,7 +137,9 @@ internal class AgySandbox(
      *
      * An `agy` process (m5-22b) declares its agent home ([AgyAgentHome.needs]), readable, of it only the keychain folder
      * writable, and its gemini dir as its own folder, writable and an exception to the deny on `LOOP_HOME`, so the `agy/`
-     * root and the folders of the other attempts stay denied. The gemini dir's folders Loop writes in
+     * root and the folders of the other attempts stay denied. Agent sessions (`!reviewer`) also declare
+     * [SandboxNeeds.pseudoTerminal] (#405), since `agy` 1.5.30 runs every command in a pseudo terminal, while the read
+     * only merge risk reviewer declines every command and keeps it false. The gemini dir's folders Loop writes in
      * ([AgyIsolationDir.nodes]) are read only by their literal path, so the process cannot rename them or put a link in
      * their place. Its [executables] binary paths (the path found on the agent's `PATH` and its real path, Loop-316)
      * are also read only by their literal paths, so a self contained `agy` installed under the owner's home folder,
@@ -153,7 +155,11 @@ internal class AgySandbox(
     ): SandboxLaunch {
         val declared =
             if (geminiDir != null) {
-                RunnerProcess(geminiDir.path, agentHome.needs(), (geminiDir.nodes + executables).distinct())
+                RunnerProcess(
+                    geminiDir.path,
+                    agentHome.needs().copy(pseudoTerminal = !reviewer),
+                    (geminiDir.nodes + executables).distinct(),
+                )
             } else {
                 RunnerProcess(process.temp, SandboxNeeds.NONE)
             }

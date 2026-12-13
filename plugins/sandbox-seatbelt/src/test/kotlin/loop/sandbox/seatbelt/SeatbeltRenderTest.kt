@@ -256,11 +256,14 @@ class SeatbeltRenderTest {
     }
 
     @Test
-    fun `pseudo terminals are writable only when the profile says so`() {
-        val pty = "(allow file-write* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\"))"
+    fun `pseudo terminals are writable only for the sandbox's own ptys when the profile says so`() {
+        val pty =
+            "(allow file-write* (literal \"/dev/ptmx\") " +
+                "(require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))"
 
         assertTrue(render(SandboxProfile(pseudoTerminal = true)).contains(pty))
         assertFalse(render(SandboxProfile()).contains(pty))
+        assertTrue(render(SandboxProfile(pseudoTerminal = true)).none { it == "(allow pseudo-tty)" })
     }
 
     @Test

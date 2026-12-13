@@ -59,10 +59,11 @@ data class AcpSettings(
         const val PRESET_AGY: String = "agy"
 
         /**
-         * Pinned `agy` version. Its major, `1`, is enforced at preflight and at `initialize`, with [MIN_AGY_VERSION] as the
-         * floor. Spike 0 and the recorded sessions ran on 1.5.16.
+         * The `agy` version Loop is tested with (#405). Its major, `1`, is enforced at preflight and at `initialize`,
+         * with [MIN_AGY_VERSION] as the floor; it does not block a newer `1.x` self update. Spike 0 and the recorded
+         * sessions ran on 1.5.16.
          */
-        const val PINNED_AGY_VERSION: String = "1.5.18"
+        const val PINNED_AGY_VERSION: String = "1.5.30"
 
         /** The oldest `agy` Loop runs: 1.5.18 applies permission prompts to files read or edited through `file:///` URIs. */
         const val MIN_AGY_VERSION: String = "1.5.18"
