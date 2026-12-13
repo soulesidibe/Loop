@@ -1288,4 +1288,86 @@ class CiWaitOrchestratorTest {
             assertEquals(RunId("r1"), resumed.runId)
             assertEquals("ci", setup.record("t-1").data[WaitKeys.PHASE], "the head starts its merge check")
         }
+
+    @Test
+    fun `Loop-396, loop send-back of the issue whose CI timed out resumes the queue, its next delivery gets its merge check`() =
+        runTest {
+            val setup = Setup()
+            setup.remote.answers += pending
+            val runner =
+                FakeRunner().apply {
+                    onCall =
+                        { ctx ->
+                            ToolRequestQueue(Path.of(checkNotNull(ctx.env["LOOP_TOOL_CONFIG"])).parent).enqueue(ToolRequest.Move("review"))
+                        }
+                }
+            val orchestrator = orchestrator(setup.tracker, setup.remote, setup.waiting, setup.sink, runner = runner)
+            untilCiFinished(setup, orchestrator)
+            assertEquals("timeout", setup.all(CiFinished.name).single()["outcome"])
+            assertEquals(DeliveryQueuePaused.name, setup.queueEvents().single().kind)
+
+            // `loop send-back`, another process, at or after the pause.
+            val sentAt = FIXED_NOW + testScheduler.currentTime.milliseconds
+            assertNotNull(setup.waiting.sendBack(PROJECT, "id-t-1", "soule", "Fix the findings.", sentAt).getOrThrow())
+            tick(orchestrator, after = 1_000)
+            testScheduler.advanceUntilIdle()
+
+            val resumed = setup.queueEvents().last()
+            assertEquals(DeliveryQueueResumed.name, resumed.kind)
+            assertEquals(mapOf("by" to "send_back"), resumed.data)
+            assertEquals("t-1", resumed.issueIdentifier, "recorded on the issue that paused the queue")
+            assertEquals(1, runner.calls.size, "the sent back issue went back to its agent")
+
+            // The next delivery is approved and reaches `Waiting(merge)`; CI is green this time.
+            val waiting = assertNotNull(setup.wait, "the next delivery waits for approval")
+            assertEquals(WaitReason.Approval, waiting.reason)
+            val approvedAt = FIXED_NOW + testScheduler.currentTime.milliseconds
+            setup.waiting.records[PROJECT.value to "id-t-1"] =
+                waiting.copy(
+                    data = waiting.data + mapOf(WaitingIssue.APPROVED_BY to "soule", WaitingIssue.APPROVED_AT to approvedAt.toString()),
+                )
+            setup.remote.answers.clear()
+            setup.remote.answers += green
+            tick(orchestrator, after = 1_000)
+            tick(orchestrator, after = 30_000)
+            tick(orchestrator, after = 30_000)
+
+            assertEquals(2, setup.sink.events.count { it.kind == "merge_check_started" && it.issueIdentifier == "t-1" })
+            assertEquals("green", setup.all(CiFinished.name).last()["outcome"])
+            assertEquals(1, setup.remote.merges.size, "the next delivery merged, with no restart")
+            assertEquals(
+                listOf(DeliveryQueuePaused.name, DeliveryQueueResumed.name),
+                setup.queueEvents().map { it.kind },
+                "resumed once, by the send back",
+            )
+        }
+
+    @Test
+    fun `Loop-396, a send back from before the pause does not resume the queue`() =
+        runTest {
+            val setup = Setup(identifiers = listOf("t-1", "t-2"))
+            val orchestrator = queueOfTwo(setup, listOf(pending))
+            untilCiFinished(setup, orchestrator)
+            assertEquals(DeliveryQueuePaused.name, setup.queueEvents().single().kind)
+
+            // A send back of t-3 given before the pause, read only now.
+            val earlier =
+                WaitingIssue(
+                    projectId = PROJECT,
+                    issueId = "id-t-3",
+                    identifier = "t-3",
+                    reason = WaitReason.Approval,
+                    attemptId = AttemptId("dead3"),
+                    runId = RunId("r0"),
+                    since = FIXED_NOW,
+                    data = mapOf(WaitKeys.TO to "review"),
+                ).sentBack("soule", "Fix the findings.", FIXED_NOW + 1.seconds)
+            setup.waiting.records[PROJECT.value to "id-t-3"] = earlier
+            tick(orchestrator, after = 1_000)
+            tick(orchestrator, after = 30_000)
+
+            assertEquals(DeliveryQueuePaused.name, setup.queueEvents().single().kind, "the queue stays paused")
+            assertEquals("check", setup.record("t-2").data[WaitKeys.PHASE])
+            assertTrue(setup.sink.events.none { it.kind == "merge_check_started" && it.issueIdentifier == "t-2" })
+        }
 }

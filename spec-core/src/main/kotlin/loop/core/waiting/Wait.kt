@@ -115,6 +115,9 @@ sealed class Wait(
         /** Who sent it back (m4-32), null before `loop send-back`. */
         val sentBackBy: String? get() = data[WaitingIssue.SENT_BACK_BY]
 
+        /** When it was sent back (Loop-396), null before `loop send-back` or when the record holds no readable time. */
+        val sentBackAt: Instant? get() = data[WaitingIssue.SENT_BACK_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
         /** Why it was sent back (m4-32), null before `loop send-back`. */
         val sentBackReason: String? get() = data[WaitingIssue.SENT_BACK_REASON]
 
