@@ -18,6 +18,12 @@ object Asks {
     /** Why a second `ask` of one attempt fails: the first question already ends it. */
     const val SECOND_ASK = "ask was already called in this attempt: Loop posts one question per attempt"
 
+    /**
+     * Loop-386: why an `ask` after a move of the same drain fails. The move stands, and a question asked of an issue it
+     * already moved would wait in a state a human did not choose, so the next tick would end that wait as a human move.
+     */
+    const val MOVED_FIRST = "the issue was moved in this turn, so it cannot ask a question too"
+
     /** One question of an `ask` call: its [kind], the [text], the [options] the agent sees and its [recommendation]. */
     data class Question(
         val kind: String,
@@ -28,17 +34,20 @@ object Asks {
 
     /**
      * Why a queued `ask` cannot apply at the drain, null when it can: a wait needs Loop mode ([loopMode]), an attempt
-     * asks once ([asked], a wait already started), and a result of the same turn ([submitted]) already ends it.
+     * asks once ([asked], a wait already started), a result of the same turn ([submitted]) already ends it, and a move
+     * the same drain applied before it ([moved], Loop-386) already chose the issue's state.
      */
     fun refusal(
         loopMode: Boolean,
         asked: Boolean,
         submitted: Boolean,
+        moved: Boolean = false,
     ): String? =
         when {
             !loopMode -> "ask needs Loop mode, a kinds: key in WORKFLOW.md"
             asked -> SECOND_ASK
             submitted -> "the attempt submitted a result in this turn, so it cannot ask a question too"
+            moved -> MOVED_FIRST
             else -> null
         }
 

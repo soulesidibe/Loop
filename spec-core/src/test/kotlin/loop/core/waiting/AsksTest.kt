@@ -102,5 +102,7 @@ class AsksTest {
             "the attempt submitted a result in this turn, so it cannot ask a question too",
             Asks.refusal(loopMode = true, asked = false, submitted = true),
         )
+        // Loop-386: a move the same drain applied before the ask.
+        assertEquals(Asks.MOVED_FIRST, Asks.refusal(loopMode = true, asked = false, submitted = false, moved = true))
     }
 }
