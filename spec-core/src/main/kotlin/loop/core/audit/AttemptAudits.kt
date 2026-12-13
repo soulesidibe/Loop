@@ -111,6 +111,12 @@ class AttemptAudits(
             guard = guardOf(workflow, redactor),
             title = title,
             runner = workflow.runner.kind,
+            networkAskListed =
+                workflow.config.sandbox
+                    ?.network
+                    ?.ask
+                    .orEmpty()
+                    .isNotEmpty(),
         )
     }
 

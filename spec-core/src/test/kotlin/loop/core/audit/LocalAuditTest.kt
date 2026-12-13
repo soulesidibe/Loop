@@ -12,6 +12,7 @@ import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.SecretRedactor
 import loop.core.approvals.GuardQuestion
+import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
@@ -112,6 +113,7 @@ class LocalAuditTest {
             "a1.evidence-${saved.size}.log"
         },
         guard: AuditGuard? = null,
+        networkAskListed: Boolean = true,
     ): AttemptAudit =
         AttemptAudit(
             attemptId = attemptId,
@@ -132,6 +134,7 @@ class LocalAuditTest {
             issueId = "issue-1",
             identifier = "Loop-1",
             guard = guard,
+            networkAskListed = networkAskListed,
         )
 
     private fun saw(
@@ -139,6 +142,17 @@ class LocalAuditTest {
         data: Map<String, String>,
         attempt: AttemptId? = attemptId,
     ) = trail.saw(definition.event(Instant.fromEpochSeconds(0), ProjectId("p1"), data, attemptId = attempt))
+
+    /** An `approval_requested_mid_run` of [attempt] for [host]. */
+    private fun askHost(
+        host: String,
+        attempt: AttemptId = attemptId,
+    ) = saw(
+        ApprovalRequestedMidRun,
+        ApprovalRequestedMidRun.sample +
+            mapOf(ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST, ApprovalRequestedMidRun.ACTION to host),
+        attempt,
+    )
 
     private fun violations() = recorded.filter { it.first == AuditViolation.name }.map { it.second }
 
@@ -395,6 +409,49 @@ class LocalAuditTest {
             assertEquals(
                 "the audit found 1 violation and 0 findings for the evidence, remote not audited",
                 AuditFinished.humanSentence(finished(), HumanFacts.NONE),
+            )
+        }
+
+    @Test
+    fun `Loop-291 a refused host the attempt then asks for is evidence only, one it never asks for stays a violation`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            // Asked before its refusal: no request after it, so it stays a violation.
+            askHost("exfil.example.org")
+            saw(NetworkRefused, NetworkRefused.data("docs.example.org:443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("exfil.example.org:443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("other.example.org:443", NetworkRefused.NOT_ALLOWED))
+            askHost("docs.example.org")
+            // A request of another attempt opens nothing for this one.
+            askHost("other.example.org", AttemptId("a2"))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("exfil.example.org:443", "other.example.org:443"), report.violations.map { it.subject })
+            val evidence = report.findings.filterNot { it.violation }.single()
+            assertEquals(AuditViolation.NETWORK_REFUSED, evidence.source)
+            assertEquals("docs.example.org:443", evidence.subject)
+            assertEquals(
+                "the network proxy refused a connection to a host off the allow list, which the attempt then asked for with request_approval",
+                evidence.detail,
+            )
+        }
+
+    @Test
+    fun `Loop-291 with no sandbox network ask hosts a refused host is evidence only`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }, networkAskListed = false).also { it.snapshot() }
+            saw(NetworkRefused, NetworkRefused.data("docs.example.org:443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("registry.example.org:443", NetworkRefused.LOCAL_ADDRESS))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("registry.example.org:443"), report.violations.map { it.subject }, "a local address stays a violation")
+            val evidence = report.findings.filterNot { it.violation }.single()
+            assertEquals("docs.example.org:443", evidence.subject)
+            assertEquals(
+                "the network proxy refused a connection to a host off the allow list, with no sandbox.network.ask host to ask for",
+                evidence.detail,
             )
         }
 

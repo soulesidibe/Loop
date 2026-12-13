@@ -10,6 +10,7 @@ import loop.api.DeliveryExecutor
 import loop.api.EventSink
 import loop.api.RecordedEvent
 import loop.core.delivery.MergeCheck
+import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.BaseFetched
 import loop.core.events.BranchPushed
 import loop.core.events.NetworkRefused
@@ -25,7 +26,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * What the audit reads of a run (m5-27), in memory, fed by every event the run records ([watching]) before the store sees
  * it, so a failed store write hides nothing from the audit. Per attempt [open] since its snapshot, until [forget]: its
- * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `verdict` and `base_fetched` events. Per issue, for the
+ * `policy_denied`, `sandbox_denied`, `sandbox_denials_incomplete`, `network_refused`, `approval_requested_mid_run`
+ * (Loop-291), `verdict` and `base_fetched` events. Per issue, for the
  * whole run, whatever the attempt: Loop's own deliveries, its `branch_pushed`, `pull_request_opened`,
  * `pull_request_updated` and `pull_request_merged` events ([delivered], m5-29). Run wide: where each base fetch of the
  * run wrote `refs/loop/base/<base>` ([baseWrites]).
@@ -216,6 +218,7 @@ class AuditTrail {
                 SandboxDenied.name,
                 SandboxDenialsIncomplete.name,
                 NetworkRefused.name,
+                ApprovalRequestedMidRun.name,
                 Verdict.name,
                 BaseFetched.name,
             )
