@@ -90,6 +90,7 @@ object HumanText {
             reason.startsWith("exit_code=") -> "the agent exited with code ${reason.removePrefix("exit_code=")}"
             reason.startsWith("turn_input_required: ") -> "the agent asked for input: ${reason.removePrefix("turn_input_required: ")}"
             reason == "no_available_slots" -> "no free agent slot"
+            reason.startsWith("tracker_limit ") -> "tracker ${reason.removePrefix("tracker_limit ")} is at its agent limit"
             reason.startsWith("blocked_by ") -> "blocked by ${reason.removePrefix("blocked_by ")}"
             reason.startsWith("not_ready (") -> "not ready, ${reason.removePrefix("not_ready (").removeSuffix(")")}"
             reason == "issue_state_refresh_error" -> "the issue could not be read after the turn"

@@ -1091,7 +1091,7 @@ class Orchestrator(
                 emptyList()
             } else {
                 slots.held.forEach { (issue, reason) -> skip(issue, reason, AreaLock.REASON) }
-                slots.skips.forEach { skips[it] = NO_AVAILABLE_SLOTS }
+                slots.skips.forEach { skips[it] = slots.skipReasons[it] ?: SlotPlan.NO_AVAILABLE_SLOTS }
                 slots.requeues.forEach { noSlotRetries += it to null }
                 slots.launches
             }
@@ -2602,6 +2602,7 @@ class Orchestrator(
             keepToolOutputs()
             submitted = null
             submittedVerification = null
+            movedInDrain = false
             drainFindings = null
             drainFailures.clear()
             resultFailure = null
@@ -2683,7 +2684,8 @@ class Orchestrator(
                             } else if (intercepts(request.to)) {
                                 applySubmitted(request.to)
                             } else {
-                                applyMove(request)
+                                // Loop-386: an applied move refuses a later ask of the same drain.
+                                applyMove(request).also { failure -> if (failure == null) movedInDrain = true }
                             }
                         is ToolRequest.Comment -> applyComment(request)
                         is ToolRequest.Result -> if (asked) WAITS_FOR_ANSWER else applyQueuedResult(request)
@@ -2801,12 +2803,15 @@ class Orchestrator(
          */
         private var asked = false
 
+        /** Loop-386: whether this drain applied a move of the agent, so an `ask` after it fails; reset per drain. */
+        private var movedInDrain = false
+
         /**
          * A queued `ask` (m4-31): its question posted on the issue as it stands now, then `Waiting(ask)`, see [Asks]. The
          * failure's reason, null once the issue waits.
          */
         private suspend fun applyAsk(request: ToolRequest.Ask): String? {
-            Asks.refusal(loopMode = kinds != null, asked = asked, submitted = submitted != null)?.let { return it }
+            Asks.refusal(loopMode = kinds != null, asked = asked, submitted = submitted != null, moved = movedInDrain)?.let { return it }
             val current =
                 withContext(io) { tracker.fetchIssuesByIds(listOf(issue.id)) }
                     .getOrElse { return it.describe() }
@@ -6080,7 +6085,6 @@ class Orchestrator(
         const val CANCELED = "canceled"
         const val LEDGER = "ledger"
         const val CONTEXT_WINDOW = "context_window"
-        const val NO_AVAILABLE_SLOTS = "no_available_slots"
 
         /** The preflight error of a malformed machine config (m3-16), like a malformed `WORKFLOW.md` key. */
         const val INVALID_CONFIG = "invalid_config"

@@ -747,6 +747,19 @@ class HumanLogTest {
     }
 
     @Test
+    fun `Loop-386 a skip held by its tracker's limit names the tracker`() {
+        val log = humanLog()
+
+        log.recorded(event("candidate_skipped", mapOf("reason" to "tracker_limit gh"), attempt = null))
+        log.recorded(event("candidate_skipped", mapOf("reason" to "no_available_slots"), attempt = null))
+
+        assertEquals(
+            listOf("17:02:11  m1-13  skipped, tracker gh is at its agent limit", "17:02:11  m1-13  skipped, no free agent slot"),
+            lines,
+        )
+    }
+
+    @Test
     fun `skips, hook failures and token thresholds get a line, a successful hook does not`() {
         val log = humanLog()
 
