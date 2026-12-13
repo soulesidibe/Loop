@@ -119,7 +119,10 @@ internal class AcpPermissionPolicy(
 
         val args = toolCall["args"] as? JsonObject
         val rawInput = toolCall["rawInput"] as? JsonObject
-        val label = name ?: kind ?: "tool"
+        // agy 1.5.30 asks for any MCP tool as `call_mcp_tool`, naming the server and tool in its input (Loop-406).
+        val mcpCall = name == CALL_MCP_TOOL
+        val target = if (mcpCall) mcpTargetOf(rawInput, args) else null
+        val label = target?.let { "${it.server}/${it.tool}" } ?: name ?: kind ?: "tool"
 
         val refusal =
             try {
@@ -127,6 +130,13 @@ internal class AcpPermissionPolicy(
                 val cwd = extractCwd(rawInput, args)
                 when {
                     noTools -> Refusal(NO_TOOLS)
+                    // Before the kind, since agy gives this request the kind `execute`.
+                    mcpCall ->
+                        when {
+                            readOnly -> Refusal(READ_ONLY)
+                            target == null -> Refusal(NO_MCP_TARGET)
+                            else -> evaluateMcpServer(target.server)?.let(::Refusal)
+                        }
                     isMcpTool(name) -> (if (readOnly) READ_ONLY else evaluateMcp(name!!))?.let(::Refusal)
                     isCommandTool(name, kind) -> evaluateCommand(rawInput, args, locations, cwd) ?: Refusal(READ_ONLY).takeIf { readOnly }
                     isWriteTool(name, kind) -> evaluateFileWrite(rawInput, args, locations, cwd) ?: Refusal(READ_ONLY).takeIf { readOnly }
@@ -155,6 +165,35 @@ internal class AcpPermissionPolicy(
     private fun evaluateMcp(name: String): String? {
         if (name.startsWith("mcp_loop_") || name.startsWith("mcp__loop__")) return null
         return if (strictMcp) NON_LOOP_MCP else null
+    }
+
+    /** The rule of [evaluateMcp] for a tool of the MCP server [server], named by a `call_mcp_tool` request (Loop-406). */
+    private fun evaluateMcpServer(server: String): String? = if (server == AcpMcpConfig.SERVER || !strictMcp) null else NON_LOOP_MCP
+
+    /** The MCP server and tool a `call_mcp_tool` request names (Loop-406). */
+    private data class McpTarget(
+        val server: String,
+        val tool: String,
+    )
+
+    /**
+     * The server and tool a `call_mcp_tool` request names by `ServerName` and `ToolName` in [rawInput] and [args], or
+     * null when the rules cannot read them: neither names one, one names half of it or a name that is not a plain word,
+     * or the two name different ones. An object naming neither is left out.
+     */
+    private fun mcpTargetOf(
+        rawInput: JsonObject?,
+        args: JsonObject?,
+    ): McpTarget? {
+        val named = listOfNotNull(rawInput, args).filter { SERVER_NAME in it || TOOL_NAME in it }
+        if (named.isEmpty()) return null
+        val targets =
+            named.map { obj ->
+                val server = obj.string(SERVER_NAME)?.takeIf { MCP_WORD.matches(it) } ?: return null
+                val tool = obj.string(TOOL_NAME)?.takeIf { MCP_WORD.matches(it) } ?: return null
+                McpTarget(server, tool)
+            }
+        return targets.distinct().singleOrNull()
     }
 
     private fun evaluateCommand(
@@ -243,7 +282,7 @@ internal class AcpPermissionPolicy(
         args: JsonObject?,
     ): String =
         when {
-            isMcpTool(name) -> label
+            isMcpTool(name) || name == CALL_MCP_TOOL -> label
             isCommandTool(name, kind) -> commandsOf(rawInput, args).joinToString("\n").ifEmpty { label }
             isWriteTool(name, kind) || isReadTool(name, kind) -> {
                 val paths =
@@ -513,6 +552,14 @@ internal class AcpPermissionPolicy(
         private val HUMAN_INPUT_METHODS = setOf("session/request_user_input", "user/input", "elicitation/create")
         private val HUMAN_INPUT_TOOLS = setOf("ask_question", "ask_user", "ask_user_question", "request_user_input")
 
+        /** The tool name agy 1.5.30 asks for an MCP tool by, with the server and tool in its input (Loop-406). */
+        private const val CALL_MCP_TOOL = "call_mcp_tool"
+        private const val SERVER_NAME = "ServerName"
+        private const val TOOL_NAME = "ToolName"
+
+        /** A server or tool name the rules read: letters, digits, `_`, `-` and `.`, so a note never quotes odd text. */
+        private val MCP_WORD = Regex("""[A-Za-z0-9_.-]{1,128}""")
+
         private val COMMAND_KEYS = listOf("CommandLine", "commandLine", "command", "cmd")
 
         /** The key of the arguments a command key's program takes, read after it (Loop-169). */
@@ -617,6 +664,7 @@ internal class AcpPermissionPolicy(
         const val PROTECTED_ROOT: String = "it targets a protected workspace customization root"
         const val INTERNAL_LOOP_DIR: String = "it targets an internal Loop config or attempt directory"
         const val NON_LOOP_MCP: String = "strict_mcp declines non-Loop MCP tools"
+        const val NO_MCP_TARGET: String = "it names no MCP server and tool the rules can read"
         const val UNSUPPORTED_TOOL: String = "the tool is not allowed by Loop's fail-closed permission policy"
         const val NO_ALLOW_OPTION: String = "no allow option was offered"
         const val READ_ONLY: String = "the merge risk reviewer runs read only"
