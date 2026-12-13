@@ -18,7 +18,9 @@ import loop.api.SandboxProfile
  * 3. The [SandboxProfile.denied] folders unreadable and unwritable, then the [SandboxProfile.exceptions] readable again,
  *    and writable again when also writable.
  * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
- * 5. `/dev/ptmx` and `/dev/ttys*` writable for a profile that needs a pseudo terminal.
+ * 5. `/dev/ptmx` and the `/dev/ttys*` devices carrying the kernel's `com.apple.sandbox.pty` extension writable for a
+ *    profile that needs a pseudo terminal (#405), so it writes only to pseudo terminals created inside its own sandbox
+ *    and never to the owner's terminal windows or another sandbox's pseudo terminals.
  * 6. The [SandboxProfile.readOnly] and [SandboxProfile.unwritable] paths unwritable (only the read only ones are
  *    readable again in step 2), then the [SandboxProfile.secrets] unreadable and unwritable,
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
@@ -46,7 +48,8 @@ import loop.api.SandboxProfile
 internal object SeatbeltRender {
     private val OPERATION = Regex("[a-z][a-z0-9*-]*")
     private val TAG = Regex("[A-Za-z0-9:_-]+")
-    private const val PTY = "(literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\")"
+    private const val PTY =
+        "(literal \"/dev/ptmx\") (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\"))"
     private const val LOOPBACK = "\"localhost:*\""
 
     /** What a lock entry's rule refuses (Loop-300): all of a write but `mkdir`, `rmdir`, a rename and `utimes`. */

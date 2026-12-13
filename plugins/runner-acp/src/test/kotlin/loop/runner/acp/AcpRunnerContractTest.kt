@@ -64,7 +64,7 @@ class AcpRunnerContractTest : AgentRunnerContract() {
                 .toRealPath(),
             declared.temp.toRealPath(),
         )
-        assertEquals(agentHome.needs(), declared.needs)
+        assertEquals(agentHome.needs().copy(pseudoTerminal = true), declared.needs)
         assertEquals(listOf(agentHome.agentKeychain.keychains), declared.needs.stateFolders)
         assertEquals(AgySandbox.HOSTS, declared.needs.hosts)
         val expectedBinary = Path.of(wrapped.command.argv.first()).toAbsolutePath().normalize()

@@ -732,6 +732,50 @@ class AgentProfileSeatbeltTest {
     }
 
     @Test
+    fun `opening a pseudo terminal is denied without pseudoTerminal`() {
+        val run = probe("/usr/bin/script -q /dev/null /bin/sh -c 'echo ok'")
+
+        run.assertDenied("opening /dev/ptmx") { it.operation == "file-write-data" && it.target == "/dev/ptmx" }
+    }
+
+    @Test
+    fun `a profile with pseudoTerminal runs sh and git in its own pty and cannot write to an outside or another sandbox's pty`() {
+        val ptyProfile = profile.copy(pseudoTerminal = true)
+
+        val own = probe("/usr/bin/script -q /dev/null /bin/sh -c 'echo pty-sh-ok && git --version'", probeProfile = ptyProfile)
+        own.assertSucceeded()
+        assertTrue("pty-sh-ok" in own.output, own.describe())
+        assertTrue("git version" in own.output, own.describe())
+        assertTrue(own.denials.none { it.target == "/dev/ptmx" || it.target.startsWith("/dev/ttys") }, own.describe())
+
+        // An outside pseudo terminal, standing in for an owner's terminal window, stays unwritable.
+        withHeldPty(listOf("/usr/bin/script", "-q", "/dev/null", "/bin/sh", "-c", "tty; sleep 30")) { outsideTty ->
+            val writeOutside = probe("echo nope > '$outsideTty'", probeProfile = ptyProfile)
+            writeOutside.assertDenied("writing to an outside pty") {
+                it.operation == "file-write-data" && it.target == outsideTty
+            }
+        }
+
+        // A pseudo terminal created inside a second sandbox is also unwritable from this one.
+        val otherWrapped =
+            sandbox.wrap(
+                SandboxCommand(listOf("/usr/bin/script", "-q", "/dev/null", "/bin/sh", "-c", "tty; sleep 30"), workspace, env),
+                ptyProfile,
+                recordDenials = false,
+            )
+        try {
+            withHeldPty(otherWrapped.argv, otherWrapped.environment) { otherSandboxTty ->
+                val writeOther = probe("echo nope > '$otherSandboxTty'", probeProfile = ptyProfile)
+                writeOther.assertDenied("writing to another sandbox's pty") {
+                    it.operation == "file-write-data" && it.target == otherSandboxTty
+                }
+            }
+        } finally {
+            otherWrapped.release()
+        }
+    }
+
+    @Test
     fun `writing outside the workspace is denied`() {
         val file = outside.resolve("written.txt")
         val run = probe("echo x > '$file'")
@@ -932,14 +976,49 @@ class AgentProfileSeatbeltTest {
         fun assertSucceeded() = assertEquals(0, exit, describe())
     }
 
-    /** Runs [script] with `/bin/sh` in the workspace, under the agent's profile and with its environment. */
+    /** Starts a `/usr/bin/script` process that prints its `/dev/ttys*` path and holds it open while [block] runs. */
+    private fun withHeldPty(
+        argv: List<String>,
+        environment: Map<String, String>? = null,
+        block: (String) -> Unit,
+    ) {
+        val builder = ProcessBuilder(argv).directory(workspace.toFile()).redirectErrorStream(true)
+        if (environment != null) {
+            builder.environment().clear()
+            builder.environment().putAll(environment)
+        }
+        val holder = builder.start()
+        try {
+            val reader = holder.inputStream.bufferedReader()
+            val tty =
+                CompletableFuture
+                    .supplyAsync {
+                        while (true) {
+                            val line = reader.readLine() ?: return@supplyAsync null
+                            val found = Regex("/dev/ttys[0-9]+").find(line)?.value
+                            if (found != null) return@supplyAsync found
+                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        null
+                    }.get(15, TimeUnit.SECONDS)
+                    ?: fail("held pty printed no /dev/ttys* path for ${argv.joinToString(" ")}")
+            block(tty)
+        } finally {
+            holder.descendants().forEach { it.destroyForcibly() }
+            holder.destroyForcibly()
+            holder.waitFor(10, TimeUnit.SECONDS)
+        }
+    }
+
+    /** Runs [script] with `/bin/sh` in the workspace, under [probeProfile] and with the agent's environment. */
     private fun probe(
         script: String,
         timeoutSeconds: Long = 120,
+        probeProfile: SandboxProfile = profile,
     ): Outcome {
         val wrapped =
             try {
-                sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), profile)
+                sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), workspace, env), probeProfile)
             } catch (e: SandboxException) {
                 throw AssertionError("the seatbelt sandbox refused to wrap the probe `$script`: ${e.message}", e)
             }
@@ -995,7 +1074,7 @@ class AgentProfileSeatbeltTest {
                     fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
                 }
             val readMillis = (System.nanoTime() - reading) / 1_000_000
-            val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, timeoutSeconds) }
+            val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, timeoutSeconds, probeProfile) }
             // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
             println("probe: $script\n  denials read in $readMillis ms\n  ${outcome.describe()}")
             return outcome
