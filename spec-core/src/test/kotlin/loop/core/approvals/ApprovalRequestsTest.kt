@@ -241,6 +241,18 @@ class ApprovalRequestsTest {
         }
 
     @Test
+    fun `Loop-395 a repeated ask for a pending host records one approval_requested_mid_run, so the audit sees no second ask`() =
+        runTest {
+            approvals.request(attempt, "docs.example.org", "read the docs")
+
+            val again = approvals.request(attempt, "docs.example.org", "read the docs, refused meanwhile")
+
+            assertEquals("pending", again.field("status"), again.json)
+            assertEquals("req1", again.field("request"))
+            assertEquals(listOf("approval_requested_mid_run"), kinds(), "a poll records nothing")
+        }
+
+    @Test
     fun `a fourth request in one attempt is refused, and a poll of an earlier one still answers`() =
         runTest {
             listOf("a.example.com", "b.example.com", "c.example.com").forEach { host ->
