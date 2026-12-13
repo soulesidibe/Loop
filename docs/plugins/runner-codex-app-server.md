@@ -229,6 +229,12 @@ The runner reports the context occupancy of its thread (m3-23, plan 8.3), and Lo
 
 ## Sandbox
 
+Under `sandbox: { kind: seatbelt }`, Codex 0.167 syncs curated plugins at app server startup from `sdmntpr*.oaiusercontent.com` hosts the proxy refuses, so the audit parks the attempt before its first turn. Strict startup disables plugins on `thread/start`, after the sync. Until [#384](https://github.com/soulesidibe/Loop/issues/384) fixes this in code, disable plugins when the process starts with this workflow setting:
+
+```yaml
+runners.codex.command: codex app-server -c features.plugins=false
+```
+
 Since m5-21, with a `sandbox:` block whose kind is not `none`, `seatbelt` on macOS, every Codex app server of an attempt and the `loop tool mcp` child of each client tool call start wrapped by the host's sandbox in the agent profile, and the merge risk reviewer's app server in the read only reviewer profile, profiles the core builds (`loop.core.sandbox.Profiles`) from what the runner declares (`CodexSandbox`). Checked with Codex 0.167.0 on macOS 27.0 by `CodexSeatbeltTest` (a scripted app server and probes run in the profiles, every probe a real read or write) and `CodexRealSandboxTest` (a real turn and a real token refresh, gated on `LOOP_REAL_INTEGRATION=codex`).
 
 **A separate agent login (the owner's decision of 2026-12-04, in the M5 spec).** Codex in the sandbox never runs on the owner's login. It runs on an agent login of its own, `auth.json` of the agent home `<LOOP_HOME>/codex-home`, a folder of Loop's outside every workspace, mode 0700 and excluded from Time Machine (`BackupExclusion`, writing the sticky exclusion xattr and confirming with `tmutil isexcluded`, falling back to `tmutil addexclusion`). Loop writes its `config.toml` there, `cli_auth_credentials_store = "file"`, so Codex keeps the login in `auth.json`, never in a keychain item. No profile reads or writes the owner's `~/.codex`, its `auth.json` included. Sharing the owner's login would make it the one file a sandboxed agent writes that the owner's own Codex, running outside any sandbox, trusts, and OpenAI's guide for CI (https://learn.chatgpt.com/docs/auth/ci-cd-auth.md) advises against sharing one `auth.json` across concurrent jobs. Loop checks that the login is there by its existence only, never reads it, never copies it.
