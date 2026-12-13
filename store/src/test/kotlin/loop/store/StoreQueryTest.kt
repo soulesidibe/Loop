@@ -182,6 +182,55 @@ class StoreQueryTest {
     }
 
     @Test
+    fun `a text or blob cell past 65,536 characters is cut where it is read, a shorter one is whole`() {
+        seed()
+
+        val rows =
+            assertIs<QueryOutcome.Rows>(
+                run(
+                    "select replace(hex(zeroblob(35000)), '0', 'a') as long, replace(hex(zeroblob(32768)), '0', 'b') as edge, " +
+                        "zeroblob(40000) as blob, zeroblob(32768) as fits",
+                ),
+            )
+
+        val (long, edge, blob, fits) = rows.rows.single()
+        assertEquals(QueryValue.Text("a".repeat(65_536), more = 4_464), long)
+        assertEquals(QueryValue.Text("b".repeat(65_536)), edge)
+        val cut = assertIs<QueryValue.Blob>(blob)
+        assertEquals(32_768, cut.bytes.size)
+        assertEquals(14_464, cut.more)
+        val whole = assertIs<QueryValue.Blob>(fits)
+        assertEquals(32_768, whole.bytes.size)
+        assertEquals(0, whole.more)
+    }
+
+    @Test
+    fun `a text cut never splits a surrogate pair`() {
+        seed()
+
+        val rows =
+            assertIs<QueryOutcome.Rows>(run("select substr(replace(hex(zeroblob(32768)), '0', 'a'), 2) || '😀' || 'z' as t"))
+
+        val text = assertIs<QueryValue.Text>(rows.rows.single().single())
+        assertEquals(65_535, text.value.length)
+        assertEquals(3, text.more)
+    }
+
+    @Test
+    fun `rest ignored is set only when a statement follows the first one`() {
+        seed()
+
+        assertFalse(assertIs<QueryOutcome.Rows>(run("select 1")).restIgnored)
+        assertFalse(assertIs<QueryOutcome.Rows>(run("select 1;")).restIgnored)
+        assertFalse(assertIs<QueryOutcome.Rows>(run("select 1; -- done\n ; /* end */ ")).restIgnored)
+        val quoted = "select ';', \"a;b\", [c;d], `e;f` from (select 1 as \"a;b\", 2 as [c;d], 3 as `e;f`) -- x; y\n/* z; */"
+        assertFalse(assertIs<QueryOutcome.Rows>(run(quoted)).restIgnored)
+        assertTrue(assertIs<QueryOutcome.Rows>(run("select 1; select 2")).restIgnored)
+        assertTrue(assertIs<QueryOutcome.Rows>(run("select 'it''s;'; delete from events")).restIgnored)
+        assertTrue(assertIs<QueryOutcome.Rows>(run("/* a; */ select 1 -- b;\n; select 2")).restIgnored)
+    }
+
+    @Test
     fun `opening a missing file fails and creates nothing`() {
         Files.createDirectories(loopHome)
 
