@@ -364,7 +364,9 @@ class AttemptAudit(
                     when {
                         event.data[NetworkRefused.REASON] == NetworkRefused.LOCAL_ADDRESS ->
                             "the network proxy refused an approved host whose name resolves to an address that is not public" to true
-                        askedAfter(host, later) -> "$offList, which the attempt then asked for with request_approval" to false
+                        // Loop-395: only `not_allowed` can be evidence only, so a reason no decision covers stays a violation.
+                        event.data[NetworkRefused.REASON] == NetworkRefused.NOT_ALLOWED && askedAfter(host, later) ->
+                            "$offList, which the attempt then asked for with request_approval" to false
                         else -> offList to true
                     }
                 AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation, firstSeen = event.ts, lastSeen = event.ts)
@@ -373,8 +375,9 @@ class AttemptAudit(
         }
 
     /**
-     * Whether one of [later], the attempt's events after a refusal of [refused] (`host:port`), is a `request_approval` of
-     * this attempt for a host that covers it (Loop-291), whatever its answer.
+     * Whether one of [later], the attempt's events after a refusal of [refused] (`host:port`), is a `request_approval` for a
+     * host that covers it (Loop-291), whatever its answer. No attempt id is checked here: [AuditTrail] keeps each event under
+     * its own attempt, so a request of another attempt never reaches [later] (Loop-395).
      */
     private fun askedAfter(
         refused: String,
@@ -384,7 +387,6 @@ class AttemptAudit(
         if (port == null) return false
         return later.any { event ->
             event.kind == ApprovalRequestedMidRun.name &&
-                event.attemptId == attemptId &&
                 ApprovalKind.of(event.data[ApprovalRequestedMidRun.ACTION_KIND]) == ApprovalKind.Host &&
                 event.data[ApprovalRequestedMidRun.ACTION]?.let(HostPattern::parse)?.matches(host, port) == true
         }
