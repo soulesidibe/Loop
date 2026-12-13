@@ -64,7 +64,10 @@ class HumanLog(
     /** The name of the next attempt of an issue, `retry 2` or `continuation 1`, by issue id, from its `retry_scheduled`. */
     private val nextAttempt = mutableMapOf<String, String>()
 
-    /** True once a "nothing to do" line was written and no poll found work since. */
+    /**
+     * True once a "nothing to do" line was written and no other line since (bl-263): any other line clears it, so the
+     * next idle poll ends the log on the idle line again, while idle polls with nothing in between write it once.
+     */
     private var idle = false
 
     /** The last "eligible" line without its time, so an unchanged poll writes nothing. */
@@ -121,7 +124,7 @@ class HumanLog(
             }
             else -> {
                 lastEligible = null
-                if (!idle) write(clock.now(), null, "nothing to do, waiting for eligible issues")
+                if (!idle) write(clock.now(), null, IDLE)
                 idle = true
             }
         }
@@ -233,6 +236,7 @@ class HumanLog(
         text: String,
     ) {
         val prefix = identifier?.takeIf { it.isNotEmpty() }?.let { "$it  " }.orEmpty()
+        idle = false
         val line = "${time.format(ts.toJavaInstant())}  $prefix$text"
         // One line each: a newline in a reason or a command never starts a line of its own.
         out(redact(line.replace(NEWLINES, " ")))
@@ -367,6 +371,7 @@ class HumanLog(
         private const val SIGNAL = "signal"
         private const val INTERNAL_ERROR = "internal_error"
         private const val DRAINED = "drained"
+        private const val IDLE = "nothing to do, waiting for eligible issues"
         private const val NAMES_MAX = 10
         private const val TEXT_MAX = 200
         private const val COMMAND_MAX = 120
