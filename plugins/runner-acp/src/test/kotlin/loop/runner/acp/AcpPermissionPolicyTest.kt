@@ -301,6 +301,150 @@ class AcpPermissionPolicyTest {
         assertEquals("opt-allow-once", outcomeOf(assertIs(otherPermissive))["optionId"]!!.jsonPrimitive.content)
     }
 
+    /** The `call_mcp_tool` request of agy 1.5.30 (Loop-406), as recorded on the playground, for [server] and [tool]. */
+    private fun callMcpToolRequest(
+        server: String = "loop",
+        tool: String = "submit_result",
+    ): AcpFrame.Request =
+        AcpFrame.Request(
+            line = "",
+            id = JsonPrimitive("20"),
+            method = AcpHandshake.METHOD_REQUEST_PERMISSION,
+            params =
+                AcpFraming.json.parseToJsonElement(
+                    """
+                    {
+                      "sessionId": "s-1",
+                      "toolCall": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call_10673529818515239600",
+                        "name": "call_mcp_tool",
+                        "args": { "Arguments": { "status": "blocked", "summary": "..." }, "ServerName": "$server", "ToolName": "$tool" },
+                        "status": "pending",
+                        "kind": "execute",
+                        "title": "MCP Tool $tool",
+                        "rawInput": { "Arguments": { "status": "blocked", "summary": "..." }, "ServerName": "$server", "ToolName": "$tool" }
+                      },
+                      "options": [
+                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+    private fun callMcpTool(
+        rawInput: JsonObject?,
+        args: JsonObject?,
+    ): AcpFrame.Request =
+        permissionRequest(
+            toolCall =
+                buildJsonObject {
+                    put("name", "call_mcp_tool")
+                    put("kind", "execute")
+                    if (rawInput != null) put("rawInput", rawInput)
+                    if (args != null) put("args", args)
+                },
+        )
+
+    private fun mcpTarget(
+        server: String?,
+        tool: String?,
+    ): JsonObject =
+        buildJsonObject {
+            if (server != null) put("ServerName", server)
+            if (tool != null) put("ToolName", tool)
+            put("Arguments", buildJsonObject { put("text", "hi") })
+        }
+
+    @Test
+    fun `Loop-406 a call_mcp_tool request is judged as the MCP tool it names`() {
+        for (tool in LOOP_TOOLS) {
+            val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(strictMcp = true).answer(callMcpToolRequest(tool = tool)), tool)
+            assertEquals("allow", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, write.note)
+            assertEquals("allowed permission request \"20\" (loop/$tool)", write.note)
+            assertNull(write.denial, tool)
+        }
+
+        val strict = assertIs<AcpPermissionPolicy.Answer.Write>(policy(strictMcp = true).answer(callMcpToolRequest("github", "push")))
+        assertEquals("deny", outcomeOf(strict)["optionId"]!!.jsonPrimitive.content)
+        assertEquals("declined permission request \"20\": ${AcpPermissionPolicy.NON_LOOP_MCP} (deny list id other)", strict.note)
+        assertEquals(AcpPermissionPolicy.Denial(DenyEntry.OTHER, "github/push"), strict.denial)
+
+        val permissive = assertIs<AcpPermissionPolicy.Answer.Write>(policy(strictMcp = false).answer(callMcpToolRequest("github", "push")))
+        assertEquals("allow", outcomeOf(permissive)["optionId"]!!.jsonPrimitive.content, permissive.note)
+        assertEquals("allowed permission request \"20\" (github/push)", permissive.note)
+        assertNull(permissive.denial)
+    }
+
+    @Test
+    fun `Loop-406 a call_mcp_tool request with no readable server or tool is declined under any strict_mcp`() {
+        val loop = mcpTarget("loop", "submit_result")
+        val unreadable =
+            listOf(
+                "no input" to callMcpTool(null, null),
+                "no server" to callMcpTool(mcpTarget(null, "submit_result"), null),
+                "no tool" to callMcpTool(mcpTarget("loop", null), null),
+                "blank server" to callMcpTool(mcpTarget(" ", "submit_result"), null),
+                "blank tool" to callMcpTool(mcpTarget("loop", ""), null),
+                "odd server" to callMcpTool(mcpTarget("loop/../x", "submit_result"), null),
+                "odd tool" to callMcpTool(mcpTarget("loop", "submit result\n"), null),
+                "server not a string" to
+                    callMcpTool(
+                        buildJsonObject {
+                            put("ServerName", 1)
+                            put("ToolName", "submit_result")
+                        },
+                        null,
+                    ),
+                "args name another server" to callMcpTool(loop, mcpTarget("github", "push")),
+                "args name another tool" to callMcpTool(loop, mcpTarget("loop", "move")),
+                "args give half a target" to callMcpTool(loop, mcpTarget("loop", null)),
+            )
+        for (strictMcp in listOf(true, false)) {
+            for ((case, request) in unreadable) {
+                val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy(strictMcp = strictMcp).answer(request), case)
+                assertEquals("opt-reject-once", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, case)
+                assertTrue(AcpPermissionPolicy.NO_MCP_TARGET in write.note, "$case: ${write.note}")
+                assertEquals(AcpPermissionPolicy.Denial(DenyEntry.OTHER, "call_mcp_tool"), write.denial, case)
+            }
+        }
+
+        // The server and tool read from either place, when the other gives neither.
+        for (request in listOf(callMcpTool(loop, null), callMcpTool(null, loop), callMcpTool(loop, buildJsonObject {}))) {
+            val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy().answer(request))
+            assertEquals("allowed permission request 10 (loop/submit_result)", write.note)
+        }
+    }
+
+    @Test
+    fun `Loop-406 the read only reviewer and the guard model decline every call_mcp_tool request`() {
+        fun limited(
+            readOnly: Boolean,
+            noTools: Boolean,
+        ) = AcpPermissionPolicy(
+            workspace = workspace,
+            holdout = HoldoutFolder(holdoutDir, home),
+            protectedRoots = ProtectedWorkspaceRoots(workspace, home),
+            strictMcp = true,
+            launcher = customLauncher,
+            readOnly = readOnly,
+            noTools = noTools,
+        )
+        for ((policy, reason) in listOf(
+            limited(true, false) to AcpPermissionPolicy.READ_ONLY,
+            limited(false, true) to AcpPermissionPolicy.NO_TOOLS,
+        )) {
+            for (request in LOOP_TOOLS.map { callMcpToolRequest(tool = it) } + callMcpToolRequest("github", "push")) {
+                val write = assertIs<AcpPermissionPolicy.Answer.Write>(policy.answer(request))
+                assertEquals("deny", outcomeOf(write)["optionId"]!!.jsonPrimitive.content, write.note)
+                assertTrue(reason in write.note, write.note)
+                assertEquals(DenyEntry.OTHER, write.denial?.id)
+            }
+        }
+    }
+
     @Test
     fun `unknown tools fail closed, missing reject option falls back to cancelled, and human-input returns InputRequired`() {
         val unknown =
@@ -930,3 +1074,7 @@ class AcpPermissionPolicyTest {
         }
     }
 }
+
+/** Every tool Loop's MCP server declares (`LoopMcpServer` of the mcp module). */
+private val LOOP_TOOLS =
+    listOf("submit_result", "move", "comment", "request_resource", "release_resource", "ask", "file_followup", "request_approval")
