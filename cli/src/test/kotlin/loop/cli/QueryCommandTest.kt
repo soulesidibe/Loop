@@ -97,6 +97,99 @@ class QueryCommandTest {
     }
 
     @Test
+    fun `ESC and DEL in a text value are written as unicode escapes in the table, raw in JSON`() {
+        seedAttempts(1)
+        val sql = "select 'a' || char(27) || '[2Jb' || char(127) || char(1) as t"
+
+        val table = fixture.inProcess("query", sql)
+        val json = fixture.inProcess("query", sql, "--format", "json")
+
+        assertEquals(0, table.exitCode, table.toString())
+        assertEquals("a\\u001b[2Jb\\u007f\\u0001", table.stdout.trimEnd().lines()[3])
+        assertFalse(table.stdout.contains('\u001b') || table.stdout.contains('\u007f'), table.stdout)
+        val row =
+            Json
+                .parseToJsonElement(json.stdout)
+                .jsonObject
+                .getValue("rows")
+                .jsonArray
+                .single()
+                .jsonArray
+        assertEquals("a\u001b[2Jb\u007f\u0001", row.single().jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a cell past 65,536 characters is cut with a marker in table and JSON, a shorter one is whole`() {
+        seedAttempts(1)
+        val sql = "select replace(hex(zeroblob(35000)), '0', 'a') as long, 'short' as s, zeroblob(40000) as b"
+
+        val table = fixture.inProcess("query", sql)
+        val json = fixture.inProcess("query", sql, "--format", "json")
+
+        assertEquals(0, table.exitCode, table.toString())
+        val cells =
+            table.stdout
+                .trimEnd()
+                .lines()[3]
+                .split("  ")
+        assertEquals("a".repeat(65_536) + " [cut, 4464 more characters]", cells[0])
+        assertEquals("short", cells[1])
+        assertEquals("x'" + "0".repeat(65_536) + "' [cut, 14464 more characters]", cells[2])
+        val row =
+            Json
+                .parseToJsonElement(json.stdout)
+                .jsonObject
+                .getValue("rows")
+                .jsonArray
+                .single()
+                .jsonArray
+        assertEquals("a".repeat(65_536) + " [cut, 4464 more characters]", row[0].jsonPrimitive.content)
+        assertEquals("short", row[1].jsonPrimitive.content)
+        assertEquals("x'" + "0".repeat(65_536) + "' [cut, 14464 more characters]", row[2].jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a limit above 100,000 is a usage error that names the bound, 100,000 runs`() {
+        seedAttempts(1)
+
+        val over = fixture.inProcess("query", "select 1", "--limit", "100001")
+        val at = fixture.inProcess("query", "select 1", "--limit", "100000")
+
+        assertEquals(2, over.exitCode, over.toString())
+        assertContains(over.stderr, "100000")
+        assertEquals(0, at.exitCode, at.toString())
+    }
+
+    @Test
+    fun `a second statement prints a note on stderr after the rows and exits 0`() {
+        seedAttempts(1)
+
+        val result = fixture.inProcess("query", "select 1 as n; delete from attempts")
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            listOf("n", "-", "1", "1 row."),
+            result.stdout
+                .trimEnd()
+                .lines()
+                .drop(1),
+        )
+        assertEquals("loop query: only the first statement ran, the rest was ignored.", result.stderr.trim())
+    }
+
+    @Test
+    fun `a statement followed only by a semicolon or a comment prints no note`() {
+        seedAttempts(1)
+
+        listOf("select 1;", "select 1 -- done", "select 1; /* done */ ;").forEach { sql ->
+            val result = fixture.inProcess("query", sql)
+
+            assertEquals(0, result.exitCode, result.toString())
+            assertEquals("", result.stderr, sql)
+        }
+    }
+
+    @Test
     fun `an insert fails and the store file is unchanged`() =
         assertRefused(
             "insert into events (ts, project_id, kind, data) values ('t', 'p', 'k', '{}')",
