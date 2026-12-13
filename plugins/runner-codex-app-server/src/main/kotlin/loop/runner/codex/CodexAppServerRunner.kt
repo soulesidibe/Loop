@@ -545,6 +545,7 @@ class CodexAppServerRunner internal constructor(
                 own,
                 reviewed = ctx.workspace.takeIf { settings.readOnly },
                 workspace = ctx.workspace.takeUnless { settings.readOnly },
+                strictMcp = settings.strictMcp,
             )
             val launch = if (settings.readOnly) box.reviewer(ctx.workspace, own) else box.agent(ctx, own)
             return Boxed(launch, box.environment(ctx.takeUnless { settings.readOnly }, agentEnv(), own))
