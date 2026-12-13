@@ -47,7 +47,9 @@ class StoreQuery private constructor(
 
     /**
      * Runs the first statement of [sql] and reads at most [limit] rows, [QueryOutcome.Rows.more] set when there were
-     * more. Past [timeout] the statement is stopped. A failure comes back as an outcome by what SQLite said.
+     * more and [QueryOutcome.Rows.restIgnored] when [sql] holds a statement after the first one. A text or blob cell is
+     * cut to [CELL_CAP] characters as it is read, so a large result is never held whole. Past [timeout] the statement
+     * is stopped. A failure comes back as an outcome by what SQLite said.
      */
     fun run(
         sql: String,
@@ -66,9 +68,10 @@ class StoreQuery private constructor(
             },
         )
         return try {
+            val restIgnored = !holdsNoStatement(sql.substring(firstStatementEnd(sql)))
             connection.prepareStatement(sql).use { st ->
-                if (!st.execute()) return QueryOutcome.Rows(emptyList(), emptyList(), more = false)
-                st.resultSet.use { rs -> rows(rs, limit) }
+                if (!st.execute()) return QueryOutcome.Rows(emptyList(), emptyList(), more = false, restIgnored = restIgnored)
+                st.resultSet.use { rs -> rows(rs, limit).copy(restIgnored = restIgnored) }
             }
         } catch (e: SQLException) {
             outcome(e, timeout)
@@ -95,6 +98,10 @@ class StoreQuery private constructor(
         return QueryOutcome.Rows(columns, rows, more)
     }
 
+    /**
+     * [cell] as a value, a text cut to its first [CELL_CAP] characters, never inside a surrogate pair, and a blob to
+     * the bytes of its first [CELL_CAP] hex digits, each with the count of characters left out.
+     */
     private fun value(cell: Any?): QueryValue =
         when (cell) {
             null -> QueryValue.Null
@@ -102,8 +109,21 @@ class StoreQuery private constructor(
             is Long -> QueryValue.Integer(cell)
             is Float -> QueryValue.Real(cell.toDouble())
             is Double -> QueryValue.Real(cell)
-            is ByteArray -> QueryValue.Blob(cell)
-            else -> QueryValue.Text(cell.toString())
+            is ByteArray ->
+                if (cell.size <= CELL_CAP / 2) {
+                    QueryValue.Blob(cell)
+                } else {
+                    QueryValue.Blob(cell.copyOf(CELL_CAP / 2), more = (cell.size - CELL_CAP / 2) * 2)
+                }
+            else -> {
+                val text = cell.toString()
+                if (text.length <= CELL_CAP) {
+                    QueryValue.Text(text)
+                } else {
+                    val kept = if (text[CELL_CAP - 1].isHighSurrogate()) CELL_CAP - 1 else CELL_CAP
+                    QueryValue.Text(text.substring(0, kept), more = text.length - kept)
+                }
+            }
         }
 
     /** What [error], thrown by SQLite while it prepared or ran the statement, means for the command. */
@@ -169,6 +189,35 @@ class StoreQuery private constructor(
             return true
         }
 
+        /**
+         * Where the first statement of [sql] ends, past its `;`, or the end of [sql] when it has none. White space,
+         * `;` and comments before it are skipped; a `;` inside a quoted string or name, `'...'`, `"..."`, a
+         * backquoted or a bracketed one, or inside a comment does not end it.
+         */
+        private fun firstStatementEnd(sql: String): Int {
+            var i = 0
+            var started = false
+            while (i < sql.length) {
+                val c = sql[i]
+                i =
+                    when {
+                        sql.startsWith("--", i) -> sql.indexOf('\n', i).let { if (it < 0) sql.length else it + 1 }
+                        sql.startsWith("/*", i) -> sql.indexOf("*/", i + 2).let { if (it < 0) sql.length else it + 2 }
+                        c == ';' && started -> return i + 1
+                        c == ';' || c.isWhitespace() -> i + 1
+                        else -> {
+                            started = true
+                            when (c) {
+                                '\'', '"', '`' -> sql.indexOf(c, i + 1).let { if (it < 0) sql.length else it + 1 }
+                                '[' -> sql.indexOf(']', i + 1).let { if (it < 0) sql.length else it + 1 }
+                                else -> i + 1
+                            }
+                        }
+                    }
+            }
+            return sql.length
+        }
+
         /** SQLite's own message in [error], without the driver's `[SQLITE_ERROR] ...` prefix when it has one. */
         private fun sqliteMessage(
             error: SQLException,
@@ -182,6 +231,9 @@ class StoreQuery private constructor(
                 text
             }
         }
+
+        /** The most characters of a text cell, or hex digits of a blob, that are read, 64 KiB. */
+        const val CELL_CAP = 65_536
 
         private const val NO_STATEMENT = "the text holds no SQL statement"
         private const val SELECT_TABLES =
@@ -216,11 +268,15 @@ data class StoreTable(
 
 /** What a statement of [StoreQuery.run] gave. */
 sealed interface QueryOutcome {
-    /** The [columns] and the first [rows], [more] when rows past the limit were left out. */
+    /**
+     * The [columns] and the first [rows], [more] when rows past the limit were left out, [restIgnored] when the text
+     * held a statement after the first one, which did not run.
+     */
     data class Rows(
         val columns: List<String>,
         val rows: List<List<QueryValue>>,
         val more: Boolean,
+        val restIgnored: Boolean = false,
     ) : QueryOutcome
 
     /** SQLite refused a write, an `ATTACH` or an extension, with its own [message]. Nothing changed. */
@@ -256,11 +312,15 @@ sealed interface QueryValue {
         val value: Double,
     ) : QueryValue
 
+    /** A text, [more] characters left out past [value] when it was cut. */
     data class Text(
         val value: String,
+        val more: Int = 0,
     ) : QueryValue
 
+    /** A blob, [more] hex digits left out past [bytes] when it was cut. */
     class Blob(
         val bytes: ByteArray,
+        val more: Int = 0,
     ) : QueryValue
 }
