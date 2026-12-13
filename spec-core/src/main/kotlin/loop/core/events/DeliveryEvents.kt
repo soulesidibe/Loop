@@ -369,7 +369,8 @@ object CiFinished : KeyedEvent("ci_finished", Delivery.OUTCOME, Delivery.RUNS) {
 
 /**
  * bl-175: the CI wait of the head of the delivery queue, [ISSUE], ended in `timeout`, so the queue of the project
- * pauses: no merge wait starts its merge check until `loop approve` or a restart. Held in memory, like the runner hold.
+ * pauses: no merge wait starts its merge check until `loop approve`, `loop send-back` (Loop-396) or a restart. Held in
+ * memory, like the runner hold.
  */
 object DeliveryQueuePaused : KeyedEvent("delivery_queue_paused", DeliveryQueuePaused.ISSUE, Delivery.REASON) {
     /** The identifier of the issue whose CI wait timed out. */
@@ -387,7 +388,7 @@ object DeliveryQueuePaused : KeyedEvent("delivery_queue_paused", DeliveryQueuePa
         facts: HumanFacts,
     ) = when (data[Delivery.REASON]) {
         CI_TIMEOUT ->
-            "delivery queue paused, the CI of ${data[ISSUE]} timed out, no merge check starts until loop approve or a restart"
+            "delivery queue paused, the CI of ${data[ISSUE]} timed out, no merge check starts until loop approve, loop send-back or a restart"
         else -> "delivery queue paused after ${data[ISSUE]}, ${data[Delivery.REASON]}"
     }
 
@@ -401,9 +402,13 @@ object DeliveryQueuePaused : KeyedEvent("delivery_queue_paused", DeliveryQueuePa
     fun openIn(events: List<RecordedEvent>): RecordedEvent? = events.lastOrNull { it.kind in QUEUE_KINDS }?.takeIf { it.kind == name }
 }
 
-/** bl-175: the paused delivery queue resumed, [Delivery.BY] [APPROVE] (`loop approve` of any issue) or [RESTART]. */
+/**
+ * bl-175: the paused delivery queue resumed, [Delivery.BY] [APPROVE] (`loop approve` of any issue), [SEND_BACK]
+ * (`loop send-back` of any issue, Loop-396) or [RESTART].
+ */
 object DeliveryQueueResumed : KeyedEvent("delivery_queue_resumed", Delivery.BY) {
     const val APPROVE = "approve"
+    const val SEND_BACK = "send_back"
     const val RESTART = "restart"
 
     override val trace = TraceShow.TIMELINE_AND_ISSUE_LEVEL
@@ -415,6 +420,7 @@ object DeliveryQueueResumed : KeyedEvent("delivery_queue_resumed", Delivery.BY) 
         facts: HumanFacts,
     ) = when (data[Delivery.BY]) {
         APPROVE -> "delivery queue resumed by loop approve"
+        SEND_BACK -> "delivery queue resumed by loop send-back"
         RESTART -> "delivery queue resumed by a restart"
         else -> "delivery queue resumed, ${data[Delivery.BY]}"
     }

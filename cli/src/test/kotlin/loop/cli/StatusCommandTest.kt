@@ -546,7 +546,7 @@ class StatusCommandTest {
             assertEquals(0, result.exitCode, result.toString())
             assertEquals(
                 listOf(
-                    "paused    delivery queue  issue=t-2 reason=ci_timeout since=2026-11-11T10:04:50Z  resume with loop approve or a restart",
+                    "paused    delivery queue  issue=t-2 reason=ci_timeout since=2026-11-11T10:04:50Z  resume with loop approve, loop send-back or a restart",
                 ),
                 result.stdout
                     .trimEnd()

@@ -475,7 +475,7 @@ class HumanLogTest {
 
         assertEquals(
             listOf(
-                "17:02:11  delivery queue paused, the CI of m1-13 timed out, no merge check starts until loop approve or a restart",
+                "17:02:11  delivery queue paused, the CI of m1-13 timed out, no merge check starts until loop approve, loop send-back or a restart",
                 "17:02:11  delivery queue resumed by loop approve",
                 "17:02:11  delivery queue resumed by a restart",
             ),
