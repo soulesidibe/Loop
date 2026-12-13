@@ -223,6 +223,8 @@ class OwnWorkflowTest {
         val config = loaded().config
 
         assertEquals(2, config.agent.maxConcurrentAgents)
+        // m5-04: the files backlog takes one of the two slots at most (m4-15).
+        assertEquals(mapOf("default" to 1), config.agent.maxConcurrentAgentsByTracker)
         assertEquals(10, config.agent.maxTurns)
         assertEquals(5, config.retries.maxAttempts)
         assertEquals(3, config.retries.maxContinuations)
@@ -331,6 +333,18 @@ class OwnWorkflowTest {
         assertContains(prompt, "`mcp__loop__move` with state `review`, else `loop tool move review`")
         assertContains(prompt, "`mcp__loop__move` with state `needs_info`, else `loop tool move needs_info`")
         assertContains(prompt, "`mcp__loop__comment`, else `loop tool comment`")
+    }
+
+    @Test
+    fun `m5-04 the prompt says when to ask a human and when to move to needs_info`() {
+        val template = TemplateEngine().parse(loaded().promptTemplate, PromptVariables.schema).getOrThrow()
+        val prompt = template.render(PromptVariables.of(PromptVariables.SAMPLE_ISSUE, null)).getOrThrow()
+
+        assertTrue("nobody answers questions" !in prompt, prompt)
+        assertContains(prompt, "Call `mcp__loop__ask` once, with kind `product`")
+        assertContains(prompt, "Ask, when the question blocks the work and one short answer from a human lets you finish it:")
+        assertContains(prompt, "Use `needs_info` otherwise")
+        assertContains(prompt, "with no move and no result after the ask")
     }
 
     @Test

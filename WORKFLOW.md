@@ -71,6 +71,9 @@ hooks:
   timeout_ms: 60000
 agent:
   max_concurrent_agents: 2
+  # m5-04 (#117): the files backlog only shrinks, so it takes one slot at most and the other stays for GitHub issues.
+  max_concurrent_agents_by_tracker:
+    default: 1
   # bl-188: one verification or merge check build at a time; two agents still work in parallel.
   max_concurrent_verifications: 1
   max_turns: 10
@@ -154,7 +157,7 @@ kinds:
         # bl-266: the terminal state by tracker, closed on GitHub and done in files.
         move_to: { gh: closed, default: done }
 ---
-You are working on issue {{ issue.identifier }} of Loop, an issue execution harness written in Kotlin. You work alone and nobody answers questions during this run. Do the work, prove it, commit it, hand it off.
+You are working on issue {{ issue.identifier }} of Loop, an issue execution harness written in Kotlin. You work alone: a human answers only a product question you ask with `ask`, as below. Do the work, prove it, commit it, hand it off.
 
 # The issue
 
@@ -230,7 +233,15 @@ You asked a human a question with `ask` in an earlier attempt. The question and 
 
 # Product questions
 
-A product question is one where the issue and the docs leave the expected behavior open and a wrong guess would ship the wrong thing. When you hit one:
+A product question is one where the issue and the docs leave the expected behavior open and a wrong guess would ship the wrong thing. Technical choices are never product questions: they are yours. When you hit a product question, take one of two ways.
+
+Ask, when the question blocks the work and one short answer from a human lets you finish it:
+
+1. Commit the work done so far.
+2. Call `mcp__loop__ask` once, with kind `product`, the question, the options you see and the one you recommend. It posts the question on the issue itself, so do not comment it too. If the tool is not available, follow the `needs_info` steps below instead (`loop tool move needs_info`).
+3. End your turn, with no move and no result after the ask. Loop dispatches the issue again with the answer once a human gives it.
+
+Use `needs_info` otherwise, when the issue needs more than one answer, a change of its scope or a rewrite by a human:
 
 1. Comment the question, the options you see and the one you would pick (`mcp__loop__comment`, else `loop tool comment`).
 2. Commit the work done so far.
@@ -238,4 +249,4 @@ A product question is one where the issue and the docs leave the expected behavi
 
 # Out of scope
 
-Do not pick other issues, open pull requests or ask the user anything. Work on {{ issue.identifier }} only.
+Do not pick other issues or open pull requests, and ask a human nothing except with `ask` as above. Work on {{ issue.identifier }} only.
