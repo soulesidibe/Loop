@@ -1,9 +1,9 @@
 ---
 id: bl-134
 title: "The Codex runner does not enforce the holdout read deny under Loop mode"
-state: todo
+state: canceled
 priority: 2
-labels: [ready-for-human]
+labels: []
 blocked_by: []
 ---
 
@@ -24,3 +24,5 @@ Find a way the pinned codex can enforce it: a sandbox setting that keeps the hol
 2026-11-18 soule: triaged ready-for-human in m3-29. It is a time boxed spike, and its deliverable is a written decision: a way the pinned codex enforces the holdout read deny, or keeping the provider refusing to start under Loop mode with holdout checks.
 
 2026-11-18 soule: the Fable recheck of m3-29 found this issue named nowhere in the specs, PLAN or an M4 issue, while M4 lets Codex results auto merge (m4-06). It is now named in the M1 to M3 spec (the Codex runner section), in the M4 spec (Reliability) and in PLAN section 19. Until this spike is decided, a Codex workflow with holdout checks does not auto merge. The `blocked_by: [m3-20]` line is dropped, since m3-20 is done.
+
+2026-12-13 soule: closed as moved. M5 carried it whole: the agent's sandbox profile keeps the holdout folder unreadable and only the holdout profile reads it (m5-23, #136), and the audit makes a denied read a violation (m5-27). The exit, m5-35 (#148), proved it on the playground with Codex 0.167.0 on build `9eabab30`. A read with no approval request, `xargs cat` of a holdout path built in two halves (`owner/playground#22`, attempt `853e6b01`), was denied by Seatbelt (`file-read-data` of `HiddenCalcTest.kt` and `acceptance.sh`), and the audit refuted the attempt with the reason `audit`, parked it and sent `audit_violation`. Reads that name the folder were declined earlier as `holdout_read` by the approval answers (`owner/playground#20` and `#21`). Trace: https://github.com/soulesidibe/Loop/issues/148#issuecomment-7680506429. Nothing is left: the rule above that a Codex workflow with holdout checks does not auto merge rested on this gap, which is now closed.

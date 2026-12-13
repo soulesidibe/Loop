@@ -23,3 +23,5 @@ None. Backlog, not scheduled in a milestone. Low findings of the merge risk revi
 Noted, no action: TOCTOU between the layout check and the git process stays out of scope until the M5 sandbox.
 
 ## Comments
+
+2026-12-13 soule: the TOCTOU note above moved to M5 and is answered by the sandbox: the agent's profile leaves the project unwritable, so no agent process can change the layout between the check and the git process (`.loop/specs/loop-m5.md`, what M5 absorbs). Items 1 to 6 stay here.
