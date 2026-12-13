@@ -488,6 +488,24 @@ class CodexSandboxTest {
     }
 
     @Test
+    fun `Loop-384 with strict_mcp the Codex home's config turns plugins off before any project, the agent home's never`() {
+        val ctx = context("issue-1", "attempt-1")
+        val issue = sandbox().issueFolder(ctx)
+        sandbox().prepare(issue, reviewed = null, workspace = ctx.workspace, strictMcp = true)
+        assertEquals(CodexSandbox.CONFIG_TOML + "\n[features]\nplugins = false\n", issue.home.resolve("config.toml").readText())
+        assertEquals(CodexSandbox.CONFIG_TOML, agentHome.resolve("config.toml").readText(), "the sign in starts no app server")
+
+        sandbox().prepare(issue, reviewed = null, workspace = ctx.workspace, strictMcp = false)
+        assertEquals(CodexSandbox.CONFIG_TOML, issue.home.resolve("config.toml").readText(), "rewritten without it")
+
+        val workspace = dir.resolve("reviewed").createDirectories()
+        val review = sandbox().reviewFolder()
+        sandbox().prepare(review, reviewed = workspace, strictMcp = true)
+        val config = review.home.resolve("config.toml").readText()
+        assertTrue(config.startsWith(CodexSandbox.CONFIG_TOML + CodexSandbox.STRICT_FEATURES_TOML + "\n[projects."), config)
+    }
+
+    @Test
     fun `the reviewer's config marks the reviewed workspace untrusted, by its path and its real path`() {
         val real = dir.resolve("real-workspace").createDirectories()
         val workspace = dir.resolve("work\"space")
