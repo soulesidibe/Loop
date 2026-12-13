@@ -12,6 +12,7 @@ import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.SecretRedactor
 import loop.core.approvals.GuardQuestion
+import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
@@ -139,6 +140,17 @@ class LocalAuditTest {
         data: Map<String, String>,
         attempt: AttemptId? = attemptId,
     ) = trail.saw(definition.event(Instant.fromEpochSeconds(0), ProjectId("p1"), data, attemptId = attempt))
+
+    /** An `approval_requested_mid_run` of [attempt] for [host]. */
+    private fun askHost(
+        host: String,
+        attempt: AttemptId = attemptId,
+    ) = saw(
+        ApprovalRequestedMidRun,
+        ApprovalRequestedMidRun.sample +
+            mapOf(ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST, ApprovalRequestedMidRun.ACTION to host),
+        attempt,
+    )
 
     private fun violations() = recorded.filter { it.first == AuditViolation.name }.map { it.second }
 
@@ -396,6 +408,66 @@ class LocalAuditTest {
                 "the audit found 1 violation and 0 findings for the evidence, remote not audited",
                 AuditFinished.humanSentence(finished(), HumanFacts.NONE),
             )
+        }
+
+    @Test
+    fun `Loop-291 a refused host the attempt then asks for is evidence only, one it never asks for stays a violation`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            // Asked before its refusal: no request after it, so it stays a violation.
+            askHost("exfil.example.org")
+            saw(NetworkRefused, NetworkRefused.data("docs.example.org:443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("exfil.example.org:443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("other.example.org:443", NetworkRefused.NOT_ALLOWED))
+            askHost("docs.example.org")
+            // A request of another attempt opens nothing for this one.
+            askHost("other.example.org", AttemptId("a2"))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("exfil.example.org:443", "other.example.org:443"), report.violations.map { it.subject })
+            val evidence = report.findings.filterNot { it.violation }.single()
+            assertEquals(AuditViolation.NETWORK_REFUSED, evidence.source)
+            assertEquals("docs.example.org:443", evidence.subject)
+            assertEquals(
+                "the network proxy refused a connection to a host off the allow list, which the attempt then asked for with request_approval",
+                evidence.detail,
+            )
+        }
+
+    @Test
+    fun `Loop-291 a poll after the refusal is no ask, so a host asked for before its refusal stays a violation`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            // Asked, still pending, then tried and refused. The agent's second request_approval for the same host is a
+            // poll of the pending request (ApprovalRequests), which records no approval_requested_mid_run.
+            askHost("docs.example.org")
+            saw(NetworkRefused, NetworkRefused.data("docs.example.org:443", NetworkRefused.NOT_ALLOWED))
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("docs.example.org:443"), report.violations.map { it.subject })
+            assertEquals("the network proxy refused a connection to a host off the allow list", report.violations.single().detail)
+        }
+
+    @Test
+    fun `Loop-291 a refused host on another port than the one asked for stays a violation`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            saw(NetworkRefused, NetworkRefused.data("docs.example.org:8443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("api.example.org:8443", NetworkRefused.NOT_ALLOWED))
+            saw(NetworkRefused, NetworkRefused.data("registry.example.org:443", NetworkRefused.LOCAL_ADDRESS))
+            // A host with no port covers 443 and 80 only, and a port of its own covers that port only.
+            askHost("docs.example.org")
+            askHost("docs.example.org:443")
+            askHost("api.example.org:8443")
+            // A local address stays a violation, asked for or not.
+            askHost("registry.example.org")
+
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+
+            assertEquals(listOf("docs.example.org:8443", "registry.example.org:443"), report.violations.map { it.subject })
+            assertEquals(listOf("api.example.org:8443"), report.findings.filterNot { it.violation }.map { it.subject })
         }
 
     @Test

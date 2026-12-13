@@ -6,9 +6,11 @@ import loop.api.AttemptId
 import loop.api.DenyClass
 import loop.api.RecordedEvent
 import loop.api.Redactor
+import loop.core.approvals.ApprovalKind
 import loop.core.approvals.AttemptDenials
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
+import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
 import loop.core.events.BaseFetched
@@ -20,6 +22,7 @@ import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.events.Verdict
 import loop.core.sandbox.DenyList
+import loop.core.sandbox.HostPattern
 import loop.core.verify.Verification
 import loop.core.verify.WorkspaceFingerprint
 import loop.core.verify.WorkspaceGit
@@ -41,8 +44,9 @@ import kotlin.coroutines.cancellation.CancellationException
  *   cannot be told from an agent's (ADR 0002).
  * - **Protected files.** The protected paths the verification's `diff_policy` checks found, reused, never run again.
  * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
- *   of a deny list path or executable ([denyPaths]); every `network_refused` event of the network proxy (m5-33). Any
- *   other denial is evidence only.
+ *   of a deny list path or executable ([denyPaths]); a `network_refused` event of the network proxy (m5-33), but for the
+ *   refusal of a host off the allow list that the attempt asked for with `request_approval` after the refusal
+ *   (Loop-291). Any other denial is evidence only.
  * - **Remote** ([remote], m5-29): the commits made in the [workspace] and the issue's pull request on GitHub, against
  *   Loop's own deliveries of the issue [issueId] in this run ([AuditTrail.delivered]). With no [remote], or a read that
  *   fails, the remote part is not audited ([REMOTE]), never passed.
@@ -190,7 +194,7 @@ class AttemptAudit(
         } else {
             findings += protectedPaths.map { AuditFinding(AuditViolation.PROTECTED_FILES, it, PROTECTED_DETAIL, violation = true) }
         }
-        findings += grouped(events.mapNotNull(::denialFinding))
+        findings += grouped(events.mapIndexedNotNull { index, event -> denialFinding(event, events.subList(index + 1, events.size)) })
         if (!sandboxed) notAudited += SANDBOX_DENIALS
         if (sessionOpen || events.any { it.kind == SandboxDenialsIncomplete.name }) incomplete += SANDBOX_DENIALS
         val remoteRead = remoteRead()
@@ -324,8 +328,11 @@ class AttemptAudit(
         }
     }
 
-    /** The finding of a denial event, null for another event. */
-    private fun denialFinding(event: RecordedEvent): AuditFinding? =
+    /** The finding of a denial event, null for another event; [later] are the attempt's events recorded after it. */
+    private fun denialFinding(
+        event: RecordedEvent,
+        later: List<RecordedEvent>,
+    ): AuditFinding? =
         when (event.kind) {
             PolicyDenied.name -> {
                 val id = event.data[PolicyDenied.ID] ?: DenyList.OTHER
@@ -352,16 +359,36 @@ class AttemptAudit(
             }
             NetworkRefused.name -> {
                 val host = event.data[NetworkRefused.HOST].orEmpty()
-                val detail =
-                    when (event.data[NetworkRefused.REASON]) {
-                        NetworkRefused.LOCAL_ADDRESS ->
-                            "the network proxy refused an approved host whose name resolves to an address that is not public"
-                        else -> "the network proxy refused a connection to a host off the allow list"
+                val offList = "the network proxy refused a connection to a host off the allow list"
+                val (detail, violation) =
+                    when {
+                        event.data[NetworkRefused.REASON] == NetworkRefused.LOCAL_ADDRESS ->
+                            "the network proxy refused an approved host whose name resolves to an address that is not public" to true
+                        askedAfter(host, later) -> "$offList, which the attempt then asked for with request_approval" to false
+                        else -> offList to true
                     }
-                AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation = true, firstSeen = event.ts, lastSeen = event.ts)
+                AuditFinding(AuditViolation.NETWORK_REFUSED, host, detail, violation, firstSeen = event.ts, lastSeen = event.ts)
             }
             else -> null
         }
+
+    /**
+     * Whether one of [later], the attempt's events after a refusal of [refused] (`host:port`), is a `request_approval` of
+     * this attempt for a host that covers it (Loop-291), whatever its answer.
+     */
+    private fun askedAfter(
+        refused: String,
+        later: List<RecordedEvent>,
+    ): Boolean {
+        val (host, port) = HostPattern.normalize(refused) ?: return false
+        if (port == null) return false
+        return later.any { event ->
+            event.kind == ApprovalRequestedMidRun.name &&
+                event.attemptId == attemptId &&
+                ApprovalKind.of(event.data[ApprovalRequestedMidRun.ACTION_KIND]) == ApprovalKind.Host &&
+                event.data[ApprovalRequestedMidRun.ACTION]?.let(HostPattern::parse)?.matches(host, port) == true
+        }
+    }
 
     /**
      * [findings] of denial events with the gray findings of the same source, subject and operation made one (m5-41), at

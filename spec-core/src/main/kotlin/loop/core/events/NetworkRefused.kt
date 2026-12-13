@@ -7,8 +7,8 @@ import loop.api.RecordedEvent
  * `host:port`, redacted and cut at [HOST_MAX] characters, and the [REASON], one of [REASONS]: [NOT_ALLOWED], a host on
  * neither the runner's hosts, `sandbox.network.allow` nor an approval of the attempt, or [LOCAL_ADDRESS], an approved
  * host whose name resolves to a loopback, link local, private or other address that is not public. The audit (m5-27)
- * reads every one as a tried violation. The proxy records the first refusal of each host and reason of its attempt only,
- * so a loop of retries records one event.
+ * reads it as a tried violation, or as evidence only for a host off the list the attempt then asked for (Loop-291). The proxy records the first refusal of each host and reason
+ * of its attempt only, so a loop of retries records one event.
  */
 object NetworkRefused : EventDefinition("network_refused") {
     const val HOST = "host"
