@@ -815,6 +815,44 @@ class HumanLogTest {
     }
 
     @Test
+    fun `bl-263 an idle run prints its idle line again after any other line, as the last line`() {
+        val log = humanLog()
+        val good = "1a2b3c4d" + "0".repeat(56)
+        val next = "5e6f7a8b" + "0".repeat(56)
+
+        log.polled(emptyList(), running = 0, maxRunning = 10)
+        log.recorded(
+            event("config_reloaded", mapOf("config_version" to next, "previous_version" to good, "diff" to "x"), attempt = null),
+        )
+        log.polled(emptyList(), running = 0, maxRunning = 10)
+        log.polled(emptyList(), running = 0, maxRunning = 10)
+        log.recorded(event("approval_given", mapOf("by" to "alice", "to" to "closed"), attempt = null))
+        val moved = mapOf("from" to "review", "to" to "closed", "by" to "host", "verified" to "true")
+        log.recorded(event("issue_moved", moved, attempt = null))
+        log.polled(emptyList(), running = 0, maxRunning = 10)
+        log.polled(emptyList(), running = 0, maxRunning = 10)
+
+        val idle = "17:02:11  nothing to do, waiting for eligible issues"
+        assertEquals(5, lines.size, lines.joinToString("\n"))
+        assertEquals(idle, lines[0])
+        assertTrue(lines[1].contains("WORKFLOW.md reloaded"), lines[1])
+        assertEquals(idle, lines[2])
+        assertTrue(lines[3].startsWith("17:02:11  m1-13  "), lines[3])
+        assertEquals(idle, lines.last())
+    }
+
+    @Test
+    fun `bl-263 consecutive idle polls with nothing else written print the idle line once`() {
+        val log = humanLog()
+
+        repeat(5) { log.polled(emptyList(), running = 0, maxRunning = 10) }
+        log.polled(emptyList(), running = 0, maxRunning = 1)
+        repeat(5) { log.polled(emptyList(), running = 0, maxRunning = 10) }
+
+        assertEquals(listOf("17:02:11  nothing to do, waiting for eligible issues"), lines)
+    }
+
+    @Test
     fun `eligible issues while every slot is busy wait for a free slot, with a free slot the line stays as it was`() {
         val log = humanLog()
 
