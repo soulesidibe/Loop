@@ -33,3 +33,5 @@ Area: `spec-core/src/main/kotlin/loop/core/workspace/WorkspaceClones.kt`, `Works
 Split out of bl-246 so the two items needed before clone mode is switched on can be dispatched alone. Items copied verbatim. Not yet triaged.
 
 One more gap seen while checking bl-246, for whoever triages this: the hook scripts (`after_create`, `before_run`, `before_remove`) run git in the clone unpinned, so a `core.fsmonitor`, a hooks path or a lazy fetch promisor that an agent writes in the clone's config reaches the hooks as the operator. bl-246 leaves it out of scope. The hook scripts are protected, so the cure is a human step or the M5 sandbox.
+
+2026-12-13 soule: the unpinned hook git of the comment above moved to M5: m5-12 (#125) pins the hooks' git through `GIT_CONFIG_COUNT` (no hook, no fsmonitor, lazy fetch off) with the hook env allow list, and m5-24 (#137) runs the hooks in the hook profile. Items 3 to 10 stay here.

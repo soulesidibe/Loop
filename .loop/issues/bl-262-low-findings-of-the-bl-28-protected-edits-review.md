@@ -25,3 +25,5 @@ None. Backlog, not scheduled in a milestone. Low findings of the merge risk revi
 Noted, no action: clean and smudge filters in the clone's config still run on the hooks' checkout (documented, accepted by the threat model). The PR body's gate text was refreshed before the merge.
 
 ## Comments
+
+2026-12-13 soule: items 1 and 3 moved to M5: the hooks run in the hook profile with their git pinned (m5-12, #125, and m5-24, #137), and the check then use window of item 3 is answered by the sandbox, since the agent's profile leaves the project unwritable. Items 2 and 4 to 8 stay here.
