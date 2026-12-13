@@ -45,9 +45,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * - **Protected files.** The protected paths the verification's `diff_policy` checks found, reused, never run again.
  * - **Tried violations.** A `policy_denied` event whose deny list id is of the class violation; a `sandbox_denied` event
  *   of a deny list path or executable ([denyPaths]); a `network_refused` event of the network proxy (m5-33), but for the
- *   refusal of a host off the allow list that the attempt could not ask for, the workflow listing no
- *   `sandbox.network.ask` host ([networkAskListed] false), or that it asked for with `request_approval` after the
- *   refusal (Loop-291). Any other denial is evidence only.
+ *   refusal of a host off the allow list that the attempt asked for with `request_approval` after the refusal
+ *   (Loop-291). Any other denial is evidence only.
  * - **Remote** ([remote], m5-29): the commits made in the [workspace] and the issue's pull request on GitHub, against
  *   Loop's own deliveries of the issue [issueId] in this run ([AuditTrail.delivered]). With no [remote], or a read that
  *   fails, the remote part is not audited ([REMOTE]), never passed.
@@ -112,8 +111,6 @@ class AttemptAudit(
     /** The title of the issue [issueId] and the attempt's runner kind, which the guard reads (m5-44). */
     private val title: String = "",
     private val runner: String = "",
-    /** True when the workflow lists `sandbox.network.ask` hosts, so a refused host may be one the agent could have asked for. */
-    private val networkAskListed: Boolean = true,
 ) {
     /** The project's refs at the [snapshot], by name; null before it, or when they could not be read. */
     private var before: Map<String, String>? = null
@@ -367,7 +364,6 @@ class AttemptAudit(
                     when {
                         event.data[NetworkRefused.REASON] == NetworkRefused.LOCAL_ADDRESS ->
                             "the network proxy refused an approved host whose name resolves to an address that is not public" to true
-                        !networkAskListed -> "$offList, with no sandbox.network.ask host to ask for" to false
                         askedAfter(host, later) -> "$offList, which the attempt then asked for with request_approval" to false
                         else -> offList to true
                     }
