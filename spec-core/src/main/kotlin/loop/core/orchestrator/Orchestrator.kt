@@ -1091,7 +1091,7 @@ class Orchestrator(
                 emptyList()
             } else {
                 slots.held.forEach { (issue, reason) -> skip(issue, reason, AreaLock.REASON) }
-                slots.skips.forEach { skips[it] = NO_AVAILABLE_SLOTS }
+                slots.skips.forEach { skips[it] = slots.skipReasons[it] ?: SlotPlan.NO_AVAILABLE_SLOTS }
                 slots.requeues.forEach { noSlotRetries += it to null }
                 slots.launches
             }
@@ -2602,6 +2602,7 @@ class Orchestrator(
             keepToolOutputs()
             submitted = null
             submittedVerification = null
+            movedInDrain = false
             drainFindings = null
             drainFailures.clear()
             resultFailure = null
@@ -2683,7 +2684,8 @@ class Orchestrator(
                             } else if (intercepts(request.to)) {
                                 applySubmitted(request.to)
                             } else {
-                                applyMove(request)
+                                // Loop-386: an applied move refuses a later ask of the same drain.
+                                applyMove(request).also { failure -> if (failure == null) movedInDrain = true }
                             }
                         is ToolRequest.Comment -> applyComment(request)
                         is ToolRequest.Result -> if (asked) WAITS_FOR_ANSWER else applyQueuedResult(request)
@@ -2801,12 +2803,15 @@ class Orchestrator(
          */
         private var asked = false
 
+        /** Loop-386: whether this drain applied a move of the agent, so an `ask` after it fails; reset per drain. */
+        private var movedInDrain = false
+
         /**
          * A queued `ask` (m4-31): its question posted on the issue as it stands now, then `Waiting(ask)`, see [Asks]. The
          * failure's reason, null once the issue waits.
          */
         private suspend fun applyAsk(request: ToolRequest.Ask): String? {
-            Asks.refusal(loopMode = kinds != null, asked = asked, submitted = submitted != null)?.let { return it }
+            Asks.refusal(loopMode = kinds != null, asked = asked, submitted = submitted != null, moved = movedInDrain)?.let { return it }
             val current =
                 withContext(io) { tracker.fetchIssuesByIds(listOf(issue.id)) }
                     .getOrElse { return it.describe() }
@@ -5054,7 +5059,7 @@ class Orchestrator(
 
     /**
      * bl-175: the CI wait of [wait], the head of the delivery queue, timed out and fell back to approval: the queue
-     * pauses, records `delivery_queue_paused` and starts no merge check until [resumeOnApproval] or a restart.
+     * pauses, records `delivery_queue_paused` and starts no merge check until [resumeOnDecision] or a restart.
      */
     private suspend fun pauseQueue(wait: Wait.Merge) {
         if (!queuePause.pause(wait, clock.now())) return
@@ -5068,18 +5073,19 @@ class Orchestrator(
             DELIVERY_QUEUE,
             LogOutcome.STARTED,
             waitContext(wait),
-            reason = "the CI wait timed out, no merge check starts until loop approve or a restart",
+            reason = "the CI wait timed out, no merge check starts until loop approve, loop send-back or a restart",
         )
     }
 
     /**
-     * bl-175: a paused delivery queue resumes when one of [approvals] was approved with `loop approve` since the pause,
-     * whatever its issue. Records `delivery_queue_resumed` with `by` = `approve` on the issue that paused it.
+     * bl-175: a paused delivery queue resumes when one of [approvals] was approved with `loop approve`, or sent back with
+     * `loop send-back` (Loop-396), since the pause, whatever its issue. Records `delivery_queue_resumed` with `by` =
+     * `approve` or `send_back` on the issue that paused it.
      */
-    private suspend fun resumeOnApproval(approvals: List<Wait.Approval>) {
-        val paused = queuePause.resumeOnApproval(approvals) ?: return
+    private suspend fun resumeOnDecision(approvals: List<Wait.Approval>) {
+        val (paused, by) = queuePause.resumeOnDecision(approvals) ?: return
         val context = pollContext.copy(issueId = paused.issueId, issueIdentifier = paused.identifier, attemptId = paused.attemptId)
-        recordQueueResumed(context, DeliveryQueueResumed.APPROVE)
+        recordQueueResumed(context, by)
     }
 
     private suspend fun recordQueueResumed(
@@ -5169,8 +5175,9 @@ class Orchestrator(
      */
     private suspend fun syncApprovals(candidates: List<Issue>): Set<String> {
         val approvals = waits.current(WaitReason.Approval).filterIsInstance<Wait.Approval>()
-        // bl-175: a `loop approve` since the pause resumes the delivery queue, before this tick's merge waits run.
-        resumeOnApproval(approvals)
+        // bl-175: a `loop approve` or a `loop send-back` (Loop-396) since the pause resumes the delivery queue, before this
+        // tick's merge waits run.
+        resumeOnDecision(approvals)
         val standing = standings(approvals, candidates)
         val delivered = mutableSetOf<String>()
         for (wait in approvals) {
@@ -6080,7 +6087,6 @@ class Orchestrator(
         const val CANCELED = "canceled"
         const val LEDGER = "ledger"
         const val CONTEXT_WINDOW = "context_window"
-        const val NO_AVAILABLE_SLOTS = "no_available_slots"
 
         /** The preflight error of a malformed machine config (m3-16), like a malformed `WORKFLOW.md` key. */
         const val INVALID_CONFIG = "invalid_config"

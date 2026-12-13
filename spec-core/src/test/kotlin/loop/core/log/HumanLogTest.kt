@@ -475,7 +475,7 @@ class HumanLogTest {
 
         assertEquals(
             listOf(
-                "17:02:11  delivery queue paused, the CI of m1-13 timed out, no merge check starts until loop approve or a restart",
+                "17:02:11  delivery queue paused, the CI of m1-13 timed out, no merge check starts until loop approve, loop send-back or a restart",
                 "17:02:11  delivery queue resumed by loop approve",
                 "17:02:11  delivery queue resumed by a restart",
             ),
@@ -742,6 +742,19 @@ class HumanLogTest {
                 "17:02:11  m1-13  commented that it is not ready",
                 "17:02:11  m1-13  labeled needs-info",
             ),
+            lines,
+        )
+    }
+
+    @Test
+    fun `Loop-386 a skip held by its tracker's limit names the tracker`() {
+        val log = humanLog()
+
+        log.recorded(event("candidate_skipped", mapOf("reason" to "tracker_limit gh"), attempt = null))
+        log.recorded(event("candidate_skipped", mapOf("reason" to "no_available_slots"), attempt = null))
+
+        assertEquals(
+            listOf("17:02:11  m1-13  skipped, tracker gh is at its agent limit", "17:02:11  m1-13  skipped, no free agent slot"),
             lines,
         )
     }

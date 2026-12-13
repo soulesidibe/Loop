@@ -133,7 +133,7 @@ class StatusCommand(
         // bl-175: one line while the live run keeps the delivery queue paused after a CI timeout.
         snapshot.queuePause?.let { pause ->
             val details = details("issue" to pause.issue, "reason" to pause.reason, "since" to seconds(pause.since))
-            echo("${PAUSED.padEnd(STATE_WIDTH)}delivery queue  $details  resume with loop approve or a restart".trimEnd())
+            echo("${PAUSED.padEnd(STATE_WIDTH)}delivery queue  $details  resume with loop approve, loop send-back or a restart".trimEnd())
         }
         // m4-10: one line while the live run drains, with what still runs.
         snapshot.drain?.let { drain ->
