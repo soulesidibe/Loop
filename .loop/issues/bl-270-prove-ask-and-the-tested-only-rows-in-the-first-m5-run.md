@@ -1,7 +1,7 @@
 ---
 id: bl-270
 title: "Prove ask, loop answer, the per tracker limit and the resource tools on Codex in the first M5 run"
-state: todo
+state: canceled
 priority: 2
 labels: [needs-triage]
 blocked_by: []
@@ -30,3 +30,5 @@ Human lane: the prompt change touches `WORKFLOW.md`, a protected path, and the p
 - [ ] m4-45 links this issue, and PLAN section 16 drops "proven by tests only" for each part proven.
 
 ## Comments
+
+2026-12-13 soule: moved to GitHub issue #117 (m5-04), which carried this issue whole. All three parts were proven in the first M5 run on 2026-12-13, traces at https://github.com/soulesidibe/Loop/issues/117#issuecomment-7676333181: `ask` and `loop answer` on Loop-291 (PR #391), the per tracker limit on bl-263 and bl-227, the resource tools on Codex on Loop-392 (PR #393). PLAN section 16 no longer says proven by tests only.
