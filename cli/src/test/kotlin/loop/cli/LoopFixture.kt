@@ -655,6 +655,22 @@ class LoopFixture(
                 .redirectError(stderr)
         stdin?.let { text -> builder.redirectInput(outputDir.resolve("run-$run.in").also { it.writeText(text) }.toFile()) }
         val processEnv = builder.environment()
+        launcherEnv(processEnv, properties)
+        env.forEach { (key, value) -> if (value == null) processEnv.remove(key) else processEnv[key] = value }
+        return RunningLoop(builder.start(), args.toList(), stdout, stderr)
+    }
+
+    /**
+     * Makes [processEnv] the env of a launcher this fixture starts: every inherited `LOOP_*`, `GIT_*` and `JAVA_OPTS`
+     * dropped, then `LOOP_HOME`, `HOME`, `JAVA_HOME`, `TMPDIR` and `LOOP_OPTS` set, with [properties] as system
+     * properties. With [cds] the JVM uses the test CDS archive, which only matches the jars of `cli/build/install/loop`:
+     * a launcher installed elsewhere, as `install.sh` does (r1-04), passes false.
+     */
+    fun launcherEnv(
+        processEnv: MutableMap<String, String>,
+        properties: Map<String, String> = emptyMap(),
+        cds: Boolean = true,
+    ) {
         processEnv.keys.removeIf { it.startsWith("LOOP_") || it.startsWith("GIT_") || it == "JAVA_OPTS" }
         // Hooks in git mode run git: no system config, the fake home's config only.
         processEnv["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -665,7 +681,7 @@ class LoopFixture(
         val cdsOpt =
             System
                 .getProperty("loop.cdsArchive")
-                ?.takeIf { it.isNotBlank() }
+                ?.takeIf { cds && it.isNotBlank() }
                 ?.let { " \"-XX:SharedArchiveFile=$it\" -Xlog:cds*=off" }
                 .orEmpty()
         // Keep sqlite-jdbc out of the host TMPDIR and skip C2 JIT in short-lived test launcher JVMs.
@@ -674,8 +690,6 @@ class LoopFixture(
         processEnv["LOOP_OPTS"] =
             "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\"$tmpOpt -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt" +
             properties.entries.joinToString("") { (name, value) -> " \"-D$name=$value\"" }
-        env.forEach { (key, value) -> if (value == null) processEnv.remove(key) else processEnv[key] = value }
-        return RunningLoop(builder.start(), args.toList(), stdout, stderr)
     }
 
     private fun read(file: File): String = if (file.exists()) file.readText() else ""

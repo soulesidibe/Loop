@@ -21,6 +21,7 @@ import loop.core.secrets.KeychainSecrets
 import loop.store.MachineSlot
 import loop.store.SqliteEventStore
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -1442,6 +1443,92 @@ class StatusCommandTest {
             ),
             result.stdout.lines().filter { it.startsWith("Resource") },
         )
+    }
+
+    // r1-04: `loop status --live-runs`, the check install.sh runs before it switches $LOOP_HOME/current.
+
+    @Test
+    fun `r1-04 live runs exits 2 naming the project and the pid while a run of any project is live`() {
+        val lock = holdRunFile()
+        try {
+            // Out of process: the run file lock is held by this JVM, and a probe from it would not see the lock.
+            val result = fixture.loop("status", "--live-runs", cwd = root)
+
+            assertEquals(2, result.exitCode, result.toString())
+            val workflow = fixture.workflow.toString()
+            assertEquals(
+                "loop status: a run is in progress for project ${fixture.projectId()} (pid ${ProcessHandle.current().pid()}), " +
+                    "workflow $workflow. Run loop stop $workflow first.",
+                result.stderr.trim(),
+            )
+            assertEquals("", result.stdout)
+        } finally {
+            lock.release()
+        }
+    }
+
+    @Test
+    fun `r1-04 live runs exits 0 without a run and leaves a stale run file in place`() {
+        val none = fixture.inProcess("status", "--live-runs", cwd = root)
+        assertEquals(0, none.exitCode, none.toString())
+        assertEquals("No live run under ${fixture.loopHome}.", none.stdout.trim())
+
+        val gone = ProcessBuilder("true").start()
+        gone.waitFor()
+        val runFiles = RunFiles(fixture.loopHome, project)
+        runFiles.dir.toFile().mkdirs()
+        runFiles.runFile.writeText("""{"pid":${gone.pid()},"run_id":"run-dead","workflow":"${fixture.workflow}"}""")
+        runFiles.stopMarker.writeText("")
+
+        val stale = fixture.inProcess("status", "--live-runs", cwd = root)
+
+        assertEquals(0, stale.exitCode, stale.toString())
+        assertEquals("No live run under ${fixture.loopHome}.", stale.stdout.trim())
+        assertTrue(runFiles.runFile.exists(), "the stale run file was removed")
+        assertTrue(runFiles.stopMarker.exists(), "the stop marker was removed")
+    }
+
+    @Test
+    fun `r1-04 live runs exits 2 when a run file or the run folder cannot be read`() {
+        assumeFalse(System.getProperty("user.name") == "root", "running as root")
+        val runFiles = RunFiles(fixture.loopHome, project)
+        runFiles.dir.toFile().mkdirs()
+        runFiles.runFile.writeText("{}")
+        runFiles.runFile.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
+        try {
+            val file = fixture.inProcess("status", "--live-runs", cwd = root)
+
+            assertEquals(2, file.exitCode, file.toString())
+            assertEquals(
+                "loop status: cannot read the run file ${runFiles.runFile}, a run may be in progress. Check it.",
+                file.stderr.trim(),
+            )
+        } finally {
+            runFiles.runFile.setPosixFilePermissions(PosixFilePermissions.fromString("rw-------"))
+        }
+        runFiles.dir.setPosixFilePermissions(PosixFilePermissions.fromString("---------"))
+        try {
+            val folder = fixture.inProcess("status", "--live-runs", cwd = root)
+
+            assertEquals(2, folder.exitCode, folder.toString())
+            assertEquals(
+                "loop status: cannot read the run folder ${runFiles.dir}, a run may be in progress. Check it.",
+                folder.stderr.trim(),
+            )
+        } finally {
+            runFiles.dir.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        }
+    }
+
+    @Test
+    fun `r1-04 live runs takes no workflow and no full ids`() {
+        listOf(listOf(fixture.workflow.toString()), listOf("--full-ids")).forEach { extra ->
+            val result = fixture.inProcess("status", "--live-runs", *extra.toTypedArray())
+
+            assertEquals(2, result.exitCode, "$extra\n$result")
+            assertContains(result.stderr, "--live-runs takes no workflow and no --full-ids, it checks every project under LOOP_HOME")
+            assertEquals("", result.stdout)
+        }
     }
 
     /** Takes the project's run file for this JVM, as a live `loop run` holds it. */
