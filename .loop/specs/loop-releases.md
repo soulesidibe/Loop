@@ -80,8 +80,15 @@ Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below. Amended o
 - **Amended 2026-12-14 (r1-03, #237).** Since the platform archives carry their own runtime, the formula installs the archive of the user's platform as it is, with its `runtime/`, and no longer depends on `openjdk@21`. The details are #381's.
 - Its test runs `env -u JAVA_HOME PATH=/usr/bin:/bin #{libexec}/bin/loop --version` and checks the version, so the launcher works without any Java on the `PATH`, as it must when an agent calls it.
 - `livecheck` with `strategy :github_latest`.
-- Caveats: stop runs with `loop stop` before `brew upgrade loop`. A run's agents call the launcher through its versioned Cellar path, which the upgrade's cleanup deletes; `installLoop` refuses during a live run, Homebrew cannot.
+- Caveats: stop runs with `loop stop` before `brew upgrade soulesidibe/tap/loop`. A run's agents call the launcher through its versioned Cellar path, which the upgrade's cleanup deletes; `installLoop` refuses during a live run, Homebrew cannot.
 - The tap updates itself: a workflow in the tap repository, on a schedule and by hand, reads the latest Loop release, and when it is newer rewrites the formula's `url` and `sha256` and commits with the tap's own `GITHUB_TOKEN`. No token of the Loop repository can write to the tap.
+- **Amended 2026-12-14 (r1-05, #381).** What the tap holds and why:
+  - Every command and doc uses the full name `soulesidibe/tap/loop`. Homebrew has a cask named `loop` (a window manager), and the bare name may pick it.
+  - Homebrew 7 loads a formula of a third party tap only once it is trusted. A fully named `brew install soulesidibe/tap/loop` trusts the formula by itself. `brew test` or `brew audit` before any install needs `brew trust` first.
+  - No explicit `version`: Homebrew reads it from the archive URL, and `brew audit --strict` refuses a redundant one. `livecheck` names `url :stable`, which the audit requires with `strategy :github_latest`.
+  - The test runs the `bin/loop` symlink too, with the same empty environment, since the launcher follows it to find its home.
+  - The bump logic is `.github/scripts/bump.sh`, run by `.github/workflows/bump.yml` daily and by hand. It reads `/releases/latest` and needs a `MAJOR.MINOR.PATCH` tag newer than the formula. It refuses a release without all four platform archives. Each archive must match its line in `SHA256SUMS` and its build provenance attestation, signed by `soulesidibe/Loop/.github/workflows/release.yml` on a GitHub hosted runner. When `gh attestation verify` cannot read the attestations with the tap's token, it checks the bundle of the public attestations API instead. After the rewrite it checks that each `url` and `sha256` changed once and the formula still parses, then commits as `github-actions[bot]`.
+  - The tap's `main` has a ruleset that blocks deletion and force pushes, and requires no pull request, so the bump can push.
 
 ### Lanes
 
@@ -114,7 +121,7 @@ A tagged release installs on a clean Mac and on a Linux machine with the one lin
 - The `runtime/` lookup is tested on the generated start script: with a fake `runtime/bin/java`, with only `JAVA_HOME`, with only `PATH`.
 - The release workflow is proven by its dry run, then by the `0.5.0` release, then by a patch release from a later push and a docs only push that starts none.
 - The platform archives (r1-03) are checked by `bundle-runtime.sh` on each platform's own runner before upload, by the dry run, then by the first release that holds them. `BundleRuntimeScriptTest` runs the module check on the shipped jars and on a jar that needs `java.compiler`, which must fail. `StartScriptTest` checks that a Java 25 `runtime/` starts while `JAVA_HOME` is a Java 20 home. Running an archive on a Mac with no Java, and on an Intel Mac, stays a judgment.
-- The formula is proven by `brew install --build-from-source`, `brew test` and `brew audit --strict` on the tap.
+- The formula is proven on the tap by `brew install soulesidibe/tap/loop`, `brew test`, `brew audit --strict --online` and `brew livecheck`, after the bump workflow, run by hand from the formula one version back, wrote the release's `url` and `sha256` values (amended 2026-12-14, r1-05). The tap's first commit held the formula at the previous version with placeholder checksums, so `main` keeps no downgrade commit. A Loop run from the Homebrew install, with the `command` runner, shows the agent's `loop tool` calls reach the broker. Running the install on a Mac with no Java at all stays a judgment.
 
 ## Out of scope
 
