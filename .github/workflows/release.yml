@@ -18,11 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  release-build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       tar_sha256: ${{ steps.package.outputs.tar_sha256 }}
@@ -42,7 +43,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          cache-read-only: true
+          cache-disabled: true
 
       - name: Compute version and tag commit locally
         id: version
@@ -50,6 +51,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Release dry runs must run from main (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+
+          err_file=$(mktemp)
+          trap 'rm -f "$err_file"' EXIT
 
           # Find the highest bare semver tag reachable from HEAD.
           last_tag=$(git tag --merged HEAD --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
@@ -75,17 +84,18 @@ jobs:
                 pulls_json=""
                 matched=""
                 for attempt in 1 2 3 4; do
-                  if pulls_json=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" 2>&1); then
-                    matched=$(jq -c --arg sha "$sha" '
-                      [.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "main")]
-                    ' <<< "$pulls_json")
-                    if [ "$(jq 'length' <<< "$matched")" -gt 0 ]; then
-                      break
-                    fi
+                  : > "$err_file"
+                  if pulls_json=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" 2>"$err_file") && \
+                     matched=$(jq -c --arg sha "$sha" '
+                       [.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "main")]
+                     ' <<< "$pulls_json" 2>>"$err_file") && \
+                     [ "$(jq 'length' <<< "$matched" 2>>"$err_file")" -gt 0 ]; then
+                    break
                   fi
                   if [ "$attempt" -eq 4 ]; then
                     echo "Failed to find a merged pull request targeting main for commit ${sha}" >&2
-                    echo "Last API response: ${pulls_json}" >&2
+                    echo "Last API stdout: ${pulls_json}" >&2
+                    echo "Last API stderr: $(cat "$err_file")" >&2
                     exit 1
                   fi
                   sleep $((attempt * 2))
@@ -114,10 +124,11 @@ jobs:
 
               if [ -n "$highest_milestone" ]; then
                 if [ "$((10#$major))" -ne 0 ] || [ "$highest_milestone" -le "$((10#$minor))" ]; then
-                  echo "Merged release/m${highest_milestone} does not advance past ${last_tag}" >&2
-                  exit 1
+                  echo "::warning::Merged release/m${highest_milestone} does not advance past ${last_tag}; bumping patch instead."
+                  version="${major}.${minor}.$((10#$patch + 1))"
+                else
+                  version="0.${highest_milestone}.0"
                 fi
-                version="0.${highest_milestone}.0"
               else
                 version="${major}.${minor}.$((10#$patch + 1))"
               fi
@@ -189,9 +200,9 @@ jobs:
           path: ${{ runner.temp }}/release-artifact
           if-no-files-found: error
 
-  publish:
+  release-publish:
     if: github.event_name == 'push'
-    needs: build
+    needs: release-build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     environment: release
@@ -209,9 +220,9 @@ jobs:
       - name: Verify artifact digests and tag availability
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
-          EXPECTED_TAR_SHA256: ${{ needs.build.outputs.tar_sha256 }}
-          EXPECTED_ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+          EXPECTED_VERSION: ${{ needs.release-build.outputs.version }}
+          EXPECTED_TAR_SHA256: ${{ needs.release-build.outputs.tar_sha256 }}
+          EXPECTED_ZIP_SHA256: ${{ needs.release-build.outputs.zip_sha256 }}
         run: |
           set -euo pipefail
           version=$(tr -d '\r\n' < release-dist/version.txt)
@@ -255,12 +266,12 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            release-dist/loop-${{ needs.build.outputs.version }}.tar.gz
-            release-dist/loop-${{ needs.build.outputs.version }}.zip
+            release-dist/loop-${{ needs.release-build.outputs.version }}.tar.gz
+            release-dist/loop-${{ needs.release-build.outputs.version }}.zip
 
       - name: Write SHA256SUMS
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.release-build.outputs.version }}
         run: |
           set -euo pipefail
           (
@@ -272,7 +283,7 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.release-build.outputs.version }}
         run: |
           set -euo pipefail
           gh release create "${VERSION}" \
