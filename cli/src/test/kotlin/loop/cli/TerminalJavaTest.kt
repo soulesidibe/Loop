@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * The installed launcher started in a real terminal, on the Java the tests run on (the build's toolchain, Java 21,
  * the lowest the docs state). Mordant queries the terminal only when one is attached, and its FFM backend crashed
  * there on Java 21 before Mordant 3.1.0 (r1-02, #233). Python's `pty` module gives the launcher a pseudo terminal;
- * the test is skipped where `python3` is missing.
+ * the test is skipped where `python3` is missing or where no pseudo terminal can be opened, as in a sandbox.
  */
 class TerminalJavaTest {
     @Test
@@ -30,16 +30,27 @@ class TerminalJavaTest {
                 }.start()
         val output = process.inputStream.bufferedReader().readText()
         check(process.waitFor(60, TimeUnit.SECONDS)) { "bin/loop did not exit" }
+        assumeTrue(process.exitValue() != NO_PTY, "no pseudo terminal to open:\n$output")
 
         assertEquals(0, process.exitValue(), "on the Java at $javaHome:\n$output")
         assertTrue(output.trim().startsWith("loop "), "on the Java at $javaHome:\n$output")
     }
 
     private companion object {
-        /** Runs argv[1:] on a new pseudo terminal, copies what it prints, and exits with its exit code. */
+        /** The exit code of [PTY_RUN] when it cannot open a pseudo terminal. */
+        const val NO_PTY = 77
+
+        /**
+         * Runs argv[1:] on a new pseudo terminal, copies what it prints, and exits with its exit code, or with
+         * [NO_PTY] when no pseudo terminal can be opened.
+         */
         const val PTY_RUN = """
 import os, pty, sys
-pid, fd = pty.fork()
+try:
+    pid, fd = pty.fork()
+except OSError as e:
+    print(e)
+    sys.exit(77)
 if pid == 0:
     os.execv(sys.argv[1], sys.argv[1:])
 while True:
