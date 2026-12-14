@@ -11,6 +11,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Java](#java)
 3. [Known limits](#known-limits)
 4. [Running Loop on its own issues](#running-loop-on-its-own-issues)
+   - [Check the machine with loop doctor](#check-the-machine-with-loop-doctor)
    - [The sandbox block](#the-sandbox-block)
      - [The network allow list](#the-network-allow-list)
      - [The sandbox environment](#the-sandbox-environment)
@@ -104,6 +105,8 @@ Loop's own [`WORKFLOW.md`](../WORKFLOW.md) dispatches `open` GitHub issues on `s
    ```
 
    The shell that starts the run needs `LOOP_PR_TOKEN` set, see [the token](#the-token), unless `WORKFLOW.md` names the token as `keychain:<service>`, see [a token in the Keychain](#a-token-in-the-keychain).
+
+   On a new machine, run `~/.loop/install/bin/loop doctor /path/to/Loop/WORKFLOW.md` first, see [check the machine with loop doctor](#check-the-machine-with-loop-doctor).
 4. See what the run is doing with `~/.loop/install/bin/loop status /path/to/Loop/WORKFLOW.md`, from any terminal. Follow the Attempt with `~/.loop/install/bin/loop trace <identifier>`. Since m3-01 a verified issue ends merged and `done`, or waits for `loop approve`, see [Loop mode](#loop-mode-on-loops-own-backlog).
 5. Stop with `~/.loop/install/bin/loop stop /path/to/Loop/WORKFLOW.md`, or Ctrl+C in the terminal that runs it. To let the running issues finish first, drain the run instead, see [drain before a stop](#drain-before-a-stop).
 
@@ -116,6 +119,22 @@ Loop's own `WORKFLOW.md` uses the plain hooks of [`workspaces.md`](workspaces.md
 Since m5-17 `clone` is the default of `workspace.git` on a git repository, and `hooks`, a git worktree made by the hooks, on any other folder; `hooks` stays a value a workflow can write. A worktree left by `hooks` mode is refused in clone mode, naming the mode and the fix (`write workspace.git: hooks until it is delivered, or in the project run git worktree remove --force <path>`), see [a worktree left when the mode turns to clone](workspaces.md#a-worktree-left-when-the-mode-turns-to-clone). Loop's own workflow writes `git: clone`, as a hardened workflow should, and `sandbox.kind: seatbelt` requires it.
 
 Workspaces live in `workspaces/` at the repository root, which is gitignored. The agent keeps its progress file and evidence in `.scratch/<identifier>/` inside its workspace, also gitignored, so they are never committed.
+
+### Check the machine with loop doctor
+
+`loop doctor [path-to-WORKFLOW.md]` (r1-06) lists everything `loop run` would miss on this machine in one go, instead of one failed command at a time. It runs read only checks and prints one line per check: `ok`, `warn` or `fail`, the check's name and what it found, and for a line that is not `ok` the command or step that fixes it. It changes nothing, starts no model turn, writes nothing to a tracker and never prints a secret value. It exits 1 when a check fails and 0 otherwise, warnings included. Without an argument it uses `./WORKFLOW.md` when present; with no workflow only the machine wide checks run, and it says so.
+
+| Check | What it looks at | `warn` or `fail` |
+|---|---|---|
+| `loop`, `java` | The version of Loop, the Java it runs on, its version and home, and where it came from: `runtime` (the install's `runtime/`), `JAVA_HOME` or `PATH`, as `bin/loop` picks it ([Java](#java)) | `fail` under Java 21 |
+| `git`, `gh` | Each on the `PATH` and its version. `gh` only when the workflow has a GitHub tracker | `fail` without `git`, `warn` without `gh` |
+| `keychain:<service>` | Loop's keychain file exists, unlocks with the empty password and holds the item | `fail`, with `loop keychain init` or `loop keychain set <service>` as the fix. Off macOS a `keychain:` reference fails |
+| `$NAME` | Each variable the workflow references for a secret is set and not blank | `fail` |
+| `workflow`, `tracker <id>` | The startup checks `loop run` makes before it dispatches, through the same code, then one read only request to each tracker, its issues in its active states | `fail` with the message of the check, `warn` with the warnings of the startup checks and the unknown keys `loop run` warns about |
+| `disk` | The free disk under `workspace.root`, or under `LOOP_HOME` with no workflow | `warn` under 5 GB, `fail` under 1 GB |
+| `caffeinate` | On macOS, `caffeinate` on the `PATH`, which keeps the Mac awake during a run ([sleep while work runs](#sleep-while-work-runs)) | `warn` |
+
+The checks of the runner's CLI, its version and its sign in are not part of it yet (r1-10, #419). `loop run` still makes those at startup.
 
 ### The sandbox block
 
