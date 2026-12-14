@@ -1,6 +1,6 @@
 # Loop: plan
 
-Status: validated plan, revised after the review of 2026-11-05 and the grilling of 2026-11-06 (terms in [`CONTEXT.md`](../CONTEXT.md), decisions in [`docs/adr/`](adr/)). M1 is done (2026-11-11), M2 is done (2026-11-14), M3 is done (2026-11-18). M4 is done (2026-11-30, closed with m4-45 after its exit wave of 2026-11-27 and the manager skill retired the same day); its spec is [`.loop/specs/loop-m4.md`](../.loop/specs/loop-m4.md). The M5 spec is [`.loop/specs/loop-m5.md`](../.loop/specs/loop-m5.md); its first issues (m5-00, m5-01) are in `.loop/issues/`, and m5-02 to m5-38 are GitHub issues #115 to #151. R1, ready to install builds, comes after M5; its spec is [`.loop/specs/loop-releases.md`](../.loop/specs/loop-releases.md) and its issues r1-01 to r1-10 are GitHub issues.
+Status: validated plan, revised after the review of 2026-11-05 and the grilling of 2026-11-06 (terms in [`CONTEXT.md`](../CONTEXT.md), decisions in [`docs/adr/`](adr/)). M1 is done (2026-11-11), M2 is done (2026-11-14), M3 is done (2026-11-18). M4 is done (2026-11-30, closed with m4-45 after its exit wave of 2026-11-27 and the manager skill retired the same day); its spec is [`.loop/specs/loop-m4.md`](../.loop/specs/loop-m4.md). M5 is done (2026-12-13); its spec is [`.loop/specs/loop-m5.md`](../.loop/specs/loop-m5.md), its first issues (m5-00, m5-01) are in `.loop/issues/`, and the rest are GitHub issues from #115. R1, ready to install builds, is in progress; its spec is [`.loop/specs/loop-releases.md`](../.loop/specs/loop-releases.md) and its issues r1-01 to r1-10 are GitHub issues.
 
 > Ids such as `m3-29` (milestone 3, issue 29) or `bl-134` (backlog issue 134) name Loop's own issues. Open ones are in [`.loop/issues/`](../.loop/issues/). Finished ones were kept out of this repository when it went public, so their ids remain only as history. Pull request numbers up to #119 (for example "pull request #115") refer to the old private repository, not to this one. "The pilot app" is a private iOS app used to prove Loop on real work.
 
@@ -947,7 +947,7 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 
 ### R1. Ready to install builds (after M5)
 - Tagged releases from pushes to `main`, platform archives with a bundled Java runtime, a one line installer, an optional Homebrew tap, and the first run commands for a new user: `loop doctor`, `loop keychain list` and `remove`, and `loop init`.
-- Spec: [Loop, ready to install builds (R1)](../.loop/specs/loop-releases.md), issues r1-01 to r1-10. A milestone of its own, outside the M numbering, so M6 to M8 keep their numbers.
+- Spec: [Loop, ready to install builds (R1)](../.loop/specs/loop-releases.md), issues r1-01 to r1-10. A milestone of its own, outside the M numbering, so M6 to M10 keep their numbers.
 - **Exit:** a tagged release installs on a clean Mac and on a Linux machine with the one line installer; there `loop init` writes a starter `WORKFLOW.md`, `loop doctor` passes and `loop run` starts.
 
 ### M6. Manager agents and memory across issues
