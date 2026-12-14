@@ -11,6 +11,7 @@ Written 2026-11-16 in issue m3-05. Terms follow [`CONTEXT.md`](../../CONTEXT.md)
 3. [Startup check](#startup-check)
 4. [How it runs](#how-it-runs)
 5. [Capabilities](#capabilities)
+6. [Loop doctor](#loop-doctor)
 
 ## Configuration
 
@@ -63,3 +64,7 @@ What `CommandRunner.capabilities` declares (m3-06, see [runner capabilities](../
 | `cost` | false | A script reports no cost. |
 | `occupancy` | false | A script reports no `context_usage`, so Loop can enforce only the prompt limit and a turn cap. `loop run` says so at startup and `loop status` under each running attempt, see [m3-09](../spec-decisions.md#peak-occupancy-and-runners-without-occupancy-extension-m3-09). The runner names no model, so its prompt limit is `context.prompt_limit` of the smallest window in `context.windows`, see [m3-13](../spec-decisions.md#prompt-tokens-and-prompt-limit-extension-m3-13). |
 | `sandbox` | false | The script runs as the same OS user, unconfined. |
+
+## Loop doctor
+
+`CommandRunnerProvider.doctor` gives `loop doctor` one `ok` line, `runner command` (r1-10): the runner runs a shell command of the operator's with `sh -c`, which brings no CLI, version or sign in of its own for Loop to check. See [plugins](README.md#runner-checks-of-loop-doctor).
