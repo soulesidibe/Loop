@@ -29,6 +29,15 @@ jobs:
       tar_sha256: ${{ steps.package.outputs.tar_sha256 }}
       zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
     steps:
+      - name: Check dry run runs from main
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Release dry runs must run from main (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -51,11 +60,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "Release dry runs must run from main (got ${GITHUB_REF})" >&2
-            exit 1
-          fi
 
           err_file=$(mktemp)
           trap 'rm -f "$err_file"' EXIT
