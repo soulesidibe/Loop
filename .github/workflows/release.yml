@@ -204,29 +204,117 @@ jobs:
           path: ${{ runner.temp }}/release-artifact
           if-no-files-found: error
 
-  release-publish:
-    if: github.event_name == 'push'
+  # r1-03 (#237): one job per platform, each on a runner of its own platform, adds a Java 25 jlink runtime to the
+  # archive release-build made and checks it runs there. Four jobs rather than a matrix: a matrix shares one outputs
+  # map, so each leg would overwrite the others' digests, and a single job can be rerun when a runner is not acquired.
+  release-runtime-macos-arm64:
+    needs: release-build
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: bundle
+        uses: ./.github/actions/bundle-runtime
+        with:
+          platform: macos-arm64
+          version: ${{ needs.release-build.outputs.version }}
+          tar-sha256: ${{ needs.release-build.outputs.tar_sha256 }}
+
+  release-runtime-macos-x64:
+    needs: release-build
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: bundle
+        uses: ./.github/actions/bundle-runtime
+        with:
+          platform: macos-x64
+          version: ${{ needs.release-build.outputs.version }}
+          tar-sha256: ${{ needs.release-build.outputs.tar_sha256 }}
+
+  release-runtime-linux-arm64:
     needs: release-build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    environment: release
+    timeout-minutes: 20
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
     steps:
-      - name: Download release artifact
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: bundle
+        uses: ./.github/actions/bundle-runtime
+        with:
+          platform: linux-arm64
+          version: ${{ needs.release-build.outputs.version }}
+          tar-sha256: ${{ needs.release-build.outputs.tar_sha256 }}
+
+  release-runtime-linux-x64:
+    needs: release-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: bundle
+        uses: ./.github/actions/bundle-runtime
+        with:
+          platform: linux-x64
+          version: ${{ needs.release-build.outputs.version }}
+          tar-sha256: ${{ needs.release-build.outputs.tar_sha256 }}
+
+  # Checks every archive against the digest its job reported, in dry runs too, before anything waits for approval.
+  release-verify:
+    needs:
+      - release-build
+      - release-runtime-macos-arm64
+      - release-runtime-macos-x64
+      - release-runtime-linux-arm64
+      - release-runtime-linux-x64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-archives
+          pattern: release-*
+          merge-multiple: true
           path: release-dist
 
-      - name: Verify artifact digests and tag availability
+      - name: Verify artifact digests
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXPECTED_VERSION: ${{ needs.release-build.outputs.version }}
           EXPECTED_TAR_SHA256: ${{ needs.release-build.outputs.tar_sha256 }}
           EXPECTED_ZIP_SHA256: ${{ needs.release-build.outputs.zip_sha256 }}
+          EXPECTED_MACOS_ARM64_SHA256: ${{ needs.release-runtime-macos-arm64.outputs.sha256 }}
+          EXPECTED_MACOS_X64_SHA256: ${{ needs.release-runtime-macos-x64.outputs.sha256 }}
+          EXPECTED_LINUX_ARM64_SHA256: ${{ needs.release-runtime-linux-arm64.outputs.sha256 }}
+          EXPECTED_LINUX_X64_SHA256: ${{ needs.release-runtime-linux-x64.outputs.sha256 }}
         run: |
           set -euo pipefail
           version=$(tr -d '\r\n' < release-dist/version.txt)
@@ -239,21 +327,91 @@ jobs:
             exit 1
           fi
 
-          tar_file="release-dist/loop-${version}.tar.gz"
-          zip_file="release-dist/loop-${version}.zip"
-          test -f "$tar_file"
-          test -f "$zip_file"
+          check() {
+            local name=$1 expected=$2 actual
+            test -f "release-dist/${name}"
+            if [ -z "$expected" ]; then
+              echo "No digest reported for ${name}" >&2
+              exit 1
+            fi
+            actual=$(sha256sum "release-dist/${name}" | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then
+              echo "${name} SHA-256 mismatch: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+          }
+          check "loop-${version}.tar.gz" "$EXPECTED_TAR_SHA256"
+          check "loop-${version}.zip" "$EXPECTED_ZIP_SHA256"
+          check "loop-${version}-macos-arm64.tar.gz" "$EXPECTED_MACOS_ARM64_SHA256"
+          check "loop-${version}-macos-x64.tar.gz" "$EXPECTED_MACOS_X64_SHA256"
+          check "loop-${version}-linux-arm64.tar.gz" "$EXPECTED_LINUX_ARM64_SHA256"
+          check "loop-${version}-linux-x64.tar.gz" "$EXPECTED_LINUX_X64_SHA256"
 
-          actual_tar_sha256=$(sha256sum "$tar_file" | awk '{print $1}')
-          actual_zip_sha256=$(sha256sum "$zip_file" | awk '{print $1}')
-          if [ "$actual_tar_sha256" != "$EXPECTED_TAR_SHA256" ]; then
-            echo "Tarball SHA-256 mismatch: expected ${EXPECTED_TAR_SHA256}, got ${actual_tar_sha256}" >&2
+  release-publish:
+    if: github.event_name == 'push'
+    needs:
+      - release-build
+      - release-runtime-macos-arm64
+      - release-runtime-macos-x64
+      - release-runtime-linux-arm64
+      - release-runtime-linux-x64
+      - release-verify
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-dist
+
+      - name: Verify artifact digests and tag availability
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_VERSION: ${{ needs.release-build.outputs.version }}
+          EXPECTED_TAR_SHA256: ${{ needs.release-build.outputs.tar_sha256 }}
+          EXPECTED_ZIP_SHA256: ${{ needs.release-build.outputs.zip_sha256 }}
+          EXPECTED_MACOS_ARM64_SHA256: ${{ needs.release-runtime-macos-arm64.outputs.sha256 }}
+          EXPECTED_MACOS_X64_SHA256: ${{ needs.release-runtime-macos-x64.outputs.sha256 }}
+          EXPECTED_LINUX_ARM64_SHA256: ${{ needs.release-runtime-linux-arm64.outputs.sha256 }}
+          EXPECTED_LINUX_X64_SHA256: ${{ needs.release-runtime-linux-x64.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n' < release-dist/version.txt)
+          if [ "$version" != "$EXPECTED_VERSION" ]; then
+            echo "Artifact version '${version}' does not match build output '${EXPECTED_VERSION}'" >&2
             exit 1
           fi
-          if [ "$actual_zip_sha256" != "$EXPECTED_ZIP_SHA256" ]; then
-            echo "Zip SHA-256 mismatch: expected ${EXPECTED_ZIP_SHA256}, got ${actual_zip_sha256}" >&2
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version '${version}'" >&2
             exit 1
           fi
+
+          check() {
+            local name=$1 expected=$2 actual
+            test -f "release-dist/${name}"
+            if [ -z "$expected" ]; then
+              echo "No digest reported for ${name}" >&2
+              exit 1
+            fi
+            actual=$(sha256sum "release-dist/${name}" | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then
+              echo "${name} SHA-256 mismatch: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+          }
+          check "loop-${version}.tar.gz" "$EXPECTED_TAR_SHA256"
+          check "loop-${version}.zip" "$EXPECTED_ZIP_SHA256"
+          check "loop-${version}-macos-arm64.tar.gz" "$EXPECTED_MACOS_ARM64_SHA256"
+          check "loop-${version}-macos-x64.tar.gz" "$EXPECTED_MACOS_X64_SHA256"
+          check "loop-${version}-linux-arm64.tar.gz" "$EXPECTED_LINUX_ARM64_SHA256"
+          check "loop-${version}-linux-x64.tar.gz" "$EXPECTED_LINUX_X64_SHA256"
 
           api_output=$(gh api -i "repos/${GITHUB_REPOSITORY}/git/ref/tags/${version}" 2>&1) && api_rc=0 || api_rc=$?
           http_status=$(printf '%s\n' "$api_output" | awk 'NR==1 {print $2}')
@@ -272,6 +430,10 @@ jobs:
           subject-path: |
             release-dist/loop-${{ needs.release-build.outputs.version }}.tar.gz
             release-dist/loop-${{ needs.release-build.outputs.version }}.zip
+            release-dist/loop-${{ needs.release-build.outputs.version }}-macos-arm64.tar.gz
+            release-dist/loop-${{ needs.release-build.outputs.version }}-macos-x64.tar.gz
+            release-dist/loop-${{ needs.release-build.outputs.version }}-linux-arm64.tar.gz
+            release-dist/loop-${{ needs.release-build.outputs.version }}-linux-x64.tar.gz
 
       - name: Write SHA256SUMS
         env:
@@ -280,7 +442,9 @@ jobs:
           set -euo pipefail
           (
             cd release-dist
-            sha256sum "loop-${VERSION}.tar.gz" "loop-${VERSION}.zip" > SHA256SUMS
+            sha256sum "loop-${VERSION}.tar.gz" "loop-${VERSION}.zip" \
+              "loop-${VERSION}-macos-arm64.tar.gz" "loop-${VERSION}-macos-x64.tar.gz" \
+              "loop-${VERSION}-linux-arm64.tar.gz" "loop-${VERSION}-linux-x64.tar.gz" > SHA256SUMS
           )
           cat release-dist/SHA256SUMS
 
@@ -296,4 +460,8 @@ jobs:
             --generate-notes \
             "release-dist/loop-${VERSION}.tar.gz" \
             "release-dist/loop-${VERSION}.zip" \
+            "release-dist/loop-${VERSION}-macos-arm64.tar.gz" \
+            "release-dist/loop-${VERSION}-macos-x64.tar.gz" \
+            "release-dist/loop-${VERSION}-linux-arm64.tar.gz" \
+            "release-dist/loop-${VERSION}-linux-x64.tar.gz" \
             "release-dist/SHA256SUMS"
