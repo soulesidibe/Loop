@@ -123,6 +123,8 @@ class InternalErrorTest {
                 "agy",
                 "init",
                 "set",
+                "list",
+                "remove",
             ),
             found.map { it.commandName },
         )
