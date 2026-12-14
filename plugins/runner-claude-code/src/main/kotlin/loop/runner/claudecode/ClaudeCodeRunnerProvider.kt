@@ -4,9 +4,11 @@ import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
 import loop.api.DenyEntry
 import loop.api.PluginProfile
+import loop.api.RunnerDoctorCheck
 import loop.api.RunnerProvider
 import loop.api.RunnerSandbox
 import loop.runner.process.DeniedCommands
+import loop.runner.process.RunnerDoctor
 import java.nio.file.Path
 
 /**
@@ -53,4 +55,17 @@ class ClaudeCodeRunnerProvider : RunnerProvider {
             addedEnv = env.addedEnv,
             runnerSandbox = sandbox,
         )
+
+    /** The CLI, version and sign in checks of `loop doctor` (r1-10), see [ClaudeCodeDoctor]. */
+    override fun doctor(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        sandbox: RunnerSandbox?,
+    ): List<RunnerDoctorCheck> =
+        ClaudeCodeDoctor(
+            ClaudeCodeSettings.of(config),
+            RunnerDoctor.env(env, ClaudeCodeSettings.RUNTIME_ENV_NAMES),
+            sandbox,
+            env.hostEnv,
+        ).checks()
 }

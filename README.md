@@ -21,7 +21,7 @@ Loop implements the [Symphony service specification](docs/symphony/README.md) an
 
 ## Status
 
-Loop is pre 1.0 and changes quickly. Its first four milestones (the Symphony core, verification and delivery, plugins and context control, and parallel production on real projects) are done. The fifth, permissions hardening, is in progress. The plan is in [`docs/PLAN.md`](docs/PLAN.md).
+Loop is pre 1.0 and changes quickly. Its first five milestones (the Symphony core, verification and delivery, plugins and context control, parallel production on real projects, and permissions hardening) are done. R1, ready to install builds, is in progress. The plan is in [`docs/PLAN.md`](docs/PLAN.md).
 
 What works today:
 
@@ -35,13 +35,29 @@ What works today:
 ## Requirements
 
 - macOS (for `sandbox.kind: seatbelt` and `loop keychain`) or Linux (`sandbox.kind: none`).
-- Java 21 or later. `bin/loop` uses `runtime/bin/java` inside the install when there is one, then `JAVA_HOME`, then `java` on the `PATH`, and never sets `JAVA_HOME` for your agents. It stops with a message naming the Java it found when that Java is older than 21.
+- Java 21 or later, only to build from source or to run the platform independent archive. The one line installer brings its own Java runtime. `bin/loop` uses `runtime/bin/java` inside the install when there is one, then `JAVA_HOME`, then `java` on the `PATH`, and never sets `JAVA_HOME` for your agents. It stops with a message naming the Java it found when that Java is older than 21.
 - git.
 - At least one agent CLI: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), or the Antigravity CLI (`agy`) for Gemini via the `acp` runner.
 
 Agents run unattended with their permission prompts off. On macOS, `sandbox.kind: seatbelt` isolates agents, checks, holdout checks, and workspace hooks with per-runtime agent homes, an unreadable token keychain, and a network allow-list proxy (see [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) and [`SECURITY.md`](SECURITY.md)). Under `sandbox.kind: none` (required on Linux or with the `command` runner), agents run unsandboxed with your user's access.
 
 ## Install
+
+On macOS or Linux, arm64 or x64:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/soulesidibe/Loop/main/install.sh | sh
+```
+
+The installer downloads the archive of your platform from the latest release, with its own Java runtime, checks it against the release's `SHA256SUMS` (and its build provenance attestation when `gh` is installed and signed in), and installs it in `~/.loop/releases/<version>/`. It points `~/.loop/current` at that release, links `~/.local/bin/loop` to it, and adds `~/.local/bin` to your shell profile when it is not on your `PATH`. Run it again to upgrade. It keeps older releases, and refuses to upgrade while a run is live: stop it with `loop stop` first.
+
+Settings, all optional: `LOOP_VERSION` installs a given release, such as `0.5.2`; `LOOP_HOME` replaces `~/.loop`; `LOOP_RELEASE_BASE_URL` replaces the GitHub release URL (a mirror, or a `file://` folder), and then needs `LOOP_VERSION`. For example:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/soulesidibe/Loop/main/install.sh | LOOP_VERSION=0.5.2 sh
+```
+
+### From source
 
 ```sh
 git clone https://github.com/soulesidibe/loop.git
@@ -154,7 +170,7 @@ This minimal workflow runs no verification checks. For real projects, add `kinds
 | `loop run [WORKFLOW.md]` | Poll the tracker and start an attempt for each eligible issue. `--once` runs one tick and exits. |
 | `loop stop [WORKFLOW.md]` | Stop the project's live run, keeping its workspaces. |
 | `loop drain [WORKFLOW.md]` | Let running attempts finish, start nothing new, then stop the run. |
-| `loop status [WORKFLOW.md]` | Show running, retrying, waiting, and parked issues, sandbox mode, and branch protection status. `--full-ids` prints full ids. |
+| `loop status [WORKFLOW.md]` | Show running, retrying, waiting, and parked issues, sandbox mode, and branch protection status. `--full-ids` prints full ids. `--live-runs` only checks every project under `LOOP_HOME` and exits 2 while a run is live. |
 
 ### Setup and authentication
 
@@ -165,6 +181,7 @@ This minimal workflow runs no verification checks. For real projects, add `kinds
 | `loop keychain set <service> [WORKFLOW.md]` | Read a token from standard input and store it in Loop's keychain file for `keychain:<service>` references in `WORKFLOW.md`. At a terminal it first says which fine grained GitHub token to make, then it names the keys of the workflow (`./WORKFLOW.md` by default) that already reference the service, or prints an example line. |
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
+| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow (the startup checks of `loop run` and one read only request per tracker), the free disk and `caffeinate`, printing `ok`, `warn` or `fail` per check with the fix. Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
 ### Human actions

@@ -20,6 +20,7 @@ Written 2026-11-16 in issue m3-17, the first slice of the Codex lane: the runner
 12. [Occupancy and rotation](#occupancy-and-rotation)
 13. [Sandbox](#sandbox)
 14. [Capabilities](#capabilities)
+15. [Loop doctor](#loop-doctor)
 
 ## Configuration
 
@@ -295,3 +296,7 @@ What `CodexAppServerRunner.capabilities` declares (m3-06, see [runner capabiliti
 | `cost` | false | Codex reports no cost, so dollar budgets do not hold for this runner (m3-21). |
 | `occupancy` | true | From the `last` usage of the session's thread (m3-23), see [occupancy](#occupancy-and-rotation). |
 | `sandbox` | true | Since m5-21: given the host's sandbox, every app server and `loop tool mcp` child starts wrapped in the agent profile and the runner reports its denials, see [sandbox](#sandbox). The thread keeps `danger-full-access`, since Loop's profile is the boundary. Without a sandbox the guards are the approval rules, see [guards](#guards). |
+
+## Loop doctor
+
+`CodexAppServerRunnerProvider.doctor` gives `loop doctor` three lines (r1-10, `CodexDoctor`), none of which starts a model turn: `runner codex-app-server cli`, the first word of `runners.codex.command` on the `PATH` of the agent env, with the install step as the fix when it is missing; `runner codex-app-server version`, `codex --version` against the major of the pinned `codex-cli`, the rule the `initialize` answer is held to, a `fail` also when no version can be read; and `runner codex-app-server sign in`. Under `sandbox.kind: seatbelt` the sign in line checks the agent login `auth.json` of `codex-home` by its existence only, and that no entry there is a link, as the start refusal does, `loop sign-in codex` the fix. Under `none` it runs `codex login status`, which reads the local login; `codex login` is the fix. See [plugins](README.md#runner-checks-of-loop-doctor).
