@@ -6,7 +6,9 @@ import loop.api.PluginProfile
 import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.api.RunnerConfigException
+import loop.api.RunnerDoctorCheck
 import loop.api.RunnerProvider
+import loop.api.RunnerSandbox
 import java.nio.file.Path
 
 /**
@@ -33,6 +35,23 @@ class CommandRunnerProvider : RunnerProvider {
             hostEnv = env.hostEnv,
             allowedEnvNames = env.allowedEnvNames,
             addedEnv = env.addedEnv,
+        )
+
+    /**
+     * The one `loop doctor` line of the command runner (r1-10): it runs a shell command of the operator's with `sh -c`,
+     * which brings no CLI, version or sign in of its own for Loop to check, so the line passes and says so.
+     */
+    override fun doctor(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        sandbox: RunnerSandbox?,
+    ): List<RunnerDoctorCheck> =
+        listOf(
+            RunnerDoctorCheck(
+                RunnerDoctorCheck.Status.OK,
+                "",
+                "runs runners.command.command with sh -c, with no CLI, version or sign in of its own to check",
+            ),
         )
 
     /** `runners.command.command`, kept verbatim, `$` and `~` included. */
