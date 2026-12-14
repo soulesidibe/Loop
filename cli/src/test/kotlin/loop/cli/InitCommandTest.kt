@@ -1,0 +1,483 @@
+package loop.cli
+
+import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.parameters.arguments.argument
+import com.github.ajalt.clikt.testing.CliktCommandTestResult
+import com.github.ajalt.clikt.testing.test
+import loop.core.secrets.KeychainSecrets
+import loop.core.template.TemplateEngine
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
+import kotlin.io.path.isDirectory
+import kotlin.io.path.readText
+import kotlin.io.path.setPosixFilePermissions
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
+
+/**
+ * r1-08: `loop init` writes a commented starter `WORKFLOW.md` from what it finds in the folder, the git remote, the agent
+ * CLIs on the `PATH` and the build files, then runs `loop doctor` on it. The `PATH` is a fake lookup and the doctor a
+ * stand in, so no test depends on the machine that runs it; one test runs the real doctor.
+ */
+class InitCommandTest {
+    @TempDir
+    lateinit var root: Path
+
+    private val project: Path by lazy { root.resolve("widgets").createDirectories() }
+    private val home: Path by lazy { root.resolve("home").createDirectories() }
+    private val loopHome: Path by lazy { root.resolve("loop-home").createDirectories() }
+    private val keychainFile: Path by lazy { home.resolve("Library/Keychains/${KeychainSecrets.DEFAULT_FILE_NAME}") }
+
+    private val token = "github_pat_r108InitToken0123456789abcdefghijkl"
+
+    private val repo by lazy { TestRepo(project, home) }
+
+    private val gitEnv: Map<String, String> by lazy { repo.env + ("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin")) }
+
+    private fun gitRepository(remote: String? = null) {
+        repo.init(seed = false)
+        if (remote != null) repo.git("remote", "add", "origin", remote)
+    }
+
+    /** The fake `security`: unlocks any file and answers every item with [token], or with no item when [itemExists] is false. */
+    private fun security(itemExists: Boolean = true): Path =
+        root.resolve("fake-security-$itemExists").also { script ->
+            script.writeText(
+                """
+                |#!/bin/sh
+                |if [ "${'$'}1" = unlock-keychain ]; then exit 0; fi
+                |if [ "$itemExists" = true ]; then printf '%s\n' "$token"; exit 0; fi
+                |echo "security: The specified item could not be found in the keychain." >&2
+                |exit 44
+                |
+                """.trimMargin(),
+            )
+            script.setPosixFilePermissions(permissions("rwx------"))
+        }
+
+    private fun keychainFileExists() {
+        keychainFile.parent.createDirectories()
+        if (!Files.exists(keychainFile)) keychainFile.createFile()
+    }
+
+    private fun host(
+        osName: String,
+        env: Map<String, String> = emptyMap(),
+        security: Path = security(),
+    ): Host {
+        val processEnv = gitEnv + mapOf("LOOP_HOME" to loopHome.toString()) + env
+        return Host(
+            env = processEnv,
+            launcherProperty = null,
+            userHome = home.toString(),
+            loopVersion = "0.5.0",
+            workingDir = project,
+            keychain = KeychainSecrets(security = security, env = processEnv, file = keychainFile),
+            osName = osName,
+        )
+    }
+
+    /** What the doctor stand in got, the path of the workflow, once per run. */
+    private val doctorRuns = mutableListOf<String>()
+
+    private inner class FakeDoctor : CliktCommand(name = "doctor") {
+        private val path by argument()
+
+        override fun run() {
+            doctorRuns += path
+            echo("doctor checked $path")
+        }
+    }
+
+    private fun init(
+        vararg args: String,
+        osName: String = MAC,
+        tools: Set<String> = setOf("claude"),
+        env: Map<String, String> = emptyMap(),
+        stdin: String = "",
+        security: Path = security(),
+        doctor: ((Host) -> CliktCommand)? = null,
+    ): CliktCommandTestResult {
+        val host = host(osName, env, security)
+        val command =
+            InitCommand(
+                host,
+                tool = { name -> if (name in tools) Path.of("/usr/local/bin/$name") else null },
+                doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
+            )
+        return command.test(args.toList(), stdin = stdin)
+    }
+
+    private val workflow: Path get() = project.resolve("WORKFLOW.md")
+
+    private fun written(): String = workflow.readText()
+
+    /** The workflow, loaded with the startup checks `loop run` makes, the same [StartupChecks]; fails the test with the reason. */
+    private fun assertLoads(
+        osName: String,
+        env: Map<String, String> = emptyMap(),
+    ) {
+        val host = host(osName, env)
+        val loaded = StartupChecks(host, TemplateEngine()).load(host.workflowLoader(), workflow)
+        loaded.exceptionOrNull()?.let { fail("${(it as? StartupFailure)?.sentence ?: it}\n${written()}") }
+    }
+
+    private fun assertNoAutoMerge() {
+        val text = written()
+        assertFalse(Regex("""policy:\s*auto""").containsMatchIn(text), text)
+        assertFalse("auto_merge" in text, text)
+    }
+
+    @Test
+    fun `a GitHub remote gives the github tracker of its repository, which loads`() {
+        project.resolve("settings.gradle.kts").writeText("rootProject.name = \"widgets\"\n")
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        val text = written()
+        assertContains(text, "  kind: github\n")
+        assertContains(text, "    repo: acme/widgets\n")
+        assertContains(text, "    token: keychain:github-token\n")
+        assertContains(text, "  required_labels: [ready-for-agent]\n")
+        assertContains(text, "      policy: human\n")
+        assertFalse("pull_request:" in text, text)
+        assertLoads(MAC)
+        assertNoAutoMerge()
+    }
+
+    @Test
+    fun `an https GitHub remote is read too`() {
+        gitRepository("https://github.com/acme/widgets.git")
+
+        init("--yes")
+
+        assertContains(written(), "    repo: acme/widgets\n")
+    }
+
+    @Test
+    fun `no remote gives the files tracker under loop issues, and the folder`() {
+        gitRepository()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        val text = written()
+        assertContains(text, "  kind: files\n")
+        assertContains(text, "    dir: .loop/issues\n")
+        assertFalse("github" in text, text)
+        assertFalse("pull_request" in text, text)
+        assertTrue(project.resolve(".loop/issues").isDirectory())
+        assertLoads(MAC)
+        assertNoAutoMerge()
+    }
+
+    @Test
+    fun `a remote off GitHub gives the files tracker`() {
+        gitRepository("git@gitlab.com:acme/widgets.git")
+
+        init("--yes")
+
+        assertContains(written(), "  kind: files\n")
+    }
+
+    @Test
+    fun `a Gradle project checks with gradlew build`() {
+        project.resolve("build.gradle.kts").writeText("")
+        gitRepository()
+
+        init("--yes")
+
+        val text = written()
+        assertContains(text, """- { type: command, run: "./gradlew build" }""")
+        // The sandboxed builds get a Gradle home of their own and reach the Gradle hosts.
+        assertContains(text, "GRADLE_USER_HOME: ~/.gradle-loop")
+        assertContains(text, "repo.maven.apache.org:443")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `an npm project checks with npm test`() {
+        project.resolve("package.json").writeText("{}\n")
+        gitRepository()
+
+        init("--yes")
+
+        val text = written()
+        assertContains(text, """- { type: command, run: "npm test" }""")
+        assertContains(text, "registry.npmjs.org:443")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `a Swift package checks with swift test`() {
+        project.resolve("Package.swift").writeText("// swift-tools-version:5.9\n")
+        gitRepository()
+
+        init("--yes")
+
+        assertContains(written(), """- { type: command, run: "swift test" }""")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `an Xcode project gets the placeholder that fails`() {
+        project
+            .resolve("Widgets.xcodeproj")
+            .createDirectories()
+            .resolve("project.pbxproj")
+            .writeText("")
+        gitRepository()
+
+        init("--yes")
+
+        val text = written()
+        assertContains(text, PLACEHOLDER)
+        assertContains(text, "xcodebuild test")
+        assertLoads(MAC)
+        // The placeholder fails, naming what to do, so a first run never passes by accident.
+        val run = ProcessBuilder("sh", "-c", "echo 'set the check command' >&2; exit 1").redirectErrorStream(true).start()
+        assertEquals(
+            "set the check command",
+            run.inputStream
+                .bufferedReader()
+                .readText()
+                .trim(),
+        )
+        assertEquals(1, run.waitFor())
+    }
+
+    @Test
+    fun `no build file gets the placeholder too`() {
+        gitRepository()
+
+        init("--yes")
+
+        assertContains(written(), PLACEHOLDER)
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `codex on the PATH gives the codex app server runner`() {
+        gitRepository()
+
+        init("--yes", tools = setOf("codex", "agy"))
+
+        val text = written()
+        assertContains(text, "  kind: codex-app-server\n")
+        assertContains(text, "    command: codex app-server\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `agy alone on the PATH gives the acp runner with the agy preset`() {
+        gitRepository()
+
+        init("--yes", tools = setOf("agy"))
+
+        val text = written()
+        assertContains(text, "  kind: acp\n")
+        assertContains(text, "    preset: agy\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `no agent CLI on the PATH names claude code with a comment to install it`() {
+        gitRepository()
+
+        val result = init("--yes", tools = emptySet())
+
+        assertEquals(0, result.statusCode, result.output)
+        val text = written()
+        assertContains(text, "  kind: claude-code\n")
+        assertContains(text, "No agent CLI was found on the PATH")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `macOS writes keychain references and the seatbelt sandbox with clone workspaces`() {
+        gitRepository("git@github.com:acme/widgets.git")
+
+        init("--yes")
+
+        val text = written()
+        assertContains(text, "token: keychain:github-token")
+        assertFalse("\$GITHUB_TOKEN" in text, text)
+        assertContains(text, "sandbox:\n  kind: seatbelt\n")
+        assertContains(text, "  git: clone\n")
+    }
+
+    @Test
+    fun `Linux writes NAME references and no sandbox, with a comment, and loads`() {
+        gitRepository("git@github.com:acme/widgets.git")
+
+        // Pull request delivery, to check its token is a variable too.
+        val result = init(osName = LINUX, stdin = "\n\n\npull-request\n")
+
+        assertEquals(0, result.statusCode, result.output)
+        val text = written()
+        assertContains(text, "    token: \$GITHUB_TOKEN\n")
+        assertContains(text, "        token: \$GITHUB_TOKEN\n")
+        assertFalse("keychain:" in text, text)
+        assertContains(text, "sandbox:\n  kind: none\n")
+        assertContains(text, "unsandboxed")
+        assertLoads(LINUX, env = mapOf("GITHUB_TOKEN" to token))
+        assertNoAutoMerge()
+    }
+
+    @Test
+    fun `pull request delivery is offered on a GitHub remote, keeps the human policy and loads`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+
+        val result = init(stdin = "\n\n\npull-request\n")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.output, "pull-request")
+        val text = written()
+        assertContains(text, "      policy: human\n")
+        assertContains(text, "      pull_request:\n        repo: acme/widgets\n        token: keychain:github-token\n")
+        assertLoads(MAC)
+        assertNoAutoMerge()
+    }
+
+    @Test
+    fun `the answers replace the defaults`() {
+        project.resolve("build.gradle.kts").writeText("")
+        gitRepository("git@github.com:acme/widgets.git")
+
+        val result = init(stdin = "files\ncodex\nmake check\nhuman\n", tools = setOf("claude", "codex"))
+
+        assertEquals(0, result.statusCode, result.output)
+        val text = written()
+        assertContains(text, "  kind: files\n")
+        assertContains(text, "  kind: codex-app-server\n")
+        assertContains(text, """- { type: command, run: "make check" }""")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `an answer that is not an option is asked again`() {
+        gitRepository("git@github.com:acme/widgets.git")
+
+        val result = init(stdin = "jira\nfiles\n")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.output, "Answer github or files.")
+        assertContains(written(), "  kind: files\n")
+    }
+
+    @Test
+    fun `an existing WORKFLOW md is refused and kept`() {
+        gitRepository()
+        workflow.writeText("mine\n")
+
+        val result = init("--yes")
+
+        assertEquals(1, result.statusCode, result.output)
+        assertContains(result.stderr, "loop init: $workflow exists, give --force to replace it.")
+        assertEquals("mine\n", written())
+        assertTrue(doctorRuns.isEmpty())
+    }
+
+    @Test
+    fun `--force replaces an existing WORKFLOW md`() {
+        gitRepository()
+        workflow.writeText("mine\n")
+
+        val result = init("--yes", "--force")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(written(), "tracker:\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `it ends with loop doctor on the new file, then the keychain command of a missing token on macOS`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+
+        val result = init("--yes", security = security(itemExists = false))
+
+        assertEquals(listOf(workflow.toString()), doctorRuns)
+        assertContains(result.stdout, "doctor checked $workflow")
+        assertContains(result.stdout, "loop keychain set github-token")
+        assertTrue(result.stdout.indexOf("doctor checked") < result.stdout.indexOf("loop keychain set"), result.output)
+    }
+
+    @Test
+    fun `without the keychain file the hint starts with loop keychain init`() {
+        gitRepository("git@github.com:acme/widgets.git")
+
+        val result = init("--yes", security = security(itemExists = false))
+
+        assertContains(result.stdout, "loop keychain init, then loop keychain set github-token")
+    }
+
+    @Test
+    fun `on Linux a missing token names the variable to export`() {
+        gitRepository("git@github.com:acme/widgets.git")
+
+        val result = init("--yes", osName = LINUX)
+
+        assertContains(result.stdout, "export GITHUB_TOKEN=")
+        assertFalse("loop keychain" in result.stdout, result.output)
+    }
+
+    @Test
+    fun `a token already stored gives no token hint`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertFalse("loop keychain set" in result.stdout, result.output)
+    }
+
+    @Test
+    fun `the real doctor runs on the new file and passes its workflow line`() {
+        gitRepository()
+
+        val result =
+            init(
+                "--yes",
+                osName = LINUX,
+                env = mapOf("PATH" to "/usr/bin:/bin"),
+                doctor = { host ->
+                    val machine =
+                        DoctorMachine(
+                            javaVersion = "25.0.1",
+                            javaFeature = 25,
+                            javaHome = root.resolve("java"),
+                            installHome = null,
+                            tool = { name -> if (name == "git") Path.of("/usr/bin/git") else null },
+                            toolVersion = { "git version 2.50" },
+                            freeBytes = { 100L * 1024 * 1024 * 1024 },
+                        )
+                    DoctorCommand(host, { machine }, { Result.success(null) })
+                },
+            )
+
+        assertEquals(0, result.statusCode, result.output)
+        val line = result.stdout.lines().firstOrNull { it.drop(6).startsWith("workflow:") } ?: fail(result.output)
+        assertTrue(line.startsWith("ok    "), result.output)
+        assertContains(line, "passes the startup checks of loop run")
+    }
+
+    private companion object {
+        const val MAC = "Mac OS X"
+        const val LINUX = "Linux"
+        const val PLACEHOLDER = """- { type: command, run: "echo 'set the check command' >&2; exit 1" }"""
+    }
+}
