@@ -124,6 +124,7 @@ class OwnWorkflowTest {
             listOf(
                 "scripts/",
                 ".github/",
+                "install.sh",
                 "WORKFLOW.md",
                 "*.gradle.kts",
                 "*/*.gradle.kts",
