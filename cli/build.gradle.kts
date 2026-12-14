@@ -267,6 +267,9 @@ val generateTestCdsArchive =
 // Loop's own worktree hook scripts, tested against temporary repositories (m1-04 plan R11).
 val hookScriptsDir = layout.projectDirectory.dir("../scripts/hooks")
 
+// The release scripts (r1-03, #237): BundleRuntimeScriptTest runs the module check of bundle-runtime.sh.
+val releaseScriptsDir = layout.projectDirectory.dir("../scripts/release")
+
 // Loop's own WORKFLOW.md, checked by OwnWorkflowTest (m1-12).
 val rootWorkflow = layout.projectDirectory.file("../WORKFLOW.md")
 
@@ -318,6 +321,11 @@ tasks.test {
         .withPropertyName("rootWorkflow")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("loop.hooksDir", hookScriptsDir.asFile.absolutePath)
+    inputs
+        .dir(releaseScriptsDir)
+        .withPropertyName("releaseScripts")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("loop.releaseScriptsDir", releaseScriptsDir.asFile.absolutePath)
     inputs
         .dir(githubRecordedDir)
         .withPropertyName("githubRecorded")
