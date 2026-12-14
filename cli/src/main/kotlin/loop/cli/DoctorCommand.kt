@@ -104,11 +104,12 @@ class DoctorMachine(
 }
 
 /**
- * `loop doctor [path-to-WORKFLOW.md]` (r1-06): read only checks of what `loop run` needs, one line each, `ok`, `warn` or
- * `fail`, the check's name and what it found, with the command or step that fixes each line that is not `ok`. It changes
- * nothing, starts no model turn, writes nothing to a tracker and never prints a secret value. Exits 1 when a check
- * fails, 0 otherwise, warnings included. Without an argument it reads `./WORKFLOW.md` when present; with no workflow only
- * the machine wide checks run. The workflow passes the startup checks of `loop run` through [StartupChecks], the code
+ * `loop doctor [path-to-WORKFLOW.md]` (r1-06): read only checks of what `loop run` needs, one line each, `ok`, `warn`
+ * or `fail`, the check's name and what it found, with the command or step that fixes each line that is not `ok`. It
+ * changes nothing, short of the agent keychain a runner's sign in line unlocks under a sandbox, as `loop run` does; it
+ * starts no model turn, writes nothing to a tracker and never prints a secret value. Exits 1 when a check fails, 0
+ * otherwise, warnings included. Without an argument it reads `./WORKFLOW.md` when present; with no workflow only the
+ * machine wide checks run. The workflow passes the startup checks of `loop run` through [StartupChecks], the code
  * `loop run` calls.
  */
 class DoctorCommand(
@@ -408,7 +409,12 @@ class DoctorCommand(
      * (Loop-429), so a CLI that sits only beside `loop` is found. With no launcher, as outside an install, the host env.
      */
     private fun agentHostEnv(): Map<String, String> {
-        val launcherDir = host.launcher().getOrNull()?.parent?.toString() ?: return host.rawEnv
+        val launcherDir =
+            host
+                .launcher()
+                .getOrNull()
+                ?.parent
+                ?.toString() ?: return host.rawEnv
         val path = host.rawEnv["PATH"]
         return host.rawEnv + ("PATH" to if (path.isNullOrEmpty()) launcherDir else "$launcherDir${File.pathSeparator}$path")
     }
