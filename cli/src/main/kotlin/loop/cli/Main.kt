@@ -66,6 +66,7 @@ class ToolCommand(
 const val EXIT_USAGE: Int = 2
 
 fun main(args: Array<String>) {
+    configureJnaTempDir(System.getenv())
     val keychain = Host.keychain()
     runMain(args, System.getenv(), ::exitProcess, System.err::println, keychain = keychain) { LoopCommand(Host.current(keychain)) }
 }
