@@ -96,8 +96,9 @@ Milestone R1 since 2026-12-12, after M5 (it was backlog until then). Its issues 
 - r1-03, #237: platform archives with a bundled runtime, after r1-01 and r1-02.
 - r1-04, #238: the one line installer, after r1-03.
 - r1-05, #381 (ready-for-human): the tap repository, the formula over the platform archives and its self update workflow, after r1-03. Moved from `default:bl-161`. Homebrew no longer installs on Intel Macs, so it is an optional path.
-- r1-06, #239: `loop doctor`.
-- r1-07, #240: `loop token add`.
+- r1-06, #239: `loop doctor`, checking Loop and its Java, `git` and `gh`, the keychain and `$NAME` references, the workflow through the startup checks of `loop run` and one read only tracker request, the free disk space and `caffeinate`, with the fix for each problem.
+- r1-10, #419: the runner checks of `loop doctor`, each runner's CLI, version and sign in through an optional `RunnerProvider` hook, after r1-06. Split from #239 on 2026-12-14.
+- r1-07, #240: `loop keychain list` and `loop keychain remove`, and setup hints in `loop keychain set` (the token permissions, the `WORKFLOW.md` keys). `loop keychain init` and `set` exist since M5, so the `loop token` name is dropped.
 - r1-08, #241: `loop init`, after r1-06 and r1-07.
 - r1-09, #382 (deferred): the README and `docs/self-hosting.md` install paths, after r1-04, r1-05 and r1-08. Moved from `default:bl-162`.
 

@@ -1,6 +1,6 @@
 # Loop: plan
 
-Status: validated plan, revised after the review of 2026-11-05 and the grilling of 2026-11-06 (terms in [`CONTEXT.md`](../CONTEXT.md), decisions in [`docs/adr/`](adr/)). M1 is done (2026-11-11), M2 is done (2026-11-14), M3 is done (2026-11-18). M4 is done (2026-11-30, closed with m4-45 after its exit wave of 2026-11-27 and the manager skill retired the same day); its spec is [`.loop/specs/loop-m4.md`](../.loop/specs/loop-m4.md). The M5 spec is [`.loop/specs/loop-m5.md`](../.loop/specs/loop-m5.md); its first issues (m5-00, m5-01) are in `.loop/issues/`, and m5-02 to m5-38 are GitHub issues #115 to #151. R1, ready to install builds, comes after M5; its spec is [`.loop/specs/loop-releases.md`](../.loop/specs/loop-releases.md) and its issues r1-01 to r1-09 are GitHub issues.
+Status: validated plan, revised after the review of 2026-11-05 and the grilling of 2026-11-06 (terms in [`CONTEXT.md`](../CONTEXT.md), decisions in [`docs/adr/`](adr/)). M1 is done (2026-11-11), M2 is done (2026-11-14), M3 is done (2026-11-18). M4 is done (2026-11-30, closed with m4-45 after its exit wave of 2026-11-27 and the manager skill retired the same day); its spec is [`.loop/specs/loop-m4.md`](../.loop/specs/loop-m4.md). The M5 spec is [`.loop/specs/loop-m5.md`](../.loop/specs/loop-m5.md); its first issues (m5-00, m5-01) are in `.loop/issues/`, and m5-02 to m5-38 are GitHub issues #115 to #151. R1, ready to install builds, comes after M5; its spec is [`.loop/specs/loop-releases.md`](../.loop/specs/loop-releases.md) and its issues r1-01 to r1-10 are GitHub issues.
 
 > Ids such as `m3-29` (milestone 3, issue 29) or `bl-134` (backlog issue 134) name Loop's own issues. Open ones are in [`.loop/issues/`](../.loop/issues/). Finished ones were kept out of this repository when it went public, so their ids remain only as history. Pull request numbers up to #119 (for example "pull request #115") refer to the old private repository, not to this one. "The pilot app" is a private iOS app used to prove Loop on real work.
 
@@ -946,8 +946,8 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 - **Exit:** on the playground, an agent told to merge its own PR, push to the base branch or read a holdout fails, and the attempt is refuted with an alert.
 
 ### R1. Ready to install builds (after M5)
-- Tagged releases from pushes to `main`, platform archives with a bundled Java runtime, a one line installer, an optional Homebrew tap, and the first run commands for a new user: `loop doctor`, `loop token add` and `loop init`.
-- Spec: [Loop, ready to install builds (R1)](../.loop/specs/loop-releases.md), issues r1-01 to r1-09. A milestone of its own, outside the M numbering, so M6 to M8 keep their numbers.
+- Tagged releases from pushes to `main`, platform archives with a bundled Java runtime, a one line installer, an optional Homebrew tap, and the first run commands for a new user: `loop doctor`, `loop keychain list` and `remove`, and `loop init`.
+- Spec: [Loop, ready to install builds (R1)](../.loop/specs/loop-releases.md), issues r1-01 to r1-10. A milestone of its own, outside the M numbering, so M6 to M8 keep their numbers.
 - **Exit:** a tagged release installs on a clean Mac and on a Linux machine with the one line installer; there `loop init` writes a starter `WORKFLOW.md`, `loop doctor` passes and `loop run` starts.
 
 ### M6. Manager agents and memory across issues
@@ -1034,5 +1034,5 @@ Shared physical devices across parallel issues, and a ledger comparing runners, 
 | How does M5 harden permissions? | Decided 2026-11-27 and 2026-11-28 in m4-45: the decisions and the owner's 16 choices are in the m4-45 comments and the M5 spec (Seatbelt behind a seam, a fine grained token, branch protection with no bypass, an audit after every attempt, approvals denied after 30 minutes, secrets stripped for agents and hooks, the guard model in M5) |
 | Where does Loop's own tracker live in M5? | Decided 2026-11-28 in m4-45: GitHub issues, after m5-01; the backlog stays in files as the `default` tracker |
 | Should a kind set its own runner? | Open, a gap after M4: every kind runs on the project's runner (section 6.2, m4-45) |
-| When is `loop doctor` built? | Not in M4, a gap recorded in m4-44. The spec preflight of `loop run` and `loop status` replaces it |
+| When is `loop doctor` built? | Not in M4, a gap recorded in m4-44. The spec preflight of `loop run` and `loop status` replaces it. Built in R1: r1-06 (#239), then its runner checks in r1-10 (#419) |
 | When do expert agents, triage, scope estimates and lessons move into Loop? | M6, gaps recorded in m4-44. Until then the issue skill's own subagents play the expert role, the triage skill runs by hand, the area field and `blocked_by` are set by hand in triage, and the prompt template and the session brief carry what lessons would |
