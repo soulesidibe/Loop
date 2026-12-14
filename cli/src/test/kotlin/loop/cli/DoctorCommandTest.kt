@@ -36,13 +36,29 @@ class DoctorCommandTest {
     private val value = "r106-doctor-value-Zq81Lm4Xc0Pv"
 
     /** The fake `security`: unlocks any file, answers [service] with [value] when [itemExists], else as a missing item. */
-    private fun security(itemExists: Boolean): Path =
-        root.resolve("fake-security-$itemExists").also { script ->
+    private fun security(itemExists: Boolean): Path = security(item = if (itemExists) value else null)
+
+    /**
+     * A fake `security` whose `unlock-keychain` exits [unlockExit] and whose read of [service] prints [item] and exits 0,
+     * exits [readExit] when it is not 0, or answers as a missing item when [item] is null.
+     */
+    private fun security(
+        item: String?,
+        unlockExit: Int = 0,
+        readExit: Int = 0,
+    ): Path =
+        Files.createTempFile(root, "fake-security-", "").also { script ->
+            val read =
+                when {
+                    readExit != 0 -> "echo 'security: it broke' >&2; exit $readExit"
+                    item != null -> "printf '%s\\n' '$item'; exit 0"
+                    else -> "echo 'security: The specified item could not be found in the keychain.' >&2; exit 44"
+                }
             script.writeText(
                 """
                 |#!/bin/sh
-                |if [ "${'$'}1" = unlock-keychain ]; then exit 0; fi
-                |if [ "${'$'}3" = "$service" ] && [ "$itemExists" = true ]; then printf '%s\n' "$value"; exit 0; fi
+                |if [ "${'$'}1" = unlock-keychain ]; then exit $unlockExit; fi
+                |if [ "${'$'}3" = "$service" ]; then $read; fi
                 |echo "security: The specified item could not be found in the keychain." >&2
                 |exit 44
                 |
@@ -76,6 +92,7 @@ class DoctorCommandTest {
         security: Path = security(itemExists = true),
         osName: String = "Mac OS X",
         cwd: Path = fixture.projectDir,
+        keychain: Path = keychainFile,
     ): CliktCommandTestResult {
         val processEnv =
             mapOf(
@@ -91,7 +108,7 @@ class DoctorCommandTest {
                 userHome = fixture.homeDir.toString(),
                 loopVersion = "0.5.0",
                 workingDir = cwd,
-                keychain = KeychainSecrets(security = security, env = processEnv, file = keychainFile),
+                keychain = KeychainSecrets(security = security, env = processEnv, file = keychain),
                 osName = osName,
             )
         return DoctorCommand(host, { machine }).test(args.toList())
@@ -292,6 +309,218 @@ class DoctorCommandTest {
         assertEquals("JAVA_HOME", javaSource(other, install, other.toString()))
         assertEquals("PATH", javaSource(other, install, null))
         assertEquals("PATH", javaSource(other, null, runtime.toString()))
+    }
+
+    @Test
+    fun `a keychain file that does not unlock fails with its reason alone, no init`() {
+        keychainFileExists()
+        withPullRequestToken("keychain:$service")
+
+        for (unlockExit in listOf(49, 51)) {
+            val result = doctor(security = security(item = value, unlockExit = unlockExit))
+
+            assertEquals(1, result.statusCode, result.output)
+            val line = result.line("keychain:$service")
+            assertTrue(line.startsWith("fail  keychain:$service: "), result.output)
+            assertContains(line, "Loop's keychain file $keychainFile")
+            assertFalse(line.contains("Fix:"), line)
+        }
+    }
+
+    @Test
+    fun `a relative keychain path fails with its reason alone, no init`() {
+        withPullRequestToken("keychain:$service")
+
+        val result = doctor(keychain = Path.of("relative.keychain-db"))
+
+        val line = result.line("keychain:$service")
+        assertTrue(line.startsWith("fail"), result.output)
+        assertContains(line, "must be an absolute path")
+        assertFalse(line.contains("Fix:"), line)
+    }
+
+    @Test
+    fun `a keychain read that security fails gives no keychain set fix`() {
+        keychainFileExists()
+        withPullRequestToken("keychain:$service")
+
+        val result = doctor(security = security(item = value, readExit = 36))
+
+        assertEquals(1, result.statusCode, result.output)
+        val line = result.line("keychain:$service")
+        assertTrue(line.startsWith("fail"), result.output)
+        assertContains(line, "security exited with 36")
+        assertFalse(line.contains("loop keychain set"), line)
+        assertFalse(line.contains("loop keychain init"), line)
+    }
+
+    @Test
+    fun `a keychain value that starts with a dollar fails the secret line, with loop keychain set as its fix`() {
+        keychainFileExists()
+        withPullRequestToken("keychain:$service")
+
+        val result = doctor(security = security(item = "\$OTHER_TOKEN"))
+
+        assertEquals(1, result.statusCode, result.output)
+        val line = result.line("keychain:$service")
+        assertTrue(line.startsWith("fail  keychain:$service: starts with \$"), result.output)
+        assertContains(line, "Fix: run loop keychain set $service")
+        assertContains(result.line("workflow"), "Fix: fix the secret lines above first.")
+    }
+
+    @Test
+    fun `a short secret warns that Loop does not redact it, from a NAME or the Keychain`() {
+        withPullRequestToken("\$LOOP_DOCTOR_TOKEN")
+        val fromEnv = doctor(env = mapOf("LOOP_DOCTOR_TOKEN" to "abc"))
+
+        keychainFileExists()
+        withPullRequestToken("keychain:$service")
+        val fromKeychain = doctor(security = security(item = "abc"))
+
+        assertTrue(fromEnv.line("\$LOOP_DOCTOR_TOKEN").startsWith("warn  \$LOOP_DOCTOR_TOKEN: "), fromEnv.output)
+        assertContains(fromEnv.line("\$LOOP_DOCTOR_TOKEN"), "under 4 characters, so Loop does not redact it")
+        assertTrue(fromKeychain.line("keychain:$service").startsWith("warn  keychain:$service: "), fromKeychain.output)
+        assertContains(fromKeychain.line("keychain:$service"), "under 4 characters, so Loop does not redact it")
+    }
+
+    @Test
+    fun `a short Anthropic key the workflow does not name still warns, as loop run does`() {
+        val result = doctor(env = mapOf("ANTHROPIC_API_KEY" to "abc"))
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.line("\$ANTHROPIC_API_KEY"), "warn  \$ANTHROPIC_API_KEY: ")
+        assertContains(result.line("\$ANTHROPIC_API_KEY"), "under 4 characters, so Loop does not redact it")
+    }
+
+    @Test
+    fun `each NAME of an exporter section gets a line, ok when set`() {
+        fixture.writeWorkflow(
+            extra =
+                """
+                |exporters:
+                |  otel:
+                |    endpoint: http://127.0.0.1:9
+                |    headers:
+                |      Authorization: ${'$'}LOOP_OTEL_TOKEN
+                """.trimMargin(),
+        )
+
+        val set = doctor(env = mapOf("LOOP_OTEL_TOKEN" to value))
+        val unset = doctor()
+
+        assertEquals("ok    \$LOOP_OTEL_TOKEN: is set", set.line("\$LOOP_OTEL_TOKEN"), set.output)
+        assertFalse(set.output.contains(value), set.output)
+        assertEquals(1, unset.statusCode, unset.output)
+        assertTrue(unset.line("\$LOOP_OTEL_TOKEN").startsWith("fail  \$LOOP_OTEL_TOKEN: is not set"), unset.output)
+    }
+
+    @Test
+    fun `when the workflow does not load, a pull request keychain token still gets a line`() {
+        keychainFileExists()
+        fixture.writeWorkflow(
+            extra =
+                """
+                |agent:
+                |  max_turns: many
+                |kinds:
+                |  code:
+                |    delivery:
+                |      pull_request:
+                |        repo: acme/widgets
+                |        token: keychain:$service
+                """.trimMargin(),
+        )
+
+        val result = doctor()
+
+        assertEquals(1, result.statusCode, result.output)
+        assertTrue(result.line("keychain:$service").startsWith("ok    keychain:$service: is in "), result.output)
+        assertTrue(result.line("workflow").startsWith("fail"), result.output)
+    }
+
+    /** An extra GitHub tracker at [apiUrl], with [token] and the [more] provider lines. */
+    private fun withGitHubTracker(
+        token: String,
+        apiUrl: String = "http://127.0.0.1:9",
+        more: String = "",
+    ) {
+        fixture.writeWorkflow(
+            extra =
+                "trackers:\n" +
+                    "  - id: gh\n" +
+                    "    kind: github\n" +
+                    "    provider:\n" +
+                    "      repo: octocat/Hello-World\n" +
+                    "      token: $token\n" +
+                    "      api_url: $apiUrl\n" +
+                    "      allow_classic_token: true\n" +
+                    more +
+                    "    required_labels: [gh-ready]\n",
+        )
+    }
+
+    @Test
+    fun `a tracker that does not answer fails its line, and a missing gh warns`() {
+        withGitHubTracker("\$LOOP_GH_TOKEN")
+
+        val result = doctor(env = mapOf("LOOP_GH_TOKEN" to value))
+
+        assertEquals(1, result.statusCode, result.output)
+        assertTrue(result.line("gh").startsWith("warn  gh: not found on the PATH. Fix: install gh"), result.output)
+        val tracker = result.line("tracker gh")
+        assertTrue(tracker.startsWith("fail  tracker gh: the github tracker did not answer: "), result.output)
+        assertContains(tracker, "Fix: check its token, its settings and the network, then run loop doctor again.")
+        assertTrue(result.line("tracker default").startsWith("ok"), result.output)
+        assertFalse(result.output.contains(value), result.output)
+    }
+
+    @Test
+    fun `a workflow with warnings passes with a warn line`() {
+        withGitHubTracker("\$LOOP_GH_TOKEN", more = "      color: blue\n")
+
+        val result = doctor(env = mapOf("LOOP_GH_TOKEN" to value), machine = machine(tools = setOf("git", "caffeinate", "gh")))
+
+        val line = result.line("workflow")
+        assertTrue(line.startsWith("warn  workflow: "), result.output)
+        assertContains(line, "passes the startup checks of loop run, with warnings: ")
+        assertContains(line, "color")
+        assertContains(line, "Fix: edit ${fixture.workflow.toRealPath()} as the warnings say.")
+        assertTrue(result.line("gh").startsWith("ok    gh: "), result.output)
+    }
+
+    @Test
+    fun `a keychain reference in a tracker provider gets a secret line`() {
+        keychainFileExists()
+        withGitHubTracker("keychain:$service")
+
+        val found = doctor()
+        val missing = doctor(security = security(itemExists = false))
+
+        assertTrue(found.line("keychain:$service").startsWith("ok    keychain:$service: is in "), found.output)
+        assertFalse(found.output.contains(value), found.output)
+        assertTrue(missing.line("keychain:$service").startsWith("fail"), missing.output)
+        assertContains(missing.line("keychain:$service"), "Fix: run loop keychain set $service.")
+    }
+
+    @Test
+    fun `a hung --version is cut at the limit`() {
+        val hung = root.resolve("hung-tool")
+        hung.writeText("#!/bin/sh\nsleep 300\n")
+        hung.setPosixFilePermissions(permissions("rwx------"))
+        val printsThenHangs = root.resolve("slow-tool")
+        printsThenHangs.writeText("#!/bin/sh\necho 'slow-tool 2.0'\nsleep 300\n")
+        printsThenHangs.setPosixFilePermissions(permissions("rwx------"))
+        val env = mapOf("PATH" to "/usr/bin:/bin")
+
+        val started = System.nanoTime()
+        val none = DoctorMachine.versionOf(hung, env, timeoutSeconds = 1)
+        val printed = DoctorMachine.versionOf(printsThenHangs, env, timeoutSeconds = 1)
+        val seconds = (System.nanoTime() - started) / 1_000_000_000.0
+
+        assertEquals(null, none)
+        assertEquals("slow-tool 2.0", printed)
+        // Each tool sleeps 300 seconds: a read that waited for them would take 600, a busy machine never 60.
+        assertTrue(seconds < 60, "took $seconds seconds")
     }
 
     private companion object {
