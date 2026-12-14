@@ -4,7 +4,7 @@ Loop delivered every issue to one base branch per workflow, `delivery.pull_reque
 
 A milestone now lands on its own release branch, `release/<name>` (for M5, `release/m5`), cut from `main`. An issue's base branch comes from the tracker's milestone field, mapped to a branch by an explicit list in `WORKFLOW.md`. An issue with no milestone, or one with no mapping, keeps the default branch, so backlog fixes go on reaching `main` during a milestone. An issue whose mapped branch does not exist is not dispatched. After the milestone's exit review, the release branch reaches `main` in one pull request, merged with a merge commit by the owner. Each release of `main` is synced into the open release branch by a pull request the owner merges. A release branch has the same ruleset as `main`: a pull request and CI required, no force push, no deletion.
 
-Every push to `main` that changes what ships starts a release. The version is `0.<milestone>.<patch>`: the merge of a release branch sets the minor, anything else bumps the patch. The publish job waits for the owner's approval, and only then creates the tag and the release, so a push nobody approves publishes nothing.
+Every push to `main` that changes what ships starts a release. The version is `0.<milestone>.<patch>`: the merge of a numbered milestone release branch `release/m<n>` sets the minor (`0.<n>.0`), anything else bumps the patch. Non-numbered milestones such as R1 land directly on `main` as patches until a branch naming rule is chosen for them, and `release.yml` fails closed on any unrecognized `release/*` branch name (amended 2026-12-14). The publish job waits for the owner's approval, and only then creates the tag and the release, so a push nobody approves publishes nothing.
 
 ## Considered options
 
