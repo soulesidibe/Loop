@@ -78,6 +78,8 @@ The version shows in three places:
 
 `bin/loop` looks for Java in this order: `runtime/bin/java` inside the install, when it is executable, then `JAVA_HOME`, then `java` on the `PATH`. It sets and exports nothing: agents inherit Loop's environment, so a `JAVA_HOME` set for Loop would make the project's build run with Loop's JDK. A packaged install links its Java 21 as `runtime/` instead, and a project that needs another JDK keeps its own `JAVA_HOME`.
 
+Loop needs Java 21 or later, in a terminal too. Before starting the Java it found, `bin/loop` reads `JAVA_VERSION` from the `release` file of that Java's home, and when it is older than 21 stops with exit code 1 and a message such as `Loop needs Java 21 or later, found 17.0.2 at /path/to/jdk/bin/java (from JAVA_HOME)`, where the source is `runtime`, `JAVA_HOME` or `PATH`. A Java with no `release` file in its home, such as the macOS `/usr/bin/java` stub, starts without the check.
+
 ## Known limits
 
 - The window between the live run check and the swap is not locked. A `loop run` started in that window can run from a half replaced install.
