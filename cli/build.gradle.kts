@@ -162,7 +162,15 @@ dependencies {
     testImplementation(testFixtures(project(":plugins:tracker-github")))
 }
 
+// r1-02 (#233): the launcher's check of the Java version, inserted after the Java lookup.
+val launcherJavaCheck = layout.projectDirectory.file("src/launcher/java-check.sh")
+
 tasks.startScripts {
+    inputs
+        .file(launcherJavaCheck)
+        .withPropertyName("launcherJavaCheck")
+        .withPathSensitivity(PathSensitivity.NONE)
+    val javaCheckFile = launcherJavaCheck.asFile
     doLast {
         // Only the task's own properties and literals here, so the configuration cache
         // never captures the build script.
@@ -177,10 +185,18 @@ tasks.startScripts {
             "if [ -x \"\$APP_HOME/runtime/bin/java\" ] ; then\n" +
                 "    JAVACMD=\$APP_HOME/runtime/bin/java\n" +
                 "elif [ -n \"\$JAVA_HOME\" ] ; then\n"
+        // r1-02: the Java version check goes right after JAVACMD is chosen and checked.
+        val checkAnchor = "\n# Increase the maximum file descriptors if we can.\n"
         val text = unix.readText()
-        // A Gradle upgrade that changes the template must fail here, not silently drop the runtime lookup.
+        // A Gradle upgrade that changes the template must fail here, not silently drop the runtime lookup or the check.
         check(text.split(javaAnchor).size == 2) { "the start script template changed: no single JAVA_HOME check" }
-        unix.writeText(text.replace(javaAnchor, runtimeJava).replace("__APP_HOME__", "'\"\$APP_HOME\"'"))
+        check(text.split(checkAnchor).size == 2) { "the start script template changed: no single MAX_FD comment" }
+        unix.writeText(
+            text
+                .replace(javaAnchor, runtimeJava)
+                .replace(checkAnchor, "\n" + javaCheckFile.readText() + checkAnchor)
+                .replace("__APP_HOME__", "'\"\$APP_HOME\"'"),
+        )
         val windows = scripts.windowsScript
         windows.writeText(windows.readText().replace("__APP_HOME__", "%APP_HOME%"))
     }
