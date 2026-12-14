@@ -161,7 +161,10 @@ internal class RunFiles(
             null
         }
 
-    /** What `loop stop` found: no run file, a stale one (now removed), a live run, or a run file it cannot read. */
+    /**
+     * What `loop stop` found: no run file, a stale one (removed unless the probe was asked to keep it), a live run, or a
+     * run file it cannot read.
+     */
     sealed interface Probe {
         data object Nothing : Probe
 
@@ -182,9 +185,10 @@ internal class RunFiles(
     /**
      * Looks at the run file without disturbing a live run: when its own `tryLock` succeeds no
      * process holds the file (the OS drops the lock of a crashed run), so the file is stale and
-     * is removed with any stop or drain marker.
+     * is removed with any stop or drain marker. With [removeStale] false (r1-04, `loop status --live-runs`)
+     * a stale file and its markers stay in place, so the look changes nothing.
      */
-    fun probe(): Probe {
+    fun probe(removeStale: Boolean = true): Probe {
         val channel =
             try {
                 FileChannel.open(runFile, READ, WRITE)
@@ -195,9 +199,11 @@ internal class RunFiles(
             val lock = channel.tryLock()
             if (lock != null) {
                 val record = readRecord()
-                Files.deleteIfExists(runFile)
-                Files.deleteIfExists(stopMarker)
-                Files.deleteIfExists(drainMarker)
+                if (removeStale) {
+                    Files.deleteIfExists(runFile)
+                    Files.deleteIfExists(stopMarker)
+                    Files.deleteIfExists(drainMarker)
+                }
                 return Probe.Stale(record.getOrNull())
             }
             // A live run truncates then writes its record: an empty file may be that window, so read once more.
