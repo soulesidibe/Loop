@@ -85,7 +85,7 @@ class ClaudeCodePreflight(
      * Runs `<command> --version` and compares the major it names with the pinned one. Null when
      * there is no command to check; otherwise the version's error, warning or recorded field.
      */
-    private fun checkVersion(): PreflightResult? {
+    fun checkVersion(): PreflightResult? {
         val command = command ?: return null
         val pinnedMajor = pinnedVersion.substringBefore('.')
         val unchecked =

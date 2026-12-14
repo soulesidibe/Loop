@@ -5,6 +5,9 @@ import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import kotlinx.coroutines.runBlocking
+import loop.api.AgentEnvPolicy
+import loop.api.RunnerDoctorCheck
+import loop.api.RunnerSandbox
 import loop.api.SecretRedactor
 import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference
@@ -111,6 +114,8 @@ class DoctorMachine(
 class DoctorCommand(
     private val host: Host,
     private val machine: () -> DoctorMachine = { DoctorMachine.of(host) },
+    /** The sandbox the runner of a workflow gets, [runnerSandboxFor] it; tests give one that starts no process. */
+    private val runnerSandbox: (WorkflowFile) -> Result<RunnerSandbox?> = { runnerSandboxFor(it, host) },
 ) : GuardedCommand("doctor", host) {
     private val workflowPath by argument(
         name = "path-to-WORKFLOW.md",
@@ -142,6 +147,7 @@ class DoctorCommand(
         val secrets = references.map(::secretLine)
         lines += secrets
         if (path != null) lines += workflowLines(path, scope, secretsFailed = secrets.any { it.status == Status.FAIL })
+        if (draft != null) lines += runnerLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -332,6 +338,62 @@ class DoctorCommand(
                     )
                 },
             )
+        }
+    }
+
+    /**
+     * The lines of the runner of [workflow] (r1-10), from its plugin's [loop.api.RunnerProvider.doctor] hook: its CLI on
+     * the `PATH` of the agent env, its version and its sign in, in the agent home of the workflow's sandbox when it has
+     * one. A plugin whose hook reports nothing, one built before it, gives one warning. No line when no plugin serves
+     * the runner, which the workflow line already says.
+     */
+    private fun runnerLines(workflow: WorkflowFile): List<DoctorLine> {
+        val kind = workflow.runner.kind
+        val provider = host.runnerPlugins.getOrNull()?.provider(kind) ?: return emptyList()
+        val name = "runner $kind"
+        val sandbox =
+            runnerSandbox(workflow).getOrElse {
+                return listOf(
+                    DoctorLine(
+                        Status.FAIL,
+                        name,
+                        "cannot build the sandbox of the runner, so its sign in cannot be checked: ${it.sentence()}",
+                        "fix the sandbox settings of ${workflow.path} as the workflow line says",
+                    ),
+                )
+            }
+        val env = AgentEnvPolicy(host.rawEnv, agentEnvAllowedNames(workflow), workflow.config.agent.env)
+        val checks =
+            try {
+                provider.doctor(workflow.runner.section(provider.section), env, sandbox)
+            } catch (e: Exception) {
+                return listOf(
+                    DoctorLine(
+                        Status.FAIL,
+                        name,
+                        "the checks of the runner plugin failed: ${e.sentence()}",
+                        "check runners.${provider.section}",
+                    ),
+                )
+            }
+        if (checks.isEmpty()) {
+            return listOf(
+                DoctorLine(
+                    Status.WARN,
+                    name,
+                    "the runner plugin has no checks, so its CLI, version and sign in are not checked",
+                    "check them by hand, or update the runner plugin",
+                ),
+            )
+        }
+        return checks.map { check ->
+            val status =
+                when (check.status) {
+                    RunnerDoctorCheck.Status.OK -> Status.OK
+                    RunnerDoctorCheck.Status.WARN -> Status.WARN
+                    RunnerDoctorCheck.Status.FAIL -> Status.FAIL
+                }
+            DoctorLine(status, if (check.name.isBlank()) name else "$name ${check.name}", check.found, check.fix)
         }
     }
 

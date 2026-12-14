@@ -94,7 +94,7 @@ class DoctorCommandTest {
                 keychain = KeychainSecrets(security = security, env = processEnv, file = keychainFile),
                 osName = osName,
             )
-        return DoctorCommand(host) { machine }.test(args.toList())
+        return DoctorCommand(host, { machine }).test(args.toList())
     }
 
     private fun CliktCommandTestResult.line(name: String): String =

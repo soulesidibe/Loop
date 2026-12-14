@@ -51,42 +51,16 @@ class AgyPreflight(
                     error = "the agy binary $program cannot be found on PATH; install Antigravity CLI or set runners.acp.command",
                 )
 
-        val versionProbe =
-            runProbe(listOf(resolved, "--version"), hostEnv, VERSION_TIMEOUT_SECONDS)
-                ?: return AgyPreflightResult(error = "could not run $program --version to verify the agy major version")
-        if (versionProbe.exitCode != 0) {
-            return AgyPreflightResult(
-                error = "$program --version exited ${versionProbe.exitCode}; could not verify the agy major version",
-            )
-        }
-        val version =
-            extractSemver(versionProbe.stdout)
-                ?: extractSemver(versionProbe.stderr)
-                ?: return AgyPreflightResult(error = "could not parse an agy version from $program --version")
-        when (AgyVersion.check(version, pinnedVersion, minimumVersion)) {
-            is AgyVersion.Problem.WrongMajor ->
-                return AgyPreflightResult(
-                    error = "agy $version is not of the pinned major version ${pinnedVersion.substringBefore('.')} (pinned $pinnedVersion)",
-                )
-            is AgyVersion.Problem.TooOld ->
-                return AgyPreflightResult(
-                    error =
-                        "agy $version is older than the minimum version $minimumVersion (pinned $pinnedVersion): " +
-                            "${AcpSettings.MIN_AGY_REASON}; run agy update",
-                )
-            null -> Unit
-        }
+        checkVersion(program, resolved).error?.let { return AgyPreflightResult(error = it) }
 
         val warnings = mutableListOf<String>()
-        val modelsProbe = runProbe(listOf(resolved, "models"), hostEnv, MODELS_TIMEOUT_SECONDS)
+        val modelsProbe = models(resolved)
         if (modelsProbe == null) {
             warnings += "could not run $program models (timed out or unavailable); continuing without verifying login or model"
         } else if (modelsProbe.exitCode != 0) {
-            val detail = firstLine(modelsProbe.stderr).ifEmpty { firstLine(modelsProbe.stdout) }
-            val lower = detail.lowercase(Locale.ROOT)
-            val isLoginFailure = LOGIN_MARKERS.any { it in lower }
+            val detail = failureDetail(modelsProbe)
             warnings +=
-                if (isLoginFailure) {
+                if (isLoginFailure(modelsProbe)) {
                     val suffix = if (detail.isNotEmpty()) " ($detail)" else ""
                     "agy login check failed$suffix; run agy --login or check your Google account"
                 } else {
@@ -102,6 +76,51 @@ class AgyPreflight(
 
         return AgyPreflightResult(warnings = warnings)
     }
+
+    /** What the version check found: the [version] read, null when none was, and the [error] that stops startup. */
+    data class VersionOutcome(
+        val version: String?,
+        val error: String?,
+    )
+
+    /**
+     * Step 2 of [check], shared with `loop doctor` (r1-10): `<agy> --version` of the [resolved] binary, which [program]
+     * names in messages, must name a version of the pinned major, no older than the minimum.
+     */
+    fun checkVersion(
+        program: String,
+        resolved: String,
+    ): VersionOutcome {
+        val versionProbe =
+            runProbe(listOf(resolved, "--version"), hostEnv, VERSION_TIMEOUT_SECONDS)
+                ?: return VersionOutcome(null, "could not run $program --version to verify the agy major version")
+        if (versionProbe.exitCode != 0) {
+            return VersionOutcome(null, "$program --version exited ${versionProbe.exitCode}; could not verify the agy major version")
+        }
+        val version =
+            extractSemver(versionProbe.stdout)
+                ?: extractSemver(versionProbe.stderr)
+                ?: return VersionOutcome(null, "could not parse an agy version from $program --version")
+        val error =
+            when (AgyVersion.check(version, pinnedVersion, minimumVersion)) {
+                is AgyVersion.Problem.WrongMajor ->
+                    "agy $version is not of the pinned major version ${pinnedVersion.substringBefore('.')} (pinned $pinnedVersion)"
+                is AgyVersion.Problem.TooOld ->
+                    "agy $version is older than the minimum version $minimumVersion (pinned $pinnedVersion): " +
+                        "${AcpSettings.MIN_AGY_REASON}; run agy update"
+                null -> null
+            }
+        return VersionOutcome(version, error)
+    }
+
+    /** Step 3 of [check], shared with `loop doctor`: `<agy> models` of the [resolved] binary, null when it did not run in time. */
+    fun models(resolved: String): ProbeOutput? = runProbe(listOf(resolved, "models"), hostEnv, MODELS_TIMEOUT_SECONDS)
+
+    /** Whether a failed [models] probe says the login is the problem. */
+    fun isLoginFailure(probe: ProbeOutput): Boolean = LOGIN_MARKERS.any { it in failureDetail(probe).lowercase(Locale.ROOT) }
+
+    /** The first line a failed probe printed, stderr first. */
+    fun failureDetail(probe: ProbeOutput): String = firstLine(probe.stderr).ifEmpty { firstLine(probe.stdout) }
 
     companion object {
         private const val VERSION_TIMEOUT_SECONDS = 10L
