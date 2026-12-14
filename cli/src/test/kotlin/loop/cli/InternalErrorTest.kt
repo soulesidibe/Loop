@@ -125,6 +125,7 @@ class InternalErrorTest {
                 "set",
                 "list",
                 "remove",
+                "doctor",
             ),
             found.map { it.commandName },
         )

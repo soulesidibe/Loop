@@ -66,6 +66,24 @@ public interface RunnerProvider {
         denyList: List<DenyEntry>,
         sandbox: RunnerSandbox?,
     ): AgentRunner = create(config, env, holdoutDir, denyList)
+
+    /**
+     * The checks `loop doctor` prints for this runner (r1-10), read only, each a [RunnerDoctorCheck]: the CLI the runner
+     * would start, found as the runner finds it on the `PATH` of the agent env [env] gives; its version, checked against
+     * the runner's pinned major as its startup checks do; and its sign in, by the cheapest probe the CLI offers that
+     * makes no model request, in the agent home of [sandbox] when there is one (`loop sign-in <runtime>` is then the
+     * fix), else the user's own. A CLI with no such probe gives a [RunnerDoctorCheck.Status.WARN] check. [config] is the
+     * section `runners.<section>`, read like [validate]; [sandbox] is the one [create] would get, null under
+     * `sandbox.kind: none`. No check starts a model turn, writes a file or prints a secret value.
+     *
+     * By default it reports nothing, so a runner built before r1-10 still loads, and `loop doctor` prints one warning
+     * that the runner has no checks.
+     */
+    public fun doctor(
+        config: Map<String, Any?>,
+        env: AgentEnvPolicy,
+        sandbox: RunnerSandbox?,
+    ): List<RunnerDoctorCheck> = emptyList()
 }
 
 /** An invalid runner section; the message names the key, `runners.<section>.<key>`, never a secret value. */
