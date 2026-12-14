@@ -1063,16 +1063,19 @@ fun reloadWarnings(
 private fun secretRefs(
     trackerProviders: List<Map<String, ConfigValue>>,
     env: Map<String, String>,
-): Map<String, String> {
-    val names =
-        trackerProviders.flatMap { provider ->
-            provider
-                .filterKeys { it !in PATH_KEYS }
-                .values
-                .flatMap { it.credentialRefs() }
-        } + ANTHROPIC_KEYS + GOOGLE_KEYS
-    return envValues(names.distinct(), env)
-}
+): Map<String, String> = envValues((trackerSecretNames(trackerProviders) + ANTHROPIC_KEYS + GOOGLE_KEYS).distinct(), env)
+
+/**
+ * The variables the `provider` maps [trackerProviders] reference as exactly `$NAME`, but under a path key ([PATH_KEYS]),
+ * in the order written: the secrets [secretValues] redacts, and the `$NAME` references `loop doctor` checks (r1-06).
+ */
+internal fun trackerSecretNames(trackerProviders: List<Map<String, ConfigValue>>): List<String> =
+    trackerProviders.flatMap { provider ->
+        provider
+            .filterKeys { it !in PATH_KEYS }
+            .values
+            .flatMap { it.credentialRefs() }
+    }
 
 /**
  * The names this value references as exactly `$NAME`, at any depth of a map or list: the credential

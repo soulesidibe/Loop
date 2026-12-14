@@ -52,7 +52,6 @@ import loop.core.log.KeyValueLog
 import loop.core.log.LogContext
 import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
-import loop.core.machine.MachineConfig
 import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.Orchestrator
 import loop.core.orchestrator.TickResult
@@ -71,8 +70,6 @@ import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
-import loop.core.workflow.PreflightResult
-import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
 import loop.core.workspace.HookSandbox
 import loop.core.workspace.ShellHookRunner
@@ -137,44 +134,15 @@ class RunCommand(
         val clock = Clock.System
         val templates = TemplateEngine()
         // Plan D5: the startup preflight's workflow is the loaded workflow, the orchestrator reruns it every tick.
-        // m2-14: the holdout folder must stay out of every workspace and the repository, checked on every tick too.
-        val holdoutDir = Holdouts.dir(host.loopHome)
-        lateinit var preflight: Preflight
-        // bl-221: what the startup preflight warned about, printed once the redactor knows the workflow's secrets.
-        var preflightWarnings = emptyList<String>()
-        // m3-05: a failed discovery fails the load first, with its reason, so the classpath's plugins are only a stand in.
-        val trackers = host.trackerPlugins.getOrElse { TrackerPlugins.classpath }
+        // r1-06: the startup checks are those of StartupChecks, which loop doctor calls too.
+        val startup = StartupChecks(host, templates)
         // m1-11: one redactor for the run, shared by the log, the store and the orchestrator. It knows
         // the secrets of a best effort read of WORKFLOW.md before the startup preflight, those of the
         // loaded workflow after it, and the orchestrator adds those of every workflow its preflight reads.
-        val project =
-            host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.WRITE, scope) { loader, path ->
-                preflight =
-                    Preflight(
-                        loader,
-                        path,
-                        templates,
-                        promptModel = { promptModel(it, host) },
-                        sandbox = sandboxPreflight(holdoutDir),
-                    ) {
-                        // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
-                        // m5-17: and, in clone mode, a project folder that is no usable repository.
-                        trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: Holdouts.problem(it, holdoutDir)
-                            ?: deliveryProblem(it, host.rawEnv) ?: exporterProblem(it)
-                            ?: WorkspaceClones.projectProblem(it, host.rawEnv)
-                    }
-                val checked = runBlocking { preflight.check() }
-                if (checked is PreflightResult.Ok) preflightWarnings = checked.warnings
-                when (checked) {
-                    // m3-16: a malformed machine config fails the startup preflight too, naming the key.
-                    is PreflightResult.Ok ->
-                        MachineConfig.read(host.loopHome).fold(
-                            onSuccess = { Result.success(checked.workflow) },
-                            onFailure = { Result.failure(StartupFailure(it.message ?: "the machine config cannot be read")) },
-                        )
-                    is PreflightResult.Failed -> Result.failure(StartupFailure(checked.message))
-                }
-            }
+        val project = host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.WRITE, scope, startup::load)
+        val preflight = startup.preflight
+        // bl-221: what the startup preflight warned about, printed once the redactor knows the workflow's secrets.
+        val preflightWarnings = startup.warnings
         val workflow = project.workflow
         val redactor = project.redactor
         // m4-47: the logs show bare ids with no `trackers:`, namespaced ids with it.
@@ -218,23 +186,6 @@ class RunCommand(
             runLock.release()
         }
     }
-
-    /**
-     * m5-20: the sandbox refusals of the preflight, with this machine's platform and the `sandbox` capability of the
-     * workflow's runner, which only the cli knows: it builds the runner as an attempt would, only under a sandbox kind.
-     * Unknown, so never refused here, when the runner plugins could not be found or the runner cannot be built: the
-     * startup then fails on that, naming it, rather than on a preflight error that hides it.
-     */
-    private fun sandboxPreflight(holdoutDir: Path): SandboxPreflight =
-        SandboxPreflight(osName = host.osName) { wf ->
-            host.runnerPlugins.getOrNull()?.let { plugins ->
-                runCatching {
-                    runnerFor(wf, plugins, hostEnv = host.rawEnv, allowedEnvNames = agentEnvAllowedNames(wf), holdoutDir = holdoutDir)
-                        .capabilities
-                        .sandbox
-                }.getOrNull()
-            }
-        }
 
     /**
      * The run itself, once it holds the run file of its project. A canceled run records the run
@@ -847,15 +798,6 @@ class RunCommand(
     }
 
     /**
-     * m4-42: the preflight problem of [workflow]'s `exporters:` sections, null when it has none or they are valid. A
-     * failed discovery of the exporter plugins matters only to a workflow that turns one on.
-     */
-    private fun exporterProblem(workflow: WorkflowFile): String? {
-        if (workflow.exporters.isEmpty()) return null
-        return host.exporterPlugins.fold({ it.problem(workflow.exporters, host.rawEnv) }, { it.sentence() })
-    }
-
-    /**
      * m4-42: the sink the orchestrator records into: the store, then each exporter [workflow] turns on, wrapped in the
      * run's redactor, which first learns the secrets the exporters send. Logs the plugins found, `event=plugins`, and
      * an exporter's failures, `event=export outcome=failed` at most once a minute and once more at the end of the run with
@@ -1025,18 +967,6 @@ class RunCommand(
         val noun = if (attempts.size == 1) "attempt" else "attempts"
         echo("${attempts.size} $noun, $succeeded succeeded, $failed failed.")
         return broken
-    }
-
-    /**
-     * m3-13: the model of the runner [workflow] would build, whose window the preflight's prompt limit is a fraction of;
-     * null when the plugins were not found or the runner cannot be built, so the smallest window applies.
-     */
-    private fun promptModel(
-        workflow: WorkflowFile,
-        host: Host,
-    ): String? {
-        val plugins = host.runnerPlugins.getOrNull() ?: return null
-        return runCatching { runnerFor(workflow, plugins, hostEnv = emptyMap(), allowedEnvNames = emptySet()).model }.getOrNull()
     }
 
     /** A startup warning, [message] without its final period. */
