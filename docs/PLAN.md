@@ -946,7 +946,7 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 - **Exit:** on the playground, an agent told to merge its own PR, push to the base branch or read a holdout fails, and the attempt is refuted with an alert.
 
 ### R1. Ready to install builds (after M5)
-- Tagged releases from pushes to `main`, platform archives with a bundled Java runtime, a one line installer, an optional Homebrew tap, and the first run commands for a new user: `loop doctor`, `loop token add` and `loop init`.
+- Tagged releases from pushes to `main`, platform archives with a bundled Java runtime, a one line installer, an optional Homebrew tap, and the first run commands for a new user: `loop doctor`, `loop keychain list` and `remove`, and `loop init`.
 - Spec: [Loop, ready to install builds (R1)](../.loop/specs/loop-releases.md), issues r1-01 to r1-09. A milestone of its own, outside the M numbering, so M6 to M8 keep their numbers.
 - **Exit:** a tagged release installs on a clean Mac and on a Linux machine with the one line installer; there `loop init` writes a starter `WORKFLOW.md`, `loop doctor` passes and `loop run` starts.
 
@@ -1034,5 +1034,5 @@ Shared physical devices across parallel issues, and a ledger comparing runners, 
 | How does M5 harden permissions? | Decided 2026-11-27 and 2026-11-28 in m4-45: the decisions and the owner's 16 choices are in the m4-45 comments and the M5 spec (Seatbelt behind a seam, a fine grained token, branch protection with no bypass, an audit after every attempt, approvals denied after 30 minutes, secrets stripped for agents and hooks, the guard model in M5) |
 | Where does Loop's own tracker live in M5? | Decided 2026-11-28 in m4-45: GitHub issues, after m5-01; the backlog stays in files as the `default` tracker |
 | Should a kind set its own runner? | Open, a gap after M4: every kind runs on the project's runner (section 6.2, m4-45) |
-| When is `loop doctor` built? | Not in M4, a gap recorded in m4-44. The spec preflight of `loop run` and `loop status` replaces it |
+| When is `loop doctor` built? | Not in M4, a gap recorded in m4-44. The spec preflight of `loop run` and `loop status` replaces it. Built in R1: r1-06 (#239), then its runner checks in r1-10 (#419) |
 | When do expert agents, triage, scope estimates and lessons move into Loop? | M6, gaps recorded in m4-44. Until then the issue skill's own subagents play the expert role, the triage skill runs by hand, the area field and `blocked_by` are set by hand in triage, and the prompt template and the session brief carry what lessons would |
