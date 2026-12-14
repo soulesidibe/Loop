@@ -66,17 +66,22 @@ class StartScriptTest {
         return output.trim()
     }
 
-    /** `bin/loop --version` with only PATH (system folders after [pathFirst]) and, when given, JAVA_HOME. */
+    /**
+     * `bin/loop --version` with only PATH ([pathFirst], then the system folders unless [systemPath] is false) and, when
+     * given, JAVA_HOME.
+     */
     private fun run(
         javaHome: Path? = null,
         pathFirst: Path? = null,
+        systemPath: Boolean = true,
     ): Pair<Int, String> {
+        val system = if (systemPath) listOf("/usr/bin", "/bin") else emptyList()
         val process =
             ProcessBuilder(appHome.resolve("bin/loop").absolutePathString(), "--version")
                 .redirectErrorStream(true)
                 .apply {
                     environment().clear()
-                    environment()["PATH"] = listOfNotNull(pathFirst?.absolutePathString(), "/usr/bin", "/bin").joinToString(":")
+                    environment()["PATH"] = (listOfNotNull(pathFirst?.absolutePathString()) + system).joinToString(":")
                     if (javaHome != null) environment()["JAVA_HOME"] = javaHome.absolutePathString()
                 }.start()
         val output = process.inputStream.bufferedReader().readText()
@@ -157,6 +162,25 @@ class StartScriptTest {
         Files.createSymbolicLink(bin.resolve("java"), java)
 
         val (exit, output) = run(pathFirst = bin)
+
+        assertEquals(1, exit, output)
+        assertEquals("Loop needs Java 21 or later, found 11.0.25 at ${bin.resolve("java")} (from PATH)", output.trim())
+    }
+
+    @Test
+    fun `with no readlink on the PATH a symlinked java is still followed, with no command not found`() {
+        val jdk = root.resolve("jdk")
+        val java = fakeJava(jdk.resolve("bin/java"), "path")
+        release(java, "11.0.25")
+        // The PATH holds the tools the start script needs and the java link, never readlink.
+        val bin = root.resolve("path-bin")
+        bin.createDirectories()
+        listOf("ls", "sed", "tr", "uname", "xargs").forEach { tool ->
+            Files.createSymbolicLink(bin.resolve(tool), Path("/usr/bin/$tool").takeIf { Files.exists(it) } ?: Path("/bin/$tool"))
+        }
+        Files.createSymbolicLink(bin.resolve("java"), java)
+
+        val (exit, output) = run(pathFirst = bin, systemPath = false)
 
         assertEquals(1, exit, output)
         assertEquals("Loop needs Java 21 or later, found 11.0.25 at ${bin.resolve("java")} (from PATH)", output.trim())
