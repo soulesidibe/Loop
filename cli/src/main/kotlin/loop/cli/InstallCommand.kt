@@ -116,25 +116,11 @@ class InstallCommand(
     private fun refuseLiveRuns() {
         val blocking =
             when (val scan = scanLiveRuns(host.loopHome, removeStale = true)) {
-                is LiveRunScan.FolderUnreadable ->
-                    fail(
-                        "cannot read the run folder ${scan.dir}, a run may be in progress. Check it, then install again",
-                        EXIT_LIVE_RUN,
-                    )
+                is LiveRunScan.FolderUnreadable -> fail(scan.message(THEN_INSTALL), EXIT_LIVE_RUN)
                 is LiveRunScan.Done -> scan.blocking
             }
         if (blocking.isEmpty()) return
-        blocking.forEach { run ->
-            val line =
-                when (run) {
-                    is BlockingRun.Live ->
-                        "a run is in progress for project ${run.project} (pid ${run.record.pid}), " +
-                            "workflow ${run.record.workflow}. Run loop stop ${run.record.workflow} first, then install again."
-                    is BlockingRun.Unreadable ->
-                        "cannot read the run file ${run.runFile}, a run may be in progress. Check it, then install again."
-                }
-            echo(redact("loop install: $line"), err = true)
-        }
+        blocking.forEach { echo(redact("loop install: ${it.message(THEN_INSTALL)}"), err = true) }
         throw ProgramResult(EXIT_LIVE_RUN)
     }
 
@@ -206,7 +192,7 @@ class InstallCommand(
         const val BUILD_INFO = "build-info.properties"
         const val DEFAULT_DEST = "install"
         const val EXIT_REFUSED = 1
-        const val EXIT_LIVE_RUN = 2
+        const val THEN_INSTALL = ", then install again"
         const val EXIT_IO = 3
     }
 }

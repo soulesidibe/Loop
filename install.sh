@@ -163,7 +163,7 @@ verify_entries() {
     ' "$tmp_dir/entries" || die "$asset holds a path outside loop-$version/. Nothing was installed"
 }
 
-# Refuses a Loop home $1 whose bin/loop --version is not this version.
+# Refuses a release folder $1 whose bin/loop --version is not this version.
 check_build() {
     [ -x "$1/bin/loop" ] || die "$1 has no bin/loop. Nothing was installed"
     printed=$("$1/bin/loop" --version </dev/null 2>&1) || true
@@ -171,9 +171,26 @@ check_build() {
         die "$1/bin/loop --version printed \"$printed\", not \"loop $version\". Nothing was installed"
 }
 
-# Refuses while any run under LOOP_HOME is live, asking the launcher $1, which has loop status --live-runs.
+# True when the launcher $1 has loop status --live-runs: a release older than r1-04 does not.
+has_live_runs_check() {
+    [ -x "$1" ] && "$1" status --help </dev/null 2>/dev/null | grep -q -- '--live-runs'
+}
+
+# Refuses while any run under LOOP_HOME is live. The check runs with the new launcher $1, else, for a release older
+# than the check, with the launcher current points at. With neither, it refuses unless there is no current to switch.
 refuse_live_runs() {
-    if output=$(LOOP_HOME="$loop_home" "$1" status --live-runs </dev/null 2>&1); then
+    if has_live_runs_check "$1"; then
+        checker=$1
+    elif has_live_runs_check "$current/bin/loop"; then
+        checker="$current/bin/loop"
+    elif [ -e "$current" ] || [ -L "$current" ]; then
+        die "cannot check for a live run: neither $1 nor $current/bin/loop has loop status --live-runs. Nothing was installed"
+    else
+        say "loop $version cannot check for a live run and there is no current release yet, so the install goes on."
+        return
+    fi
+    # Exit 2 means a live run here: the call passes no workflow, so it cannot be a usage error of a launcher with the flag.
+    if output=$(LOOP_HOME="$loop_home" "$checker" status --live-runs </dev/null 2>&1); then
         return
     else
         code=$?
@@ -287,22 +304,22 @@ main() {
     if [ -e "$release" ] || [ -L "$release" ]; then
         # Installed before: reused as it is, since a live run may use it.
         check_build "$release"
-        home="$release"
+        release_dir="$release"
     else
         stage_dir=$(mktemp -d "$releases/.tmp-$version-XXXXXX")
         tar -xzf "$tmp_dir/$asset" -C "$stage_dir" || die "cannot unpack $asset. Nothing was installed"
         check_build "$stage_dir/loop-$version"
-        home="$stage_dir/loop-$version"
+        release_dir="$stage_dir/loop-$version"
     fi
 
     previous=""
     if [ -L "$current" ]; then previous=$(readlink "$current"); fi
     if [ "$previous" != "$target" ]; then
-        refuse_live_runs "$home/bin/loop"
+        refuse_live_runs "$release_dir/bin/loop"
     fi
 
-    if [ "$home" != "$release" ]; then
-        mv "$home" "$release" || die "cannot move the new release to $release. Nothing was installed"
+    if [ "$release_dir" != "$release" ]; then
+        mv "$release_dir" "$release" || die "cannot move the new release to $release. Nothing was installed"
         rm -rf "$stage_dir"
         stage_dir=""
         say "Installed loop $version in $release."

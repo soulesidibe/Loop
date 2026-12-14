@@ -183,24 +183,14 @@ class StatusCommand(
         }
         val blocking =
             when (val scan = scanLiveRuns(host.loopHome, removeStale = false)) {
-                is LiveRunScan.FolderUnreadable ->
-                    fail("cannot read the run folder ${scan.dir}, a run may be in progress. Check it", EXIT_LIVE_RUN)
+                is LiveRunScan.FolderUnreadable -> fail(scan.message(""), EXIT_LIVE_RUN)
                 is LiveRunScan.Done -> scan.blocking
             }
         if (blocking.isEmpty()) {
             echo("No live run under ${host.loopHome}.")
             return
         }
-        blocking.forEach { run ->
-            val line =
-                when (run) {
-                    is BlockingRun.Live ->
-                        "a run is in progress for project ${run.project} (pid ${run.record.pid}), " +
-                            "workflow ${run.record.workflow}. Run loop stop ${run.record.workflow} first."
-                    is BlockingRun.Unreadable -> "cannot read the run file ${run.runFile}, a run may be in progress. Check it."
-                }
-            echo(redact("loop status: $line"), err = true)
-        }
+        blocking.forEach { echo(redact("loop status: ${it.message("")}"), err = true) }
         throw ProgramResult(EXIT_LIVE_RUN)
     }
 
@@ -589,9 +579,6 @@ class StatusCommand(
         const val TIME_START = 11
         const val SECONDS_PREFIX = 19
         const val EXIT_STORE = 3
-
-        /** r1-04: a run under `LOOP_HOME` is live, the code `loop install` uses for the same refusal. */
-        const val EXIT_LIVE_RUN = 2
         val DAY = 24.hours
     }
 }
