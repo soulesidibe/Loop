@@ -114,44 +114,15 @@ class InstallCommand(
      * removed by the probe, as `loop stop` does, and open attempts in the store never block.
      */
     private fun refuseLiveRuns() {
-        val runs =
-            try {
-                RunFiles.all(host.loopHome)
-            } catch (e: IOException) {
-                failRunFolder()
-            } catch (e: UncheckedIOException) {
-                failRunFolder()
-            }
         val blocking =
-            runs.mapNotNull { files ->
-                val probe =
-                    try {
-                        files.probe()
-                    } catch (e: IOException) {
-                        RunFiles.Probe.Unreadable(e)
-                    }
-                when (probe) {
-                    is RunFiles.Probe.Live -> {
-                        val record = probe.record
-                        "a run is in progress for project ${files.runFile.name.removeSuffix(".json")} (pid ${record.pid}), " +
-                            "workflow ${record.workflow}. Run loop stop ${record.workflow} first, then install again."
-                    }
-                    is RunFiles.Probe.Unreadable ->
-                        "cannot read the run file ${files.runFile}, a run may be in progress. Check it, then install again."
-                    RunFiles.Probe.Nothing, is RunFiles.Probe.Stale -> null
-                }
+            when (val scan = scanLiveRuns(host.loopHome, removeStale = true)) {
+                is LiveRunScan.FolderUnreadable -> fail(scan.message(THEN_INSTALL), EXIT_LIVE_RUN)
+                is LiveRunScan.Done -> scan.blocking
             }
         if (blocking.isEmpty()) return
-        blocking.forEach { echo(redact("loop install: $it"), err = true) }
+        blocking.forEach { echo(redact("loop install: ${it.message(THEN_INSTALL)}"), err = true) }
         throw ProgramResult(EXIT_LIVE_RUN)
     }
-
-    /** The run folder cannot be listed, so a run may be live in it: refused like a live run. */
-    private fun failRunFolder(): Nothing =
-        fail(
-            "cannot read the run folder ${RunFiles.dirOf(host.loopHome)}, a run may be in progress. Check it, then install again",
-            EXIT_LIVE_RUN,
-        )
 
     /** Moves the previous install aside, puts the new build in its place, then deletes the previous one. */
     private fun swap(
@@ -221,7 +192,7 @@ class InstallCommand(
         const val BUILD_INFO = "build-info.properties"
         const val DEFAULT_DEST = "install"
         const val EXIT_REFUSED = 1
-        const val EXIT_LIVE_RUN = 2
+        const val THEN_INSTALL = ", then install again"
         const val EXIT_IO = 3
     }
 }

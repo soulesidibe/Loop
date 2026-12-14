@@ -270,6 +270,9 @@ val hookScriptsDir = layout.projectDirectory.dir("../scripts/hooks")
 // The release scripts (r1-03, #237): BundleRuntimeScriptTest runs the module check of bundle-runtime.sh.
 val releaseScriptsDir = layout.projectDirectory.dir("../scripts/release")
 
+// The one line installer (r1-04, #238), run by InstallScriptTest against a fake release.
+val installScript = layout.projectDirectory.file("../install.sh")
+
 // Loop's own WORKFLOW.md, checked by OwnWorkflowTest (m1-12).
 val rootWorkflow = layout.projectDirectory.file("../WORKFLOW.md")
 
@@ -326,6 +329,11 @@ tasks.test {
         .withPropertyName("releaseScripts")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("loop.releaseScriptsDir", releaseScriptsDir.asFile.absolutePath)
+    inputs
+        .file(installScript)
+        .withPropertyName("installScript")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("loop.installScript", installScript.asFile.absolutePath)
     inputs
         .dir(githubRecordedDir)
         .withPropertyName("githubRecorded")
