@@ -1,0 +1,299 @@
+name: release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '.loop/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # Dry runs use their own group so they never cancel or wait behind a push run awaiting approval.
+  group: ${{ github.event_name == 'workflow_dispatch' && 'release-dry-run' || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  release-build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tar_sha256: ${{ steps.package.outputs.tar_sha256 }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+    steps:
+      - name: Check dry run runs from main
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Release dry runs must run from main (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: Compute version and tag commit locally
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          err_file=$(mktemp)
+          trap 'rm -f "$err_file"' EXIT
+
+          # Find the highest bare semver tag reachable from HEAD.
+          last_tag=$(git tag --merged HEAD --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+
+          if [ -z "$last_tag" ]; then
+            # M5 landed directly on main without a release/m5 branch, so the first tag is 0.5.0.
+            version="0.5.0"
+          else
+            IFS=. read -r major minor patch <<< "$last_tag"
+            commits=$(git log --first-parent --format=%H "${last_tag}..HEAD")
+
+            if [ -z "$commits" ]; then
+              # Dry run on a commit that already carries the latest tag: simulate the next patch release.
+              if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+                version="${major}.${minor}.$((10#$patch + 1))"
+              else
+                echo "No commits between ${last_tag} and HEAD on a push event" >&2
+                exit 1
+              fi
+            else
+              highest_milestone=""
+              for sha in $commits; do
+                pulls_json=""
+                matched=""
+                for attempt in 1 2 3 4; do
+                  : > "$err_file"
+                  if pulls_json=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" 2>"$err_file") && \
+                     matched=$(jq -c --arg sha "$sha" '
+                       [.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "main")]
+                     ' <<< "$pulls_json" 2>>"$err_file") && \
+                     [ "$(jq 'length' <<< "$matched" 2>>"$err_file")" -gt 0 ]; then
+                    break
+                  fi
+                  if [ "$attempt" -eq 4 ]; then
+                    echo "Failed to find a merged pull request targeting main for commit ${sha}" >&2
+                    echo "Last API stdout: ${pulls_json}" >&2
+                    echo "Last API stderr: $(cat "$err_file")" >&2
+                    exit 1
+                  fi
+                  sleep $((attempt * 2))
+                done
+
+                # Only a branch from this repository can trigger a milestone minor bump; a fork PR is a patch.
+                same_repo_heads=$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+                  .[] | select((.head.repo.full_name // "") == $repo) | .head.ref
+                ' <<< "$matched")
+
+                while IFS= read -r head_ref; do
+                  [ -z "$head_ref" ] && continue
+                  if [[ "$head_ref" == release/* ]]; then
+                    if [[ "$head_ref" =~ ^release/m([0-9]+)$ ]]; then
+                      n=$((10#${BASH_REMATCH[1]}))
+                      if [ -z "$highest_milestone" ] || [ "$n" -gt "$highest_milestone" ]; then
+                        highest_milestone="$n"
+                      fi
+                    else
+                      echo "Unrecognized release branch head '${head_ref}' merged in commit ${sha}" >&2
+                      exit 1
+                    fi
+                  fi
+                done <<< "$same_repo_heads"
+              done
+
+              if [ -n "$highest_milestone" ]; then
+                if [ "$((10#$major))" -ne 0 ] || [ "$highest_milestone" -le "$((10#$minor))" ]; then
+                  echo "::warning::Merged release/m${highest_milestone} does not advance past ${last_tag}; bumping patch instead."
+                  version="${major}.${minor}.$((10#$patch + 1))"
+                else
+                  version="0.${highest_milestone}.0"
+                fi
+              else
+                version="${major}.${minor}.$((10#$patch + 1))"
+              fi
+            fi
+          fi
+
+          # Fail before building and requesting approval if the tag already exists on GitHub.
+          api_output=$(gh api -i "repos/${GITHUB_REPOSITORY}/git/ref/tags/${version}" 2>&1) && api_rc=0 || api_rc=$?
+          http_status=$(printf '%s\n' "$api_output" | awk 'NR==1 {print $2}')
+          if [ "$api_rc" -eq 0 ] && [ "$http_status" = "200" ]; then
+            echo "Tag ${version} already exists on ${GITHUB_REPOSITORY}" >&2
+            exit 1
+          elif [ "$http_status" != "404" ]; then
+            echo "Unexpected response checking tag ${version} (exit ${api_rc}, HTTP ${http_status:-unknown}):" >&2
+            echo "$api_output" >&2
+            exit 1
+          fi
+
+          # Tag HEAD locally (never pushed) so GitVersionSource / git describe embeds the release version.
+          # Clear any local tag already pointing at HEAD so a dry run on a tagged commit is unambiguous.
+          for existing_tag in $(git tag --points-at HEAD); do
+            git tag -d "$existing_tag" >/dev/null
+          done
+          git tag "$version" HEAD
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Computed release version: ${version}"
+
+      - name: Build and package archives
+        run: ./gradlew --no-build-cache build :cli:distTar :cli:distZip
+
+      - name: Verify tarball version and stage artifact
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tar_path="cli/build/distributions/loop-${VERSION}.tar.gz"
+          zip_path="cli/build/distributions/loop-${VERSION}.zip"
+
+          test -f "$tar_path"
+          test -f "$zip_path"
+
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+          tar -xzf "$tar_path" -C "$tmpdir"
+          actual=$("$tmpdir/loop-${VERSION}/bin/loop" --version)
+          expected="loop ${VERSION}"
+          if [ "$actual" != "$expected" ]; then
+            echo "Expected '${expected}', got '${actual}'" >&2
+            exit 1
+          fi
+
+          stage_dir="${RUNNER_TEMP}/release-artifact"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+          cp "$tar_path" "$zip_path" "$stage_dir/"
+          printf '%s\n' "${VERSION}" > "${stage_dir}/version.txt"
+
+          tar_sha256=$(sha256sum "${stage_dir}/loop-${VERSION}.tar.gz" | awk '{print $1}')
+          zip_sha256=$(sha256sum "${stage_dir}/loop-${VERSION}.zip" | awk '{print $1}')
+          echo "tar_sha256=${tar_sha256}" >> "$GITHUB_OUTPUT"
+          echo "zip_sha256=${zip_sha256}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-archives
+          path: ${{ runner.temp }}/release-artifact
+          if-no-files-found: error
+
+  release-publish:
+    if: github.event_name == 'push'
+    needs: release-build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archives
+          path: release-dist
+
+      - name: Verify artifact digests and tag availability
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_VERSION: ${{ needs.release-build.outputs.version }}
+          EXPECTED_TAR_SHA256: ${{ needs.release-build.outputs.tar_sha256 }}
+          EXPECTED_ZIP_SHA256: ${{ needs.release-build.outputs.zip_sha256 }}
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n' < release-dist/version.txt)
+          if [ "$version" != "$EXPECTED_VERSION" ]; then
+            echo "Artifact version '${version}' does not match build output '${EXPECTED_VERSION}'" >&2
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version '${version}'" >&2
+            exit 1
+          fi
+
+          tar_file="release-dist/loop-${version}.tar.gz"
+          zip_file="release-dist/loop-${version}.zip"
+          test -f "$tar_file"
+          test -f "$zip_file"
+
+          actual_tar_sha256=$(sha256sum "$tar_file" | awk '{print $1}')
+          actual_zip_sha256=$(sha256sum "$zip_file" | awk '{print $1}')
+          if [ "$actual_tar_sha256" != "$EXPECTED_TAR_SHA256" ]; then
+            echo "Tarball SHA-256 mismatch: expected ${EXPECTED_TAR_SHA256}, got ${actual_tar_sha256}" >&2
+            exit 1
+          fi
+          if [ "$actual_zip_sha256" != "$EXPECTED_ZIP_SHA256" ]; then
+            echo "Zip SHA-256 mismatch: expected ${EXPECTED_ZIP_SHA256}, got ${actual_zip_sha256}" >&2
+            exit 1
+          fi
+
+          api_output=$(gh api -i "repos/${GITHUB_REPOSITORY}/git/ref/tags/${version}" 2>&1) && api_rc=0 || api_rc=$?
+          http_status=$(printf '%s\n' "$api_output" | awk 'NR==1 {print $2}')
+          if [ "$api_rc" -eq 0 ] && [ "$http_status" = "200" ]; then
+            echo "Tag ${version} already exists on ${GITHUB_REPOSITORY}" >&2
+            exit 1
+          elif [ "$http_status" != "404" ]; then
+            echo "Unexpected response checking tag ${version} (exit ${api_rc}, HTTP ${http_status:-unknown}):" >&2
+            echo "$api_output" >&2
+            exit 1
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-dist/loop-${{ needs.release-build.outputs.version }}.tar.gz
+            release-dist/loop-${{ needs.release-build.outputs.version }}.zip
+
+      - name: Write SHA256SUMS
+        env:
+          VERSION: ${{ needs.release-build.outputs.version }}
+        run: |
+          set -euo pipefail
+          (
+            cd release-dist
+            sha256sum "loop-${VERSION}.tar.gz" "loop-${VERSION}.zip" > SHA256SUMS
+          )
+          cat release-dist/SHA256SUMS
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.release-build.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "${VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --generate-notes \
+            "release-dist/loop-${VERSION}.tar.gz" \
+            "release-dist/loop-${VERSION}.zip" \
+            "release-dist/SHA256SUMS"
