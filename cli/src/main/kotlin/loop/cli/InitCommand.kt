@@ -1,0 +1,571 @@
+package loop.cli
+
+import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.core.Context
+import com.github.ajalt.clikt.core.ProgramResult
+import com.github.ajalt.clikt.core.context
+import com.github.ajalt.clikt.core.parse
+import com.github.ajalt.clikt.core.terminal
+import com.github.ajalt.clikt.parameters.options.flag
+import com.github.ajalt.clikt.parameters.options.option
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.Path
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
+
+/**
+ * `loop init` (r1-08): writes a commented starter `WORKFLOW.md` in the working folder, then runs `loop doctor` on it.
+ * It asks for the tracker, the runner, the check command and the delivery, each with a default read from the folder:
+ * the git remote, the agent CLIs on the `PATH` and the build files. `--yes` takes every default and reads nothing. It
+ * refuses to replace an existing `WORKFLOW.md` unless given `--force`, and never writes auto merge. Tokens are
+ * `keychain:` references on macOS and `$NAME` references elsewhere, where the keychain does not exist; the sandbox is
+ * `seatbelt` on macOS and `none` elsewhere. Exits 0 once the file is written, whatever the doctor finds: a token not
+ * stored yet is the usual state of a new project, and the last lines say how to store it.
+ */
+class InitCommand(
+    private val host: Host,
+    /** The executable [name] on the `PATH`, or null; tests give a fake lookup. */
+    private val tool: (name: String) -> Path? = { name -> DoctorMachine.of(host).tool(name) },
+    /** The `loop doctor` that checks the new file, given its path as its one argument; tests give a stand in. */
+    private val doctor: () -> CliktCommand = { DoctorCommand(host) },
+) : GuardedCommand("init", host) {
+    private val yes by option("--yes", "-y", help = "Take every default, ask nothing").flag()
+
+    private val force by option("--force", help = "Replace an existing WORKFLOW.md").flag()
+
+    override fun help(context: Context): String =
+        "Write a starter WORKFLOW.md in this folder from what it finds there, then run loop doctor on it"
+
+    override fun body(scope: RedactorScope) {
+        val folder = host.workingDir
+        val path = folder.resolve(WORKFLOW)
+        if (Files.exists(path) && !force) fail("$path exists, give --force to replace it")
+        val found = StarterFound.read(folder, host, tool)
+        val choices = ask(found)
+        val text = StarterWorkflow(choices, found, host).render()
+        try {
+            Files.writeString(path, text)
+            if (choices.tracker == StarterTracker.FILES) Files.createDirectories(folder.resolve(ISSUES_DIR))
+        } catch (e: IOException) {
+            fail("cannot write $path: ${e.sentence()}")
+        }
+        val summary = "the ${choices.tracker.word} tracker, the ${choices.runner.kind} runner, ${choices.checkSummary()}"
+        echo("Wrote $path: $summary, ${choices.delivery.summary}.")
+        if (!found.gitRepository) {
+            echo("$folder is not a git repository with a commit, which the clone workspaces need.")
+            echo("Run git init and commit, then run loop doctor.")
+        }
+        echo("Running loop doctor on it.")
+        runDoctor(path)
+        nextSteps(choices).forEach { echo(it) }
+    }
+
+    private fun fail(sentence: String): Nothing {
+        echo(redact("loop init: $sentence."), err = true)
+        throw ProgramResult(EXIT_STARTUP)
+    }
+
+    private fun ask(found: StarterFound): StarterChoices {
+        val tracker =
+            if (found.gitHubRepo == null) {
+                StarterTracker.FILES
+            } else {
+                val question = "Tracker, github for the issues of ${found.gitHubRepo} or files for issue files under $ISSUES_DIR"
+                choose(question, StarterTracker.entries, StarterTracker.GITHUB) {
+                    it.word
+                }
+            }
+        val defaultRunner = StarterRunner.entries.firstOrNull { found.cli[it] != null } ?: StarterRunner.CLAUDE_CODE
+        val runner = choose("Runner, from the agent CLIs claude, codex and agy", StarterRunner.entries, defaultRunner) { it.kind }
+        val check = askCheck(found.check)
+        val delivery =
+            if (found.gitHubRepo == null) {
+                StarterDelivery.HUMAN
+            } else {
+                val question = "Delivery, human for your approval or pull-request for a pull request after it"
+                choose(question, StarterDelivery.entries, StarterDelivery.HUMAN) { it.word }
+            }
+        return StarterChoices(tracker, runner, check, delivery)
+    }
+
+    /** One question with [options], the answer read from standard input; an empty line or the end of input takes [default]. */
+    private fun <T> choose(
+        question: String,
+        options: List<T>,
+        default: T,
+        word: (T) -> String,
+    ): T {
+        if (yes) return default
+        val words = options.map(word)
+        while (true) {
+            echo("$question [${word(default)}]: ", trailingNewline = false)
+            val answer = readAnswer()?.lowercase()
+            if (answer.isNullOrEmpty()) return default
+            options.firstOrNull { word(it) == answer || answer in aliases(word(it)) }?.let { return it }
+            echo("Answer ${words.joinedWithOr()}.")
+        }
+    }
+
+    private fun aliases(word: String): Set<String> =
+        when (word) {
+            StarterRunner.CLAUDE_CODE.kind -> setOf("claude")
+            StarterRunner.CODEX.kind -> setOf("codex")
+            StarterRunner.AGY.kind -> setOf("agy")
+            StarterDelivery.PULL_REQUEST.word -> setOf("pr", "pull_request", "pull request")
+            else -> emptySet()
+        }
+
+    private fun askCheck(default: StarterCheck): StarterCheck {
+        if (yes) return default
+        val shown = default.command ?: "none found, a placeholder that fails until you set it"
+        echo("Check command, which builds and tests the project [$shown]: ", trailingNewline = false)
+        val answer = readAnswer()
+        return if (answer.isNullOrEmpty()) default else StarterCheck.Given(answer)
+    }
+
+    /** One line of standard input, trimmed, or null at its end. A terminal shows the typed line and its Return, a pipe does not. */
+    private fun readAnswer(): String? {
+        val line = terminal.readLineOrNull(hideInput = false)?.trim()
+        if (line == null || !terminal.terminalInfo.inputInteractive) echo()
+        return line
+    }
+
+    /** Runs the doctor on [path] on this command's terminal. Its exit code is its own: init has done its part. */
+    private fun runDoctor(path: Path) {
+        val command = doctor()
+        command.context { terminal = this@InitCommand.terminal }
+        try {
+            command.parse(listOf(path.toString()))
+        } catch (e: ProgramResult) {
+            // The doctor's lines already say what failed and how to fix it.
+        }
+    }
+
+    /** The token to store or export when it is missing, then the sign in of a sandboxed runner, then the run. */
+    private fun nextSteps(choices: StarterChoices): List<String> {
+        val steps = mutableListOf<String>()
+        if (choices.needsToken()) {
+            if (isMac(host)) {
+                if (host.keychain.read(TOKEN_SERVICE).isFailure) {
+                    val command =
+                        if (host.keychain.writable().isSuccess) {
+                            "loop keychain set $TOKEN_SERVICE"
+                        } else {
+                            "loop keychain init, then loop keychain set $TOKEN_SERVICE"
+                        }
+                    steps += "The GitHub token is not stored yet. Store it with $command."
+                }
+            } else if (host.env(TOKEN_VARIABLE) == null) {
+                steps += "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>."
+            }
+        }
+        if (isMac(host)) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
+        steps += "Then label an issue ready-for-agent and run loop run --once."
+        return steps
+    }
+
+    internal companion object {
+        const val WORKFLOW = "WORKFLOW.md"
+        const val ISSUES_DIR = ".loop/issues"
+        const val TOKEN_SERVICE = "github-token"
+        const val TOKEN_VARIABLE = "GITHUB_TOKEN"
+
+        fun isMac(host: Host): Boolean = host.osName.startsWith("Mac")
+
+        private fun List<String>.joinedWithOr(): String =
+            if (size <= 2) joinToString(" or ") else dropLast(1).joinToString(", ") + " or " + last()
+    }
+}
+
+internal enum class StarterTracker(
+    val word: String,
+) {
+    GITHUB("github"),
+    FILES("files"),
+}
+
+internal enum class StarterRunner(
+    /** The `runner.kind`. */
+    val kind: String,
+    /** The CLI looked up on the `PATH`. */
+    val cli: String,
+    /** The argument of `loop sign-in`. */
+    val signIn: String,
+) {
+    CLAUDE_CODE("claude-code", "claude", "claude-code"),
+    CODEX("codex-app-server", "codex", "codex"),
+    AGY("acp", "agy", "agy"),
+}
+
+internal enum class StarterDelivery(
+    val word: String,
+    val summary: String,
+) {
+    HUMAN("human", "delivered on your approval"),
+    PULL_REQUEST("pull-request", "delivered as a pull request on your approval"),
+}
+
+/** The check command: one found from the build files, a placeholder for an Xcode project or none, or one given. */
+internal sealed class StarterCheck(
+    /** The command, or null for the placeholder. */
+    val command: String?,
+) {
+    data object Gradle : StarterCheck("./gradlew build")
+
+    data object Npm : StarterCheck("npm test")
+
+    data object Swift : StarterCheck("swift test")
+
+    data object Xcode : StarterCheck(null)
+
+    data object Unknown : StarterCheck(null)
+
+    class Given(
+        command: String,
+    ) : StarterCheck(command)
+}
+
+internal class StarterChoices(
+    val tracker: StarterTracker,
+    val runner: StarterRunner,
+    val check: StarterCheck,
+    val delivery: StarterDelivery,
+) {
+    fun needsToken(): Boolean = tracker == StarterTracker.GITHUB || delivery == StarterDelivery.PULL_REQUEST
+
+    fun checkSummary(): String = check.command?.let { "the check $it" } ?: "a placeholder check that fails until you set it"
+}
+
+/** What `loop init` reads from the folder and the machine. */
+internal class StarterFound(
+    /** `owner/name` of the GitHub remote, or null. */
+    val gitHubRepo: String?,
+    /** Whether the folder is the top of a git repository with a commit. */
+    val gitRepository: Boolean,
+    /** The path of each agent CLI found on the `PATH`. */
+    val cli: Map<StarterRunner, Path?>,
+    val check: StarterCheck,
+) {
+    companion object {
+        fun read(
+            folder: Path,
+            host: Host,
+            tool: (String) -> Path?,
+        ): StarterFound {
+            val git = GitReader(folder, host.rawEnv)
+            val top = git.run("rev-parse", "--show-toplevel")?.let { runCatching { Path(it).toRealPath() }.getOrNull() }
+            val isTop = top != null && top == runCatching { folder.toRealPath() }.getOrNull()
+            val hasCommit = isTop && git.run("rev-parse", "--verify", "--quiet", "HEAD") != null
+            return StarterFound(
+                gitHubRepo = if (isTop) gitHubRepoOf(git) else null,
+                gitRepository = hasCommit,
+                cli = StarterRunner.entries.associateWith { tool(it.cli) },
+                check = checkOf(folder),
+            )
+        }
+
+        /** The `owner/name` of `origin`, else of the first remote, when its URL is on github.com. */
+        private fun gitHubRepoOf(git: GitReader): String? {
+            val remotes =
+                git
+                    .run("remote")
+                    ?.lines()
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+            val remote = if ("origin" in remotes) "origin" else remotes.firstOrNull() ?: return null
+            val url = git.run("remote", "get-url", "--", remote) ?: return null
+            return gitHubRepoOf(url)
+        }
+
+        /** `owner/name` of a github.com remote [url], ssh, scp like or https, or null. */
+        fun gitHubRepoOf(url: String): String? =
+            GITHUB_URL
+                .matchEntire(url.trim())
+                ?.let { "${it.groupValues[1]}/${it.groupValues[2].removeSuffix(".git")}" }
+                ?.takeIf { OWNER_NAME.matches(it) }
+
+        private val GITHUB_URL =
+            Regex("""(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com(?::\d+)?/|git@github\.com:)([^/]+)/([^/]+?)/?""")
+
+        private val OWNER_NAME = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+        fun checkOf(folder: Path): StarterCheck {
+            val names = runCatching { folder.listDirectoryEntries().map { it.name }.toSet() }.getOrDefault(emptySet())
+            return when {
+                GRADLE_FILES.any { it in names } -> StarterCheck.Gradle
+                "package.json" in names -> StarterCheck.Npm
+                "Package.swift" in names -> StarterCheck.Swift
+                names.any { it.endsWith(".xcodeproj") || it.endsWith(".xcworkspace") } -> StarterCheck.Xcode
+                else -> StarterCheck.Unknown
+            }
+        }
+
+        private val GRADLE_FILES = setOf("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+    }
+}
+
+/** Read only git commands in a folder, with a few names of the host env, no prompt and a timeout. */
+private class GitReader(
+    private val folder: Path,
+    env: Map<String, String>,
+) {
+    private val env = env.filterKeys { it in GIT_ENV || it.startsWith("LC_") }
+
+    /** The trimmed standard output, or null when git fails or cannot start. */
+    fun run(vararg args: String): String? =
+        try {
+            val process =
+                ProcessBuilder(listOf("git") + args)
+                    .directory(folder.toFile())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                    .apply {
+                        environment().clear()
+                        environment().putAll(env)
+                        environment()["GIT_TERMINAL_PROMPT"] = "0"
+                    }.start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            if (!process.waitFor(SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                null
+            } else {
+                output.trim().takeIf { process.exitValue() == 0 }
+            }
+        } catch (e: IOException) {
+            null
+        }
+
+    private companion object {
+        const val SECONDS = 10L
+        val GIT_ENV = setOf("PATH", "HOME", "LANG", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
+    }
+}
+
+/** The text of the starter `WORKFLOW.md` for [choices]. */
+internal class StarterWorkflow(
+    private val choices: StarterChoices,
+    private val found: StarterFound,
+    private val host: Host,
+) {
+    private val mac = InitCommand.isMac(host)
+
+    private val token = if (mac) "keychain:${InitCommand.TOKEN_SERVICE}" else "\$${InitCommand.TOKEN_VARIABLE}"
+
+    private val tokenHelp =
+        if (mac) {
+            "Read from Loop's keychain file, where loop keychain set ${InitCommand.TOKEN_SERVICE} stores it."
+        } else {
+            "Read from the variable ${InitCommand.TOKEN_VARIABLE}, exported in the shell that starts loop run."
+        }
+
+    fun render(): String =
+        buildString {
+            append("---\n")
+            append("# Written by loop init. The keys are explained in Loop's README and docs/. Check this file with loop doctor.\n")
+            append(tracker())
+            append(workspace())
+            append(sandbox())
+            append(agent())
+            append(runner())
+            append(kinds())
+            append("---\n")
+            append(prompt())
+        }
+
+    private fun tracker(): String =
+        when (choices.tracker) {
+            StarterTracker.GITHUB ->
+                """
+                |# The tracker: the issues of ${found.gitHubRepo} on GitHub. Loop works the open ones labeled ready-for-agent.
+                |tracker:
+                |  kind: github
+                |  provider:
+                |    repo: ${found.gitHubRepo}
+                |    # A fine grained token limited to this repository, with Issues read and write.
+                |    # $tokenHelp
+                |    token: $token
+                |  active_states: [open]
+                |  terminal_states: [closed]
+                |  required_labels: [ready-for-agent]
+                |
+                """.trimMargin()
+            StarterTracker.FILES ->
+                """
+                |# The tracker: one Markdown file per issue under ${InitCommand.ISSUES_DIR}. Loop works the todo ones labeled ready-for-agent.
+                |tracker:
+                |  kind: files
+                |  provider:
+                |    dir: ${InitCommand.ISSUES_DIR}
+                |  active_states: [todo]
+                |  terminal_states: [done, canceled]
+                |  required_labels: [ready-for-agent]
+                |
+                """.trimMargin()
+        }
+
+    private fun workspace(): String =
+        """
+        |workspace:
+        |  # Each issue gets a clone of this repository there, outside your checkout, on a branch of its own.
+        |  root: ../${host.workingDir.fileName}-workspaces
+        |  git: clone
+        |
+        """.trimMargin()
+
+    private fun sandbox(): String {
+        if (!mac) {
+            return """
+                |# This system has no sandbox Loop can use, so the agents, the checks and the hooks run unsandboxed, with
+                |# all of your access. Give Loop a user and a machine you are ready to lend to an agent.
+                |sandbox:
+                |  kind: none
+                |
+                """.trimMargin()
+        }
+        val lines = mutableListOf<String>()
+        lines += "# The agents, the checks and the hooks run in the macOS Seatbelt sandbox. If it blocks a run, write kind: none"
+        lines += "# and restart loop run; the agents then run unsandboxed."
+        lines += "sandbox:"
+        lines += "  kind: seatbelt"
+        val readHome = mutableListOf<String>()
+        cliFolders().forEach { readHome += it }
+        if (choices.check == StarterCheck.Gradle) {
+            lines += "  # The sandboxed builds get a Gradle home of their own, so no agent writes ~/.gradle, which your own builds run."
+            lines += "  env:"
+            lines += "    GRADLE_USER_HOME: ~/.gradle-loop"
+            lines += "  writable:"
+            lines += "    - ~/.gradle-loop"
+            lines += "  read_only:"
+            lines += GRADLE_READ_ONLY.map { "    - $it" }
+            readHome += "~/Library/Java/JavaVirtualMachines"
+        }
+        if (readHome.isNotEmpty()) {
+            lines += "  # Folders of your home the sandboxed processes may read: the agent CLI and the JDKs."
+            lines += "  read_home:"
+            lines += readHome.distinct().map { "    - $it" }
+        }
+        val allow =
+            when (choices.check) {
+                StarterCheck.Gradle -> listOf("repo.maven.apache.org:443", "\"*.gradle.org\"")
+                StarterCheck.Npm -> listOf("registry.npmjs.org:443")
+                else -> emptyList()
+            }
+        lines += "  # The hosts the sandboxed processes reach, beside the model API of the runner. Add the registries your build uses."
+        if (allow.isEmpty()) {
+            lines += "  # For example: network: { allow: [registry.example.com:443] }"
+        } else {
+            lines += "  network:"
+            lines += "    allow:"
+            lines += allow.map { "      - $it" }
+        }
+        return lines.joinToString("\n", postfix = "\n")
+    }
+
+    /** The folders of the chosen agent CLI under the home folder, as `~/...`, its own and its real file's. */
+    private fun cliFolders(): List<String> {
+        val cli = found.cli[choices.runner] ?: return emptyList()
+        val folders = listOfNotNull(cli.parent, runCatching { cli.toRealPath().parent }.getOrNull())
+        return folders.mapNotNull { folder ->
+            val absolute = folder.toAbsolutePath().normalize()
+            if (absolute.startsWith(host.home) && absolute != host.home) "~/${host.home.relativize(absolute)}" else null
+        }
+    }
+
+    private fun agent(): String =
+        """
+        |agent:
+        |  # One agent at a time to start with, ten turns per attempt.
+        |  max_concurrent_agents: 1
+        |  max_turns: 10
+        |
+        """.trimMargin()
+
+    private fun runner(): String {
+        val runner = choices.runner
+        val missing =
+            if (found.cli[runner] == null) {
+                "# No agent CLI was found on the PATH. Install ${runner.cli}, or name another runner, then run loop doctor.\n"
+            } else {
+                ""
+            }
+        val section =
+            when (runner) {
+                StarterRunner.CLAUDE_CODE -> "  claude-code:\n    command: claude\n"
+                StarterRunner.CODEX -> "  codex:\n    command: codex app-server\n"
+                StarterRunner.AGY -> "  acp:\n    command: agy acp\n    preset: agy\n    model: $AGY_MODEL\n"
+            }
+        return missing + "runner:\n  kind: ${runner.kind}\nrunners:\n" + section
+    }
+
+    private fun kinds(): String {
+        val check =
+            when (val c = choices.check) {
+                StarterCheck.Xcode ->
+                    "        # Set the check command, such as\n" +
+                        "        # xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'\n" +
+                        "        # Until then this check fails, so a first run never passes by accident.\n" +
+                        "        - { type: command, run: \"$PLACEHOLDER\" }\n"
+                StarterCheck.Unknown ->
+                    "        # Set the check command, the one that builds and tests this project.\n" +
+                        "        # Until then this check fails, so a first run never passes by accident.\n" +
+                        "        - { type: command, run: \"$PLACEHOLDER\" }\n"
+                else -> "        - { type: command, run: \"${yamlEscaped(c.command!!)}\" }\n"
+            }
+        val pullRequest =
+            if (choices.delivery == StarterDelivery.PULL_REQUEST) {
+                "      # After your approval, Loop pushes the verified commit and opens a pull request. The token also needs\n" +
+                    "      # Contents read and write, Pull requests read and write, and Actions read.\n" +
+                    "      pull_request:\n" +
+                    "        repo: ${found.gitHubRepo}\n" +
+                    "        token: $token\n"
+            } else {
+                ""
+            }
+        return "# Loop mode: when the agent hands off, Loop runs the checks in its workspace, and delivers only a verified result.\n" +
+            "kinds:\n" +
+            "  code:\n" +
+            "    verify:\n" +
+            "      checks:\n" +
+            check +
+            "    delivery:\n" +
+            "      # human: a verified result waits for loop approve <issue>. loop init never turns on auto merge.\n" +
+            "      policy: human\n" +
+            pullRequest
+    }
+
+    private fun prompt(): String {
+        val check =
+            choices.check.command?.let { "Run `$it` before you hand off: Loop runs it too, and delivers only a result that passes it." }
+        return listOfNotNull(
+            "You are working on issue {{ issue.identifier }}: {{ issue.title }}.",
+            "{{ issue.description }}",
+            "Do the work in the current directory, a clone of the repository on a branch of its own, and commit it there. " +
+                "Never push, never switch branches and never rewrite history.",
+            check,
+            "When the work is committed, move the issue to review with Loop's move tool (`mcp__loop__move`, or `loop tool move review`). " +
+                "If you need a human to answer a question, comment it with Loop's comment tool, then move the issue to needs_info.",
+            "{% if loop.answer %}A human answered your earlier question:\n\n{{ loop.answer }}{% endif %}",
+        ).joinToString("\n\n", postfix = "\n")
+    }
+
+    private fun yamlEscaped(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    private companion object {
+        const val PLACEHOLDER = "echo 'set the check command' >&2; exit 1"
+        const val AGY_MODEL = "gemini-4-neon-high"
+        val GRADLE_READ_ONLY =
+            listOf(
+                "~/.gradle/init.d",
+                "~/.gradle/gradle.properties",
+                "~/.gradle-loop/init.d",
+                "~/.gradle-loop/init.gradle",
+                "~/.gradle-loop/init.gradle.kts",
+                "~/.gradle-loop/gradle.properties",
+            )
+    }
+}
