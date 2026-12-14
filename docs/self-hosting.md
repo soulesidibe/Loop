@@ -479,6 +479,20 @@ Paste the token at the prompt, which does not show it, then press Return. Or pip
 
 Then write `token: keychain:loop-pr-token` in `WORKFLOW.md`, with the service names chosen in m5-02, and remove `LOOP_PR_TOKEN` from the shell file that exported it.
 
+Since Loop-240 `loop keychain set <service> [path-to-WORKFLOW.md]` helps with both steps:
+
+- Before the prompt, only when standard input is a terminal, it says on stderr where to make the token, a fine grained GitHub token at `https://github.com/settings/personal-access-tokens/new` limited to the repositories Loop works, and which permissions it needs: Issues read and write for the tracker token, and Contents read and write, Pull requests read and write, and Actions read for the pull request token. Piped input prints none of it.
+- After storing, it reads the workflow given, or else `./WORKFLOW.md` when present, as plain YAML, so its other problems do not stop it, and names the keys that already hold `keychain:<service>`, such as `tracker.provider.token`, or says that none does, with an example line, `tracker.provider.token: keychain:<service>`. With no workflow it prints the example line only.
+
+To see what the file holds, and to remove an item:
+
+```sh
+loop keychain list
+loop keychain remove loop-pr-token
+```
+
+`loop keychain list` prints the service of each item, one per line, sorted, read from `security dump-keychain`, which shows no secret, so it never prints a value or an account. An empty file prints `Loop's keychain file <path> holds no item.` `loop keychain remove <service>` deletes every item of the service, under any account, one `security delete-generic-password -s <service> <file>` at a time, and says so. A service with no item fails naming it and changes nothing. Both check the file like `loop keychain set`: a missing file, a folder, a file that is not a keychain and one that does not unlock with the empty password fail as `loop keychain list: <sentence>.` or `loop keychain remove: <sentence>.`, exit 1. Neither touches the login keychain, the search list or the default keychain.
+
 Why an empty password is acceptable: the file is the operator's own, in their own `~/Library/Keychains`, mode 0600, and every sandbox profile denies it by its path and its real path (m5-18). A password would protect it only while it is locked, and Loop needs it unlocked while it runs; the login keychain, unlocked while the Mac is, gives the same protection. What keeps an agent from the tokens is the deny of that path in its profile, which holds only while every profile denies `appleevent-send`, `lsopen`, `job-creation`, the CoreSimulator lookups and the outside Gradle daemons, routes that run a command outside the profile, and not against an agent that guesses the login password and leaves the profile through `sudo` or `ssh localhost`. See the agent profile and open question 12 of the M5 spec.
 
 ##### Moving the items once
