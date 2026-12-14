@@ -2,6 +2,8 @@ name: build
 
 on:
   push:
+    # Skip tag pushes so a release builds once; match every branch including ones with slashes.
+    branches: ['**']
   # Pull requests from forks. A branch of this repository is already built by its push, and Loop's CI wait
   # judges every run of a commit, so a second run per push would only double the wait.
   pull_request:
