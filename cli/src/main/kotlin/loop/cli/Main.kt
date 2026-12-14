@@ -39,6 +39,7 @@ class LoopCommand(
             SignInCommand(host),
             KeychainCommand(host),
             DoctorCommand(host),
+            InitCommand(host),
         )
         versionOption(host.loopVersion, help = "Print the version of this build and exit", message = { "loop $it" })
     }
@@ -162,6 +163,7 @@ internal val SUBCOMMAND_NAMES =
         "sign-in",
         "keychain",
         "doctor",
+        "init",
     )
 
 internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp")

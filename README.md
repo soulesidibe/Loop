@@ -86,52 +86,28 @@ loop sign-in claude-code --status
 
 Open the URL printed by `loop sign-in` in your browser by hand to complete authentication. (For Codex or Gemini, run `loop sign-in codex` or `loop sign-in agy` instead. On Linux, or if you plan to use `sandbox.kind: none`, skip this step and use your normal CLI login.)
 
-### 2. Add `WORKFLOW.md` to a git repository
+### 2. Write `WORKFLOW.md` with `loop init`
 
-In a git repository with at least one commit, write a `WORKFLOW.md`. Its front matter configures Loop, and its body is the prompt:
+In a git repository with at least one commit, run:
 
-```markdown
----
-tracker:
-  kind: files
-  provider:
-    dir: .loop/issues
-  active_states: [todo]
-  terminal_states: [done, canceled]
-  required_labels: [ready-for-agent]
-workspace:
-  root: ../my-project-workspaces
-  git: clone
-sandbox:
-  kind: seatbelt
-  # Include your CLI install folders if claude lives under $HOME (for example ~/.local/bin/claude):
-  read_home:
-    - ~/.local/bin
-    - ~/.local/share/claude
-agent:
-  max_concurrent_agents: 1
-  max_turns: 10
-runner:
-  kind: claude-code
-runners:
-  claude-code:
-    command: claude
----
-You are working on issue {{ issue.identifier }}: {{ issue.title }}.
-
-{{ issue.description }}
-
-Do the work in the current directory, then move the issue to review with the `mcp__loop__move` tool.
+```sh
+loop init
 ```
 
-The `sandbox:` block is required: `loop run` refuses a workflow without one.
+It asks four questions, each with a default read from the folder, and `--yes` takes every default:
 
-- On macOS, `kind: seatbelt` runs Claude Code, Codex, and `acp` (`agy`) in Seatbelt profiles and requires `workspace.git: clone` (the default on git repositories). If your agent CLI is installed outside `$HOME` (for example `/opt/homebrew/bin/codex`), you can omit `read_home`.
-- On Linux, or to try Loop unsandboxed, replace the `sandbox:` block with `kind: none` (and remove `read_home`). `loop status` warns when `kind: none` is active.
+- **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub, else `files`, one Markdown file per issue under `.loop/issues/`.
+- **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
+- **The check command,** which Loop runs before it delivers a result: `./gradlew build` for Gradle, `npm test` for npm, `swift test` for a Swift package. For an Xcode project, or when it finds no build file, the check is a placeholder that fails with "set the check command" until you edit it, so a first run never passes by accident.
+- **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge.
+
+It writes a commented `WORKFLOW.md`: its front matter configures Loop, and its body is the prompt. On macOS the `sandbox:` block is `kind: seatbelt` with `workspace.git: clone`, and the GitHub token is read from Loop's keychain file (`keychain:github-token`). On Linux it is `kind: none`, so the agents run unsandboxed with your user's access, and the token is read from `$GITHUB_TOKEN`. The workspaces go in `../<folder>-workspaces`, next to your repository, so an agent never works inside your checkout. `loop init` refuses to replace an existing `WORKFLOW.md` unless given `--force`.
+
+It ends by running `loop doctor` on the new file, then prints what is left: on macOS `loop keychain set github-token` (after `loop keychain init` the first time) when the token is not stored yet, on Linux the variable to export.
 
 ### 3. Add a sample issue and run one tick
 
-Create `.loop/issues/demo-1-hello.md`:
+With the `files` tracker, create `.loop/issues/demo-1-hello.md` (with `github`, open an issue labeled `ready-for-agent` instead):
 
 ```markdown
 ---
@@ -148,8 +124,6 @@ blocked_by: []
 Create `hello.txt` with one line of text.
 ```
 
-The workspace root sits next to your repository, not inside it, so an agent never works inside your checkout. Loop keeps its own store in `~/.loop`.
-
 Run one tick and inspect the trace:
 
 ```sh
@@ -157,9 +131,9 @@ loop run --once
 loop trace demo-1
 ```
 
-The agent works in `../my-project-workspaces/demo-1/`, creates `hello.txt`, and moves `demo-1` to `review`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection (for example agent telemetry hosts not in `sandbox.network.allow`) in `loop trace demo-1`.
+The agent works in `../<folder>-workspaces/demo-1/`, creates `hello.txt`, commits it and hands the issue off. Loop then runs the check command in the workspace. A verified result waits for your approval: `loop approve demo-1` moves the issue to `review`, or opens the pull request first under pull request delivery. Loop keeps its own store in `~/.loop`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection (for example a registry not in `sandbox.network.allow`) in `loop trace demo-1`.
 
-This minimal workflow runs no verification checks. For real projects, add `kinds:` with checks, guards, and pull request delivery, store GitHub tokens with `loop keychain`, and configure `sandbox.network.allow` and `sandbox.env`. See [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) for sandbox and token setup, and Loop's own [`WORKFLOW.md`](WORKFLOW.md) for a complete production example.
+For more, add guards and holdout checks to `kinds:`, list the hosts your build reaches in `sandbox.network.allow`, and see [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) for sandbox and token setup, and Loop's own [`WORKFLOW.md`](WORKFLOW.md) for a complete production example.
 
 ## Commands
 
@@ -181,6 +155,7 @@ This minimal workflow runs no verification checks. For real projects, add `kinds
 | `loop keychain set <service> [WORKFLOW.md]` | Read a token from standard input and store it in Loop's keychain file for `keychain:<service>` references in `WORKFLOW.md`. At a terminal it first says which fine grained GitHub token to make, then it names the keys of the workflow (`./WORKFLOW.md` by default) that already reference the service, or prints an example line. |
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
+| `loop init [--yes] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, asking for the tracker, the runner, the check command and the delivery with defaults read from the folder (`--yes` takes them all), then run `loop doctor` on it. Never writes auto merge; refuses to replace an existing `WORKFLOW.md` without `--force`. |
 | `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow (the startup checks of `loop run` and one read only request per tracker), the free disk and `caffeinate`, printing `ok`, `warn` or `fail` per check with the fix. Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
