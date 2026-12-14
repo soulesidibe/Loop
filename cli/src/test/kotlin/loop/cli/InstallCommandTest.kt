@@ -54,7 +54,12 @@ class InstallCommandTest {
         builder.environment()["LOOP_HOME"] = fixture.loopHome.toString()
         builder.environment()["HOME"] = fixture.homeDir.toString()
         val sqliteTmp = Files.createDirectories(root.resolve("sqlite-tmp")).toAbsolutePath()
-        builder.environment()["LOOP_OPTS"] = "\"-Dorg.sqlite.tmpdir=$sqliteTmp\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m"
+        // The temp folder of the tests, as LoopFixture gives its launcher: where a sandbox denies the system's, JNA would
+        // warn on stderr that it cannot write it, which the exact stderr these tests compare would show.
+        val tmp = Files.createDirectories(root.resolve("java-tmp")).toAbsolutePath()
+        builder.environment()["TMPDIR"] = tmp.toString()
+        builder.environment()["LOOP_OPTS"] =
+            "\"-Dorg.sqlite.tmpdir=$sqliteTmp\" \"-Djava.io.tmpdir=$tmp\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m"
         val process = builder.start()
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
             process.destroyForcibly()
