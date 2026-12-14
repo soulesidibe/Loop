@@ -33,7 +33,7 @@ Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below. Amended o
 
 ### Versions
 
-- Bare semver tags with no `v` prefix, `0.<milestone>.<patch>`. The first one is `0.4.0`, on `main` as it is when bl-160 lands (M4 closed, M5 in progress). Pre 1.0, minor releases may break configuration.
+- Bare semver tags with no `v` prefix, `0.<milestone>.<patch>`. The first one is `0.5.0`, on `main` as it is when r1-01 lands (M5 already landed directly on `main` without a `release/m5` branch; amended 2026-12-13, it was `0.4.0`). Pre 1.0, minor releases may break configuration.
 - The merge of a release branch `release/m<n>` into `main` releases `0.<n>.0`. Any other push to `main` that starts a release bumps the patch of the last version tag reachable from it.
 - The version comes from `git describe --tags --match '[0-9]*' --abbrev=12`: `0.1.0` on a tag, `0.1.0-5-g3f2a9c1d7e4b` after it, `-dirty` appended for uncommitted tracked changes. With no tag reachable or a shallow clone without tags, it falls back to the 12 hex SHA of today, and to `unknown` without git.
 - `0.1.0-5-g…` is a label, not a semver to compare: it sorts before `0.1.0` in semver. The docs say so.
@@ -55,9 +55,9 @@ Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below. Amended o
 ### The release workflow
 
 - `.github/workflows/release.yml`, run by a push to `main`, and by hand (`workflow_dispatch`) as a dry run that builds and attests nothing and publishes nothing. A push that only changes `docs/**`, `.loop/**` or `**/*.md` starts no release (`paths-ignore`); none of those ship in the archive.
-- One concurrency group for every run, never cancelled in progress, so two pushes never compute the same version: a newer push waiting behind a run that waits for approval replaces an older waiting one, which it contains.
-- Two jobs. `build`: read only permissions, full history (`fetch-depth: 0`), computes the next version (see Versions), tags the commit locally with it so `git describe` gives it, runs `./gradlew build` and the archives, then refuses unless the unpacked `loop --version` equals that version; uploads the archives and the version as a workflow artifact. `publish`: needs `build`, runs in a GitHub environment `release` with the maintainer as required reviewer, holds `contents: write`, `id-token: write` and `attestations: write`, refuses when the version tag already exists, attests, writes `SHA256SUMS` and creates the tag and the release together, `gh release create <version> --target <sha> --generate-notes`. A run nobody approves publishes nothing, and its approval request expires.
-- A tag ruleset lets only the maintainer and the release workflow create version tags, and only the maintainer delete them.
+- One concurrency group (`release`) for push runs, never cancelled in progress, so two pushes never compute the same version: a newer push waiting behind a run that waits for approval replaces an older waiting one, which it contains. `workflow_dispatch` dry runs use a separate group (`release-dry-run`) so they never cancel or wait behind a push run awaiting approval (amended 2026-12-13).
+- Two jobs. `build`: read only permissions (`contents: read`), full history (`fetch-depth: 0`), computes the next version (see Versions), tags the commit locally with it so `git describe` gives it, runs `./gradlew --no-build-cache build :cli:distTar :cli:distZip`, then refuses unless the unpacked `loop --version` equals that version; uploads the archives and the version as a workflow artifact and passes each archive's SHA-256 to `publish`. `publish`: needs `build`, runs in a GitHub environment `release` (limited to `main`, with the maintainer as required reviewer), holds `contents: write`, `id-token: write` and `attestations: write`, checks the artifact digests and refuses when the version tag already exists, attests, writes `SHA256SUMS` and creates the tag and the release together, `gh release create <version> --target <sha> --generate-notes`. A run nobody approves publishes nothing, and its approval request expires.
+- A tag ruleset lets only the maintainer update or delete version tags. GitHub rejects GitHub Actions as a ruleset bypass actor on a user-owned repository, so the creation rule is dropped (amended 2026-12-13); `.github/` is protected and only the approved `publish` job holds `contents: write`.
 - `build.yml` skips tag pushes, so a release does not build twice.
 - Actions stay pinned to commit SHAs, as in `build.yml`.
 
@@ -82,7 +82,7 @@ Everything under `.github/`, the build scripts and the tap repository is human l
 
 Milestone R1 since 2026-12-12, after M5 (it was backlog until then). Its issues are GitHub issues whose titles open with `r1-NN:`, in the order they block each other:
 
-- r1-01, #380 (ready-for-human): `release.yml` on pushes to `main`, `build.yml` skipping tags, the tag ruleset letting the release workflow create version tags, then the first release `0.4.0`. Moved from `default:bl-160`.
+- r1-01, #380 (ready-for-human): `release.yml` on pushes to `main`, `build.yml` skipping tags, the tag ruleset keeping update and deletion admin only, then the first release `0.5.0`. Moved from `default:bl-160`.
 - r1-02, #233: the Java 21 crash in a terminal, which sets the Java version the archives bundle, and a launcher check of the Java version for builds from source.
 - r1-03, #237: platform archives with a bundled runtime, after r1-01 and r1-02.
 - r1-04, #238: the one line installer, after r1-03.
@@ -102,7 +102,7 @@ A tagged release installs on a clean Mac and on a Linux machine with the one lin
 
 - The version logic is tested through `BuildInfoTest` and a unit test of the parsing of `git describe` output (tag, after tag, dirty, no tag, no git).
 - The `runtime/` lookup is tested on the generated start script: with a fake `runtime/bin/java`, with only `JAVA_HOME`, with only `PATH`.
-- The release workflow is proven by its dry run, then by the `0.4.0` release, then by a patch release from a later push and a docs only push that starts none.
+- The release workflow is proven by its dry run, then by the `0.5.0` release, then by a patch release from a later push and a docs only push that starts none.
 - The formula is proven by `brew install --build-from-source`, `brew test` and `brew audit --strict` on the tap.
 
 ## Out of scope
