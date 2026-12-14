@@ -68,13 +68,16 @@ public interface RunnerProvider {
     ): AgentRunner = create(config, env, holdoutDir, denyList)
 
     /**
-     * The checks `loop doctor` prints for this runner (r1-10), read only, each a [RunnerDoctorCheck]: the CLI the runner
-     * would start, found as the runner finds it on the `PATH` of the agent env [env] gives; its version, checked against
-     * the runner's pinned major as its startup checks do; and its sign in, by the cheapest probe the CLI offers that
-     * makes no model request, in the agent home of [sandbox] when there is one (`loop sign-in <runtime>` is then the
-     * fix), else the user's own. A CLI with no such probe gives a [RunnerDoctorCheck.Status.WARN] check. [config] is the
-     * section `runners.<section>`, read like [validate]; [sandbox] is the one [create] would get, null under
-     * `sandbox.kind: none`. No check starts a model turn, writes a file or prints a secret value.
+     * The checks `loop doctor` prints for this runner (r1-10), read only, each a [RunnerDoctorCheck]: the CLI the
+     * runner would start, found as the runner finds it on the `PATH` of the agent env [env] gives, the `PATH` of
+     * [AgentEnvPolicy.hostEnv], which `loop doctor` gives with the launcher folder first, as `loop run` gives its
+     * agents (`agent.env` cannot set `PATH`); its version, checked against the runner's pinned major as its startup
+     * checks do; and its sign in, by the cheapest probe the CLI offers that makes no model request, in the agent home
+     * of [sandbox] when there is one (`loop sign-in <runtime>` is then the fix), else the user's own. A CLI with no
+     * such probe gives a [RunnerDoctorCheck.Status.WARN] check. [config] is the section `runners.<section>`, read like
+     * [validate]; [sandbox] is the one [create] would get, null under `sandbox.kind: none`. No check starts a model
+     * turn, writes a file or prints a secret value; a sign in check of an agent home keychain unlocks it with its empty
+     * password first, as `loop run` does before it starts.
      *
      * By default it reports nothing, so a runner built before r1-10 still loads, and `loop doctor` prints one warning
      * that the runner has no checks.
