@@ -168,7 +168,7 @@ internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp")
 
 internal val SIGN_IN_SUBCOMMANDS = setOf("claude-code", "codex", "agy")
 
-internal val KEYCHAIN_SUBCOMMANDS = setOf("init", "set")
+internal val KEYCHAIN_SUBCOMMANDS = setOf("init", "set", "list", "remove")
 
 internal val GUARD_SUBCOMMANDS = setOf("replay")
 

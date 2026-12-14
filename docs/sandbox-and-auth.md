@@ -48,7 +48,7 @@ loop keychain init
 loop keychain set loop-pr-token
 ```
 
-`loop keychain set` hides interactive input, or accepts a piped value (`pbpaste | loop keychain set loop-pr-token`). Reference the stored service name in `WORKFLOW.md`:
+`loop keychain set` hides interactive input, or accepts a piped value (`pbpaste | loop keychain set loop-pr-token`). At a terminal it first says which fine grained GitHub token to make and with which permissions. After storing, it names the keys of `./WORKFLOW.md`, or of the workflow given as its second argument, that already reference the service, or prints an example line. `loop keychain list` prints the service of each stored item, never a value, and `loop keychain remove <service>` deletes the items of a service. Reference the stored service name in `WORKFLOW.md`:
 
 ```yaml
 tracker:
