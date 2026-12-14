@@ -16,6 +16,7 @@ The `acp` runner drives an Agent Client Protocol (ACP) agent over JSON-RPC 2.0 o
 10. [Context limits and rotation](#context-limits-and-rotation)
 11. [Capabilities](#capabilities)
 12. [Sandbox](#sandbox)
+13. [Loop doctor](#loop-doctor)
 
 ## Configuration
 
@@ -207,3 +208,7 @@ That check reads the names and types of what the folder holds, not the content o
 **The reviewer's profile.** The read only profile of m5-19: no writable path but the review's own `--gemini-dir` (its temporary folder inside it) and the agent home's keychain folder, which the login needs, the agent home readable, its config unwritable, the workspace readable only, no broker socket and nothing else of `LOOP_HOME`, the `agy/` root included. The reviewer runs with the agent home and its login like a session, so `loop run` starts a Gemini reviewer under a sandbox once `agy` is signed in, and refuses to start before. It runs with open outbound and no proxy, so it resolves `cloudcode-pa.googleapis.com` and `oauth2.googleapis.com` through the DNS resolver's socket, as the sign in does; the agent's loopback only profile leaves that socket out.
 
 **Denials.** What the sandbox denied a process is read once it ended. A session's are `sandbox_denied` events of the kind `agent` of the turn, the denials of a process stopped at the end of a turn or after a startup failure before `session/prompt` (`initialize`, `session/new`, `session/load`, `session/set_model`, Loop-316) included, which come before the turn's end: in the sandbox, a single turn `run` emits its end once the session stopped, up to the stop grace later, while without a sandbox the end comes first, as before; a process killed before it ended (such as a guard refusal, a human input request, or a timeout), or one the stop grace gave up on, gives a `sandbox_denials_incomplete` instead. The stop grace is 15 seconds longer in the sandbox, the wait for the denials. The reviewer's are recorded by the cli where it starts the review, as `sandbox_denied` events of the kind `reviewer`, since a reviewer has no event stream. A denial list is a lower bound (m5-38): the stored log can get lines late or drop them under a burst.
+
+## Loop doctor
+
+`AcpRunnerProvider.doctor` gives `loop doctor` its lines (r1-10, `AcpDoctor`), none of which starts a session: `runner acp cli`, the first word of `runners.acp.command` on the `PATH` of the agent env, with the install step as the fix when it is missing. Under `preset: agy`, `runner acp version` is the version step of `AgyPreflight`, `agy --version` of major 1 and no older than the minimum, and `runner acp sign in` checks, under `sandbox.kind: seatbelt`, the login item of the agent keychain of `agy-home` as the start refusal does, `loop sign-in agy` the fix, and under `none` runs `agy models`, the probe the preset already runs at startup, which lists the account's models and makes no model request; `agy --login` is the fix when it reports a login failure. An ACP agent with no preset pins no version and offers no sign in probe: it gets the `cli` line and a `warn` sign in line, "sign in not checked". See [plugins](README.md#runner-checks-of-loop-doctor).

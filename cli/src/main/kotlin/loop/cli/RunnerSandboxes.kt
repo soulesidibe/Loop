@@ -43,10 +43,8 @@ import loop.runner.claudecode.ClaudeCodeSettings
 import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.process.AgentHome
-import loop.runner.process.AgentHomeSecurity
 import loop.runner.process.SecurityCommand
-import java.nio.file.Files
-import java.nio.file.LinkOption
+import loop.runner.process.agentLoginRefusal
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -454,35 +452,6 @@ fun agyLoginRefusal(
     val reviewer = RiskReviewerRuntime.Gemini in reviewerRuntimes(workflow)
     if (!runsAgy(workflow) && !reviewer) return null
     return agentLoginRefusal(AgyAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
-}
-
-/**
- * Why the runtime of the agent [home] cannot start in the sandbox (m5-19, shared with agy since m5-22b): the agent home
- * has no keychain, or its keychain cannot be unlocked or holds no login item. The keychain is unlocked with its empty
- * password first, then the item is looked up by its attributes ([AgentHome.hasLogin]), never its value. [runnerSandbox]
- * is the workflow's ([runnerSandboxFor]): `security` runs with the agent home's `HOME` inside its agent home profile
- * ([AgentHomeSecurity.sandboxed]), since an agent can write the keychain folder, unless [security] is given. The sentence
- * names the sign in command; null when the runtime can start.
- */
-fun agentLoginRefusal(
-    home: AgentHome,
-    runnerSandbox: RunnerSandbox,
-    hostEnv: Map<String, String>,
-    security: ((AgentHome) -> SecurityCommand)? = null,
-): String? {
-    val keychain = home.agentKeychain.keychain
-    val signIn = "run `${home.signInCommand}` and sign in"
-    if (!Files.exists(keychain, LinkOption.NOFOLLOW_LINKS)) {
-        return "${home.runtime} has no agent keychain at $keychain to run in the sandbox: $signIn"
-    }
-    val command =
-        runCatching { security?.invoke(home) ?: AgentHomeSecurity.sandboxed(home, hostEnv, runnerSandbox) }
-            .getOrElse { return "cannot build the profile that reads the agent keychain $keychain (${it.sentence()}): $signIn" }
-    home.unlock(command).exceptionOrNull()?.let { return "the agent keychain $keychain cannot be unlocked (${it.sentence()}): $signIn" }
-    return home.hasLogin(command).fold(
-        onSuccess = { found -> if (found) null else "${home.runtime} is not signed in in its agent keychain $keychain: $signIn" },
-        onFailure = { "cannot read the agent keychain $keychain (${it.sentence()}): $signIn" },
-    )
 }
 
 /**

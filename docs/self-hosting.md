@@ -131,10 +131,23 @@ Workspaces live in `workspaces/` at the repository root, which is gitignored. Th
 | `keychain:<service>` | Loop's keychain file exists, unlocks with the empty password and holds the item | `fail`, with `loop keychain init` or `loop keychain set <service>` as the fix. Off macOS a `keychain:` reference fails |
 | `$NAME` | Each variable the workflow references for a secret is set and not blank | `fail` |
 | `workflow`, `tracker <id>` | The startup checks `loop run` makes before it dispatches, through the same code, then one read only request to each tracker, its issues in its active states | `fail` with the message of the check, `warn` with the warnings of the startup checks and the unknown keys `loop run` warns about |
+| `runner <kind> cli` | The command the runner of `runner.kind` starts, found the way the runner finds it, on the `PATH` Loop gives agents: the `PATH` of the shell, or the one `agent.env` sets | `fail` when missing, with the install step as the fix. The version and sign in lines are then left out |
+| `runner <kind> version` | The CLI's version against the runner's pinned major, the check the runner makes at startup | `fail` on another major or a version that cannot be read |
+| `runner <kind> sign in` | Whether the CLI is signed in, by a probe that makes no model request (below). Under `sandbox.kind: seatbelt` the login of the runtime's agent home, made by `loop sign-in <runtime>`; under `none` the user's own | `fail` when not signed in, with `loop sign-in <runtime>` or the CLI's own sign in as the fix. `warn` "sign in not checked" when the CLI has no such probe or it gave no answer |
 | `disk` | The free disk under `workspace.root`, or under `LOOP_HOME` with no workflow | `warn` under 5 GB, `fail` under 1 GB |
 | `caffeinate` | On macOS, `caffeinate` on the `PATH`, which keeps the Mac awake during a run ([sleep while work runs](#sleep-while-work-runs)) | `warn` |
 
-The checks of the runner's CLI, its version and its sign in are not part of it yet (r1-10, #419). `loop run` still makes those at startup.
+The runner lines (r1-10) come from the runner plugin, through its `RunnerProvider.doctor` hook ([plugins](plugins/README.md#runner-checks-of-loop-doctor)). They check the runner of `runner.kind` only: a merge risk reviewer or a guard model of another runtime is checked by the startup warnings of the `workflow` line. No probe starts a model turn:
+
+| Runner | Version | Sign in under `none` | Sign in under `seatbelt` |
+|---|---|---|---|
+| `claude-code` | `claude --version`, major 2 | `claude auth status`, which reads the local login and prints it as JSON. Only its `loggedIn` field is read, never the account it names | The login item in the agent keychain of `claude-code-home`, looked up by its attributes, never its value, as `loop run` does before it starts |
+| `codex-app-server` | `codex --version`, the major of the pinned `codex-cli` | `codex login status`, which reads the local login | `auth.json` in `codex-home`, checked by its existence only, never read |
+| `acp`, `preset: agy` | `agy --version`, major 1, no older than the minimum | `agy models`, which the preset already runs at startup and which only lists the account's models | The login item in the agent keychain of `agy-home` |
+| `acp`, no preset | none, an ACP agent pins no version | `warn`, sign in not checked: the agent offers no probe | same |
+| `command` | none | none: one `ok` line, a shell command has no CLI or sign in of Loop's to check | none |
+
+A runner plugin built before r1-10 has no checks: `loop doctor` then prints one `warn` line, `runner <kind>: the runner plugin has no checks`.
 
 ### The sandbox block
 
