@@ -117,6 +117,15 @@ class StartScriptTest {
     }
 
     @Test
+    fun `a Java 25 runtime folder starts while JAVA_HOME is a Java 20 home, which reaches the child unchanged`() {
+        release(fakeJava(appHome.resolve("runtime/bin/java"), "runtime"), "25.0.1")
+        val jdk = root.resolve("jdk")
+        release(fakeJava(jdk.resolve("bin/java"), "java_home"), "20.0.2")
+
+        assertEquals("java=runtime JAVA_HOME=$jdk", launch(javaHome = jdk))
+    }
+
+    @Test
     fun `a JAVA_HOME older than Java 21 stops with the version, its path and where it came from`() {
         val jdk = root.resolve("jdk")
         release(fakeJava(jdk.resolve("bin/java"), "java_home"), "17.0.2")
