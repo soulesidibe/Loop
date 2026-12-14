@@ -16,7 +16,13 @@ internal object BuildInfo {
     const val UNKNOWN: String = "unknown"
 
     /** The version of the running build: [UNKNOWN] without the property, as in tests run outside the launcher. */
-    fun current(): String = versionOf(System.getProperty(PROPERTY)?.takeIf { it.isNotBlank() }?.let { Path(it) })
+    fun current(): String = versionOf(file(System.getProperty(PROPERTY)))
+
+    /**
+     * The install folder, which holds the build info file [property] names, `bin/loop` and `runtime/`, or null without the
+     * property, as outside an install. `loop doctor` reads it (r1-06).
+     */
+    fun installHome(property: String? = System.getProperty(PROPERTY)): Path? = file(property)?.toAbsolutePath()?.parent
 
     /** The `version` of [file]; [UNKNOWN] when there is no file, it cannot be read, or the value is malformed. */
     fun versionOf(file: Path?): String {
@@ -29,6 +35,9 @@ internal object BuildInfo {
             }
         return properties.getProperty(KEY)?.takeIf { VALID.matches(it) } ?: UNKNOWN
     }
+
+    /** The build info file the start script names in [PROPERTY], or null when it names none. */
+    private fun file(property: String?): Path? = property?.takeIf { it.isNotBlank() }?.let { Path(it) }
 
     private const val PROPERTY = "loop.buildInfo"
     private const val KEY = "version"

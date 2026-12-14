@@ -301,11 +301,11 @@ class KeychainSecrets(
             is SecurityRun.Failed -> failure(service, "could not be read, ${run.reason}")
             is SecurityRun.Exited ->
                 when {
-                    run.code == ITEM_NOT_FOUND -> failure(service, "is not in ${fileName()}")
+                    run.code == ITEM_NOT_FOUND -> failure(service, "is not in ${fileName()}", absent = true)
                     run.code != 0 -> failure(service, "could not be read, security exited with ${run.code}" + said(run.stderr))
                     else -> {
                         val value = withoutLineEnding(String(run.stdout, Charsets.UTF_8))
-                        if (value.isBlank()) failure(service, "is empty") else Result.success(value)
+                        if (value.isBlank()) failure(service, "is empty", absent = true) else Result.success(value)
                     }
                 }
         }
@@ -479,7 +479,8 @@ class KeychainSecrets(
     private fun failure(
         service: String,
         reason: String,
-    ): Result<String> = Result.failure(KeychainError(service, reason))
+        absent: Boolean = false,
+    ): Result<String> = Result.failure(KeychainError(service, reason, absent))
 
     companion object {
         /** The `security` of macOS, by absolute path, so no folder of `PATH` can stand in for it. */
@@ -598,10 +599,14 @@ private sealed interface SecurityRun {
     ) : SecurityRun
 }
 
-/** Why the Keychain item of [service] gave no value: its message names the service and never a value. */
+/**
+ * Why the Keychain item of [service] gave no value: its message names the service and never a value. [absent] when the
+ * file was read and the item is not in it, or is empty (Loop-426), so storing it with `loop keychain set` is the fix.
+ */
 class KeychainError(
     val service: String,
     val reason: String,
+    val absent: Boolean = false,
 ) : Exception("the Keychain item $service $reason")
 
 /**

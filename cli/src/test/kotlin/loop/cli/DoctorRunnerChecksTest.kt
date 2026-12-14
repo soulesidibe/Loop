@@ -5,6 +5,9 @@ import com.github.ajalt.clikt.testing.test
 import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
 import loop.api.AttemptContext
+import loop.api.PluginProfile
+import loop.api.ProfileKey
+import loop.api.ProfileType
 import loop.api.RunnerProcess
 import loop.api.RunnerProvider
 import loop.api.RunnerSandbox
@@ -122,6 +125,7 @@ class DoctorRunnerChecksTest {
     private fun doctor(
         runnerSandbox: RunnerSandbox? = null,
         runners: Result<RunnerPlugins>? = null,
+        extraEnv: Map<String, String> = emptyMap(),
     ): CliktCommandTestResult {
         val env =
             mapOf(
@@ -129,7 +133,7 @@ class DoctorRunnerChecksTest {
                 "LOOP_HOME" to fixture.loopHome.toString(),
                 "PATH" to "$bin:/usr/bin:/bin",
                 "GIT_CONFIG_NOSYSTEM" to "1",
-            )
+            ) + extraEnv
         val host =
             Host(
                 env = env,
@@ -287,6 +291,34 @@ class DoctorRunnerChecksTest {
         val result = doctor()
 
         assertTrue(result.line("runner command").startsWith("ok    runner command: "), result.output)
+    }
+
+    @Test
+    fun `each NAME secret of the runner section gets a line, ok when set`() {
+        workflow("secretive", "secretive:\n  token: \$LOOP_RUNNER_TOKEN")
+        val plugins = RunnerPlugins.of(listOf(RunnerPlugins.Found(SecretiveProvider(), "secretive.jar")))
+
+        val set = doctor(runners = plugins, extraEnv = mapOf("LOOP_RUNNER_TOKEN" to "r106-runner-value-Kq2"))
+        val unset = doctor(runners = plugins)
+
+        assertEquals("ok    \$LOOP_RUNNER_TOKEN: is set", set.line("\$LOOP_RUNNER_TOKEN"), set.output)
+        assertFalse(set.output.contains("r106-runner-value-Kq2"), set.output)
+        assertTrue(unset.line("\$LOOP_RUNNER_TOKEN").startsWith("fail  \$LOOP_RUNNER_TOKEN: is not set"), unset.output)
+    }
+
+    /** A runner plugin whose profile declares its `token` key a secret. */
+    private class SecretiveProvider : RunnerProvider {
+        override val kind: String = "secretive"
+
+        override val profile: PluginProfile = PluginProfile(listOf(ProfileKey("token", ProfileType.STRING)), secrets = setOf("token"))
+
+        override fun validate(config: Map<String, Any?>) = Unit
+
+        override fun create(
+            config: Map<String, Any?>,
+            env: AgentEnvPolicy,
+            holdoutDir: Path?,
+        ): AgentRunner = error("not built by loop doctor")
     }
 
     /** A runner plugin built before r1-10: no [RunnerProvider.doctor] of its own. */
