@@ -69,16 +69,13 @@ class InstallScriptTest {
         Files.setPosixFilePermissions(gh, PosixFilePermissions.fromString("rwxr-xr-x"))
     }
 
-    /** The env of every process here: no inherited `LOOP_*`, the fixture's `HOME` and `LOOP_HOME`, the test's Java. */
+    /**
+     * The env of every process here: the fixture's launcher env, without the test CDS archive, which only matches the
+     * jars of `cli/build/install/loop`, and without `ZDOTDIR`, so the profile is `~/.zshrc`.
+     */
     private fun isolate(env: MutableMap<String, String>) {
-        env.keys.removeIf { it.startsWith("LOOP_") || it.startsWith("GIT_") || it == "JAVA_OPTS" || it == "ZDOTDIR" }
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["HOME"] = home.toString()
-        env["LOOP_HOME"] = loopHome.toString()
-        env["JAVA_HOME"] = System.getProperty("java.home")
-        env["TMPDIR"] = System.getProperty("java.io.tmpdir")
-        val sqliteTmp = root.resolve("sqlite-tmp").createDirectories()
-        env["LOOP_OPTS"] = "\"-Dorg.sqlite.tmpdir=$sqliteTmp\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m"
+        fixture.launcherEnv(env, cds = false)
+        env.remove("ZDOTDIR")
     }
 
     /**
@@ -264,7 +261,7 @@ class InstallScriptTest {
             val base = root.resolve(name)
             val dir = base.resolve(OLD).createDirectories()
             val archive = dir.resolve(asset(OLD))
-            tarGz(archive, listOf("loop-$OLD/bin/loop", entry))
+            tarGz(archive, mapOf("loop-$OLD/bin/loop" to "evil\n", entry to "evil\n"))
             writeSums(dir, asset(OLD))
 
             val result = install(OLD, base = base)
@@ -314,9 +311,97 @@ class InstallScriptTest {
         assertFalse(loopHome.resolve("releases/$NEW").exists(), "the refused release was installed")
     }
 
+    /**
+     * A release of [version] from before `loop status --live-runs` at `root/<version>-release`: its `bin/loop` prints its
+     * version and a `status` usage without the flag.
+     */
+    private fun releaseWithoutCheck(version: String): Path {
+        val base = root.resolve("$version-release")
+        val dir = base.resolve(version).createDirectories()
+        val launcher =
+            """
+            |#!/bin/sh
+            |case "${'$'}1" in
+            |    --version) echo "loop $version" ;;
+            |    status) echo "Usage: loop status [<options>] [<path-to-workflow.md>]" ;;
+            |esac
+            |
+            """.trimMargin()
+        tarGz(dir.resolve(asset(version)), mapOf("loop-$version/bin/loop" to launcher))
+        writeSums(dir, asset(version))
+        return base
+    }
+
+    @Test
+    fun `a release without the live run check is checked with the current launcher, and refused when none has it`() {
+        stubGh()
+        val older = releaseWithoutCheck(OLDER)
+
+        // No current yet: nothing to switch away from, so the install goes on with a note.
+        val fresh = install(OLDER, base = older)
+        assertEquals(0, fresh.exitCode, fresh.toString())
+        assertContains(fresh.stdout, "loop $OLDER cannot check for a live run and there is no current release yet, so the install goes on.")
+        assertEquals("releases/$OLDER", linkOf(current))
+
+        assertEquals(0, install(OLD).exitCode)
+
+        // Back to the older release: the check runs with the launcher of current, which has the flag.
+        val refused = withLiveRun { install(OLDER, base = older) }
+        assertEquals(1, refused.exitCode, refused.toString())
+        assertContains(refused.stderr, "loop status: a run is in progress for project $OTHER_PROJECT")
+        assertContains(refused.stderr, "loop install: a run is live under $loopHome, so current was not switched.")
+        assertEquals("releases/$OLD", linkOf(current))
+
+        val back = install(OLDER, base = older)
+        assertEquals(0, back.exitCode, back.toString())
+        assertEquals("releases/$OLDER", linkOf(current))
+        assertEquals(
+            "loop $OLDER",
+            back.stdout
+                .trimEnd()
+                .lines()
+                .takeLast(2)
+                .first(),
+        )
+
+        // Neither the new launcher nor the one of current has the flag: refused, current unchanged.
+        val neither = install(OLDEST, base = releaseWithoutCheck(OLDEST))
+        assertEquals(1, neither.exitCode, neither.toString())
+        assertContains(
+            neither.stderr,
+            "loop install: cannot check for a live run: neither ${loopHome.resolve("releases")}/.tmp-$OLDEST-",
+        )
+        assertContains(neither.stderr, "nor $current/bin/loop has loop status --live-runs. Nothing was installed.")
+        assertEquals("releases/$OLDER", linkOf(current))
+        assertFalse(loopHome.resolve("releases/$OLDEST").exists(), "the refused release was installed")
+        assertTrue(noStagingLeft(), "a temporary folder was left under releases/")
+    }
+
+    @Test
+    fun `an unsupported platform is refused, naming it, before anything is written`() {
+        stubGh()
+        val uname = stubBin.resolve("uname")
+        uname.writeText("#!/bin/sh\ncase \"${'$'}1\" in\n    -m) echo amd64 ;;\n    *) echo FreeBSD ;;\nesac\n")
+        Files.setPosixFilePermissions(uname, PosixFilePermissions.fromString("rwxr-xr-x"))
+
+        val result = install(OLD)
+
+        assertEquals(1, result.exitCode, result.toString())
+        assertEquals(
+            "loop install: this platform is not supported: FreeBSD amd64. Loop installs on macOS and Linux, arm64 or x64.",
+            result.stderr.trim(),
+        )
+        assertFalse(loopHome.resolve("releases").exists(), "releases/ was written")
+        assertFalse(Files.exists(binLink, LinkOption.NOFOLLOW_LINKS), "~/.local/bin/loop was written")
+    }
+
     companion object {
         private const val OLD = "0.0.1"
         private const val NEW = "0.0.2"
+
+        /** Releases from before `loop status --live-runs`, made by [releaseWithoutCheck]. */
+        private const val OLDER = "0.0.0"
+        private const val OLDEST = "0.0.0-rc.1"
         private const val SUMS = "SHA256SUMS"
         private const val OTHER_PROJECT = "0123456789abcdef"
         private const val TIMEOUT_SECONDS = 180L
@@ -386,14 +471,17 @@ class InstallScriptTest {
             dir.resolve(SUMS).writeText("${"0".repeat(64)}  loop-$version.tar.gz\n$digest  $asset\n")
         }
 
-        /** A gzipped ustar archive of [names], each a small regular file, written byte by byte so any name fits. */
+        /**
+         * A gzipped ustar archive of [files], each name an executable regular file holding its text, written byte by
+         * byte so any name fits.
+         */
         private fun tarGz(
             target: Path,
-            names: List<String>,
+            files: Map<String, String>,
         ) {
             GZIPOutputStream(Files.newOutputStream(target)).use { out ->
-                names.forEach { name ->
-                    val data = "evil\n".toByteArray()
+                files.forEach { (name, text) ->
+                    val data = text.toByteArray()
                     val header = ByteArray(BLOCK)
 
                     fun put(
@@ -413,7 +501,7 @@ class InstallScriptTest {
                     put(148, "%06o\u0000 ".format(header.sumOf { it.toInt() and 0xff }))
                     out.write(header)
                     out.write(data)
-                    out.write(ByteArray(BLOCK - data.size))
+                    out.write(ByteArray((BLOCK - data.size % BLOCK) % BLOCK))
                 }
                 out.write(ByteArray(2 * BLOCK))
             }

@@ -4,6 +4,9 @@ import java.io.IOException
 import java.io.UncheckedIOException
 import java.nio.file.Path
 
+/** The exit code of a refusal for a live run, or for a run file or folder that cannot be read (m1-12, r1-04). */
+internal const val EXIT_LIVE_RUN: Int = 2
+
 /**
  * The runs under a `LOOP_HOME` that block a change of the installed build (m1-12, r1-04): `loop install` refuses while
  * any is found, and `loop status --live-runs` reports them for `install.sh`. The run file lock is the only signal, so
@@ -13,8 +16,10 @@ internal sealed interface LiveRunScan {
     /** The run folder [dir] cannot be listed, so a run may be live in it. */
     data class FolderUnreadable(
         val dir: Path,
-        val error: Throwable,
-    ) : LiveRunScan
+    ) : LiveRunScan {
+        /** Its refusal, without the final period; [then] says what to do after checking it, empty for nothing. */
+        fun message(then: String): String = "cannot read the run folder $dir, a run may be in progress. Check it$then"
+    }
 
     /** Every run file was looked at; [blocking] is empty when none is live and all could be read. */
     data class Done(
@@ -24,6 +29,15 @@ internal sealed interface LiveRunScan {
 
 /** One run file that blocks: a [Live] run, or a run file that cannot be read, so a run may be in progress. */
 internal sealed interface BlockingRun {
+    /** Its refusal line; [then] says what to do after stopping or checking it, empty for nothing. */
+    fun message(then: String): String =
+        when (this) {
+            is Live ->
+                "a run is in progress for project $project (pid ${record.pid}), workflow ${record.workflow}. " +
+                    "Run loop stop ${record.workflow} first$then."
+            is Unreadable -> "cannot read the run file $runFile, a run may be in progress. Check it$then."
+        }
+
     data class Live(
         val project: String,
         val record: RunRecord,
@@ -46,9 +60,9 @@ internal fun scanLiveRuns(
         try {
             RunFiles.all(loopHome)
         } catch (e: IOException) {
-            return LiveRunScan.FolderUnreadable(RunFiles.dirOf(loopHome), e)
+            return LiveRunScan.FolderUnreadable(RunFiles.dirOf(loopHome))
         } catch (e: UncheckedIOException) {
-            return LiveRunScan.FolderUnreadable(RunFiles.dirOf(loopHome), e.cause ?: e)
+            return LiveRunScan.FolderUnreadable(RunFiles.dirOf(loopHome))
         }
     val blocking =
         runs.mapNotNull { files ->
