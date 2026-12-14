@@ -52,7 +52,8 @@ object KeychainReference {
  * next read tries again, but for a `security` that did not answer within [timeoutSeconds]: that failure is kept for
  * [TIMED_OUT_KEPT] (Loop-161), so a hung Keychain costs the timeout once in that time, not on every tick. [security] must
  * be an absolute path, never a name looked up on `PATH`. Loop-207: [create] and [store] make the file and store an item
- * for `loop keychain init` and `loop keychain set`.
+ * for `loop keychain init` and `loop keychain set`. Loop-240: [services] and [remove] list and delete the items for
+ * `loop keychain list` and `loop keychain remove`.
  */
 class KeychainSecrets(
     private val security: Path = DEFAULT_SECURITY,
@@ -179,6 +180,50 @@ class KeychainSecrets(
             old.forEach { deleteAll(service, it) }
         }.onSuccess { read.remove(service) }
 
+    /**
+     * Loop-240, `loop keychain list`: the service of each generic password in [file], sorted and once each, read from
+     * `dump-keychain`, which shows no secret. The file is checked and unlocked like [writable] first.
+     */
+    fun services(): Result<List<String>> =
+        runCatching {
+            writable().getOrThrow()
+            genericPasswords()
+                .mapNotNull { item -> attribute(item, SERVICE_ATTRIBUTE) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted()
+        }
+
+    /**
+     * Loop-240, `loop keychain remove`: deletes every item of [service] in [file], under any account, one per
+     * `delete-generic-password` run, and gives how many it deleted. Fails naming the service, and deletes nothing, when
+     * the file holds no item of it. Like [store], it never touches the search list, the default or the login keychain.
+     */
+    fun remove(service: String): Result<Int> =
+        runCatching {
+            if (!KeychainReference.isService(service)) {
+                throw IllegalArgumentException("a service has no whitespace or control character, got \"$service\"")
+            }
+            writable().getOrThrow()
+            var deleted = 0
+            while (true) {
+                val run = run(listOf("delete-generic-password", "-s", service, file.toString()))
+                if (run is SecurityRun.Exited && run.code == ITEM_NOT_FOUND) break
+                if (run is SecurityRun.Exited && run.code != 0) {
+                    throw IllegalStateException(
+                        "security delete-generic-password of $service exited with ${run.code}" + said(run.stderr) +
+                            if (deleted > 0) ", after it deleted $deleted of its items" else "",
+                    )
+                }
+                run.orThrow("delete-generic-password")
+                if (++deleted > MAX_DELETES) {
+                    throw IllegalStateException("${fileName()} still holds items of $service after $MAX_DELETES deletes")
+                }
+            }
+            if (deleted == 0) throw IllegalStateException("${fileName()} holds no item of $service")
+            deleted
+        }.onSuccess { read.remove(service) }
+
     /** The `security -i` command that adds the item of [service] with [value] under [account] to [file], with its line ending. */
     private fun addLine(
         service: String,
@@ -206,7 +251,13 @@ class KeychainSecrets(
      * `security` shows an account as `"<text>"`, `<NULL>` for the empty one, or `0x<hex>` for one it does not print as
      * text.
      */
-    private fun accounts(service: String): Set<String> {
+    private fun accounts(service: String): Set<String> =
+        genericPasswords()
+            .filter { item -> item.lines().any { it.trim() == "$SERVICE_ATTRIBUTE\"$service\"" } }
+            .mapNotNullTo(linkedSetOf()) { item -> attribute(item, ACCOUNT_ATTRIBUTE) }
+
+    /** The text `dump-keychain` shows for each generic password in [file], its attributes and never its secret. */
+    private fun genericPasswords(): List<String> {
         val run = run(listOf("dump-keychain", file.toString()))
         if (run is SecurityRun.Exited && run.code != 0) {
             throw IllegalStateException("security dump-keychain exited with ${run.code}" + said(run.stderr))
@@ -216,10 +267,13 @@ class KeychainSecrets(
         return dump
             .split(Regex("""(?m)^keychain: """))
             .filter { item -> item.lines().any { it.trim() == "class: \"genp\"" } }
-            .filter { item -> item.lines().any { it.trim() == "\"svce\"<blob>=\"$service\"" } }
-            .mapNotNull { item -> item.lines().firstOrNull { it.trim().startsWith(ACCOUNT_ATTRIBUTE) } }
-            .mapTo(linkedSetOf()) { accountOf(it.trim().removePrefix(ACCOUNT_ATTRIBUTE)) }
     }
+
+    /** The value of the `dump-keychain` attribute [name] of [item], [blobOf] what it shows, or null when it has none. */
+    private fun attribute(
+        item: String,
+        name: String,
+    ): String? = item.lines().firstOrNull { it.trim().startsWith(name) }?.let { blobOf(it.trim().removePrefix(name)) }
 
     /** Deletes every item of [service] under [account] in [file], one per `security` run. */
     private fun deleteAll(
@@ -480,6 +534,9 @@ class KeychainSecrets(
         /** The `dump-keychain` attribute of an item's account, followed by its value. */
         private const val ACCOUNT_ATTRIBUTE = "\"acct\"<blob>="
 
+        /** Loop-240: the `dump-keychain` attribute of an item's service, followed by its value. */
+        private const val SERVICE_ATTRIBUTE = "\"svce\"<blob>="
+
         /** The last printable ASCII character: [store] refuses any above. */
         private const val ASCII_LAST = 0x7e
 
@@ -508,10 +565,10 @@ class KeychainSecrets(
         private fun quoted(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
         /**
-         * The account a `dump-keychain` attribute value [shown] stands for: `"<text>"` is the text between the outer
-         * quotes, with no escape, `<NULL>` the empty account, and `0x<hex>` the bytes of the hex as UTF-8.
+         * The text a `dump-keychain` attribute value [shown] stands for, an account or a service: `"<text>"` is the text between the outer
+         * quotes, with no escape, `<NULL>` the empty text, and `0x<hex>` the bytes of the hex as UTF-8.
          */
-        private fun accountOf(shown: String): String =
+        private fun blobOf(shown: String): String =
             when {
                 shown == "<NULL>" -> ""
                 shown.startsWith("0x") ->
@@ -523,7 +580,7 @@ class KeychainSecrets(
                         .toByteArray()
                         .toString(Charsets.UTF_8)
                 shown.length >= 2 && shown.startsWith("\"") && shown.endsWith("\"") -> shown.substring(1, shown.length - 1)
-                else -> throw IllegalStateException("security dump-keychain shows an account Loop cannot read: $shown")
+                else -> throw IllegalStateException("security dump-keychain shows an attribute Loop cannot read: $shown")
             }
     }
 }

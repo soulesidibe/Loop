@@ -518,6 +518,8 @@ class LoopFixture(
         osName: String? = null,
         /** Loop-207: the lines the command's terminal reads, as typed at its prompt. */
         input: List<String> = emptyList(),
+        /** Loop-240: whether the command's standard input is a terminal, as at a prompt, or a pipe. */
+        inputInteractive: Boolean = true,
     ): LoopResult {
         val processEnv =
             System
@@ -539,7 +541,7 @@ class LoopFixture(
                 keychain = keychain ?: KeychainSecrets(env = processEnv),
                 osName = osName ?: System.getProperty("os.name").orEmpty(),
             )
-        val recorder = TerminalRecorder().apply { inputLines = input.toMutableList() }
+        val recorder = TerminalRecorder(inputInteractive = inputInteractive).apply { inputLines = input.toMutableList() }
         var exitCode = 0
         val extraErr = StringBuilder()
         runMain(
