@@ -46,6 +46,7 @@ Reviewed by Fable 5.2 on 2026-11-20; its findings are folded in below. Amended o
 - The start script prefers `$APP_HOME/runtime/bin/java` when it exists, then `JAVA_HOME`, then `java` on the `PATH`, and exports nothing. The agent inherits Loop's whole environment (`plugins/runner-process/.../HostEnvironment.kt:20-25`), so a `JAVA_HOME` set for Loop would make the user's project build and verify with Loop's JDK. The `runtime/` lookup avoids that, and is where a bundled runtime goes later.
 - Bundling a runtime per platform (jlink) is deferred: four archives of about 90 MB for a gain Homebrew already gives on macOS.
 - **Amended 2026-12-04.** The deferral no longer holds. Homebrew no longer installs on Intel Macs, Java 21 crashes Loop in a terminal (#233), and a user's own `JAVA_HOME` can win over the Java installed for Loop. The release gains one archive per platform with a Java 25 `jlink` runtime in `runtime/` (#237), and a one line installer over them becomes the main install (#238). The tap (bl-161) installs those archives instead of linking `openjdk@21`.
+- **Amended 2026-12-14 (r1-02, #233).** The minimum stays Java 21. The crash came from Mordant 3.0.2's FFM backend on Java 21 (ajalt/mordant#278), fixed upstream in Mordant 3.1.0; Clikt 5.2.1 brings Mordant 3.1.1. `bin/loop` reads `JAVA_VERSION` from the `release` file of the Java it picked and stops on a Java older than 21 with a message naming it. The archives of #237 still bundle Java 25.
 
 ### Archives
 

@@ -15,7 +15,8 @@ import kotlin.test.assertEquals
 /**
  * The generated start script's choice of Java (bl-159): `$APP_HOME/runtime/bin/java` first, then JAVA_HOME, then
  * java on the PATH, and JAVA_HOME never exported, since agents inherit Loop's environment. Runs a copy of the
- * installed `bin/loop` against fake java executables that print which one ran and the JAVA_HOME they saw.
+ * installed `bin/loop` against fake java executables that print which one ran and the JAVA_HOME they saw. Also the
+ * check of the Java version (r1-02, #233), read from the `release` file beside the fake java's `bin/`.
  */
 class StartScriptTest {
     @TempDir
@@ -45,11 +46,31 @@ class StartScriptTest {
         return file
     }
 
-    /** `bin/loop --version` with only PATH (system folders after [pathFirst]) and, when given, JAVA_HOME. */
+    /** A `release` file in the Java home of [java] (its `bin/` folder's parent), declaring [version]. */
+    private fun release(
+        java: Path,
+        version: String,
+    ) {
+        java.parent.parent
+            .resolve("release")
+            .writeText("IMPLEMENTOR=\"Test\"\nJAVA_VERSION=\"$version\"\nOS_NAME=\"Test\"\n")
+    }
+
+    /** `bin/loop --version` that must exit 0, returning its trimmed output. */
     private fun launch(
         javaHome: Path? = null,
         pathFirst: Path? = null,
     ): String {
+        val (exit, output) = run(javaHome, pathFirst)
+        assertEquals(0, exit, output)
+        return output.trim()
+    }
+
+    /** `bin/loop --version` with only PATH (system folders after [pathFirst]) and, when given, JAVA_HOME. */
+    private fun run(
+        javaHome: Path? = null,
+        pathFirst: Path? = null,
+    ): Pair<Int, String> {
         val process =
             ProcessBuilder(appHome.resolve("bin/loop").absolutePathString(), "--version")
                 .redirectErrorStream(true)
@@ -60,8 +81,7 @@ class StartScriptTest {
                 }.start()
         val output = process.inputStream.bufferedReader().readText()
         check(process.waitFor(30, TimeUnit.SECONDS)) { "bin/loop did not exit" }
-        assertEquals(0, process.exitValue(), output)
-        return output.trim()
+        return process.exitValue() to output
     }
 
     @Test
@@ -94,5 +114,53 @@ class StartScriptTest {
         fakeJava(jdk.resolve("bin/java"), "java_home")
 
         assertEquals("java=runtime JAVA_HOME=$jdk", launch(javaHome = jdk))
+    }
+
+    @Test
+    fun `a JAVA_HOME older than Java 21 stops with the version, its path and where it came from`() {
+        val jdk = root.resolve("jdk")
+        release(fakeJava(jdk.resolve("bin/java"), "java_home"), "17.0.2")
+
+        val (exit, output) = run(javaHome = jdk)
+
+        assertEquals(1, exit, output)
+        assertEquals("Loop needs Java 21 or later, found 17.0.2 at $jdk/bin/java (from JAVA_HOME)", output.trim())
+    }
+
+    @Test
+    fun `a Java 8 runtime folder, numbered 1 dot 8, stops`() {
+        val java = fakeJava(appHome.resolve("runtime/bin/java"), "runtime")
+        release(java, "1.8.0_402")
+
+        val (exit, output) = run()
+
+        assertEquals(1, exit, output)
+        assertEquals("Loop needs Java 21 or later, found 1.8.0_402 at ${java.toRealPath()} (from runtime)", output.trim())
+    }
+
+    @Test
+    fun `a java on the PATH is followed through its symlink to the release file of its home`() {
+        val jdk = root.resolve("jdk")
+        val java = fakeJava(jdk.resolve("bin/java"), "path")
+        release(java, "11.0.25")
+        val bin = root.resolve("path-bin")
+        bin.createDirectories()
+        Files.createSymbolicLink(bin.resolve("java"), java)
+
+        val (exit, output) = run(pathFirst = bin)
+
+        assertEquals(1, exit, output)
+        assertEquals("Loop needs Java 21 or later, found 11.0.25 at ${bin.resolve("java")} (from PATH)", output.trim())
+    }
+
+    @Test
+    fun `Java 21 and later start, early access builds included`() {
+        val jdk = root.resolve("jdk")
+        val java = fakeJava(jdk.resolve("bin/java"), "java_home")
+
+        release(java, "21.0.10")
+        assertEquals("java=java_home JAVA_HOME=$jdk", launch(javaHome = jdk))
+        release(java, "25-ea")
+        assertEquals("java=java_home JAVA_HOME=$jdk", launch(javaHome = jdk))
     }
 }
