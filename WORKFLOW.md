@@ -120,6 +120,8 @@ kinds:
           # CI and release files hold write permissions (contents, id-token, attestations) that ./gradlew build
           # cannot verify, so every change under .github/ is human lane (bl-159).
           - .github/
+          # The one line installer runs on users' machines, so it is human lane like .github/ (r1-04).
+          - install.sh
           - WORKFLOW.md
           # The tracked build scripts by depth, never **/*.gradle.kts: Gradle generates ignored copies under
           # build-logic/build/, and diff_policy counts ignored files. A module nested deeper needs its own glob.

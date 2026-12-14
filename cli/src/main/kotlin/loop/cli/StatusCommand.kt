@@ -2,6 +2,7 @@ package loop.cli
 
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
+import com.github.ajalt.clikt.core.UsageError
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.flag
@@ -48,7 +49,7 @@ import kotlin.time.Instant
  * line per pending mid run approval request, with its id and the commands that answer it. Since m5-28 one line per pull
  * request repository says whether a ruleset protects its base on GitHub, and warns when it does not or cannot be read.
  * Since m5-20 one line names the sandbox kind the workers run under, with a warning for `none` and for no `sandbox:`
- * block.
+ * block. Since r1-04 `--live-runs` reads no workflow and only checks every project under `LOOP_HOME` for a live run.
  */
 class StatusCommand(
     private val host: Host,
@@ -58,10 +59,15 @@ class StatusCommand(
         help = "The workflow file, default ./WORKFLOW.md",
     ).optional()
     private val fullIds by option("--full-ids", help = "Print ids in full").flag()
+    private val liveRuns by option(
+        "--live-runs",
+        help = "Only check every project under LOOP_HOME for a live run: exit 2 when one is live, 0 when none is",
+    ).flag()
 
     override fun help(context: Context): String = "Print what the project's run is doing: running, retrying, waiting and parked issues"
 
     override fun body(scope: RedactorScope) {
+        if (liveRuns) return liveRunsCheck()
         // m1-26: only the messages go through the project's redactor; the store is read only and keeps Redactor.NONE.
         val project = host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.READ, scope)
         val workflow = project.workflow
@@ -163,6 +169,29 @@ class StatusCommand(
             )
             row.notes.forEach { echo(" ".repeat(STATE_WIDTH) + it) }
         }
+    }
+
+    /**
+     * `loop status --live-runs` (r1-04): the read only check `install.sh` runs before it switches `$LOOP_HOME/current`.
+     * It reads no workflow and probes the run file lock of every project under `LOOP_HOME`, leaving a stale run file in
+     * place. Each live run, or run file it cannot read, gets a line on stderr and the exit is [EXIT_LIVE_RUN]; with none,
+     * one line on stdout and exit 0.
+     */
+    private fun liveRunsCheck() {
+        if (workflowPath != null || fullIds) {
+            throw UsageError("--live-runs takes no workflow and no --full-ids, it checks every project under LOOP_HOME")
+        }
+        val blocking =
+            when (val scan = scanLiveRuns(host.loopHome, removeStale = false)) {
+                is LiveRunScan.FolderUnreadable -> fail(scan.message(""), EXIT_LIVE_RUN)
+                is LiveRunScan.Done -> scan.blocking
+            }
+        if (blocking.isEmpty()) {
+            echo("No live run under ${host.loopHome}.")
+            return
+        }
+        blocking.forEach { echo(redact("loop status: ${it.message("")}"), err = true) }
+        throw ProgramResult(EXIT_LIVE_RUN)
     }
 
     /**
