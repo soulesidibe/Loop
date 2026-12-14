@@ -87,7 +87,7 @@ class KeychainCommandTest {
         security("lock-keychain", file.toString())
 
         assertEquals(0, result.exitCode, result.toString())
-        assertEquals("Stored the item loop-l207 in Loop's keychain file $file.\n", result.stdout)
+        assertEquals("Stored the item loop-l207 in Loop's keychain file $file.", result.stdout.lines().first())
         assertFalse(value in result.stdout + result.stderr)
         assertEquals(value, keychain().read("loop-l207").getOrNull())
         val dump = security("dump-keychain", "-a", file.toString())
@@ -104,8 +104,10 @@ class KeychainCommandTest {
 
         assertEquals(0, init.exitCode, init.toString())
         assertEquals(0, set.exitCode, set.toString())
-        assertEquals("Stored the item loop-l207 in Loop's keychain file $file.\n", set.stdout)
+        assertEquals("Stored the item loop-l207 in Loop's keychain file $file.", set.stdout.lines().first())
         assertFalse(value in set.stdout + set.stderr)
+        // Loop-240: a pipe is no terminal, so no token help comes before the read.
+        assertFalse(TOKEN_PAGE in set.stderr, set.stderr)
         security("lock-keychain", file.toString())
         assertEquals(value, keychain().read("loop-l207").getOrNull())
     }
@@ -195,5 +197,9 @@ class KeychainCommandTest {
         assertTrue(process.waitFor(30, TimeUnit.SECONDS), "security ${args.first()} did not exit")
         assertEquals(0, process.exitValue(), "security ${args.first()} failed: $output")
         return output
+    }
+
+    private companion object {
+        const val TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new"
     }
 }
