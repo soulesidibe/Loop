@@ -1,5 +1,6 @@
 package loop.conformance
 
+import loop.api.PostedComment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -117,7 +118,7 @@ class ReloadConformanceTest {
             override suspend fun addComment(
                 issueId: String,
                 comment: IssueComment,
-            ) = Result.success(Unit)
+            ) = Result.success<PostedComment?>(null)
         }
 
     private val runner =

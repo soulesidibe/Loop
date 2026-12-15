@@ -1,5 +1,6 @@
 package loop.core.trackers
 
+import loop.api.PostedComment
 import kotlinx.coroutines.test.runTest
 import loop.api.Issue
 import loop.api.IssueComment
@@ -318,6 +319,6 @@ class CrossTrackerBlockersTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit)
+        ): Result<PostedComment?> = Result.success(null)
     }
 }

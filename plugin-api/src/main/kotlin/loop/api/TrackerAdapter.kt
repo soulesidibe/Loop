@@ -33,12 +33,13 @@ public interface TrackerAdapter {
      * Appends [comment] to the issue [issueId]. Fails with [TrackerError.NotFound] when
      * there is no such issue, [TrackerError.Malformed] when the issue cannot be read, and
      * [TrackerError.BlankComment] when the text is blank. The text is written as given:
-     * redaction is the caller's job.
+     * redaction is the caller's job. The posted comment's id and the tracker's own creation time (op-01), null for a
+     * tracker that gives none, such as the files tracker.
      */
     public suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit>
+    ): Result<PostedComment?>
 
     /**
      * Moves the current [issue] to [toState], like the id version, which the default calls with [Issue.id]. The
@@ -56,7 +57,14 @@ public interface TrackerAdapter {
     public suspend fun addComment(
         issue: Issue,
         comment: IssueComment,
-    ): Result<Unit> = addComment(issue.id, comment)
+    ): Result<PostedComment?> = addComment(issue.id, comment)
+
+    /**
+     * The comment thread of the issue [issueId] (op-01), which the comment channel reads, or null when this tracker has
+     * none, the default: only a tracker that gives every comment an id and its own creation time can tell a comment
+     * written after Loop's from one written before, so the channel reads no other tracker.
+     */
+    public fun commentThread(issueId: String): CommentThread? = null
 
     /**
      * Completes [issue] just before a prompt is rendered (bl-06): a tracker that keeps what the agent must see
@@ -104,6 +112,56 @@ public data class IssueComment(
     public val at: Instant,
     public val text: String,
 )
+
+/**
+ * A comment a tracker posted (op-01): its [id] in the tracker and when the tracker created it, [at], on the tracker's own
+ * clock, never the host's.
+ */
+public data class PostedComment(
+    public val id: String,
+    public val at: Instant,
+)
+
+/**
+ * One comment of an issue's thread as the tracker returns it (op-01): its [id], its [author]'s login, when the tracker
+ * created it ([createdAt]) and last updated it ([updatedAt]), both on the tracker's clock, and its [text] as written.
+ * [byLoop] is true when this process posted it.
+ */
+public data class ThreadComment(
+    public val id: String,
+    public val author: String,
+    public val createdAt: Instant,
+    public val updatedAt: Instant,
+    public val text: String,
+    public val byLoop: Boolean = false,
+) {
+    /** True when the comment was changed after it was created. */
+    public val edited: Boolean get() = updatedAt != createdAt
+}
+
+/** The comment thread of one issue (op-01), which the comment channel reads. */
+public interface CommentThread {
+    /** Every comment of the issue, oldest first. */
+    public suspend fun comments(): Result<List<ThreadComment>>
+
+    /** The login of the account whose token the tracker writes with, the default approver (op-01). */
+    public suspend fun tokenOwner(): Result<String>
+}
+
+/**
+ * Loop's marker (op-01): a hidden HTML comment the tracker adapter appends to every comment it posts, so the comment
+ * channel never reads a comment that carries it, even one a Loop on another machine posted with the same token.
+ */
+public object LoopMarker {
+    /** The marker, as it ends a comment. */
+    public const val TEXT: String = "<!-- loop:posted -->"
+
+    /** [text] ending with the marker, once. */
+    public fun mark(text: String): String = if (carries(text)) text else "$text\n\n$TEXT"
+
+    /** True when [text] holds the marker anywhere. */
+    public fun carries(text: String): Boolean = text.contains(TEXT)
+}
 
 /** Why a tracker call failed. */
 public sealed class TrackerError(

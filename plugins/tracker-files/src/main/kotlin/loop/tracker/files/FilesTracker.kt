@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import loop.api.Issue
 import loop.api.IssueArea
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import java.io.IOException
@@ -235,7 +236,7 @@ class FilesTracker(
     override suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> {
+    ): Result<PostedComment?> {
         val entry = formatEntry(comment) ?: return Result.failure(TrackerError.BlankComment())
         return io {
             locked {
@@ -244,7 +245,7 @@ class FilesTracker(
                     insertComment(file.readText(), entry) ?: throw TrackerError.Malformed(file.toString())
                 writeAtomically(file, rewritten.toByteArray(Charsets.UTF_8))
             }
-        }
+        }.map { null }
     }
 
     override suspend fun updateLabels(

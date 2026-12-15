@@ -1,5 +1,6 @@
 package loop.core.trackers
 
+import loop.api.PostedComment
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
@@ -35,7 +36,7 @@ class WriteRoutingTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit).also { writes += "comment $issueId ${comment.text}" }
+        ): Result<PostedComment?> = Result.success(null).also { writes += "comment $issueId ${comment.text}" }
 
         override suspend fun updateLabels(
             issueId: String,
@@ -51,7 +52,7 @@ class WriteRoutingTest {
         override suspend fun addComment(
             issue: Issue,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit).also { writes += "comment ${issue.id} ${issue.nativeRef} ${comment.text}" }
+        ): Result<PostedComment?> = Result.success(null).also { writes += "comment ${issue.id} ${issue.nativeRef} ${comment.text}" }
     }
 
     /** A native adapter that writes by id only, as every M3 tracker does. */
@@ -72,7 +73,7 @@ class WriteRoutingTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit).also { writes += "comment $issueId ${comment.text}" }
+        ): Result<PostedComment?> = Result.success(null).also { writes += "comment $issueId ${comment.text}" }
     }
 
     private val files = ById()

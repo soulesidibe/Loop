@@ -1,5 +1,6 @@
 package loop.core.orchestrator
 
+import loop.api.PostedComment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -303,12 +304,12 @@ class FakeTracker(
     override suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> {
+    ): Result<PostedComment?> {
         commentFailure?.let { return Result.failure(it) }
         commentFailureFor(comment)?.let { return Result.failure(it) }
         if (issues.none { it.id == issueId }) return Result.failure(TrackerError.NotFound(issueId))
         comments += issueId to comment
-        return Result.success(Unit)
+        return Result.success(null)
     }
 
     /** Every issue given to the move or the comment by issue (m4-14), in order, as the core passed it. */
@@ -322,7 +323,7 @@ class FakeTracker(
     override suspend fun addComment(
         issue: Issue,
         comment: IssueComment,
-    ): Result<Unit> = addComment(issue.id, comment).also { writtenIssues += issue }
+    ): Result<PostedComment?> = addComment(issue.id, comment).also { writtenIssues += issue }
 
     /** Every issue [createIssue] created, in order (m4-33). */
     val created = mutableListOf<Issue>()

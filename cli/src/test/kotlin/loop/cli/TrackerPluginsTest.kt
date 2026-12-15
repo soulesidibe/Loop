@@ -1,5 +1,6 @@
 package loop.cli
 
+import loop.api.PostedComment
 import com.github.ajalt.clikt.testing.test
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
@@ -246,7 +247,7 @@ class TrackerPluginsTest {
                 override suspend fun addComment(
                     issueId: String,
                     comment: IssueComment,
-                ): Result<Unit> = Result.success(Unit)
+                ): Result<PostedComment?> = Result.success(null)
             }.also { built = it }
         }
     }

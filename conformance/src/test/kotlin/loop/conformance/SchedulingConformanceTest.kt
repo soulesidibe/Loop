@@ -1,5 +1,6 @@
 package loop.conformance
 
+import loop.api.PostedComment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -100,7 +101,7 @@ class SchedulingConformanceTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ) = Result.success(Unit)
+        ) = Result.success<PostedComment?>(null)
     }
 
     /**

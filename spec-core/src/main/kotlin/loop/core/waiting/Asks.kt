@@ -1,5 +1,6 @@
 package loop.core.waiting
 
+import loop.api.PostedComment
 import loop.core.events.EventDefinition
 import loop.core.events.IssueCommented
 import loop.core.events.QuestionAsked
@@ -55,25 +56,29 @@ object Asks {
      * Applies one queued `ask` host side at the drain: posts its [comment], [redact]ed, through [post], records
      * `issue_commented` and `question_asked` through [record], then saves [wait] holding the posted text (m4-52) through
      * [save], which also tells the human. The reason it failed, null once the wait is saved. A comment that cannot be posted records and saves
-     * nothing, so the issue does not wait for a question nobody can read.
+     * nothing, so the issue does not wait for a question nobody can read. With [anchor], the comment channel is on for
+     * the issue (op-01): the comment also says how to answer, and the wait is anchored on it once the tracker gives its id.
      */
     suspend fun start(
         question: Question,
         wait: Wait.Ask,
         redact: (String) -> String,
-        post: suspend (String) -> Result<Unit>,
+        post: suspend (String) -> Result<PostedComment?>,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
         save: suspend (Wait.Ask) -> Unit,
+        anchor: Boolean = false,
     ): String? {
-        val text = redact(comment(question.kind, question.text, question.options, question.recommendation)).trim()
-        val failure =
+        val asked = redact(comment(question.kind, question.text, question.options, question.recommendation)).trim()
+        val text = if (anchor) anchorText(asked) else asked
+        val posted =
             try {
-                post(text).exceptionOrNull()
+                post(text)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                e
+                Result.failure(e)
             }
+        val failure = posted.exceptionOrNull()
         if (failure != null) return failure.message ?: failure::class.simpleName ?: "unknown error"
         val chars = text.length.toString()
         record(IssueCommented, mapOf(Tracker.CHARS to chars, Tracker.BY to Tracker.BY_HOST, Tracker.REASON to IssueCommented.QUESTION))
@@ -86,9 +91,24 @@ object Asks {
                 Tracker.CHARS to chars,
             ),
         )
-        save(wait.asking(text))
+        val asking = wait.asking(asked)
+        save(posted.getOrNull()?.takeIf { anchor }?.let(asking::anchored) ?: asking)
         return null
     }
+
+    /**
+     * The anchor of the comment channel for a question (op-01): the [question] as Loop posted it, a generic line for a
+     * wait stored before m4-52 that holds none, then how to answer. Not redacted here.
+     */
+    fun anchorText(question: String?): String {
+        val asked = question?.trim()?.takeIf { it.isNotEmpty() } ?: "The agent asked a question and waits for the answer."
+        return "$asked\n\n$HOW_TO_ANSWER"
+    }
+
+    /** How to answer a question with a comment (op-01). */
+    const val HOW_TO_ANSWER: String =
+        "To answer, comment on this issue with a comment that starts with loop:, for example loop: use the second option. " +
+            "Only the comments of the approvers count, and Loop replies when it reads one."
 
     /**
      * The comment Loop posts on the issue for a question of [kind]: the [question], then the [options] the agent sees and

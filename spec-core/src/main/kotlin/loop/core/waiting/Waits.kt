@@ -167,6 +167,22 @@ class Waits(
     }
 
     /**
+     * Replaces the unanswered ask wait [read] by [replacement] only while the store still holds it as it was read (op-01),
+     * through the store's own [WaitingIssues.replaceAsk], one transaction in a store that has one. True when it was
+     * written, [current] then showing it. False when the store holds another wait, such as one a `loop answer` answered
+     * since, or none: the stored wait is adopted as [replaceApproval] does. A failure changes nothing.
+     */
+    suspend fun replaceAsk(
+        read: Wait.Ask,
+        replacement: Wait.Ask,
+    ): Result<Boolean> =
+        guarded { store.replaceAsk(read.toRecord(), replacement.toRecord()) }.map { record ->
+            val found = record?.let(Wait::of)
+            adopt(read.issueId, found)
+            found == replacement
+        }
+
+    /**
      * Reads the store again for the approval wait [read] (bl-250), right before an external step of its delivery: true
      * while the store still holds it as it was read, approved and not sent back, whatever else Loop wrote to it. False
      * otherwise, the stored wait then adopted as [replaceApproval] does on a loss. A failed read changes nothing.

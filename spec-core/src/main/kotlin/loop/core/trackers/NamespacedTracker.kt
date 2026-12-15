@@ -1,7 +1,9 @@
 package loop.core.trackers
 
+import loop.api.CommentThread
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 
@@ -36,7 +38,7 @@ class NamespacedTracker(
     override suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> = write(issueId) { native.addComment(it, comment) }
+    ): Result<PostedComment?> = write(issueId) { native.addComment(it, comment) }
 
     override suspend fun moveIssue(
         issue: Issue,
@@ -46,7 +48,7 @@ class NamespacedTracker(
     override suspend fun addComment(
         issue: Issue,
         comment: IssueComment,
-    ): Result<Unit> = write(issue.id) { native.addComment(issue.copy(id = it), comment) }
+    ): Result<PostedComment?> = write(issue.id) { native.addComment(issue.copy(id = it), comment) }
 
     override suspend fun updateLabels(
         issueId: String,
@@ -66,15 +68,18 @@ class NamespacedTracker(
         labels: List<String>,
     ): Result<Issue> = native.createIssue(title, body, labels).map(::namespaced)
 
+    /** The comment thread of the native issue (op-01), null for another tracker's issue or a tracker that has none. */
+    override fun commentThread(issueId: String): CommentThread? = nativeOf(issueId)?.let(native::commentThread)
+
     override fun toString(): String = "NamespacedTracker($trackerId, $native)"
 
     /** The native id of [issueId] when it names an issue of this tracker, else null. */
     private fun nativeOf(issueId: String): String? = NamespacedId.read(issueId, primary).takeIf { it.tracker == trackerId }?.native
 
-    private inline fun write(
+    private inline fun <T> write(
         issueId: String,
-        block: (String) -> Result<Unit>,
-    ): Result<Unit> = nativeOf(issueId)?.let(block) ?: Result.failure(TrackerError.NotFound(issueId))
+        block: (String) -> Result<T>,
+    ): Result<T> = nativeOf(issueId)?.let(block) ?: Result.failure(TrackerError.NotFound(issueId))
 
     private fun namespaced(issue: Issue): Issue = issue.copy(id = NamespacedId(trackerId, issue.id).value)
 }

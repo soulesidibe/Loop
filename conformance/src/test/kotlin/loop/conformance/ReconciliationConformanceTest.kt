@@ -1,5 +1,6 @@
 package loop.conformance
 
+import loop.api.PostedComment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -123,7 +124,7 @@ class ReconciliationConformanceTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ) = Result.success(Unit)
+        ) = Result.success<PostedComment?>(null)
     }
 
     /** A runner whose turns wait until released; [cancelled] holds the issues whose turn was stopped. */
