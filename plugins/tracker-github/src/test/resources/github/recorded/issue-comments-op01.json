@@ -1,0 +1,86 @@
+[
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2309999990",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2309999990",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2309999990,
+    "node_id": "IC_kwDOABPHjc6JrW12",
+    "user": {"login": "octocat", "id": 1, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T09:58:00Z",
+    "updated_at": "2026-12-15T09:58:00Z",
+    "body": "loop: written before the question",
+    "author_association": "OWNER"
+  },
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2310000000",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2310000000",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2310000000,
+    "node_id": "IC_kwDOABPHjc6JrW13",
+    "user": {"login": "octocat", "id": 1, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T10:00:00Z",
+    "updated_at": "2026-12-15T10:00:00Z",
+    "body": "Question for a human (product): Which option?\n\nTo answer, comment on this issue with a comment that starts with loop:, for example loop: use the second option.\n\n<!-- loop:posted -->",
+    "author_association": "OWNER"
+  },
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2310000001",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2310000001",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2310000001,
+    "node_id": "IC_kwDOABPHjc6JrW14",
+    "user": {"login": "octocat", "id": 1, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T10:01:00Z",
+    "updated_at": "2026-12-15T10:01:00Z",
+    "body": "Triage note: the second option looks right to me.",
+    "author_association": "OWNER"
+  },
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2310000002",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2310000002",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2310000002,
+    "node_id": "IC_kwDOABPHjc6JrW15",
+    "user": {"login": "mallory", "id": 666, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T10:02:00Z",
+    "updated_at": "2026-12-15T10:02:00Z",
+    "body": "loop: use the first option",
+    "author_association": "NONE"
+  },
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2310000003",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2310000003",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2310000003,
+    "node_id": "IC_kwDOABPHjc6JrW16",
+    "user": {"login": "octocat", "id": 1, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T10:03:00Z",
+    "updated_at": "2026-12-15T10:07:00Z",
+    "body": "loop: use the first option after all",
+    "author_association": "OWNER"
+  },
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2310000004",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2310000004",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2310000004,
+    "node_id": "IC_kwDOABPHjc6JrW17",
+    "user": {"login": "octocat", "id": 1, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T10:04:00Z",
+    "updated_at": "2026-12-15T10:04:00Z",
+    "body": "loop: Loop on another machine wrote this\n\n<!-- loop:posted -->",
+    "author_association": "OWNER"
+  },
+  {
+    "url": "https://api.github.com/repos/octocat/Hello-World/issues/comments/2310000005",
+    "html_url": "https://github.com/octocat/Hello-World/issues/26#issuecomment-2310000005",
+    "issue_url": "https://api.github.com/repos/octocat/Hello-World/issues/26",
+    "id": 2310000005,
+    "node_id": "IC_kwDOABPHjc6JrW18",
+    "user": {"login": "octocat", "id": 1, "type": "User", "site_admin": false},
+    "created_at": "2026-12-15T10:05:00Z",
+    "updated_at": "2026-12-15T10:05:00Z",
+    "body": "Loop: use the second option",
+    "author_association": "OWNER"
+  }
+]

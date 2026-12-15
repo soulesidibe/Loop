@@ -5,9 +5,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import loop.api.CommentThread
 import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.IssueTextTrust
+import loop.api.LoopMarker
+import loop.api.PostedComment
+import loop.api.ThreadComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import java.net.URI
@@ -72,6 +76,13 @@ class GitHubTracker(
      * and the map is emptied when it reaches [MAX_WARNED_AREAS], so it never outgrows that.
      */
     private val warnedAreas = ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    /** The ids of the comments this tracker posted (op-01), which the comment channel never reads. */
+    private val posted: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The login of the token's account once [owner] read it (op-01). */
+    @Volatile
+    private var tokenOwner: String? = null
 
     /** GitHub's comment count of every issue this tracker read, by id, as of its latest read (bl-06). */
     private val commentCounts = ConcurrentHashMap<String, Long>()
@@ -214,33 +225,100 @@ class GitHubTracker(
     }
 
     /**
-     * Posts [comment]'s text as given, the author being the token's account (m2-23). A blank text and a text over
-     * GitHub's [MAX_COMMENT_CHARS] characters, counted as code points like GitHub, are refused with nothing sent,
-     * never cut. After the write the issue's comment count goes up by one, so the next [completeIssue] asks for its
-     * comments, on the right page.
+     * Posts [comment]'s text as given with Loop's marker after it, the author being the token's account (m2-23, op-01).
+     * This is the one call that posts a comment, so every comment of every Loop process carries [LoopMarker]. A blank
+     * text and a marked text over GitHub's [MAX_COMMENT_CHARS] characters, counted as code points like GitHub, are refused
+     * with nothing sent, never cut. After the write the issue's comment count goes up by one, so the next [completeIssue]
+     * asks for its comments, on the right page. The posted comment's id and GitHub's `created_at`, kept in [posted] so the
+     * comment channel never reads it; null when GitHub's answer does not hold them.
      */
     override suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> {
-        val text = comment.text
-        if (text.isBlank()) return Result.failure(TrackerError.BlankComment())
+    ): Result<PostedComment?> {
+        if (comment.text.isBlank()) return Result.failure(TrackerError.BlankComment())
         if (!ISSUE_NUMBER.matches(issueId)) return Result.failure(TrackerError.NotFound(issueId))
+        val text = LoopMarker.mark(comment.text)
         val chars = text.codePointCount(0, text.length)
         if (chars > MAX_COMMENT_CHARS) {
             return Result.failure(
                 TrackerError.Rejected(
-                    "The comment has $chars characters, over GitHub's limit of $MAX_COMMENT_CHARS. " +
+                    "The comment has $chars characters with Loop's marker, over GitHub's limit of $MAX_COMMENT_CHARS. " +
                         "Nothing was posted, shorten it and comment again",
                 ),
             )
         }
         return catching {
             val body = JsonObject(mapOf("body" to JsonPrimitive(text))).toString()
-            send("POST", URI("$repoPath/issues/$issueId/comments"), absent = emptySet(), body = body)
+            val url = URI("$repoPath/issues/$issueId/comments")
+            val response = send("POST", url, absent = emptySet(), body = body)
             commentCounts.computeIfPresent(issueId) { _, count -> count + 1 }
-        }.map {}
+            val item = response?.let { runCatching { parse(it.body, url) }.getOrNull() } as? JsonObject
+            val id = item?.commentId()
+            val at = item?.string("created_at")?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            if (id != null) posted += id
+            if (id != null && at != null) PostedComment(id, at) else null
+        }
     }
+
+    /** The thread of issue [issueId] (op-01), null when [issueId] is not an issue number. */
+    override fun commentThread(issueId: String): CommentThread? {
+        if (!ISSUE_NUMBER.matches(issueId)) return null
+        return object : CommentThread {
+            override suspend fun comments(): Result<List<ThreadComment>> = catching { threadComments(issueId) }
+
+            override suspend fun tokenOwner(): Result<String> = catching { owner() }
+        }
+    }
+
+    /**
+     * Every comment of issue [issueId], oldest first, page by page (op-01). A comment with no id or no readable
+     * `created_at` fails the read, since the comment channel could not place it; a missing `updated_at` is its
+     * creation time. One this process posted, or that carries [LoopMarker], is [ThreadComment.byLoop].
+     */
+    private suspend fun threadComments(issueId: String): List<ThreadComment> {
+        var url: URI? = URI("$repoPath/issues/$issueId/comments?per_page=$MAX_PAGE_SIZE")
+        val seenPages = mutableSetOf<String>()
+        val comments = mutableListOf<ThreadComment>()
+        while (url != null) {
+            if (seenPages.size == MAX_PAGES) throw TrackerError.Pagination("more than $MAX_PAGES pages of comments")
+            if (!seenPages.add(url.toString())) throw TrackerError.Pagination("the next page link repeats $url")
+            val response = send(url, absent = emptySet()) ?: error("no status is absent for comments")
+            val items = parse(response.body, url) as? JsonArray ?: throw TrackerError.Malformed(url.toString())
+            items.forEachIndexed { index, element ->
+                comments += threadComment(element) ?: throw TrackerError.Malformed("$url, comment $index")
+            }
+            url = nextPage(response, url)
+        }
+        return comments.distinctBy { it.id }
+    }
+
+    /** One comment of a thread (op-01), null when it has no id or no readable `created_at`. */
+    private fun threadComment(element: JsonElement): ThreadComment? {
+        val item = element as? JsonObject ?: return null
+        val id = item.commentId() ?: return null
+        val created = item.string("created_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+        val updated = item.string("updated_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: created
+        val login = (item["user"] as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() } ?: GHOST
+        val text = item.string("body").orEmpty()
+        return ThreadComment(id, login, created, updated, text, byLoop = id in posted || LoopMarker.carries(text))
+    }
+
+    /** The login of the token's account, `GET /user`, asked once and kept (op-01). */
+    private suspend fun owner(): String {
+        tokenOwner?.let { return it }
+        val url = URI("$base/user")
+        val response = send(url, absent = emptySet()) ?: error("no status is absent for the user")
+        val login =
+            (parse(response.body, url) as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw TrackerError.Malformed(url.toString())
+        tokenOwner = login
+        return login
+    }
+
+    /** A comment's numeric `id` as text, null when it is missing or not a positive whole number. */
+    private fun JsonObject.commentId(): String? =
+        (this["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it > 0 }?.toString()
 
     /**
      * Adds [add] in one request, then removes each of [remove], one request each (m2-23). Labels are trimmed and

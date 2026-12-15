@@ -67,10 +67,15 @@ data class WorkflowConfig(
 
 /**
  * The `channel:` key (m4-30, PLAN 6.5 and 12): the [kind] of the channel through which Loop tells a human that a run
- * needs them, [TERMINAL] by default, the only kind in M4.
+ * needs them, [TERMINAL] by default, the only kind in M4. Since op-01, [comments], `channel.comments`, turns the comment
+ * channel on, off by default: an approver's comment that starts with `loop:` on a GitHub tracker issue answers its
+ * question. [approvers], `channel.approvers`, are the GitHub logins whose comments count, null for the default, the
+ * owner of the tracker token alone.
  */
 data class ChannelConfig(
     val kind: String = TERMINAL,
+    val comments: Boolean = false,
+    val approvers: List<String>? = null,
 ) {
     companion object {
         /** One line per notice on the `loop run` terminal, the core channel. */
@@ -78,6 +83,32 @@ data class ChannelConfig(
 
         /** Every kind this Loop knows. */
         val KINDS: List<String> = listOf(TERMINAL)
+
+        /** The key of the comment channel's switch (op-01). */
+        const val COMMENTS: String = "comments"
+
+        /** The key of the approvers (op-01). */
+        const val APPROVERS: String = "approvers"
+
+        /** A GitHub login: letters, digits and single hyphens inside, 1 to 39 characters. */
+        private val LOGIN = Regex("^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+
+        /**
+         * The approvers of `channel.approvers` as written, [written] null when the key is absent. Each entry is trimmed and
+         * must be a GitHub login; the list must hold one. Logins are compared case insensitively, as GitHub does, so a
+         * login given twice is kept once. A bad value fails with [WorkflowError.InvalidConfig] naming the setting.
+         */
+        fun approvers(written: List<String>?): List<String>? {
+            val name = "channel.$APPROVERS"
+            val logins = written?.map { it.trim() } ?: return null
+            if (logins.isEmpty()) {
+                throw WorkflowError.InvalidConfig("$name is empty, list at least one GitHub login, or leave it out for the token's owner")
+            }
+            logins.firstOrNull { !LOGIN.matches(it) }?.let { bad ->
+                throw WorkflowError.InvalidConfig("$name holds \"$bad\", which is not a GitHub login")
+            }
+            return logins.distinctBy { it.lowercase() }
+        }
     }
 }
 

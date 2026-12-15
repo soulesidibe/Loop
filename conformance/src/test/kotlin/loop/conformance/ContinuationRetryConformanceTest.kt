@@ -1,5 +1,6 @@
 package loop.conformance
 
+import loop.api.PostedComment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -83,7 +84,7 @@ class ContinuationRetryConformanceTest {
             override suspend fun addComment(
                 issueId: String,
                 comment: IssueComment,
-            ) = Result.success(Unit)
+            ) = Result.success<PostedComment?>(null)
         }
 
     /** A runner whose every run is one turn that exits 0. */

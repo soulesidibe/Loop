@@ -1,5 +1,6 @@
 package loop.core.replay
 
+import loop.api.PostedComment
 import kotlinx.coroutines.Dispatchers
 import loop.api.AttemptId
 import loop.api.FrozenAcceptanceCommands
@@ -241,7 +242,7 @@ class VerificationReplay(
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = refused()
+        ): Result<PostedComment?> = refused()
 
         private fun <T> refused(): Result<T> = Result.failure(TrackerError.Unsupported("from a replay"))
     }

@@ -457,6 +457,38 @@ class SqliteEventStore private constructor(
         }
 
     /**
+     * Replaces the unanswered ask wait Loop read in one write transaction (op-01), only while the row is still that wait,
+     * so what the comment channel writes and a `loop answer` at the same time never lose the answer. The replacement is
+     * redacted like [startWaiting]. See [WaitingIssues.replaceAsk].
+     */
+    override suspend fun replaceAsk(
+        read: WaitingIssue,
+        replacement: WaitingIssue,
+    ): Result<WaitingIssue?> =
+        transaction {
+            require(replacement.issueId == read.issueId) { "A replacement must be of the same issue" }
+            val found =
+                connection.prepareStatement(SELECT_WAITING_ONE).use { st ->
+                    st.setString(1, read.projectId.value)
+                    st.setIssue(2, read.issueId)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.toWaitingIssue(ids) else null }
+                }
+            when {
+                found == null -> null
+                !found.holdsAskAsRead(read) -> found
+                else -> {
+                    connection.prepareStatement(UPSERT_WAITING).use { st ->
+                        st.setString(1, replacement.projectId.value)
+                        st.setString(2, storedId(WAITING_TABLE, replacement.projectId, replacement.issueId))
+                        bindWaiting(st, replacement)
+                        st.executeUpdate()
+                    }
+                    replacement
+                }
+            }
+        }
+
+    /**
      * Marks an approval wait approved in one write transaction (m2-24), so `loop approve` and a running Loop that
      * ends the wait at the same time never leave half of each. See [WaitingIssues.approve].
      */

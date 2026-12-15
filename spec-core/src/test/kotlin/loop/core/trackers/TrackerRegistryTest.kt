@@ -1,5 +1,6 @@
 package loop.core.trackers
 
+import loop.api.PostedComment
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
@@ -386,6 +387,6 @@ class TrackerRegistryTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit)
+        ): Result<PostedComment?> = Result.success(null)
     }
 }

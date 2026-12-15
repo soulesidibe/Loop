@@ -28,7 +28,14 @@ class SandboxPreflight(
             workflow.config.sandbox
                 ?: return "WORKFLOW.md has no sandbox: block, add sandbox: { kind: $SEATBELT } to run the workers in the " +
                     "sandbox, or sandbox: { kind: ${SandboxConfig.NONE} } to run them unsandboxed"
-        if (sandbox.none) return null
+        if (sandbox.none) {
+            // op-01: an agent that holds the operator's credentials could post a comment as them.
+            if (workflow.config.channel.comments) {
+                return "channel.comments is on and sandbox.kind is ${SandboxConfig.NONE}: an agent outside a sandbox holds the " +
+                    "operator's credentials and could post a comment as them, so the comment channel needs sandbox: { kind: $SEATBELT }"
+            }
+            return null
+        }
         val kind = "sandbox.kind is ${sandbox.kind}"
         if (sandbox.kind == SEATBELT && !onMacOs(osName)) {
             return "$kind, which runs only on macOS, and this system is $osName; " +

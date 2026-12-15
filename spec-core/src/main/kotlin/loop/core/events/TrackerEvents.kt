@@ -179,13 +179,68 @@ object QuestionAsked : KeyedEvent("question_asked", QuestionAsked.QUESTION_KIND,
  * m4-52: `loop answer` answered the question of an issue waiting as `Waiting(ask)`, the answer given [Tracker.BY] an
  * operator, [Tracker.CHARS] characters long. Never the text: an answer can hold a secret.
  */
-object QuestionAnswered : KeyedEvent("question_answered", Tracker.BY, Tracker.CHARS) {
-    override val sample = mapOf(Tracker.BY to "alice", Tracker.CHARS to "42")
+object QuestionAnswered : KeyedEvent("question_answered", Tracker.BY, Tracker.CHARS, Comments.VIA, Comments.COMMENT_ID) {
+    override val sample = mapOf(Tracker.BY to "alice", Tracker.CHARS to "42", Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to "2310000005")
 
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
-    ) = "got the answer to its question from ${data[Tracker.BY]}, Loop dispatches it again"
+    ): String {
+        val via = data[Comments.COMMENT_ID]?.let { " in the issue comment $it" }.orEmpty()
+        return "got the answer to its question from ${data[Tracker.BY]}$via, Loop dispatches it again"
+    }
+}
+
+/**
+ * op-01: the keys of the comment channel. [VIA] names the surface an action came through, [VIA_COMMENT] for an issue
+ * comment, absent for a command; [COMMENT_ID] is the comment's id in the tracker.
+ */
+object Comments {
+    const val VIA = "via"
+    const val VIA_COMMENT = "comment"
+    const val COMMENT_ID = "comment_id"
+}
+
+/**
+ * op-01: the comment channel read a comment addressed to Loop after the wait's anchor and acted on nothing: its author,
+ * [Tracker.BY], is outside `approvers`, it was edited before Loop read it, or `loop answer`'s function refused it. Once
+ * per comment id, at most 20 per wait. Never the text.
+ */
+object CommentIgnored : KeyedEvent("comment_ignored", Comments.COMMENT_ID, Tracker.BY, Tracker.REASON) {
+    override val sample = mapOf(Comments.COMMENT_ID to "2310000002", Tracker.BY to "mallory", Tracker.REASON to "not_approver")
+
+    /** The [Tracker.REASON] of a comment by someone outside `approvers`. */
+    const val NOT_APPROVER = "not_approver"
+
+    /** The [Tracker.REASON] of a comment edited before Loop read it. */
+    const val EDITED = "edited"
+
+    /** The [Tracker.REASON] of an empty answer. */
+    const val EMPTY = "empty"
+
+    /** The [Tracker.REASON] of an answer over the length limit. */
+    const val TOO_LONG = "too_long"
+
+    /** The [Tracker.REASON] of an answer to a wait that no longer takes one. */
+    const val NOT_WAITING = "not_waiting"
+
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ) = "ignored the issue comment ${data[Comments.COMMENT_ID]} by ${data[Tracker.BY]} addressed to Loop (${data[Tracker.REASON]})"
+}
+
+/**
+ * op-01: Loop could not post the anchor of a wait, the comment the comment channel reads after, so it reads nothing for
+ * that wait and tries again on each tick. Recorded once per wait, with the [Tracker.REASON].
+ */
+object CommentAnchorFailed : KeyedEvent("comment_anchor_failed", Tracker.REASON) {
+    override val sample = mapOf(Tracker.REASON to "The tracker answered 502: Bad Gateway")
+
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ) = "could not post the comment the operator answers after, Loop tries again: ${data[Tracker.REASON]}"
 }
 
 /** m4-33: a follow up the agent queued with `file_followup`, filed when its turn ends; its title is [Tracker.CHARS] long. */

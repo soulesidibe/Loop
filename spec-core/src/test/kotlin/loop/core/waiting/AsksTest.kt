@@ -2,6 +2,7 @@ package loop.core.waiting
 
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.core.events.EventDefinition
@@ -56,7 +57,7 @@ class AsksTest {
     private val recorded = mutableListOf<Pair<EventDefinition, Map<String, String>>>()
     private val saved = mutableListOf<Wait.Ask>()
 
-    private suspend fun start(post: Result<Unit> = Result.success(Unit)): String? =
+    private suspend fun start(post: Result<PostedComment?> = Result.success(null)): String? =
         Asks.start(
             question = Asks.Question("product", "Ship the token ghp_secret too?", listOf("yes", "no"), "no"),
             wait = wait,
