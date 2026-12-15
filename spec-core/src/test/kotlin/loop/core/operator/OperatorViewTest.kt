@@ -564,4 +564,69 @@ class OperatorViewTest {
         assertEquals(5, Regex("\\[redacted]").findAll(text).count(), text)
         assertTrue("\"n\":3" in text, text)
     }
+
+    private fun lineView(
+        liveRun: RunId? = live,
+        budgets: BudgetsConfig = BudgetsConfig(perDayTokens = 5000, perDayUsd = 2.0),
+        source: OperatorStore = store,
+    ) = OperatorView(source, project, ids, liveRun, budgets, MachineLimits(perDayTokens = 10_000), clock = clock)
+
+    @Test
+    fun `the status line gives what runs, what waits for the operator and the project's spend today against its budget`() =
+        runTest {
+            // t-1 runs; the approval of t-2, the question of t-3 and the mid-run request of t-1 wait for the operator.
+            assertEquals("Loop: 1 running, 3 waiting for you, \$0.25 of \$2.00 today", lineView().line().getOrThrow())
+            assertEquals("Loop: 1 running, 3 waiting for you, \$0.25 today", lineView(budgets = BudgetsConfig()).line().getOrThrow())
+        }
+
+    @Test
+    fun `the status line says no run when none is live, and the waits still wait`() =
+        runTest {
+            assertEquals("Loop: no run, 3 waiting for you, \$0.25 of \$2.00 today", lineView(liveRun = null).line().getOrThrow())
+        }
+
+    @Test
+    fun `the status line counts the running attempts as status does, from the attempt starts and ends only`() =
+        runTest {
+            val asked = mutableSetOf<String>()
+            val more =
+                events +
+                    listOf(
+                        event("attempt_started", "t-6", "a-6", 15),
+                        event("attempt_started", "t-7", "a-7", 14),
+                        event("attempt_finished", "t-7", "a-7", 5, mapOf("outcome" to "failed")),
+                    )
+            val counting =
+                object : OperatorStore by storeOf(more) {
+                    override suspend fun eventsOfKinds(
+                        projectId: ProjectId,
+                        kinds: Set<String>,
+                    ): Result<List<RecordedEvent>> {
+                        asked += kinds
+                        return Result.success(more.filter { it.projectId == projectId && it.kind in kinds })
+                    }
+                }
+
+            val line = lineView(source = counting).line().getOrThrow()
+
+            val status = lineView(source = storeOf(more)).status().getOrThrow()
+            val running = status.getValue("running").jsonArray.size
+            assertEquals(2, running)
+            assertTrue(line.startsWith("Loop: $running running, "), line)
+            assertTrue("turn_started" !in asked && "usage" !in asked, "$asked")
+        }
+
+    @Test
+    fun `the status line fails when the store cannot be read, it does not throw`() =
+        runTest {
+            val broken =
+                object : OperatorStore by store {
+                    override suspend fun attemptRowsSince(
+                        projectId: ProjectId,
+                        since: Instant,
+                    ): Result<List<LedgerRow>> = Result.failure(IllegalStateException("locked"))
+                }
+
+            assertEquals("locked", lineView(source = broken).line().exceptionOrNull()?.message)
+        }
 }
