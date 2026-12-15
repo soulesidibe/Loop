@@ -126,11 +126,12 @@ class DoctorMachine(
 }
 
 /**
- * `loop doctor [path-to-WORKFLOW.md]` (r1-06): read only checks of what `loop run` needs, one line each, `ok`, `warn` or
- * `fail`, the check's name and what it found, with the command or step that fixes each line that is not `ok`. It changes
- * nothing, starts no model turn, writes nothing to a tracker and never prints a secret value. Exits 1 when a check
- * fails, 0 otherwise, warnings included. Without an argument it reads `./WORKFLOW.md` when present; with no workflow only
- * the machine wide checks run. The workflow passes the startup checks of `loop run` through [StartupChecks], the code
+ * `loop doctor [path-to-WORKFLOW.md]` (r1-06): read only checks of what `loop run` needs, one line each, `ok`, `warn`
+ * or `fail`, the check's name and what it found, with the command or step that fixes each line that is not `ok`. It
+ * changes nothing, short of the agent keychain a runner's sign in line unlocks under a sandbox, as `loop run` does; it
+ * starts no model turn, writes nothing to a tracker and never prints a secret value. Exits 1 when a check fails, 0
+ * otherwise, warnings included. Without an argument it reads `./WORKFLOW.md` when present; with no workflow only the
+ * machine wide checks run. The workflow passes the startup checks of `loop run` through [StartupChecks], the code
  * `loop run` calls.
  */
 class DoctorCommand(
@@ -440,7 +441,7 @@ class DoctorCommand(
 
     /**
      * The lines of the runner of [workflow] (r1-10), from its plugin's [loop.api.RunnerProvider.doctor] hook: its CLI on
-     * the `PATH` of the agent env, its version and its sign in, in the agent home of the workflow's sandbox when it has
+     * the `PATH` of the agent env, Loop's own with the launcher folder first ([agentHostEnv]), its version and its sign in, in the agent home of the workflow's sandbox when it has
      * one. A plugin whose hook reports nothing, one built before it, gives one warning. No line when no plugin serves
      * the runner, which the workflow line already says.
      */
@@ -459,19 +460,25 @@ class DoctorCommand(
                     ),
                 )
             }
-        val env = AgentEnvPolicy(host.rawEnv, agentEnvAllowedNames(workflow), workflow.config.agent.env)
+        val env = AgentEnvPolicy(agentHostEnv(), agentEnvAllowedNames(workflow), workflow.config.agent.env)
+        val failed = { e: Throwable ->
+            listOf(
+                DoctorLine(
+                    Status.FAIL,
+                    name,
+                    "the checks of the runner plugin failed: ${e.sentence()}",
+                    "check runners.${provider.section}",
+                ),
+            )
+        }
         val checks =
             try {
                 provider.doctor(workflow.runner.section(provider.section), env, sandbox)
             } catch (e: Exception) {
-                return listOf(
-                    DoctorLine(
-                        Status.FAIL,
-                        name,
-                        "the checks of the runner plugin failed: ${e.sentence()}",
-                        "check runners.${provider.section}",
-                    ),
-                )
+                return failed(e)
+            } catch (e: LinkageError) {
+                // A third party plugin built against another plugin-api, or missing a class it needs.
+                return failed(e)
             }
         if (checks.isEmpty()) {
             return listOf(
@@ -492,6 +499,21 @@ class DoctorCommand(
                 }
             DoctorLine(status, if (check.name.isBlank()) name else "$name ${check.name}", check.found, check.fix)
         }
+    }
+
+    /**
+     * The host env the runner hook gets, its `PATH` with the folder of the launcher first, as `loop run` gives its agents
+     * (Loop-429), so a CLI that sits only beside `loop` is found. With no launcher, as outside an install, the host env.
+     */
+    private fun agentHostEnv(): Map<String, String> {
+        val launcherDir =
+            host
+                .launcher()
+                .getOrNull()
+                ?.parent
+                ?.toString() ?: return host.rawEnv
+        val path = host.rawEnv["PATH"]
+        return host.rawEnv + ("PATH" to if (path.isNullOrEmpty()) launcherDir else "$launcherDir${File.pathSeparator}$path")
     }
 
     private fun diskLine(
