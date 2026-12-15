@@ -210,6 +210,27 @@ class OperatorView(
             }
         }
 
+    /**
+     * The one line of `loop status --line` (op-06), for the Claude Code status line: how many attempts the live run
+     * runs, how many waits and mid-run requests wait for the operator, and what the project's finished attempts spent in
+     * the last 24 hours, against `budgets.per_day_usd` when it is set, as `Loop: 1 running, 2 waiting for you, $0.25 of
+     * $2.00 today`, or `no run` when none is live. It reads only what it counts: the running attempts come from the
+     * attempt starts and ends alone, the only kinds the running rows of [runtimeSnapshot] depend on, so the turns and
+     * usage of a large store are never loaded.
+     */
+    suspend fun line(): Result<String> =
+        reading {
+            val waits = readWaits()
+            val running =
+                liveRun?.let { run ->
+                    runtimeSnapshot(store.eventsOfKinds(projectId, LINE_KINDS).getOrThrow(), run, emptyList(), waits).running.size
+                }
+            val waiting = waits.count(::forYou) + pendingRequests().size
+            val usd = store.attemptRowsSince(projectId, clock.now() - DAY).getOrThrow().sumOf { it.attempt.costUsd ?: 0.0 }
+            val spend = "$" + cents(usd) + (budgets.perDayUsd?.let { " of $" + cents(it) } ?: "")
+            "Loop: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today"
+        }
+
     private suspend fun snapshot(waits: List<Wait>): RuntimeSnapshot {
         val events = store.eventsOfKinds(projectId, SNAPSHOT_KINDS).getOrThrow()
         return runtimeSnapshot(events, liveRun, store.parked(projectId).getOrThrow(), waits, drainAsked)
@@ -421,6 +442,9 @@ class OperatorView(
             put("budget_usd", usdLimit?.let(::dollars) ?: JsonNull)
         }
 
+    /** [value] in dollars with two decimals, rounded half up. */
+    private fun cents(value: Double): String = BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toPlainString()
+
     /** [value] rounded to the millionth of a dollar, without the float noise of a sum. */
     private fun dollars(value: Double): JsonPrimitive =
         JsonPrimitive(BigDecimal.valueOf(value).setScale(USD_SCALE, RoundingMode.HALF_UP).toDouble())
@@ -448,6 +472,9 @@ class OperatorView(
 
         /** The run level events `loop trace` prints for each run of the issue (m4-10). */
         val DRAIN_KINDS = setOf(RunDraining.name, RunDrained.name)
+
+        /** The kinds the status line reads for the running attempts (op-06). */
+        val LINE_KINDS = setOf(AttemptStarted.name, AttemptFinished.name)
 
         /** The window of the day budgets, the project's and the machine's. */
         val DAY = 24.hours
