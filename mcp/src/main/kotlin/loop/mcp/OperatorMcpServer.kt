@@ -86,12 +86,12 @@ object OperatorMcpServer {
             buildJsonObject {
                 putJsonObject(ISSUE) {
                     put("type", "string")
-                    put("description", "The issue, as loop trace takes it, such as t-1 or #42.")
+                    put("description", "The issue id, as loop trace takes it, such as t-1.")
                 }
             }
         server.readTool(ISSUE_TIMELINE, TIMELINE_DESCRIPTION, ToolSchema(properties = issue, required = listOf(ISSUE))) { arguments ->
             val value = (arguments[ISSUE] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            value?.let { handler.timeline(it) } ?: ToolReply("$ISSUE is required, a string, such as t-1 or #42.", isError = true)
+            value?.let { handler.timeline(it) } ?: ToolReply("$ISSUE is required, a string, such as t-1.", isError = true)
         }
         return server
     }

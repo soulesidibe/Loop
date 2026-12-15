@@ -106,7 +106,13 @@ class OperatorView(
                 put("hold", snapshot.hold?.let { obj("hold" to it.hold, "next_probe" to it.probeAt, "reason" to it.reason) } ?: JsonNull)
                 put(
                     "queue_pause",
-                    snapshot.queuePause?.let { obj("issue" to it.issue, "reason" to it.reason, "since" to it.since.toString()) } ?: JsonNull,
+                    snapshot.queuePause?.let {
+                        obj(
+                            "issue" to it.issue,
+                            "reason" to it.reason,
+                            "since" to it.since.toString(),
+                        )
+                    } ?: JsonNull,
                 )
                 put("drain", snapshot.drain?.let { drainOf(it) } ?: JsonNull)
                 put("running", JsonArray(snapshot.running.map(::runningOf)))
