@@ -80,7 +80,7 @@ class OperatorMcpCommand(
         val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
         val redactor = Redactor { redact(it) }
         store.use {
-            val source = StoreSource(store)
+            val source = StoreReads(store)
             val handler =
                 object : OperatorHandler {
                     override suspend fun status() = reply { status() }
@@ -117,6 +117,7 @@ class OperatorMcpCommand(
                                     limits,
                                     drain,
                                     configError?.let { redact(it) },
+                                    redactor = redactor,
                                 )
                             } catch (e: CancellationException) {
                                 throw e
@@ -169,34 +170,34 @@ class OperatorMcpCommand(
         throw ProgramResult(code)
     }
 
-    /** The reads of [OperatorView] on the store, nothing else of it. */
-    private class StoreSource(
-        private val store: SqliteEventStore,
-    ) : OperatorStore {
-        override suspend fun eventsOfKinds(
-            projectId: ProjectId,
-            kinds: Set<String>,
-        ): Result<List<RecordedEvent>> = store.eventsOfKinds(projectId, kinds).map { events -> events.map { it.event } }
-
-        override suspend fun eventsForIssue(
-            projectId: ProjectId,
-            issueId: String,
-        ): Result<List<RecordedEvent>> = store.eventsForIssue(projectId, issueId).map { events -> events.map { it.event } }
-
-        override suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>> = store.list(projectId)
-
-        override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = store.waitingIssues(projectId)
-
-        override suspend fun attemptRowsSince(
-            projectId: ProjectId,
-            since: Instant,
-        ): Result<List<LedgerRow>> = store.attemptRowsSince(projectId, since)
-
-        override suspend fun machineAttemptRowsSince(since: Instant): Result<List<LedgerRow>> = store.machineAttemptRowsSince(since)
-    }
-
     private companion object {
         const val EXIT_STORE = 3
         const val EXIT_IN_ATTEMPT = 5
     }
+}
+
+/** The reads of [OperatorView] on the store, nothing else of it, for `loop operator mcp` and `loop status --line`. */
+internal class StoreReads(
+    private val store: SqliteEventStore,
+) : OperatorStore {
+    override suspend fun eventsOfKinds(
+        projectId: ProjectId,
+        kinds: Set<String>,
+    ): Result<List<RecordedEvent>> = store.eventsOfKinds(projectId, kinds).map { events -> events.map { it.event } }
+
+    override suspend fun eventsForIssue(
+        projectId: ProjectId,
+        issueId: String,
+    ): Result<List<RecordedEvent>> = store.eventsForIssue(projectId, issueId).map { events -> events.map { it.event } }
+
+    override suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>> = store.list(projectId)
+
+    override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = store.waitingIssues(projectId)
+
+    override suspend fun attemptRowsSince(
+        projectId: ProjectId,
+        since: Instant,
+    ): Result<List<LedgerRow>> = store.attemptRowsSince(projectId, since)
+
+    override suspend fun machineAttemptRowsSince(since: Instant): Result<List<LedgerRow>> = store.machineAttemptRowsSince(since)
 }

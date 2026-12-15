@@ -195,7 +195,7 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 | `loop run [WORKFLOW.md]` | Poll the tracker and start an attempt for each eligible issue. `--once` runs one tick and exits. |
 | `loop stop [WORKFLOW.md]` | Stop the project's live run, keeping its workspaces. |
 | `loop drain [WORKFLOW.md]` | Let running attempts finish, start nothing new, then stop the run. |
-| `loop status [WORKFLOW.md]` | Show running, retrying, waiting, and parked issues, sandbox mode, and branch protection status. `--full-ids` prints full ids. `--live-runs` only checks every project under `LOOP_HOME` and exits 2 while a run is live. |
+| `loop status [WORKFLOW.md]` | Show running, retrying, waiting, and parked issues, sandbox mode, and branch protection status. `--full-ids` prints full ids. `--live-runs` only checks every project under `LOOP_HOME` and exits 2 while a run is live. `--line` prints one line, running, waiting for you and spend today, for the Claude Code status line, see [`docs/status-line.md`](docs/status-line.md). |
 
 ### Setup and authentication
 
@@ -241,6 +241,7 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 - [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md): setting up Seatbelt sandboxing, `loop sign-in`, `loop keychain`, network allow lists, and mid-run approvals.
 - [`docs/plugins/`](docs/plugins/README.md): index and configuration profiles for every tracker, runner, sandbox provider, resource provider, and exporter.
 - [`docs/operator-mcp.md`](docs/operator-mcp.md): seeing what Loop is doing from Claude Code, Codex or Cursor with `loop operator mcp`, locally or over SSH.
+- [`docs/status-line.md`](docs/status-line.md): Loop in the Claude Code status line with `loop status --line`, locally or over SSH.
 - [`docs/workspaces.md`](docs/workspaces.md): clone workspaces, worktree hooks, and per-issue base branches.
 - [`docs/gemini-skills.md`](docs/gemini-skills.md): sharing skills and project instructions with Gemini through the Antigravity CLI (`agy`).
 - [`docs/self-hosting.md`](docs/self-hosting.md): installing Loop, running it on its own issues, Keychain and sandbox runbooks, and the GitHub playground.
