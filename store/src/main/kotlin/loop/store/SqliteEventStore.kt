@@ -1019,6 +1019,15 @@ class SqliteEventStore private constructor(
             }
         }
 
+    /**
+     * This store with SQLite's `query_only` on (op-05): every read works as before and every write fails, refused by
+     * SQLite itself, for a reader such as `loop operator mcp` that must never write. Returns this store.
+     */
+    fun queryOnly(): SqliteEventStore {
+        synchronized(connection) { connection.createStatement().use { it.execute("PRAGMA query_only = 1") } }
+        return this
+    }
+
     override fun close() {
         synchronized(connection) { connection.close() }
     }
