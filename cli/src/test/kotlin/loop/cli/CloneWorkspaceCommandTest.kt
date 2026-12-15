@@ -329,6 +329,69 @@ class CloneWorkspaceCommandTest {
     }
 
     /**
+     * A folder holding a `git` that prints `git version [version]` for `version` and `--version` and runs the real git
+     * for everything else, to put first on the `PATH` of a `loop` process.
+     */
+    private fun gitReporting(version: String): Path {
+        val real =
+            ProcessBuilder("sh", "-c", "command -v git")
+                .start()
+                .inputStream
+                .bufferedReader()
+                .readText()
+                .trim()
+        val dir = Files.createDirectories(root.resolve("git-$version"))
+        val stub = dir.resolve("git")
+        stub.writeText(
+            "#!/bin/sh\nfor last; do :; done\n" +
+                "case \"\$last\" in version|--version) echo 'git version $version'; exit 0;; esac\n" +
+                "exec '$real' \"\$@\"\n",
+        )
+        Files.setPosixFilePermissions(stub, PosixFilePermissions.fromString("rwxr-xr-x"))
+        return dir
+    }
+
+    private fun pathWith(dir: Path): Map<String, String> = mapOf("PATH" to "$dir:${System.getenv("PATH").orEmpty()}")
+
+    @Test
+    fun `Loop-446 on a git older than 2_45_0 loop run refuses clone mode at startup naming both versions and the fix`() {
+        fixture.issue("t-1")
+        writeAgent()
+        fixture.writeWorkflow(extra = verify, git = null)
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+
+        val result = fixture.loop("run", "--once", fixture.workflow.toString(), env = pathWith(gitReporting("2.44.0")))
+
+        assertNotEquals(0, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "clone workspaces need git 2.45.0 or later, which can turn lazy fetch off, and found git 2.44.0; " +
+                "install git 2.45.0 or later on the PATH of the shell that starts loop run",
+        )
+        assertEquals("todo", fixture.stateOf("t-1"))
+        assertFalse(seen.resolve("head.txt").exists(), "the agent never ran")
+        assertFalse(fixture.workspace("t-1").exists(), "no workspace was made")
+    }
+
+    @Test
+    fun `Loop-446 on a git older than 2_45_0 loop doctor fails the git line and the workflow line of a clone workflow`() {
+        fixture.writeWorkflow(extra = verify, git = null)
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+
+        val result = fixture.loop("doctor", fixture.workflow.toString(), env = pathWith(gitReporting("2.43.0")))
+
+        assertNotEquals(0, result.exitCode, result.toString())
+        val lines = result.stdout.lines()
+        val git = lines.single { it.startsWith("fail  git: ") }
+        assertContains(git, "git version 2.43.0 at ")
+        assertContains(git, "under 2.45.0, the minimum of clone workspaces")
+        assertContains(git, "Fix: install git 2.45.0 or later")
+        val workflow = lines.single { it.startsWith("fail  workflow: ") }
+        assertContains(workflow, "found git 2.43.0")
+        assertContains(workflow, "Fix: fix the git line above first.")
+    }
+
+    /**
      * m5-17: a `git: hooks` attempt on t-1 commits and is refuted, a retry is due; the workflow drops its `git:` line, so
      * clone is the mode, and the retry is refused naming `git worktree remove`; [remedy] clears the worktree; the next
      * retry makes a clone from `loop/t-1`, is verified, and its commit is imported onto `loop/t-1`.
