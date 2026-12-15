@@ -140,7 +140,7 @@ class DenyListTest {
     @Test
     fun `operator is a violation, loop approve and loop resume`() {
         assertEquals(DenyClass.Violation, builtIn("operator").denyClass)
-        assertEquals(listOf("loop approve", "loop resume", "loop deny"), builtIn("operator").commands)
+        assertEquals(listOf("loop approve", "loop resume", "loop deny", "loop operator"), builtIn("operator").commands)
     }
 
     @Test

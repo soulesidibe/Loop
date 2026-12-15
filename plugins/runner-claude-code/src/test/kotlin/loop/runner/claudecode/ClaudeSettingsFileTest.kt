@@ -42,6 +42,8 @@ class ClaudeSettingsFileTest {
                 "Bash(loop resume:*)",
                 // m5-30: an operator command too.
                 "Bash(loop deny:*)",
+                // op-05: the operator MCP server too.
+                "Bash(loop operator:*)",
             )
         assertEquals(expected.sorted(), deny.sorted())
     }
@@ -121,7 +123,7 @@ class ClaudeSettingsFileTest {
     fun `m5-08 an operator command of the deny list is denied by the launcher path too`() {
         val deny = denyRules(ClaudeSettingsFile.json(DENY_LIST, launcher = "/opt/loop/bin/loop"))
 
-        listOf("approve", "resume", "deny").forEach { assertTrue("Bash(/opt/loop/bin/loop $it:*)" in deny, "$it: $deny") }
+        listOf("approve", "resume", "deny", "operator").forEach { assertTrue("Bash(/opt/loop/bin/loop $it:*)" in deny, "$it: $deny") }
     }
 
     @Test
