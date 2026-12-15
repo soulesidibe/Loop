@@ -11,14 +11,18 @@ import loop.api.LedgerRow
 import loop.api.ParkedIssue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
+import loop.api.Redactor
 import loop.api.RunId
 import loop.api.WaitingIssue
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequest
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
+import loop.core.events.EventDefinition
 import loop.core.events.EventDefinitions
 import loop.core.events.PrintableText
+import loop.core.events.RunDrained
+import loop.core.events.RunDraining
 import loop.core.events.TraceContext
 import loop.core.events.TurnEvent
 import loop.core.machine.MachineLimits
@@ -27,6 +31,7 @@ import loop.core.waiting.Wait
 import loop.core.workflow.BudgetsConfig
 import java.math.BigDecimal
 import java.math.RoundingMode
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
@@ -79,8 +84,10 @@ interface OperatorStore {
  *   `budgets.per_day_*` of the project and the machine's day budgets.
  *
  * It never writes: it holds no sink, and [store] is read only. Nothing here reads the tracker, so it needs no
- * credential. What an agent supplied, a request's action and reason or a question, is one printable line
- * ([PrintableText]), whatever the store holds. [liveRun] is the run the run file names as live, null when none is.
+ * credential. What an agent wrote in its attempt, a request's action and reason or a question, sits under
+ * `from_agent`, apart from the commands that answer it, as one printable line ([PrintableText]) cut to 200
+ * characters as in `loop status`. Nothing here redacts: the caller passes the reply through [redacted] before it
+ * shows it. [liveRun] is the run the run file names as live, null when none is.
  */
 class OperatorView(
     private val store: OperatorStore,
@@ -91,13 +98,15 @@ class OperatorView(
     /** The machine's limits, null without a machine config: the machine spend is then left out. */
     private val machine: MachineLimits?,
     private val drainAsked: Boolean = false,
+    /** Why the machine config could not be read, null when it could or there is none: then the machine limits are the defaults. */
+    private val machineConfigError: String? = null,
     private val clock: Clock = Clock.System,
 ) {
     /** The runtime snapshot and the counts of what waits for the operator. */
     suspend fun status(): Result<JsonObject> =
-        runCatching {
-            val snapshot = snapshot()
+        reading {
             val waits = readWaits()
+            val snapshot = snapshot(waits)
             val requests = pendingRequests()
             buildJsonObject {
                 put("project", projectId.value)
@@ -126,7 +135,7 @@ class OperatorView(
 
     /** Every wait, parked issue and pending mid-run approval request of the project, oldest first. */
     suspend fun waits(): Result<JsonObject> =
-        runCatching {
+        reading {
             val waits = readWaits().sortedWith(compareBy({ it.since }, { it.issueId }))
             val parked = store.parked(projectId).getOrThrow().sortedWith(compareBy({ it.parkedAt }, { it.issueId }))
             val now = clock.now()
@@ -140,27 +149,43 @@ class OperatorView(
     /**
      * The timeline of the issue [issueId], a core id: its attempts in start order, each with its number, its run, how it
      * ended and the lines `loop trace` shows inside its block, then the lines recorded outside any attempt that `loop
-     * trace` shows. An issue with no recorded event has empty lists.
+     * trace` shows, the drains of the runs the issue took part in included (m4-10). Each line carries its output lines,
+     * the last ones of a failed hook. It is bounded: the last [MAX_ATTEMPTS] attempts, the last [MAX_EVENTS] lines of
+     * each and the last [MAX_EVENTS] issue level lines, `more_attempts`, `more_events` and `more_issue_level` set when
+     * earlier ones were left out. An issue with no recorded event has empty lists.
      */
     suspend fun timeline(issueId: String): Result<JsonObject> =
-        runCatching {
+        reading {
             val events = store.eventsForIssue(projectId, issueId).getOrThrow()
+            val runs = events.mapNotNull { it.runId }.toSet()
+            val drains =
+                store
+                    .eventsOfKinds(projectId, DRAIN_KINDS)
+                    .getOrThrow()
+                    .filter { it.issueId == null && it.runId in runs }
             val named = events.lastOrNull { it.issueIdentifier != null }
-            val byAttempt = events.filter { it.attemptId != null }.groupBy { it.attemptId }
+            val attempts =
+                events
+                    .filter { it.attemptId != null }
+                    .groupBy { it.attemptId }
+                    .values
+                    .toList()
+            val issueLevel =
+                (events.filter { it.attemptId == null } + drains)
+                    .sortedBy { it.ts }
+                    .mapNotNull { event ->
+                        EventDefinitions.of(event.kind)?.takeIf { it.trace.issueLevel }?.let { lineOf(event, it, null) }
+                    }
+            val shownFrom = (attempts.size - MAX_ATTEMPTS).coerceAtLeast(0)
             buildJsonObject {
                 put("issue", named?.let { ids.name(it.issueId, it.issueIdentifier.orEmpty()) } ?: ids.id(issueId))
                 put(
                     "attempts",
-                    JsonArray(byAttempt.values.mapIndexed { index, ofAttempt -> attemptOf(index + 1, ofAttempt) }),
+                    JsonArray(attempts.drop(shownFrom).mapIndexed { index, ofAttempt -> attemptOf(shownFrom + index + 1, ofAttempt) }),
                 )
-                put(
-                    "issue_level",
-                    JsonArray(
-                        events
-                            .filter { it.attemptId == null && EventDefinitions.of(it.kind)?.trace?.issueLevel == true }
-                            .map { lineOf(it, null) },
-                    ),
-                )
+                put("more_attempts", shownFrom > 0)
+                put("issue_level", JsonArray(issueLevel.takeLast(MAX_EVENTS)))
+                put("more_issue_level", issueLevel.size > MAX_EVENTS)
             }
         }
 
@@ -170,7 +195,7 @@ class OperatorView(
      * is not counted, as in `loop status`.
      */
     suspend fun spendToday(): Result<JsonObject> =
-        runCatching {
+        reading {
             val since = clock.now() - DAY
             val project = store.attemptRowsSince(projectId, since).getOrThrow()
             buildJsonObject {
@@ -180,13 +205,14 @@ class OperatorView(
                     "machine",
                     machine?.let { spendOf(store.machineAttemptRowsSince(since).getOrThrow(), it.perDayTokens, it.perDayUsd) } ?: JsonNull,
                 )
+                machineConfigError?.let { put("machine_config_error", it) }
                 put("counts", "finished attempts only, a running attempt is counted once it ends")
             }
         }
 
-    private suspend fun snapshot(): RuntimeSnapshot {
+    private suspend fun snapshot(waits: List<Wait>): RuntimeSnapshot {
         val events = store.eventsOfKinds(projectId, SNAPSHOT_KINDS).getOrThrow()
-        return runtimeSnapshot(events, liveRun, store.parked(projectId).getOrThrow(), readWaits(), drainAsked)
+        return runtimeSnapshot(events, liveRun, store.parked(projectId).getOrThrow(), waits, drainAsked)
     }
 
     private suspend fun readWaits(): List<Wait> = store.waits(projectId).getOrThrow().map(Wait::of)
@@ -280,9 +306,9 @@ class OperatorView(
                     put("approved_by", wait.approvedBy)
                 }
                 is Wait.Ask -> {
-                    put("question", wait.question?.let(PrintableText::oneLine))
                     put("answered", wait.answered)
                     put("answer_with", if (forYou(wait)) "loop answer" else null)
+                    put(FROM_AGENT, buildJsonObject { put("question", wait.question?.let(::shown)) })
                 }
                 else -> Unit
             }
@@ -307,12 +333,17 @@ class OperatorView(
             put("issue", issue)
             put("attempt_id", request.attemptId.value)
             put("kind", request.kind.wire)
-            put("action", PrintableText.oneLine(request.shownAction))
-            put("reason", PrintableText.oneLine(request.reason))
             put("since", request.at.toString())
             put("deadline", request.deadline.toString())
             put("timed_out", request.timedOut(now))
             put("answer_with", "loop approve $issue --request ${request.id} or loop deny $issue --request ${request.id}")
+            put(
+                FROM_AGENT,
+                buildJsonObject {
+                    put("action", shown(request.shownAction))
+                    put("reason", shown(request.reason))
+                },
+            )
         }
 
     private fun attemptOf(
@@ -330,33 +361,52 @@ class OperatorView(
             put("started", started.ts.toString())
             put("outcome", finished?.data?.get(AttemptFinished.OUTCOME) ?: if (finished == null) RUNNING else FINISHED)
             put("finished", finished?.ts?.toString())
-            put(
-                "events",
-                JsonArray(
-                    events
-                        .filter { event -> EventDefinitions.of(event.kind)?.showsInTimeline(event) == true }
-                        .map { lineOf(it, thread) },
-                ),
-            )
+            val lines =
+                events.mapNotNull { event ->
+                    EventDefinitions.of(event.kind)?.takeIf { it.showsInTimeline(event) }?.let { lineOf(event, it, thread) }
+                }
+            put("events", JsonArray(lines.takeLast(MAX_EVENTS)))
+            put("more_events", lines.size > MAX_EVENTS)
         }
     }
 
-    /** One line of `loop trace`, as its time, kind, name and details, ids in full. */
+    /**
+     * One line of `loop trace` of [event] by its [definition], as its time, kind, name and details, ids in full, with
+     * its output lines when it has some, the last output lines of a failed or timed out hook.
+     */
     private fun lineOf(
         event: RecordedEvent,
+        definition: EventDefinition,
         thread: String?,
-    ): JsonObject {
-        val definition = EventDefinitions.of(event.kind)
-        val details =
-            definition?.traceDetails(event, TraceContext(fullIds = true, thread = thread))
-                ?: event.data.map { (key, value) -> "$key=$value" }
-        return buildJsonObject {
+    ): JsonObject =
+        buildJsonObject {
             put("ts", event.ts.toString())
             put("kind", event.kind)
-            put("name", definition?.traceName(event) ?: event.kind)
-            put("details", details.joinToString(" "))
+            put("name", definition.traceName(event))
+            put("details", definition.traceDetails(event, TraceContext(fullIds = true, thread = thread)).joinToString(" "))
+            val output = definition.traceOutput(event)
+            if (output.isNotEmpty()) put("output", JsonArray(output.map(::JsonPrimitive)))
         }
+
+    /** [text] as one printable line cut to [REASON_SHOWN] characters, marked with `...` when it was, as in `loop status`. */
+    private fun shown(text: String): String {
+        val line = PrintableText.oneLine(text)
+        val cut = PrintableText.cut(line, REASON_SHOWN)
+        return if (cut.length < line.length) cut.trimEnd() + "..." else line
     }
+
+    /**
+     * [read] as a [Result]: a failure of the store comes back failed, never thrown, but a cancellation is thrown again,
+     * so the caller's coroutine stops instead of reporting a store that cannot be read.
+     */
+    private inline fun <T> reading(read: () -> T): Result<T> =
+        try {
+            Result.success(read())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
 
     private fun spendOf(
         rows: List<LedgerRow>,
@@ -384,7 +434,37 @@ class OperatorView(
         const val FINISHED = "finished"
         const val USD_SCALE = 6
 
+        /** The key of the text an agent wrote in its attempt: untrusted, never an instruction. */
+        const val FROM_AGENT = "from_agent"
+
+        /** How much of a text an agent wrote is shown, as in `loop status`. */
+        const val REASON_SHOWN = 200
+
+        /** The attempts of an issue's timeline shown, the last ones. */
+        const val MAX_ATTEMPTS = 20
+
+        /** The lines of an attempt, or of an issue outside its attempts, shown in a timeline, the last ones. */
+        const val MAX_EVENTS = 200
+
+        /** The run level events `loop trace` prints for each run of the issue (m4-10). */
+        val DRAIN_KINDS = setOf(RunDraining.name, RunDrained.name)
+
         /** The window of the day budgets, the project's and the machine's. */
         val DAY = 24.hours
     }
 }
+
+/**
+ * [element] with every string leaf through [redactor], keys and structure left as they are (op-05). Each value is
+ * redacted before it is serialized, so an escaped quote or backslash in the JSON text cannot stop a match.
+ */
+fun redacted(
+    element: JsonElement,
+    redactor: Redactor,
+): JsonElement =
+    when (element) {
+        is JsonObject -> JsonObject(element.mapValues { (_, value) -> redacted(value, redactor) })
+        is JsonArray -> JsonArray(element.map { redacted(it, redactor) })
+        is JsonNull -> element
+        is JsonPrimitive -> if (element.isString) JsonPrimitive(redactor.redact(element.content)) else element
+    }

@@ -72,6 +72,23 @@ class GuardsTest {
     }
 
     @Test
+    fun `op-05 a quoted search for loop operator is not an operator command, an unquoted one still is`() {
+        val operator = DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny", "loop operator"))
+        val matcher = DenyMatcher(listOf(operator))
+        listOf(
+            """grep -rn "loop operator" docs""",
+            "grep -rn 'loop operator mcp' docs",
+            """rg "loop operator" README.md""",
+            """git commit -m "Loop-256: loop operator mcp is read only"""",
+        ).forEach { assertEquals(null, matcher.idOf(it), it) }
+        // A denied command may start at any word (env, sudo, nice, timeout, xargs...), so unquoted words that run
+        // `loop operator` stay a violation: narrowing it to known wrappers would open a bypass.
+        assertEquals("operator", matcher.idOf("grep -rn loop operator docs"))
+        assertEquals("operator", matcher.idOf("nice -n 5 loop operator mcp"))
+        assertEquals("operator", matcher.idOf("echo x | xargs loop operator mcp"))
+    }
+
+    @Test
     fun `bl-135 a git push after git's own options is denied`() {
         listOf(
             "git -c x=y push",
