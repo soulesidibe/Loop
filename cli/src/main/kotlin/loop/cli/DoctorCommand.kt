@@ -14,6 +14,8 @@ import loop.core.secrets.KeychainReference
 import loop.core.template.TemplateEngine
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.WorkflowFile
+import loop.core.workflow.WorkspaceGitMode
+import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -164,7 +166,8 @@ class DoctorCommand(
         val lines = mutableListOf<DoctorLine>()
         lines += loopLine()
         lines += javaLine(machine)
-        lines += toolLine(machine, "git", required = true)
+        val git = gitLine(machine, clone = draft?.workspaceGit == WorkspaceGitMode.Clone)
+        lines += git
         if (draft != null && draft.trackers.all.any { it.kind == GITHUB }) lines += toolLine(machine, "gh", required = false)
         val references = path?.let { secretReferences(it, draft) }.orEmpty()
         // r1-06, Loop-426: the short secrets loop run warns about through shortSecretNames, a variable by its name.
@@ -174,7 +177,16 @@ class DoctorCommand(
             references.map { secretLine(it, short) } +
                 (short - referenced).filter { KeychainReference.serviceOf(it) == null }.map { shortEnvLine(SecretReference.Env(it)) }
         lines += secrets
-        if (path != null) lines += workflowLines(path, scope, secretsFailed = secrets.any { it.status == Status.FAIL })
+        if (path != null) {
+            lines +=
+                workflowLines(
+                    path,
+                    scope,
+                    gitFailed = git.status == Status.FAIL,
+                    gitMissing = machine.tool("git") == null,
+                    secretsFailed = secrets.any { it.status == Status.FAIL },
+                )
+        }
         if (draft != null) lines += runnerLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
@@ -228,6 +240,35 @@ class DoctorCommand(
                 )
         val version = machine.toolVersion(tool) ?: "no version"
         return DoctorLine(Status.OK, name, "$version at $tool")
+    }
+
+    /**
+     * Loop-446: [toolLine] for git, which must be [CloneGitVersion.MINIMUM] or later when the workflow uses clone workspaces
+     * ([clone]), read with the parsing of the clone steps and of the startup check of `loop run`. A version the doctor
+     * cannot read here (`git --version` slow, or a warning before its version line) only warns: the workflow line runs
+     * the startup check of `loop run`, which reads `git version` its own way and decides.
+     */
+    private fun gitLine(
+        machine: DoctorMachine,
+        clone: Boolean,
+    ): DoctorLine {
+        val tool = machine.tool("git")
+        if (tool == null || !clone) return toolLine(machine, "git", required = true)
+        val version = machine.toolVersion(tool)
+        val found = "${version ?: "no version"} at $tool"
+        val minimum = CloneGitVersion.MINIMUM
+        if (CloneGitVersion.problem(version.orEmpty()) == null) {
+            return DoctorLine(Status.OK, "git", "$found, $minimum or later as clone workspaces need")
+        }
+        if (CloneGitVersion.parse(version.orEmpty()) == null) {
+            return DoctorLine(
+                Status.WARN,
+                "git",
+                "$found, a version the doctor cannot read, and clone workspaces need $minimum or later",
+                "check that git --version prints git version $minimum or later; the workflow line reads it as loop run does",
+            )
+        }
+        return DoctorLine(Status.FAIL, "git", "$found, under $minimum, the minimum of clone workspaces, which turn lazy fetch off", GIT_FIX)
     }
 
     /**
@@ -371,12 +412,15 @@ class DoctorCommand(
 
     /**
      * The workflow at [path] through the startup checks of `loop run`, the same [StartupChecks], then one read only
-     * request to each of its trackers once it passed. When [secretsFailed], a failure points at the secret lines, whose
-     * fix is the one the startup checks wait for.
+     * request to each of its trackers once it passed. A failure points at the line whose fix the startup checks wait for:
+     * the git line when it failed and the failure is git's (git [gitMissing], or the refusal of an older git), then the
+     * secret lines when [secretsFailed]. A refusal of git with no failed git line names the fix itself.
      */
     private fun workflowLines(
         path: Path,
         scope: RedactorScope,
+        gitFailed: Boolean,
+        gitMissing: Boolean,
         secretsFailed: Boolean,
     ): List<DoctorLine> {
         val shown = runCatching { path.toRealPath() }.getOrDefault(path)
@@ -385,7 +429,14 @@ class DoctorCommand(
             try {
                 host.openProject(path.toString(), Access.WRITE, scope, startup::load)
             } catch (e: StartupFailure) {
-                val fix = if (secretsFailed) "fix the secret lines above first" else "edit $shown as the message says"
+                val refused = CloneGitVersion.REFUSAL in e.sentence
+                val fix =
+                    when {
+                        gitFailed && (gitMissing || refused) -> "fix the git line above first"
+                        refused -> GIT_FIX
+                        secretsFailed -> "fix the secret lines above first"
+                        else -> "edit $shown as the message says"
+                    }
                 return listOf(DoctorLine(Status.FAIL, "workflow", e.sentence, fix))
             }
         val workflow = project.workflow
@@ -560,6 +611,9 @@ class DoctorCommand(
         const val DEFAULT_WORKFLOW = "WORKFLOW.md"
         const val GITHUB = "github"
         const val CAFFEINATE = "caffeinate"
+
+        /** Loop-446: the fix of a git older than clone workspaces need, on the git line or the workflow line. */
+        val GIT_FIX = "install git ${CloneGitVersion.MINIMUM} or later and put it first on the PATH of the shell that starts loop run"
 
         /** What a secret under [SecretRedactor.MIN_SECRET_LENGTH] characters is, as the warning of `loop run` says. */
         const val SHORT = "under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it"
