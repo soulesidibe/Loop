@@ -180,7 +180,13 @@ object QuestionAsked : KeyedEvent("question_asked", QuestionAsked.QUESTION_KIND,
  * operator, [Tracker.CHARS] characters long. Never the text: an answer can hold a secret.
  */
 object QuestionAnswered : KeyedEvent("question_answered", Tracker.BY, Tracker.CHARS, Comments.VIA, Comments.COMMENT_ID) {
-    override val sample = mapOf(Tracker.BY to "alice", Tracker.CHARS to "42", Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to "2310000005")
+    override val sample =
+        mapOf(
+            Tracker.BY to "alice",
+            Tracker.CHARS to "42",
+            Comments.VIA to Comments.VIA_COMMENT,
+            Comments.COMMENT_ID to "2310000005",
+        )
 
     override fun humanSentence(
         data: Map<String, String>,

@@ -318,7 +318,11 @@ class GitHubTracker(
 
     /** A comment's numeric `id` as text, null when it is missing or not a positive whole number. */
     private fun JsonObject.commentId(): String? =
-        (this["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it > 0 }?.toString()
+        (this["id"] as? JsonPrimitive)
+            ?.takeIf { !it.isString }
+            ?.longOrNull
+            ?.takeIf { it > 0 }
+            ?.toString()
 
     /**
      * Adds [add] in one request, then removes each of [remove], one request each (m2-23). Labels are trimmed and

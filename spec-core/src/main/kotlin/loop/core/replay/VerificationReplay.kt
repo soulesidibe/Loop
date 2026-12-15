@@ -1,12 +1,12 @@
 package loop.core.replay
 
-import loop.api.PostedComment
 import kotlinx.coroutines.Dispatchers
 import loop.api.AttemptId
 import loop.api.FrozenAcceptanceCommands
 import loop.api.FrozenCommands
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId

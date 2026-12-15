@@ -1,6 +1,5 @@
 package loop.conformance
 
-import loop.api.PostedComment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -20,6 +19,7 @@ import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.ParkedIssue
 import loop.api.ParkedIssues
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor

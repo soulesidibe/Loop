@@ -1,11 +1,11 @@
 package loop.cli
 
-import loop.api.PostedComment
 import com.github.ajalt.clikt.testing.test
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.PluginProfile
+import loop.api.PostedComment
 import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.api.TrackerAdapter

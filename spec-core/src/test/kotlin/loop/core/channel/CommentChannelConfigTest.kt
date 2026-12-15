@@ -51,7 +51,20 @@ class CommentChannelConfigTest {
                     """.trimMargin(),
                 )
             }
-        val preflight = Preflight(WorkflowLoader(env = emptyMap(), sandboxCheck = SandboxCheck { kind -> Result.success(kind == "seatbelt") }), path, TemplateEngine(), { null }, SandboxPreflight("Mac OS X") { true }) { null }
+        val preflight =
+            Preflight(
+                WorkflowLoader(
+                    env = emptyMap(),
+                    sandboxCheck =
+                        SandboxCheck { kind ->
+                            Result.success(kind == "seatbelt")
+                        },
+                ),
+                path,
+                TemplateEngine(),
+                { null },
+                SandboxPreflight("Mac OS X") { true },
+            ) { null }
         return runBlocking { preflight.check() }
     }
 
