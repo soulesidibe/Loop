@@ -8,8 +8,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(testFixtures(project(":plugin-api")))
-    // op-01: the comment channel of spec-core run on this adapter and its recorded GitHub answers.
-    testImplementation(project(":spec-core"))
     // m2-25: a git smart HTTP server on loopback, for the push tests here and in cli.
     testFixturesImplementation(kotlin("stdlib"))
 }

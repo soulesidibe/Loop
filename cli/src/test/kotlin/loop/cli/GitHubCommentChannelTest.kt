@@ -1,6 +1,7 @@
-package loop.tracker.github
+package loop.cli
 
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,21 +21,30 @@ import loop.core.events.QuestionAnswered
 import loop.core.events.Tracker
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
+import loop.tracker.github.GitHubResponse
+import loop.tracker.github.GitHubTracker
+import loop.tracker.github.GitHubTrackerSettings
+import loop.tracker.github.GitHubTransport
 import java.net.URI
+import java.nio.file.Path
+import kotlin.io.path.readLines
+import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.Clock
 import kotlin.time.Instant
 
 /**
- * op-01: the comment channel on GitHub's recorded answers, `issue-comments-op01`, read through the real adapter. The
+ * op-01: the comment channel of spec-core on GitHub's recorded answers, `issue-comments-op01`, read through the real adapter. The
  * question, comment 2310000000, is the anchor. The host's clock runs two hours ahead of GitHub's, so only GitHub's ids
  * and times can place a comment. Each comment that must never be an answer is pinned alone.
  */
 class GitHubCommentChannelTest {
-    private val github = FakeGitHub()
+    private val github = RecordedGitHub()
     private val clock = TestClock(Instant.parse("2026-12-15T12:00:00Z"))
     private val project = ProjectId("aaaaaaaaaaaaaaaa")
     private val store = MemoryWaits()
@@ -48,7 +58,7 @@ class GitHubCommentChannelTest {
                 owner = "octocat",
                 repo = "Hello-World",
                 token = "ghp_op01ChannelToken0123456789abcdefghij",
-                apiUrl = URI(FakeGitHub.API),
+                apiUrl = URI(RecordedGitHub.API),
             ),
             github,
             clock,
@@ -64,25 +74,25 @@ class GitHubCommentChannelTest {
         )
 
     init {
-        github.on("${FakeGitHub.API}/user", FakeGitHub.recorded("user"))
-        github.on("POST", "${FakeGitHub.issueUrl(26)}/comments", posted(2310000100, "2026-12-15T10:30:00Z"))
+        github.on("${RecordedGitHub.API}/user", RecordedGitHub.recorded("user"))
+        github.on("POST", "${RecordedGitHub.issueUrl(26)}/comments", posted(2310000100, "2026-12-15T10:30:00Z"))
     }
 
     private fun posted(
         id: Long,
         at: String,
-    ) = FakeGitHub.response(201, """{"id":$id,"created_at":"$at","updated_at":"$at","body":"x","user":{"login":"octocat"}}""")
+    ) = RecordedGitHub.response(201, """{"id":$id,"created_at":"$at","updated_at":"$at","body":"x","user":{"login":"octocat"}}""")
 
     /** The recorded thread holding only the comments of [ids]. */
     private fun thread(vararg ids: Long) {
         val items =
-            (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray).filter { item ->
+            (RecordedGitHub.recordedJson("issue-comments-op01") as JsonArray).filter { item ->
                 ids.any {
                     it.toString() ==
                         (item as JsonObject)["id"].toString()
                 }
             }
-        github.on(FakeGitHub.commentsUrl(26), FakeGitHub.response(200, JsonArray(items).toString()))
+        github.on(RecordedGitHub.commentsUrl(26), RecordedGitHub.response(200, JsonArray(items).toString()))
     }
 
     private suspend fun read(): Wait.Ask {
@@ -103,7 +113,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `on the whole recorded thread the token owner's loop comment after the anchor is the answer, prefix dropped`() =
-        runTest {
+        runBlocking {
             thread(2309999990, 2310000000, 2310000001, 2310000002, 2310000003, 2310000004, 2310000005)
 
             val wait = read()
@@ -134,7 +144,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a comment without the prefix is never an answer`() =
-        runTest {
+        runBlocking {
             thread(2310000000, 2310000001)
 
             assertFalse(read().answered)
@@ -144,7 +154,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a loop comment by someone outside approvers is never an answer and gets no reply`() =
-        runTest {
+        runBlocking {
             thread(2310000000, 2310000002)
 
             assertFalse(read().answered)
@@ -154,7 +164,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a loop comment before the anchor is never an answer, though the host's clock is ahead of both`() =
-        runTest {
+        runBlocking {
             thread(2309999990, 2310000000)
 
             assertFalse(read().answered)
@@ -163,7 +173,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a loop comment edited before it was read is never an answer`() =
-        runTest {
+        runBlocking {
             thread(2310000000, 2310000003)
 
             assertFalse(read().answered)
@@ -173,7 +183,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a loop comment with Loop's marker is never an answer`() =
-        runTest {
+        runBlocking {
             thread(2310000000, 2310000004)
 
             assertFalse(read().answered)
@@ -182,8 +192,8 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a loop comment this Loop posted is never an answer, even with its marker removed`() =
-        runTest {
-            github.on("POST", "${FakeGitHub.issueUrl(26)}/comments", posted(2310000006, "2026-12-15T10:06:00Z"))
+        runBlocking {
+            github.on("POST", "${RecordedGitHub.issueUrl(26)}/comments", posted(2310000006, "2026-12-15T10:06:00Z"))
             tracker.addComment("26", IssueComment("loop", clock.now(), "loop: posted by Loop")).getOrThrow()
             val own =
                 JsonObject(
@@ -195,8 +205,8 @@ class GitHubCommentChannelTest {
                         "body" to JsonPrimitive("loop: posted by Loop"),
                     ),
                 )
-            val anchorItem = (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray)[1]
-            github.on(FakeGitHub.commentsUrl(26), FakeGitHub.response(200, JsonArray(listOf(anchorItem, own)).toString()))
+            val anchorItem = (RecordedGitHub.recordedJson("issue-comments-op01") as JsonArray)[1]
+            github.on(RecordedGitHub.commentsUrl(26), RecordedGitHub.response(200, JsonArray(listOf(anchorItem, own)).toString()))
             val before = replies.size
 
             assertFalse(read().answered)
@@ -206,7 +216,7 @@ class GitHubCommentChannelTest {
 
     @Test
     fun `a later tick reads nothing again, no second record, no second reply, Loop's replies never read back`() =
-        runTest {
+        runBlocking {
             thread(2310000000, 2310000002, 2310000003)
             read()
             val first = replies.size
@@ -222,11 +232,11 @@ class GitHubCommentChannelTest {
                     ),
                 )
             val items =
-                (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray).filter {
+                (RecordedGitHub.recordedJson("issue-comments-op01") as JsonArray).filter {
                     (it as JsonObject)["id"].toString() in
                         setOf("2310000000", "2310000002", "2310000003")
                 }
-            github.on(FakeGitHub.commentsUrl(26), FakeGitHub.response(200, JsonArray(items + reply).toString()))
+            github.on(RecordedGitHub.commentsUrl(26), RecordedGitHub.response(200, JsonArray(items + reply).toString()))
 
             read()
             read()
@@ -239,6 +249,89 @@ class GitHubCommentChannelTest {
                     .data[WaitingIssue.ANSWERED_AT],
             )
         }
+}
+
+/**
+ * A GitHub API with no network: exact URLs answer with scripted responses, usually the recordings of the GitHub
+ * adapter's tests (`loop.githubRecorded`), and every request is kept. Any other URL answers 404.
+ */
+private class RecordedGitHub : GitHubTransport {
+    data class Request(
+        val url: String,
+        val method: String,
+        val body: String?,
+    )
+
+    val requests = mutableListOf<Request>()
+
+    private val routes = mutableMapOf<String, GitHubResponse>()
+
+    fun on(
+        url: String,
+        response: GitHubResponse,
+    ) = on("GET", url, response)
+
+    fun on(
+        method: String,
+        url: String,
+        response: GitHubResponse,
+    ) {
+        routes["$method $url"] = response
+    }
+
+    val writes: List<Request> get() = requests.filter { it.method != "GET" }
+
+    override suspend fun send(
+        method: String,
+        url: URI,
+        headers: Map<String, String>,
+        body: String?,
+    ): GitHubResponse {
+        requests += Request(url.toString(), method, body)
+        return routes["$method $url"] ?: response(404, """{"message":"Not Found"}""")
+    }
+
+    companion object {
+        const val API = "https://api.github.com"
+
+        private val dir: Path
+            get() = Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))
+
+        fun issueUrl(number: Int): String = "$API/repos/octocat/Hello-World/issues/$number"
+
+        fun commentsUrl(number: Int): String = "${issueUrl(number)}/comments?per_page=100"
+
+        /** The recorded response [name]: its body and its `.headers` file, `status: <code>` first. */
+        fun recorded(name: String): GitHubResponse {
+            val lines = dir.resolve("$name.headers").readLines().filter { it.isNotBlank() }
+            val status =
+                lines
+                    .first()
+                    .substringAfter(":")
+                    .trim()
+                    .toInt()
+            val headers =
+                lines.drop(1).associate { line ->
+                    line.substringBefore(":").trim().lowercase() to listOf(line.substringAfter(":").trim())
+                }
+            return GitHubResponse(status, headers, dir.resolve("$name.json").readText())
+        }
+
+        /** The body of a recorded response, parsed. */
+        fun recordedJson(name: String) = Json.parseToJsonElement(dir.resolve("$name.json").readText())
+
+        fun response(
+            status: Int,
+            body: String,
+        ) = GitHubResponse(status, mapOf("content-type" to listOf("application/json; charset=utf-8")), body)
+    }
+}
+
+/** A clock that stands still. */
+private class TestClock(
+    private val now: Instant,
+) : Clock {
+    override fun now(): Instant = now
 }
 
 /** An in-memory store of waits for the comment channel tests. */
