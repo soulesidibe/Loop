@@ -14,6 +14,8 @@ import loop.core.secrets.KeychainReference
 import loop.core.template.TemplateEngine
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.WorkflowFile
+import loop.core.workflow.WorkspaceGitMode
+import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -164,7 +166,8 @@ class DoctorCommand(
         val lines = mutableListOf<DoctorLine>()
         lines += loopLine()
         lines += javaLine(machine)
-        lines += toolLine(machine, "git", required = true)
+        val git = gitLine(machine, clone = draft?.workspaceGit == WorkspaceGitMode.Clone)
+        lines += git
         if (draft != null && draft.trackers.all.any { it.kind == GITHUB }) lines += toolLine(machine, "gh", required = false)
         val references = path?.let { secretReferences(it, draft) }.orEmpty()
         // r1-06, Loop-426: the short secrets loop run warns about through shortSecretNames, a variable by its name.
@@ -174,7 +177,10 @@ class DoctorCommand(
             references.map { secretLine(it, short) } +
                 (short - referenced).filter { KeychainReference.serviceOf(it) == null }.map { shortEnvLine(SecretReference.Env(it)) }
         lines += secrets
-        if (path != null) lines += workflowLines(path, scope, secretsFailed = secrets.any { it.status == Status.FAIL })
+        if (path != null) {
+            lines +=
+                workflowLines(path, scope, gitFailed = git.status == Status.FAIL, secretsFailed = secrets.any { it.status == Status.FAIL })
+        }
         if (draft != null) lines += runnerLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
@@ -228,6 +234,36 @@ class DoctorCommand(
                 )
         val version = machine.toolVersion(tool) ?: "no version"
         return DoctorLine(Status.OK, name, "$version at $tool")
+    }
+
+    /**
+     * Loop-446: [toolLine] for git, which must be [CloneGitVersion.MINIMUM] or later when the workflow uses clone workspaces
+     * ([clone]), read with the parsing of the clone steps and of the startup check of `loop run`.
+     */
+    private fun gitLine(
+        machine: DoctorMachine,
+        clone: Boolean,
+    ): DoctorLine {
+        val tool = machine.tool("git")
+        if (tool == null || !clone) return toolLine(machine, "git", required = true)
+        val version = machine.toolVersion(tool)
+        val found = "${version ?: "no version"} at $tool"
+        val minimum = CloneGitVersion.MINIMUM
+        if (CloneGitVersion.problem(version.orEmpty()) == null) {
+            return DoctorLine(Status.OK, "git", "$found, $minimum or later as clone workspaces need")
+        }
+        val why =
+            if (CloneGitVersion.parse(version.orEmpty()) == null) {
+                "a version clone workspaces cannot read, and they need $minimum or later"
+            } else {
+                "under $minimum, the minimum of clone workspaces, which turn lazy fetch off"
+            }
+        return DoctorLine(
+            Status.FAIL,
+            "git",
+            "$found, $why",
+            "install git $minimum or later and put it first on the PATH of the shell that starts loop run",
+        )
     }
 
     /**
@@ -371,12 +407,13 @@ class DoctorCommand(
 
     /**
      * The workflow at [path] through the startup checks of `loop run`, the same [StartupChecks], then one read only
-     * request to each of its trackers once it passed. When [secretsFailed], a failure points at the secret lines, whose
-     * fix is the one the startup checks wait for.
+     * request to each of its trackers once it passed. When [gitFailed] or [secretsFailed], a failure points at the git
+     * line or the secret lines, whose fix is the one the startup checks wait for.
      */
     private fun workflowLines(
         path: Path,
         scope: RedactorScope,
+        gitFailed: Boolean,
         secretsFailed: Boolean,
     ): List<DoctorLine> {
         val shown = runCatching { path.toRealPath() }.getOrDefault(path)
@@ -385,7 +422,12 @@ class DoctorCommand(
             try {
                 host.openProject(path.toString(), Access.WRITE, scope, startup::load)
             } catch (e: StartupFailure) {
-                val fix = if (secretsFailed) "fix the secret lines above first" else "edit $shown as the message says"
+                val fix =
+                    when {
+                        gitFailed -> "fix the git line above first"
+                        secretsFailed -> "fix the secret lines above first"
+                        else -> "edit $shown as the message says"
+                    }
                 return listOf(DoctorLine(Status.FAIL, "workflow", e.sentence, fix))
             }
         val workflow = project.workflow

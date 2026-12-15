@@ -74,6 +74,7 @@ class DoctorCommandTest {
         javaFeature: Int = 25,
         freeBytes: Long = 100 * GB,
         tools: Set<String> = setOf("git", "caffeinate"),
+        gitVersion: String = "git version 1.0",
     ): DoctorMachine =
         DoctorMachine(
             javaVersion = "$javaFeature.0.1",
@@ -81,7 +82,7 @@ class DoctorCommandTest {
             javaHome = install.resolve("runtime"),
             installHome = install,
             tool = { name -> if (name in tools) Path.of("/usr/bin/$name") else null },
-            toolVersion = { path -> "${path.fileName} version 1.0" },
+            toolVersion = { path -> if (path.fileName.toString() == "git") gitVersion else "${path.fileName} version 1.0" },
             freeBytes = { freeBytes },
         )
 
@@ -275,6 +276,53 @@ class DoctorCommandTest {
         assertTrue(low.stdout.trimEnd().endsWith("No check failed, 1 warning."), low.output)
         assertEquals(1, full.statusCode, full.output)
         assertTrue(full.line("disk").startsWith("fail  disk: 0.5 GB free under "), full.output)
+    }
+
+    @Test
+    fun `Loop-446 a git older than 2_45_0 fails the git line of a clone workflow, naming the minimum and the fix`() {
+        fixture.writeWorkflow(git = "clone")
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+
+        val result = doctor(machine = machine(gitVersion = "git version 2.43.0"))
+
+        assertEquals(1, result.statusCode, result.output)
+        assertEquals(
+            "fail  git: git version 2.43.0 at /usr/bin/git, under 2.45.0, the minimum of clone workspaces, which turn lazy fetch " +
+                "off. Fix: install git 2.45.0 or later and put it first on the PATH of the shell that starts loop run.",
+            result.line("git"),
+        )
+    }
+
+    @Test
+    fun `Loop-446 git 2_45_0 exactly passes the git line of a clone workflow, naming the minimum`() {
+        fixture.writeWorkflow(git = "clone")
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+
+        val result = doctor(machine = machine(gitVersion = "git version 2.45.0"))
+
+        assertEquals("ok    git: git version 2.45.0 at /usr/bin/git, 2.45.0 or later as clone workspaces need", result.line("git"))
+        assertTrue(result.line("workflow").startsWith("ok    workflow: "), result.output)
+    }
+
+    @Test
+    fun `Loop-446 a git version clone workspaces cannot read fails the git line of a clone workflow`() {
+        fixture.writeWorkflow(git = "clone")
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+
+        val result = doctor(machine = machine(gitVersion = "something else"))
+
+        assertTrue(
+            result.line("git").startsWith("fail  git: something else at /usr/bin/git, a version clone workspaces cannot read"),
+            result.output,
+        )
+    }
+
+    @Test
+    fun `Loop-446 with workspace git hooks an older git keeps the plain git line`() {
+        val result = doctor(machine = machine(gitVersion = "git version 2.43.0"))
+
+        assertEquals(0, result.statusCode, result.output)
+        assertEquals("ok    git: git version 2.43.0 at /usr/bin/git", result.line("git"))
     }
 
     @Test
