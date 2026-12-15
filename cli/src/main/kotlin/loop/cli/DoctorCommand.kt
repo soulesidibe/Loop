@@ -19,7 +19,10 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 import kotlin.io.path.Path
 
 /**
@@ -49,14 +52,11 @@ class DoctorMachine(
                 javaVersion = System.getProperty("java.version").orEmpty(),
                 javaFeature = Runtime.version().feature(),
                 javaHome = Path(System.getProperty("java.home")),
-                installHome = System.getProperty(BUILD_INFO_PROPERTY)?.takeIf { it.isNotBlank() }?.let { Path(it).toAbsolutePath().parent },
+                installHome = BuildInfo.installHome(),
                 tool = { name -> onPath(name, host.path) },
                 toolVersion = { tool -> versionOf(tool, host.rawEnv) },
                 freeBytes = ::freeBytesUnder,
             )
-
-        /** The start script names `build-info.properties`, at the root of the install, in this property. */
-        private const val BUILD_INFO_PROPERTY = "loop.buildInfo"
 
         private const val VERSION_SECONDS = 10L
 
@@ -71,12 +71,18 @@ class DoctorMachine(
                 .map { Path(it, name) }
                 .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
 
-        private fun versionOf(
+        /**
+         * The first line `[tool] --version` prints, or null when it prints none within [timeoutSeconds]. The output is
+         * read on a thread of its own, so a tool that hangs, or leaves a child holding its output open, is cut at the
+         * limit (Loop-426): the tool and its children are then stopped.
+         */
+        internal fun versionOf(
             tool: Path,
             env: Map<String, String>,
-        ): String? =
-            try {
-                val process =
+            timeoutSeconds: Long = VERSION_SECONDS,
+        ): String? {
+            val process =
+                try {
                     ProcessBuilder(tool.toString(), "--version")
                         .redirectErrorStream(true)
                         .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
@@ -84,12 +90,28 @@ class DoctorMachine(
                             environment().clear()
                             environment().putAll(env.filterKeys { it in VERSION_ENV })
                         }.start()
-                val output = process.inputStream.bufferedReader().use { it.readText() }
-                if (!process.waitFor(VERSION_SECONDS, TimeUnit.SECONDS)) process.destroyForcibly()
-                output.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
-            } catch (e: IOException) {
-                null
+                } catch (e: IOException) {
+                    return null
+                }
+            val firstLine = CompletableFuture<String?>()
+            thread(isDaemon = true, name = "loop-doctor-version") {
+                firstLine.complete(
+                    runCatching {
+                        process.inputStream.bufferedReader().useLines { lines ->
+                            lines.map { it.trim() }.firstOrNull { it.isNotEmpty() }
+                        }
+                    }.getOrNull(),
+                )
             }
+            return try {
+                firstLine.get(timeoutSeconds, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                null
+            } finally {
+                process.descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+            }
+        }
 
         /** The few names a `--version` needs, never a token of the host env. */
         private val VERSION_ENV = setOf("PATH", "HOME", "LANG", "TMPDIR")
@@ -145,7 +167,12 @@ class DoctorCommand(
         lines += toolLine(machine, "git", required = true)
         if (draft != null && draft.trackers.all.any { it.kind == GITHUB }) lines += toolLine(machine, "gh", required = false)
         val references = path?.let { secretReferences(it, draft) }.orEmpty()
-        val secrets = references.map(::secretLine)
+        // r1-06, Loop-426: the short secrets loop run warns about through shortSecretNames, a variable by its name.
+        val short = draft?.let { shortSecretNames(it, host.rawEnv) }.orEmpty().toSet()
+        val referenced = references.filterIsInstance<SecretReference.Env>().map { it.name }.toSet()
+        val secrets =
+            references.map { secretLine(it, short) } +
+                (short - referenced).filter { KeychainReference.serviceOf(it) == null }.map { shortEnvLine(SecretReference.Env(it)) }
         lines += secrets
         if (path != null) lines += workflowLines(path, scope, secretsFailed = secrets.any { it.status == Status.FAIL })
         if (draft != null) lines += runnerLines(draft)
@@ -205,8 +232,9 @@ class DoctorCommand(
 
     /**
      * The secrets [path] references: each `keychain:<service>` and unset or blank `$NAME` the [draft] load deferred, then
-     * each `$NAME` of a tracker's `provider` and the pull request token, in the order met, once each. When the draft
-     * did not load, a best effort read of the tracker `provider` maps stands in.
+     * each `$NAME` of a tracker's `provider`, the pull request token, and each `$NAME` secret of the runner's section
+     * and of the `exporters:` sections, set or not (Loop-426), in the order met, once each. When the draft did not load,
+     * a best effort read of the tracker `provider` maps and of the pull request token stands in.
      */
     private fun secretReferences(
         path: Path,
@@ -216,26 +244,65 @@ class DoctorCommand(
         draft?.deferredSecrets?.forEach { deferred ->
             found += deferred.keychainService?.let { SecretReference.Keychain(it) } ?: SecretReference.Env(deferred.name)
         }
-        val providers = draft?.trackers?.all?.map { it.provider } ?: host.workflowLoader(deferSecrets = true).trackerProviders(path)
+        val loader = host.workflowLoader(deferSecrets = true)
+        val providers = draft?.trackers?.all?.map { it.provider } ?: loader.trackerProviders(path)
         trackerSecretNames(providers).forEach { found += SecretReference.Env(it) }
         if (draft == null) {
             providers
                 .flatMap { it.values }
                 .mapNotNull { (it as? ConfigValue.Str)?.value?.let(KeychainReference::serviceOf) }
                 .forEach { found += SecretReference.Keychain(it) }
+            val token = loader.pullRequestToken(path)
+            val tokenReference =
+                token?.let { written ->
+                    KeychainReference.serviceOf(written)?.let { SecretReference.Keychain(it) }
+                        ?: envName(written)?.let { SecretReference.Env(it) }
+                }
+            tokenReference?.let { found += it }
+            return found.toList()
         }
-        draft
-            ?.config
-            ?.kinds
+        draft.config.kinds
             ?.code
             ?.delivery
             ?.pullRequest
             ?.tokenEnvName
             ?.let { found += SecretReference.Env(it) }
+        (runnerSecretNames(draft) + exporterSecretNames(draft)).forEach { found += SecretReference.Env(it) }
         return found.toList()
     }
 
-    private fun secretLine(reference: SecretReference): DoctorLine =
+    /** The variables the secret keys of the runner plugin's profile name as `$NAME` in its section of [workflow]. */
+    private fun runnerSecretNames(workflow: WorkflowFile): List<String> {
+        val provider = host.runnerPlugins.getOrNull()?.provider(workflow.runner.kind) ?: return emptyList()
+        val section = workflow.runner.section(provider.section)
+        return provider.profile.secrets
+            .sorted()
+            .mapNotNull { (section[it] as? String)?.let(::envName) }
+    }
+
+    /**
+     * The variables each `exporters:` section of [workflow] names as `$NAME` under a secret key of its plugin's profile,
+     * then those its plugin sends, such as a header's, which the run's redactor learns.
+     */
+    private fun exporterSecretNames(workflow: WorkflowFile): List<String> {
+        if (workflow.exporters.isEmpty()) return emptyList()
+        val plugins = host.exporterPlugins.getOrNull() ?: return emptyList()
+        val declared =
+            workflow.exporters.flatMap { (key, written) ->
+                val profile = plugins.provider(key)?.profile ?: return@flatMap emptyList()
+                val section = written as? Map<*, *> ?: return@flatMap emptyList()
+                profile.secrets.sorted().mapNotNull { (section[it] as? String)?.let(::envName) }
+            }
+        return declared + plugins.secretEnvNames(workflow.exporters).sorted()
+    }
+
+    /** The variable [value] references when it is exactly `$NAME` once trimmed, null otherwise. */
+    private fun envName(value: String): String? = ENV_REF.matchEntire(value.trim())?.groupValues?.get(1)
+
+    private fun secretLine(
+        reference: SecretReference,
+        short: Set<String>,
+    ): DoctorLine =
         when (reference) {
             is SecretReference.Env -> {
                 val value = host.rawEnv[reference.name]
@@ -243,12 +310,28 @@ class DoctorCommand(
                 when {
                     value == null -> DoctorLine(Status.FAIL, reference.label, "is not set", fix)
                     value.isBlank() -> DoctorLine(Status.FAIL, reference.label, "is blank", fix)
+                    reference.name in short -> shortEnvLine(reference)
                     else -> DoctorLine(Status.OK, reference.label, "is set")
                 }
             }
             is SecretReference.Keychain -> keychainLine(reference)
         }
 
+    /** The warning `loop run` gives a set variable under [SecretRedactor.MIN_SECRET_LENGTH] characters. */
+    private fun shortEnvLine(reference: SecretReference.Env): DoctorLine =
+        DoctorLine(
+            Status.WARN,
+            reference.label,
+            "is set, but $SHORT",
+            "check the value of ${reference.name}, a real secret is longer",
+        )
+
+    /**
+     * The line of a `keychain:<service>` reference. A read that failed offers `loop keychain init` only when the file is
+     * missing and `loop keychain set` only when the item is absent or empty (Loop-426): any other reason, a file that
+     * does not unlock or a `security` that failed, names its own fix or none. A value Loop refuses at load, one that
+     * starts with `$`, fails here too, and a short one warns as `loop run` does.
+     */
     private fun keychainLine(reference: SecretReference.Keychain): DoctorLine {
         val service = reference.service
         if (!host.osName.startsWith("Mac")) {
@@ -259,18 +342,32 @@ class DoctorCommand(
                 "write the token as a \$NAME reference in place of keychain:$service",
             )
         }
-        val error = host.keychain.read(service).exceptionOrNull() ?: return DoctorLine(Status.OK, reference.label, "is in ${fileName()}")
-        val reason = (error as? KeychainError)?.reason ?: error.sentence()
-        val fix =
-            if (host.keychain.writable().isSuccess) {
-                "run loop keychain set $service"
-            } else {
-                "run loop keychain init, then loop keychain set $service"
+        val file = host.keychain.file
+        val set = "run loop keychain set $service"
+        val value =
+            host.keychain.read(service).getOrElse { error ->
+                val fix =
+                    when {
+                        file.isAbsolute && Files.notExists(file) -> "run loop keychain init, then loop keychain set $service"
+                        (error as? KeychainError)?.absent == true -> set
+                        else -> null
+                    }
+                return DoctorLine(Status.FAIL, reference.label, (error as? KeychainError)?.reason ?: error.sentence(), fix)
             }
-        return DoctorLine(Status.FAIL, reference.label, reason, fix)
+        val found = "is in Loop's keychain file $file"
+        return when {
+            value.trimStart().startsWith("$") ->
+                DoctorLine(
+                    Status.FAIL,
+                    reference.label,
+                    "starts with \$, which Loop does not read as a variable",
+                    "$set with the token itself",
+                )
+            value.length < SecretRedactor.MIN_SECRET_LENGTH ->
+                DoctorLine(Status.WARN, reference.label, "$found, but $SHORT", "check the item, a real secret is longer, then $set")
+            else -> DoctorLine(Status.OK, reference.label, found)
+        }
     }
-
-    private fun fileName(): String = "Loop's keychain file ${host.keychain.file}"
 
     /**
      * The workflow at [path] through the startup checks of `loop run`, the same [StartupChecks], then one read only
@@ -463,6 +560,12 @@ class DoctorCommand(
         const val DEFAULT_WORKFLOW = "WORKFLOW.md"
         const val GITHUB = "github"
         const val CAFFEINATE = "caffeinate"
+
+        /** What a secret under [SecretRedactor.MIN_SECRET_LENGTH] characters is, as the warning of `loop run` says. */
+        const val SHORT = "under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it"
+
+        /** A value that is exactly `$NAME`. */
+        val ENV_REF = Regex("""^\$([A-Za-z_][A-Za-z0-9_]*)$""")
 
         /** r1-02: the oldest Java the launcher starts Loop on. */
         const val MIN_JAVA = 21

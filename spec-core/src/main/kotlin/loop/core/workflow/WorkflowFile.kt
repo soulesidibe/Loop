@@ -239,6 +239,26 @@ class WorkflowLoader(
             listOf(emptyMap())
         }
 
+    /**
+     * Loop-426, best effort like [trackerProviders]: the `kinds.code.delivery.pull_request.token` of the front matter at
+     * [path] as written, a `$NAME` or `keychain:<service>` reference, so `loop doctor` names it even when a load fails.
+     * Null when it is absent or the file does not read; never throws.
+     */
+    fun pullRequestToken(path: Path): String? =
+        try {
+            val (_, text) = readFile(path)
+            val front = parseFrontMatter(split(text).first)
+            val pullRequest =
+                front
+                    .child("kinds")
+                    .child("code")
+                    .child("delivery")
+                    .child("pull_request")
+            (pullRequest.node("token") as? YamlScalar)?.content
+        } catch (e: Exception) {
+            null
+        }
+
     private fun read(
         file: Path,
         text: String,
