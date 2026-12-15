@@ -17,6 +17,10 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.PrintableText
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
+import loop.core.operator.AttemptRef
+import loop.core.operator.RuntimeSnapshot
+import loop.core.operator.SNAPSHOT_KINDS
+import loop.core.operator.runtimeSnapshot
 import loop.core.sandbox.SandboxConfig
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Waits
@@ -113,7 +117,7 @@ class StatusCommand(
                     // m4-10: `loop drain` names the live run in its marker until the run notices it.
                     val drainAsked = live?.let { files.drainRequested(it.runId) } ?: false
                     runtimeSnapshot(
-                        events.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) },
+                        events.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }.map { it.event },
                         live?.let { RunId(it.runId) },
                         parked.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) },
                         waiting.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) },
