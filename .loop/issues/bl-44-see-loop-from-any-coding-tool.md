@@ -57,5 +57,5 @@ Stays needs-triage. Decide it together with bl-43 when M4 is planned, since both
   - Actions come first, through GitHub comments: answer a question, approve or send back a pull request, approve or deny a mid-run request. Only `approvers` count, Loop never reads its own comments, and the comment channel needs a sandbox.
   - A one way push from `hooks.on_human_needed` tells the phone. No Telegram or Slack channel, in Op or in M8.
   - At the desk: one read model, a read only `loop operator mcp` (local or over SSH) and `loop status --line`. Never reachable by an agent.
-  - The IDE extensions, an MCP Apps panel and `loop watch` stay in the backlog.
-  The issues: op-00 #260, op-01 #254, op-02 #259, op-03 #255, op-04 (new), op-05 #256, op-06 #257, op-07 #258, op-08 the exit (new).
+  - The IDE extensions, an MCP Apps panel and `loop watch` stay in the backlog, #443.
+  The issues: op-00 #260, op-01 #254, op-02 #259, op-03 #255, op-04 #441, op-05 #256, op-06 #257, op-07 #258, op-08 #442, the exit.

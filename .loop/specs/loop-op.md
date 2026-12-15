@@ -83,11 +83,11 @@ GitHub issues whose titles open with `op-NN:`, in the order they block each othe
 - op-01, #254: answer a waiting question with an issue comment. The tracer slice: `approvers`, the comment id rule, the sandbox check, the reply and the records.
 - op-02, #259: docs, a one way push from `hooks.on_human_needed`. No blocker.
 - op-03, #255: approve or send back a pull request with a plain comment, after op-01.
-- op-04, new: approve or deny a mid-run request with a reply on the issue, after op-01.
+- op-04, #441: approve or deny a mid-run request with a reply on the issue, after op-01.
 - op-05, #256: the read model and the read only operator MCP server. No blocker, may run beside op-01.
 - op-06, #257: `loop status --line` for the Claude Code status line, after op-05.
 - op-07, #258 (ready-for-human): Loop posts as a bot identity. No blocker, and nothing waits for it.
-- op-08, new: the exit, after op-01 to op-06.
+- op-08, #442 (ready-for-human): the exit, after op-01 to op-06.
 
 ## Exit
 
@@ -105,7 +105,7 @@ On the playground, with the laptop closed and no SSH session: the operator answe
 
 - A Telegram or Slack channel plugin, and any channel that takes actions outside GitHub.
 - A web dashboard, and actions from the operator MCP server. It stays read only in Op.
-- A VS Code or JetBrains extension, an MCP Apps panel and `loop watch`, proposed in bl-44. They wait in the backlog.
+- A VS Code or JetBrains extension, an MCP Apps panel and `loop watch`, proposed in bl-44. They wait in the backlog, #443.
 - The headless service, webhooks and the spec's HTTP API extension, which stay in M8.
 
 ## Further notes
