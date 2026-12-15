@@ -26,7 +26,7 @@ Decided on 2026-12-04 in the grilling of bl-44, and confirmed on 2026-12-15 when
 
 1. As the operator away from the Mac, I want to answer an agent's question with a comment on its GitHub issue, so that the attempt goes on without my SSH session.
 2. As the operator, I want approving or sending back a waiting pull request to take a plain comment, with no review button and no command syntax, so that I can do it in a few words from my phone.
-3. As the operator, I want to approve or deny an agent's mid-run request with a reply on the issue, so that it is not denied just because I was away for 30 minutes.
+3. As the operator, I want to approve or deny an agent's mid-run request with a reply on the issue, so that I can answer it from my phone within its 30 minutes, once a push told me, instead of only from the Mac.
 4. As the operator, I want my phone to tell me when Loop needs me, so that I do not poll `loop status`.
 5. As the operator, I want only the people I list to be able to answer, approve, send back or deny, and never Loop or an agent, so that a comment cannot move work I did not decide.
 6. As the operator at my desk, I want to see what Loop runs, what waits for me and today's spend from Claude Code or any MCP host, so that I do not switch to a terminal.
@@ -36,19 +36,21 @@ Decided on 2026-12-04 in the grilling of bl-44, and confirmed on 2026-12-15 when
 
 ### The comment channel
 
-- **Approvers.** A new setting, `approvers`, a list of GitHub logins, by default the owner of the tracker token alone. Only an approver's comment can answer, approve, send back, approve a request or deny one. A bad value fails the load with a sentence naming the setting. `trusted_associations` keeps its job: it decides what text the agent sees, not who can act.
-- **Loop never reads itself.** Loop records the id of every comment it posts (`loop tool comment`, its notices, its replies) and never reads one as an answer, an approval, a send back or a decision on a request. A comment carrying Loop's marker is ignored too. Once Loop posts as its own identity (op-07), a comment by that identity is refused as well.
+- **Approvers.** A new setting, `approvers`, a list of GitHub logins, by default the owner of the tracker token alone. Only an approver's comment can answer, approve, send back, approve a request or deny one. A bad value fails the load with a sentence naming the setting. The comment channel is opt in per workflow; op-01 chooses the `WORKFLOW.md` keys of the switch and of `approvers` and records them in `docs/spec-decisions.md`. `trusted_associations` keeps its jobs: in the tracker it decides what text the agent sees, and under `reactions` which reviewers count (m4-36, m4-37). Neither decides who can act by comment.
+- **Reactions do not change.** A GitHub review that approves a pull request still only notifies through `reactions.approved_green` (m4-37). An approval by comment is a separate way in, through `loop approve`'s core function.
+- **Loop never reads itself.** Loop records the id of every comment it posts (`loop tool comment`, its notices, its replies) and never reads one as an answer, an approval, a send back or a decision on a request. op-01 also adds Loop's marker, a hidden HTML comment, to every comment Loop posts, owns its format, and ignores any comment that carries it: the marker covers a Loop on another machine with the same token, whose comment ids this store does not hold. Once Loop posts as its own identity (op-07), a comment by that identity is refused as well.
 - **Only comments after the wait.** A comment counts only when it is posted after the question, after the pull request's current head, or after the request. Earlier comments are never read.
 - **Same core functions.** Every action by comment goes through the same core function as its command (`loop answer`, `loop approve`, `loop send-back`, `loop deny`), with the same refusals. The comment channel adds a way in, never a new rule.
 - **A sandbox is required.** Preflight refuses the comment channel for a project whose sandbox kind is `none`, with `invalid_config` naming the reason: an agent that holds the operator's credentials could post as them.
 - **Loop replies.** After it acts on a comment, Loop replies with what it understood, so the operator sees it on the phone. The reply is never read back.
-- **Records.** Each action records who acted and through which surface, for example `via=comment` with the comment id, so `loop trace` shows it.
+- **Records.** Each action records who acted and through which surface, for example `via=comment` with the comment id, so `loop trace` shows it. A comment Loop reads and refuses, by someone outside `approvers` or posted before the wait, is recorded once per comment id as `comment_ignored`, with the comment id and the reason, so the trace shows why nothing happened. Loop's own comments are skipped with no record.
 
 ### Who reads a comment
 
 - **An answer is taken word for word.** The first approver comment after the question is the answer. No model reads it (op-01).
-- **An approval or a send back is read by a small model.** It runs in a read only session with no tools, set up like the merge risk reviewer: the comment between untrusted fences, the output one of `approve`, `send_back` (the comment is the reason) or `none`, and the output is data. `approve` only when the comment asks for nothing else; a comment that approves and asks for a change is `send_back`; anything unclear is `none` (op-03).
-- **A mid-run request takes an exact reply.** An approved request opens a host or runs a command outside the agent's sandbox, so no model decides it. Loop posts the request on the issue with its id, and only an approver reply that starts with `approve <id>` or `deny <id>`, a denial with an optional reason after it, decides it. Anything else is a remark, and Loop says so in its reply. The 30 minute deadline of m5-31 still applies (op-04).
+- **An approval or a send back is read by a small model.** It reads the conversation comments of the pull request, not review comments or reviews. It runs in a read only session with no tools, set up like the merge risk reviewer: the comment between untrusted fences, the output one of `approve`, `send_back` (the comment is the reason) or `none`, and the output is data. `approve` only when the comment asks for nothing else; a comment that approves and asks for a change is `send_back`; anything unclear is `none` (op-03).
+- **A mid-run request takes an exact reply.** An approved request opens a host or runs a command outside the agent's sandbox, so no model decides it. Loop posts the request on the issue with its id, and only an approver reply that starts with `approve <id>` or `deny <id>`, a denial with an optional reason after it, decides it. Anything else is a remark, and Loop says so in its reply (op-04).
+- **The deadline stays.** The 30 minute deadline of m5-31 (`approvals.timeout_minutes`) still applies, on Loop's clock when the reply is read, as `RequestAnswers` does: a reply is read on the next polling tick, so one posted during the last tick before the deadline can come too late and is a dismissal. The comment channel lets the operator answer from anywhere within the deadline; it does not lift it. An operator who is often away longer raises `approvals.timeout_minutes`.
 
 ### The push
 
@@ -58,7 +60,7 @@ Until op-07, the push is docs only: a short script for `hooks.on_human_needed` t
 
 - **One read model in `loop.core`** over the store, the trace and the ledger: running attempts, waits and parks with their reasons and pull requests, pending mid-run requests, an issue's timeline, spend today against budgets. `loop status` already reads the store and the run file only, so it starts from there.
 - **`loop operator mcp`.** A stdio MCP server with read tools only: status, issue timeline, waits, spend today. It opens no port. Remotely it runs as `ssh <host> loop operator mcp`, so the operator's SSH key is the only authentication. It writes nothing to the store.
-- **Never for agents.** It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set), as every action command does, it is distinct from the agent facing `loop tool mcp`, and it is never in an agent's MCP config.
+- **Never for agents.** It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set), as every action command does, it is distinct from the agent facing `loop tool mcp`, and it is never in an agent's MCP config. Since an agent can unset a variable, `operator` also joins `DeniedCommands.OPERATOR_SUBCOMMANDS` and the deny list's `operator` entry, so an agent's `loop operator` is denied by name and by the launcher path, as `loop approve` is.
 - **`loop status --line`.** One short line, running, waiting for you and spend today, fast enough for a status line, also over SSH.
 
 ### The bot identity
@@ -67,12 +69,12 @@ Decided in op-07: a GitHub App or a second account, its token through M5's Keych
 
 ### Where it lands
 
-Op is a milestone of its own, outside the M numbering like R1, so M6 to M10 keep their numbers. ADR 0004 lands a milestone without a number directly on `main` as patches, so Op issues carry no GitHub milestone and need no release branch.
+Op is a milestone of its own, outside the M numbering like R1, so M6 to M10 keep their numbers. ADR 0004 lands a milestone without a number directly on `main` as patches, so Op issues carry no GitHub milestone and need no release branch. Op features ship as `0.5.x` patch releases, so the version does not name the milestone.
 
 ### Lanes
 
 - op-00 and op-07 are human lane: `docs/PLAN.md` and the GitHub side of the bot identity.
-- op-01 to op-06 are agent work. op-03 starts with a check of which approval waits hold a pull request (m4-37) and states what it covers before any code.
+- op-01 to op-06 are agent work, labelled `ready-for-agent` once this spec is on `main`. op-03 starts with a check of which approval waits hold a pull request (m4-37) and states what it covers before any code.
 - The exit (op-08) is run by the operator.
 
 ## Issues
@@ -91,13 +93,13 @@ GitHub issues whose titles open with `op-NN:`, in the order they block each othe
 
 ## Exit
 
-On the playground, with the laptop closed and no SSH session: the operator answers an agent's question, approves one pull request, sends another back with a reason and approves a mid-run request, each with a comment from the phone, after a push told them. A comment by someone outside `approvers` and a comment Loop posted change nothing. Back at the desk, `loop operator mcp` over SSH shows the same state from Claude Code, and `loop trace` shows each action came from a comment.
+On the playground's test GitHub repository, through a GitHub tracker, since the comment channel reads GitHub only, with the laptop closed and no SSH session: the operator answers an agent's question, approves one pull request, sends another back with a reason and approves a mid-run request within its deadline, each with a comment from the phone, after a push told them. A comment by someone outside `approvers` is recorded as `comment_ignored` and changes nothing, and a comment Loop posted changes nothing. Back at the desk, `loop operator mcp` over SSH shows the same state from Claude Code, `loop status --line` shows it in the status line, and `loop trace` shows each action came from a comment.
 
 ## Testing decisions
 
-- Comment reading is tested on recorded GitHub answers: an approver after the wait, a non approver, a comment before the wait, a comment Loop posted, a comment with Loop's marker.
+- Comment reading is tested on recorded GitHub answers: an approver after the wait, a non approver, a comment before the wait, a comment Loop posted, a comment with Loop's marker. The refused ones record one `comment_ignored` each, read again on the next tick with no second record, and Loop's own record none.
 - The pull request reader is tested on recorded comments ("Looks good, merge it" approves, "Rename the button first" sends back, "Let me check tonight" does nothing, an approval that asks for a change sends back), and a test on the session it starts pins no tools and fenced input.
-- The mid-run reply is tested for an exact `approve <id>`, a `deny <id>` with and without a reason, a wrong id, a reply after the deadline (a dismissal, as m5-31 says) and free text, which decides nothing.
+- The mid-run reply is tested for an exact `approve <id>`, a `deny <id>` with and without a reason, a wrong id, a reply after the deadline (a dismissal, as m5-31 says), a reply read on the first tick after the deadline though posted before it (a dismissal, on Loop's clock) and free text, which decides nothing.
 - The read model and the operator MCP server are tested on a seeded store, with a check that nothing is written.
 - `loop status --line` states its time limit after a measure on a large store.
 

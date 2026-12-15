@@ -33,7 +33,7 @@ The gzip compressed JSONL file Loop keeps for one attempt beside its attempt dir
 _Avoid_: Attempt log, transcript
 
 **Human channel**:
-The way Loop tells an operator that a run needs them. A notice names the issue, the event (parked, approval_waiting, delivery_failed or question), the reason, the pull request URL when there is one, and the next command to type. The terminal channel, the default, prints one line on the `loop run` terminal; `hooks.on_human_needed` runs a host command once per notice. One notice per wait or park, never twice.
+The way Loop tells an operator that a run needs them. A notice names the issue, the event (parked, approval_waiting, delivery_failed or question), the reason, the pull request URL when there is one, and the next command to type. The terminal channel, the default, prints one line on the `loop run` terminal; `hooks.on_human_needed` runs a host command once per notice. One notice per wait or park, never twice. From the operator surface milestone (Op), the comment channel also takes the answer: a comment on the GitHub issue or pull request by one of the `approvers`, never one Loop posted.
 _Avoid_: Notification channel, alert
 
 **Human log**:
