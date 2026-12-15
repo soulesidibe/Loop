@@ -370,7 +370,11 @@ sealed class Wait(
 
         /** This wait anchored on [posted] (op-01). */
         fun anchored(posted: PostedComment): Ask =
-            Ask(with(data = data - WaitKeys.ANCHOR_FAILED + (WaitKeys.ANCHOR_ID to posted.id) + (WaitKeys.ANCHOR_AT to posted.at.toString())))
+            Ask(
+                with(
+                    data = data - WaitKeys.ANCHOR_FAILED + (WaitKeys.ANCHOR_ID to posted.id) + (WaitKeys.ANCHOR_AT to posted.at.toString()),
+                ),
+            )
 
         /** True once a failed anchor post was recorded (op-01). */
         val anchorFailed: Boolean get() = data[WaitKeys.ANCHOR_FAILED] != null

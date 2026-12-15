@@ -130,7 +130,10 @@ class CommentAnswers(
             }
         return when (given) {
             is Answers.Given.Answered -> {
-                reply(given.wait, "Loop took comment ${comment.id} by ${comment.author} as the answer to the question and dispatches the issue again with it.")
+                reply(
+                    given.wait,
+                    "Loop took comment ${comment.id} by ${comment.author} as the answer to the question and dispatches the issue again with it.",
+                )
                 given.wait
             }
             is Answers.Given.Refused -> {

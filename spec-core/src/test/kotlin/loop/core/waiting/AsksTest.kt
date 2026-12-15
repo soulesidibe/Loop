@@ -12,6 +12,7 @@ import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /** m4-31: the comment Loop posts on the issue for an agent's `ask`, and the reason its notice gives. */
@@ -57,8 +58,12 @@ class AsksTest {
     private val recorded = mutableListOf<Pair<EventDefinition, Map<String, String>>>()
     private val saved = mutableListOf<Wait.Ask>()
 
-    private suspend fun start(post: Result<PostedComment?> = Result.success(null)): String? =
+    private suspend fun start(
+        post: Result<PostedComment?> = Result.success(null),
+        anchor: Boolean = false,
+    ): String? =
         Asks.start(
+            anchor = anchor,
             question = Asks.Question("product", "Ship the token ghp_secret too?", listOf("yes", "no"), "no"),
             wait = wait,
             redact = { it.replace("ghp_secret", "[REDACTED]") },
@@ -83,6 +88,29 @@ class AsksTest {
             // m4-52: the wait holds the question as posted, so the attempt after the answer can show it.
             assertEquals(listOf(wait.asking(text)), saved)
             assertEquals(text, saved.single().question)
+        }
+
+    @Test
+    fun `op-01 with the comment channel on, the question says how to answer and the wait is anchored on it`() =
+        runTest {
+            val comment = PostedComment("2310000000", Instant.parse("2026-11-25T10:00:03Z"))
+
+            assertNull(start(Result.success(comment), anchor = true))
+
+            val asked = Asks.comment("product", "Ship the token [REDACTED] too?", listOf("yes", "no"), "no")
+            assertEquals(Asks.anchorText(asked), posted.single())
+            assertTrue(posted.single().endsWith(Asks.HOW_TO_ANSWER))
+            // The wait keeps the question alone for the attempt after the answer, and GitHub's id and time of the anchor.
+            assertEquals(asked, saved.single().question)
+            assertEquals(comment, saved.single().anchor)
+        }
+
+    @Test
+    fun `op-01 an anchor whose post gave no id leaves the wait without an anchor, which the tick posts again`() =
+        runTest {
+            assertNull(start(Result.success(null), anchor = true))
+
+            assertNull(saved.single().anchor)
         }
 
     @Test

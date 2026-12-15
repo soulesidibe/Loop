@@ -1,9 +1,9 @@
 package loop.core.trackers
 
-import loop.api.PostedComment
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import java.nio.file.Path
 import kotlin.test.Test

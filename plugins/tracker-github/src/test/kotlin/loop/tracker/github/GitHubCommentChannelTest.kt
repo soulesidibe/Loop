@@ -75,7 +75,13 @@ class GitHubCommentChannelTest {
 
     /** The recorded thread holding only the comments of [ids]. */
     private fun thread(vararg ids: Long) {
-        val items = (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray).filter { item -> ids.any { it.toString() == (item as JsonObject)["id"].toString() } }
+        val items =
+            (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray).filter { item ->
+                ids.any {
+                    it.toString() ==
+                        (item as JsonObject)["id"].toString()
+                }
+            }
         github.on(FakeGitHub.commentsUrl(26), FakeGitHub.response(200, JsonArray(items).toString()))
     }
 
@@ -106,7 +112,14 @@ class GitHubCommentChannelTest {
             assertEquals("use the second option", wait.answer)
             assertEquals("octocat", wait.answeredBy)
             assertEquals(
-                listOf(mapOf(Tracker.BY to "octocat", Tracker.CHARS to "21", Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to "2310000005")),
+                listOf(
+                    mapOf(
+                        Tracker.BY to "octocat",
+                        Tracker.CHARS to "21",
+                        Comments.VIA to Comments.VIA_COMMENT,
+                        Comments.COMMENT_ID to "2310000005",
+                    ),
+                ),
                 events(QuestionAnswered),
             )
             // The stranger and the edited comment, once each; the rest is skipped with no record.
@@ -208,7 +221,11 @@ class GitHubCommentChannelTest {
                         "body" to JsonPrimitive(replies.single().body.orEmpty()),
                     ),
                 )
-            val items = (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray).filter { (it as JsonObject)["id"].toString() in setOf("2310000000", "2310000002", "2310000003") }
+            val items =
+                (FakeGitHub.recordedJson("issue-comments-op01") as JsonArray).filter {
+                    (it as JsonObject)["id"].toString() in
+                        setOf("2310000000", "2310000002", "2310000003")
+                }
             github.on(FakeGitHub.commentsUrl(26), FakeGitHub.response(200, JsonArray(items + reply).toString()))
 
             read()
@@ -216,7 +233,11 @@ class GitHubCommentChannelTest {
 
             assertEquals(first, replies.size)
             assertEquals(2, events(CommentIgnored).size)
-            assertNull(store.records.values.single().data[WaitingIssue.ANSWERED_AT])
+            assertNull(
+                store.records.values
+                    .single()
+                    .data[WaitingIssue.ANSWERED_AT],
+            )
         }
 }
 
