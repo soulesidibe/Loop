@@ -1,9 +1,9 @@
 ---
 id: bl-44
 title: "See what Loop is doing from any coding tool"
-state: todo
+state: done
 priority: 3
-labels: [deferred]
+labels: []
 blocked_by: []
 ---
 
@@ -50,3 +50,12 @@ Stays needs-triage. Decide it together with bl-43 when M4 is planned, since both
 2026-11-14: approved in triage.
 
 2026-11-18 soule: deferred in m3-29 triage to M8, with the HTTP API extension. M4 builds `loop report` and the terminal channel only.
+
+2026-12-15 soule: closed as split into the operator surface milestone (Op), after R1 and before M6. The decisions, taken in the grilling of 2026-12-04 and confirmed today, are in `.loop/specs/loop-op.md`, and `docs/PLAN.md` has the milestone. In short:
+  - Its own milestone, outside the M numbering like R1. It does not take M10's place.
+  - The first goal is the operator away from the Mac: see and answer what Loop needs with no SSH. The view from coding tools comes second.
+  - Actions come first, through GitHub comments: answer a question, approve or send back a pull request, approve or deny a mid-run request. Only `approvers` count, Loop never reads its own comments, and the comment channel needs a sandbox.
+  - A one way push from `hooks.on_human_needed` tells the phone. No Telegram or Slack channel, in Op or in M8.
+  - At the desk: one read model, a read only `loop operator mcp` (local or over SSH) and `loop status --line`. Never reachable by an agent.
+  - The IDE extensions, an MCP Apps panel and `loop watch` stay in the backlog.
+  The issues: op-00 #260, op-01 #254, op-02 #259, op-03 #255, op-04 (new), op-05 #256, op-06 #257, op-07 #258, op-08 the exit (new).
