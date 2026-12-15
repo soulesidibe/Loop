@@ -18,6 +18,7 @@ import loop.core.events.PrintableText
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.operator.AttemptRef
+import loop.core.operator.OperatorView
 import loop.core.operator.RuntimeSnapshot
 import loop.core.operator.SNAPSHOT_KINDS
 import loop.core.operator.runtimeSnapshot
@@ -54,6 +55,7 @@ import kotlin.time.Instant
  * request repository says whether a ruleset protects its base on GitHub, and warns when it does not or cannot be read.
  * Since m5-20 one line names the sandbox kind the workers run under, with a warning for `none` and for no `sandbox:`
  * block. Since r1-04 `--live-runs` reads no workflow and only checks every project under `LOOP_HOME` for a live run.
+ * Since op-06 `--line` prints only the one line of the operator's read model for the Claude Code status line.
  */
 class StatusCommand(
     private val host: Host,
@@ -67,10 +69,15 @@ class StatusCommand(
         "--live-runs",
         help = "Only check every project under LOOP_HOME for a live run: exit 2 when one is live, 0 when none is",
     ).flag()
+    private val line by option(
+        "--line",
+        help = "Print one short line, for a status line: running, waiting for you and spend today, reading the store only",
+    ).flag()
 
     override fun help(context: Context): String = "Print what the project's run is doing: running, retrying, waiting and parked issues"
 
     override fun body(scope: RedactorScope) {
+        if (line) return statusLine(scope)
         if (liveRuns) return liveRunsCheck()
         // m1-26: only the messages go through the project's redactor; the store is read only and keeps Redactor.NONE.
         val project = host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.READ, scope)
@@ -174,6 +181,38 @@ class StatusCommand(
             row.notes.forEach { echo(" ".repeat(STATE_WIDTH) + it) }
         }
     }
+
+    /**
+     * `loop status --line` (op-06): the one line of [OperatorView.line] for the Claude Code status line, as `Loop: 1
+     * running, 2 waiting for you, $0.25 of $2.00 today`. It reads the store read only, like `loop operator mcp`: a
+     * missing store, or one of an older schema, fails with exit 3 and is not created. It reads no tracker and no machine
+     * config, and, like `loop status`, has no attempt guard.
+     */
+    private fun statusLine(scope: RedactorScope) {
+        if (liveRuns || fullIds) throw UsageError("--line takes no --live-runs and no --full-ids")
+        val project = host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.READ, scope)
+        val files = RunFiles(host.loopHome, project.projectId)
+        val live =
+            when (val peek = runCatchingIo { files.peek() }) {
+                is RunFiles.Peek.Live -> RunId(peek.record.runId)
+                is RunFiles.Peek.Unreadable -> fail("cannot read the run file at ${files.runFile}: ${peek.error.sentence()}", EXIT_STORE)
+                RunFiles.Peek.Nothing, is RunFiles.Peek.Gone -> null
+            }
+        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        val read =
+            store.use {
+                val view = OperatorView(StoreReads(store), project.projectId, project.ids, live, project.workflow.config.budgets, null)
+                runBlocking { view.line() }
+            }
+        echo(redact(read.getOrElse { fail("cannot read the store at ${project.storeFile}: ${it.sentence()}", EXIT_STORE) }))
+    }
+
+    private fun runCatchingIo(peek: () -> RunFiles.Peek): RunFiles.Peek =
+        try {
+            peek()
+        } catch (e: IOException) {
+            RunFiles.Peek.Unreadable(e)
+        }
 
     /**
      * `loop status --live-runs` (r1-04): the read only check `install.sh` runs before it switches `$LOOP_HOME/current`.
