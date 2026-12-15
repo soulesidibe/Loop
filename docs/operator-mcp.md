@@ -2,6 +2,8 @@
 
 `loop operator mcp` lets you see what Loop is doing from Claude Code, Codex, Cursor or any MCP host. It is a stdio MCP server, named `loop-operator`, with four read only tools over the project's store. It opens no port: the MCP host starts it as a process, on your machine or over SSH.
 
+For one line in the Claude Code status line, see [`loop status --line`](status-line.md).
+
 Written 2026-12-15 in issue op-05 (#256). Terms follow [`CONTEXT.md`](../CONTEXT.md). The decisions are in the parent spec, [`.loop/specs/loop-op.md`](../.loop/specs/loop-op.md).
 
 ## Contents

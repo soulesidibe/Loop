@@ -55,6 +55,7 @@ import kotlin.time.Instant
  * request repository says whether a ruleset protects its base on GitHub, and warns when it does not or cannot be read.
  * Since m5-20 one line names the sandbox kind the workers run under, with a warning for `none` and for no `sandbox:`
  * block. Since r1-04 `--live-runs` reads no workflow and only checks every project under `LOOP_HOME` for a live run.
+ * Since op-06 `--line` prints only the one line of the operator's read model for the Claude Code status line.
  */
 class StatusCommand(
     private val host: Host,
