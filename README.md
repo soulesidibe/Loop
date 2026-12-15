@@ -112,7 +112,7 @@ With a JDK 21 or later and git:
 
 ```sh
 git clone https://github.com/soulesidibe/Loop.git
-cd loop
+cd Loop
 ./gradlew installLoop
 ```
 
