@@ -156,6 +156,20 @@ class OpenedProject internal constructor(
                 onSuccess = { Result.success(it) },
                 onFailure = { Result.failure(IllegalStateException("cannot open the store at $storeFile: ${it.sentence()}", it)) },
             )
+
+    /**
+     * Opens the machine store as a reader that can never write (op-05), with [SqliteEventStore.openReadOnly]: it
+     * creates no Loop home and no store file and migrates nothing, so a missing store or one of an older schema fails.
+     * Its reads are not redacted, the caller redacts what it shows. A failure's message is the sentence `cannot open
+     * the store at <file>: <reason>`.
+     */
+    fun readOnlyStore(): Result<SqliteEventStore> =
+        SqliteEventStore
+            .openReadOnly(loopHome, Redactor.NONE, issueIdForms(workflow.trackerId))
+            .fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(IllegalStateException("cannot open the store at $storeFile: ${it.sentence()}", it)) },
+            )
 }
 
 /**

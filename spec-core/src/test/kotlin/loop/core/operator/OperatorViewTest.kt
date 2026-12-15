@@ -1,15 +1,19 @@
 package loop.core.operator
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import loop.api.AttemptId
 import loop.api.LedgerAttempt
 import loop.api.LedgerRow
@@ -19,14 +23,17 @@ import loop.api.ParkReason
 import loop.api.ParkedIssue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
+import loop.api.Redactor
 import loop.api.RunId
 import loop.api.WaitingIssue
 import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
 import loop.core.waiting.Wait
 import loop.core.workflow.BudgetsConfig
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
@@ -131,8 +138,11 @@ class OperatorViewTest {
     private val ledger =
         listOf(row(project, "t-2", 1000, 0.25, 2), row(other, "o-1", 500, 0.5, 3), row(project, "t-5", 99, 9.0, 30))
 
-    /** An in memory store that counts its reads and has no way to write. */
-    private val store =
+    /** How many times the store's waits were read. */
+    private var waitReads = 0
+
+    /** An in memory store of [events] that counts its reads of the waits and has no way to write. */
+    private fun storeOf(events: List<RecordedEvent>) =
         object : OperatorStore {
             override suspend fun eventsOfKinds(
                 projectId: ProjectId,
@@ -146,13 +156,10 @@ class OperatorViewTest {
 
             override suspend fun parked(projectId: ProjectId) = Result.success(parked.filter { it.projectId == projectId })
 
-            override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> =
-                Result.success(
-                    waits.filter {
-                        it.projectId ==
-                            projectId
-                    },
-                )
+            override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> {
+                waitReads++
+                return Result.success(waits.filter { it.projectId == projectId })
+            }
 
             override suspend fun attemptRowsSince(
                 projectId: ProjectId,
@@ -162,10 +169,22 @@ class OperatorViewTest {
             override suspend fun machineAttemptRowsSince(since: Instant) = Result.success(ledger.filter { it.attempt.finishedAt > since })
         }
 
+    private val store = storeOf(events)
+
     private fun view(
         machine: MachineLimits? = MachineLimits(perDayTokens = 10_000),
         source: OperatorStore = store,
-    ) = OperatorView(source, project, ids, live, BudgetsConfig(perDayTokens = 5000, perDayUsd = 2.0), machine, clock = clock)
+        machineConfigError: String? = null,
+    ) = OperatorView(
+        source,
+        project,
+        ids,
+        live,
+        BudgetsConfig(perDayTokens = 5000, perDayUsd = 2.0),
+        machine,
+        machineConfigError = machineConfigError,
+        clock = clock,
+    )
 
     private fun JsonObject.string(key: String): String? = this[key]?.takeIf { it != JsonNull }?.jsonPrimitive?.content
 
@@ -199,17 +218,19 @@ class OperatorViewTest {
             // The approval, the question and the mid-run request.
             assertEquals(3, status.getValue("waiting_for_you").jsonPrimitive.int)
             assertEquals(1, status.getValue("approval_requests").jsonPrimitive.int)
+            assertEquals(1, waitReads, "the waits are read once")
         }
 
     @Test
-    fun `waits give each wait with its pull request, each parked issue and each pending request as one printable line`() =
+    fun `waits give each wait with its pull request, each parked issue and each pending request, what the agent wrote apart`() =
         runTest {
             val waits = view().waits().getOrThrow()
 
             val (approval, ask) = waits.getValue("waits").jsonArray.map { it.jsonObject }
             assertEquals("https://github.com/o/r/pull/7", approval.string("pull_request"))
             assertEquals(true, approval.getValue("for_you").jsonPrimitive.boolean)
-            assertEquals("Blue or red?", ask.string("question"))
+            assertEquals(null, ask["question"], "$ask")
+            assertEquals("Blue or red?", ask.getValue("from_agent").jsonObject.string("question"))
             assertEquals("loop answer", ask.string("answer_with"))
             val park =
                 waits
@@ -226,8 +247,11 @@ class OperatorViewTest {
                     .single()
                     .jsonObject
             assertEquals("3f9a1c2e", request.string("id"))
-            assertEquals("registry.npmjs.org (ports 443 and 80)", request.string("action"))
-            assertEquals("npm install needs it", request.string("reason"))
+            assertEquals(null, request["action"], "$request")
+            assertEquals(null, request["reason"], "$request")
+            val fromAgent = request.getValue("from_agent").jsonObject
+            assertEquals("registry.npmjs.org (ports 443 and 80)", fromAgent.string("action"))
+            assertEquals("npm install needs it", fromAgent.string("reason"))
             assertEquals(false, request.getValue("timed_out").jsonPrimitive.boolean)
             assertEquals("loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e", request.string("answer_with"))
         }
@@ -301,4 +325,166 @@ class OperatorViewTest {
             assertEquals("locked", view(source = broken).waits().exceptionOrNull()?.message)
             assertEquals("locked", view(source = broken).status().exceptionOrNull()?.message)
         }
+
+    @Test
+    fun `what the agent wrote is cut to 200 characters as in loop status`() =
+        runTest {
+            val long =
+                events.map {
+                    if (it.kind ==
+                        "approval_requested_mid_run"
+                    ) {
+                        it.copy(data = it.data + ("reason" to "x".repeat(500)))
+                    } else {
+                        it
+                    }
+                }
+
+            val reason =
+                view(source = storeOf(long))
+                    .waits()
+                    .getOrThrow()
+                    .getValue("approval_requests")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+                    .getValue("from_agent")
+                    .jsonObject
+                    .string("reason")
+
+            assertEquals("x".repeat(200) + "...", reason)
+        }
+
+    @Test
+    fun `the timeline keeps the last attempts and the last lines of each, and says more were left out`() =
+        runTest {
+            val many =
+                (1..25).flatMap { n ->
+                    listOf(
+                        event("attempt_started", "t-9", "b-$n", 1000 - n * 10),
+                        event(
+                            "attempt_finished",
+                            "t-9",
+                            "b-$n",
+                            999 - n * 10,
+                        ),
+                    )
+                } +
+                    (1..250).map { n -> event("turn_started", "t-8", "c-1", 300 - n, mapOf("turn" to "$n")) }
+
+            val timeline = view(source = storeOf(many)).timeline("t-9").getOrThrow()
+            val attempts = timeline.getValue("attempts").jsonArray.map { it.jsonObject }
+            assertEquals(20, attempts.size)
+            assertEquals(
+                6,
+                attempts
+                    .first()
+                    .getValue("number")
+                    .jsonPrimitive.int,
+            )
+            assertEquals("b-25", attempts.last().string("attempt_id"))
+            assertEquals(true, timeline.getValue("more_attempts").jsonPrimitive.boolean)
+            assertEquals(
+                false,
+                attempts
+                    .last()
+                    .getValue("more_events")
+                    .jsonPrimitive.boolean,
+            )
+
+            val long = view(source = storeOf(many)).timeline("t-8").getOrThrow()
+            assertEquals(false, long.getValue("more_attempts").jsonPrimitive.boolean)
+            val attempt =
+                long
+                    .getValue("attempts")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+            val lines = attempt.getValue("events").jsonArray
+            assertEquals(200, lines.size)
+            assertEquals(true, attempt.getValue("more_events").jsonPrimitive.boolean)
+            assertTrue(
+                lines
+                    .last()
+                    .jsonObject
+                    .string("details")
+                    .orEmpty()
+                    .contains("250"),
+                "${lines.last()}",
+            )
+        }
+
+    @Test
+    fun `the timeline shows the drains of the issue's runs and the output lines of a failed hook, as loop trace does`() =
+        runTest {
+            val drain = { run: String, minutesAgo: Int ->
+                RecordedEvent(ts = now - minutesAgo.minutes, projectId = project, kind = "run_draining", runId = RunId(run))
+            }
+            val hook =
+                event(
+                    "hook_finished",
+                    "t-2",
+                    "a-2",
+                    100,
+                    mapOf("hook" to "before_run", "command" to "./setup.sh", "exit_code" to "1", "output" to "one\ntwo\n"),
+                )
+            val seeded = events + hook + drain("live-run", 85) + drain("other-run", 84)
+
+            val timeline = view(source = storeOf(seeded)).timeline("t-2").getOrThrow()
+
+            val issueLevel = timeline.getValue("issue_level").jsonArray.map { it.jsonObject }
+            assertEquals(listOf("run_draining"), issueLevel.map { it.string("kind") }, "only the drain of a run of t-2")
+            val line =
+                timeline
+                    .getValue("attempts")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+                    .getValue("events")
+                    .jsonArray
+                    .map { it.jsonObject }
+                    .single { it.string("kind") == "hook_finished" }
+            assertEquals(listOf("one", "two"), line.getValue("output").jsonArray.map { it.jsonPrimitive.content })
+        }
+
+    @Test
+    fun `spend today says why the machine config did not read`() =
+        runTest {
+            val spend = view(machine = MachineLimits(), machineConfigError = "bad yaml").spendToday().getOrThrow()
+
+            assertEquals("bad yaml", spend.string("machine_config_error"))
+            assertEquals(null, view().spendToday().getOrThrow()["machine_config_error"])
+        }
+
+    @Test
+    fun `a cancelled read is cancelled, not a store that cannot be read`() =
+        runTest {
+            val cancelled =
+                object : OperatorStore by store {
+                    override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = throw CancellationException("stop")
+                }
+
+            assertFailsWith<CancellationException> { view(source = cancelled).waits() }
+            assertFailsWith<CancellationException> { view(source = cancelled).status() }
+        }
+
+    @Test
+    fun `every string leaf is redacted before it is serialized`() {
+        val secret = "s3cr3t"
+        val redactor = Redactor { it.replace(secret, "[redacted]") }
+        val json =
+            buildJsonObject {
+                put("plain", "a $secret b")
+                put("quoted", "say \"$secret\" and \\$secret")
+                put("n", 3)
+                put("list", JsonArray(listOf(JsonPrimitive(secret), JsonNull)))
+                put("nested", buildJsonObject { put("x", secret) })
+            }
+
+        val text = redacted(json, redactor).toString()
+
+        assertTrue(secret !in text, text)
+        assertEquals(5, Regex("\\[redacted]").findAll(text).count(), text)
+        assertTrue("\"n\":3" in text, text)
+    }
 }

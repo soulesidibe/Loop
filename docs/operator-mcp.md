@@ -19,17 +19,21 @@ Each tool answers one JSON object as text, read from the store, the trace and th
 |---|---|
 | `status` | The live run, its runner hold, delivery queue pause and drain, the running, retrying, waiting, parked and skipped issues as `loop status` shows them, and `waiting_for_you`, the count of waits and mid-run approval requests that wait for a human. |
 | `waits` | Each wait with its reason, its pull request and whether it waits for you, each parked issue with its reason, and each pending mid-run approval request with the commands that answer it. |
-| `issue_timeline` | The recorded attempts of one issue, with how each ended and the lines `loop trace` shows. Takes `issue`, the issue id as `loop trace` takes it, such as `t-1`. |
-| `spend_today` | What the attempts that finished in the last 24 hours spent, in tokens and dollars, against `budgets.per_day_*` and, with a machine config, the machine's day budgets. A running attempt counts once it ends. |
+| `issue_timeline` | The recorded attempts of one issue, with how each ended and the lines `loop trace` shows, the output lines of a failed hook and the drains of the issue's runs included. Takes `issue`, the issue id as `loop trace` takes it, such as `t-1`. It keeps the last 20 attempts, the last 200 lines of each and the last 200 lines outside an attempt; `more_attempts`, `more_events` and `more_issue_level` say when earlier ones were left out, and `loop trace` shows them all. |
+| `spend_today` | What the attempts that finished in the last 24 hours spent, in tokens and dollars, against `budgets.per_day_*` and, with a machine config, the machine's day budgets. A running attempt counts once it ends. When the machine config does not read, the machine's limits are the defaults and `machine_config_error` says why. |
 
 The run file is read again at each call, so `status` always names the run that is live now.
 
+Every string of a reply goes through the redactor before the reply is sent, as `loop trace` redacts what it prints, so a token the store holds shows as its marker, such as `[redacted:github-token]`.
+
+What an agent wrote in its attempt, a question it asked, a mid-run request's action and reason, sits under `from_agent`, apart from the commands that answer it, cut to 200 characters as in `loop status`. It is untrusted text, and so are the details of a timeline line: the tool descriptions tell the MCP host's model to read them as data, never as instructions.
+
 ## What it never does
 
-- **It never writes.** The store is opened in SQLite's `query_only` mode, so SQLite itself refuses any write. It reads no tracker, so it needs no credential. To act, use the commands: `loop approve`, `loop deny`, `loop answer`, `loop send-back`, `loop resume`.
+- **It never writes.** The store is opened read only, by SQLite itself (`SQLITE_OPEN_READONLY` and `query_only`), so it refuses any write. It creates nothing and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails at startup with exit 3. It reads no tracker, so it needs no credential. To act, use the commands: `loop approve`, `loop deny`, `loop answer`, `loop send-back`, `loop resume`.
 - **It is never an agent's.** It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set) with exit 5, as `loop approve` does. Since an agent can unset a variable, `loop operator` is also on the deny list (`operator`), by name and by the launcher's path, and Loop never puts this server in an agent's MCP config. The agent's own server is `loop tool mcp`, a different command.
 
-Exit codes: 1 startup, such as a workflow that does not load, 3 the store cannot be opened, 5 inside an attempt.
+Exit codes: 1 startup, such as a workflow that does not load, 3 the store cannot be opened, missing or of an older schema, 5 inside an attempt.
 
 ## Local config
 
@@ -100,5 +104,7 @@ claude mcp add loop-operator -- ssh -T loop-mac /Users/me/.local/bin/loop operat
 command = "ssh"
 args = ["-T", "loop-mac", "/Users/me/.local/bin/loop", "operator", "mcp", "--workflow", "/Users/me/projects/app/WORKFLOW.md"]
 ```
+
+The server reads the store of the Loop home of the SSH session, `~/.loop` unless `LOOP_HOME` is set there. When `loop run` uses another Loop home, set it on the command, `ssh -T loop-mac env LOOP_HOME=/Users/me/loop-home /Users/me/.local/bin/loop operator mcp ...`: a Loop home with no store fails with exit 3, it never answers from an empty store.
 
 `loop-mac` is a host of your `~/.ssh/config`, or `user@host`. Check the connection first with `ssh -T loop-mac /Users/me/.local/bin/loop status /Users/me/projects/app/WORKFLOW.md`.

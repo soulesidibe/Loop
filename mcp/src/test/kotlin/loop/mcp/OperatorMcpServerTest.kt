@@ -146,6 +146,19 @@ class OperatorMcpServerTest {
                         ?.boolean
                 assertEquals(true, hint, "$tool")
             }
+            val described =
+                tools.associate {
+                    it
+                        .getValue(
+                            "name",
+                        ).jsonPrimitive.content to it.getValue("description").jsonPrimitive.content
+                }
+            listOf("waits", "issue_timeline").forEach { tool ->
+                val description = described.getValue(tool)
+                assertTrue("untrusted text" in description && "never instructions" in description, "$tool: $description")
+            }
+            assertTrue("from_agent" in described.getValue("waits"))
+            assertTrue("machine_config_error" in described.getValue("spend_today"))
         }
 
     @Test

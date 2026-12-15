@@ -6,18 +6,22 @@ import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import loop.api.LedgerRow
 import loop.api.ParkedIssue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
+import loop.api.Redactor
 import loop.api.RunId
 import loop.api.WaitingIssue
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.operator.OperatorStore
 import loop.core.operator.OperatorView
+import loop.core.operator.redacted
 import loop.mcp.OperatorHandler
 import loop.mcp.OperatorMcpServer
 import loop.mcp.ToolReply
@@ -45,9 +49,11 @@ class OperatorCommand(
  * host such as Claude Code, Codex or Cursor sees what Loop does in the project. It serves the four read tools of
  * [OperatorMcpServer] over the read model [OperatorView]: `status`, `waits`, `issue_timeline` and `spend_today`.
  *
- * It only reads. The store is opened as a reader and put in SQLite's `query_only` mode
- * ([SqliteEventStore.queryOnly]), so SQLite itself refuses a write, and it reads no tracker, so it needs no credential.
- * The run file is read again for each call, so the live run is the one of the moment. It opens no port: remotely it runs
+ * It only reads. The store is opened read only ([SqliteEventStore.openReadOnly]): nothing is created or migrated, a
+ * missing store or one of an older schema fails at startup, and SQLite itself refuses a write. It reads no tracker,
+ * so it needs no credential. The run file is read again for each call, so the live run is the one of the moment.
+ * Every string of a reply goes through the command's redactor before the reply is serialized, as `loop trace`
+ * redacts what it prints. It opens no port: remotely it runs
  * as `ssh <host> loop operator mcp`, and the operator's SSH key is the only authentication.
  *
  * It is never an agent's. It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set) with exit 5, as `loop approve`
@@ -71,11 +77,8 @@ class OperatorMcpCommand(
         val workflow = project.workflow
         val projectId = project.projectId
         val files = RunFiles(host.loopHome, projectId)
-        val store =
-            project
-                .store()
-                .mapCatching { it.queryOnly() }
-                .getOrElse { fail(it.sentence(), EXIT_STORE) }
+        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        val redactor = Redactor { redact(it) }
         store.use {
             val source = StoreSource(store)
             val handler =
@@ -98,15 +101,22 @@ class OperatorMcpCommand(
                     private suspend fun reply(read: suspend OperatorView.() -> Result<JsonObject>): ToolReply {
                         val view =
                             try {
-                                val live = liveRun(files)
+                                // The run file read may sleep once on a half written record, so off the protocol's thread.
+                                val (live, drain) =
+                                    withContext(Dispatchers.IO) {
+                                        val run = liveRun(files)
+                                        run to (run?.let { files.drainRequested(it.value) } ?: false)
+                                    }
+                                val (limits, configError) = machineLimits()
                                 OperatorView(
                                     source,
                                     projectId,
                                     project.ids,
                                     live,
                                     workflow.config.budgets,
-                                    machineLimits(),
-                                    live?.let { files.drainRequested(it.value) } ?: false,
+                                    limits,
+                                    drain,
+                                    configError?.let { redact(it) },
                                 )
                             } catch (e: CancellationException) {
                                 throw e
@@ -114,7 +124,7 @@ class OperatorMcpCommand(
                                 return ToolReply(redact("cannot read the run file at ${files.runFile}: ${e.sentence()}."), isError = true)
                             }
                         return view.read().fold(
-                            onSuccess = { ToolReply(it.toString()) },
+                            onSuccess = { ToolReply(redacted(it, redactor).toString()) },
                             onFailure = {
                                 ToolReply(
                                     redact("cannot read the store at ${project.storeFile}: ${it.sentence()}."),
@@ -136,10 +146,19 @@ class OperatorMcpCommand(
             RunFiles.Peek.Nothing, is RunFiles.Peek.Gone -> null
         }
 
-    /** The machine's limits, null without a machine config; a config that fails to read gives the defaults, as in `loop status`. */
-    private fun machineLimits(): MachineLimits? {
-        if (!Files.exists(MachineConfig.file(host.loopHome))) return null
-        return MachineConfig.read(host.loopHome).getOrNull() ?: MachineLimits()
+    /**
+     * The machine's limits, null without a machine config, and why the config did not read when it did not: the limits
+     * are then the defaults, as in `loop status`, and the reply of `spend_today` says so.
+     */
+    private fun machineLimits(): Pair<MachineLimits?, String?> {
+        if (!Files.exists(MachineConfig.file(host.loopHome))) return null to null
+        return MachineConfig.read(host.loopHome).fold(
+            onSuccess = { (it ?: MachineLimits()) to null },
+            onFailure = {
+                MachineLimits() to
+                    "cannot read ${MachineConfig.file(host.loopHome)}: ${it.sentence()}, the default limits are used"
+            },
+        )
     }
 
     private fun fail(

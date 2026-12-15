@@ -22,6 +22,7 @@ import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -301,6 +302,52 @@ class OperatorMcpCommandTest {
             run.stderr.trim(),
         )
         assertEquals(before, dump())
+    }
+
+    @Test
+    fun `a token recorded unredacted in the store reaches no reply, every string is redacted`() {
+        val token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        fixture.writeWorkflow()
+        // Redactor.NONE, as a store written before a pattern existed, with a quote and a backslash around the token.
+        fixture.seed(
+            fixture.attemptStarted(T4_ATTEMPT, "t-4"),
+            fixture.approvalRequested("req-1", T4_ATTEMPT, "t-4", reason = "push with \"$token\" and \\$token"),
+        )
+
+        val (replies, run) = session(call(2, "waits"), call(3, "issue_timeline", """{"issue":"t-4"}"""))
+
+        assertEquals(0, run.exitCode, run.toString())
+        val reason =
+            replies
+                .getValue(2)
+                .answer()
+                .getValue("approval_requests")
+                .jsonArray
+                .single()
+                .jsonObject
+                .getValue("from_agent")
+                .jsonObject
+                .getValue("reason")
+                .jsonPrimitive.content
+        assertEquals("push with \"[redacted:github-token]\" and \\[redacted:github-token]", reason)
+        val timeline = replies.getValue(3).text()
+        assertTrue("[redacted:github-token]" in timeline, timeline)
+        listOf(replies.getValue(2).text(), timeline, run.stdout).forEach { assertTrue(token !in it, it) }
+    }
+
+    @Test
+    fun `a missing store fails at startup with exit 3 and is not created`() {
+        fixture.writeWorkflow()
+        val store = fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)
+        assertTrue(!Files.exists(store), "no store yet")
+
+        val (replies, run) = session(call(2, "status"))
+
+        assertEquals(3, run.exitCode, run.toString())
+        assertTrue(replies.isEmpty())
+        assertEquals("", run.stdout)
+        assertTrue(run.stderr.startsWith("loop operator mcp: cannot open the store at"), run.stderr)
+        assertTrue(!Files.exists(store), "the store was created")
     }
 
     private companion object {
