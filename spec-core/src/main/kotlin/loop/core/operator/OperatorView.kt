@@ -73,7 +73,7 @@ interface OperatorStore {
 /**
  * The operator's read model (op-05, story 6 of the Op spec): one place in the core that reads the store, the trace and
  * the ledger and says what Loop is doing, for `loop operator mcp` and since op-06 `loop status --line`. It answers four
- * reads, each a JSON object:
+ * reads, each a JSON object, and one line:
  *
  * - [status]: the live run, its hold, pause and drain, and the running, retrying, waiting, parked and skipped issues,
  *   as `loop status` shows them ([runtimeSnapshot]), with how many waits and mid-run requests wait for the operator.
@@ -82,6 +82,7 @@ interface OperatorStore {
  * - [timeline]: the recorded attempts of one issue and the lines `loop trace` shows of them.
  * - [spendToday]: what the finished attempts spent in the last 24 hours, the window of the day budgets, against
  *   `budgets.per_day_*` of the project and the machine's day budgets.
+ * - [line]: the one line of `loop status --line` (op-06), what runs, what waits for the operator and spend today.
  *
  * It never writes: it holds no sink, and [store] is read only. Nothing here reads the tracker, so it needs no
  * credential. What an agent wrote in its attempt, a request's action and reason or a question, sits under

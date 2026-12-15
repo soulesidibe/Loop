@@ -532,7 +532,8 @@ class OperatorViewTest {
 
             val line = lineView(source = counting).line().getOrThrow()
 
-            val running = lineView(source = storeOf(more)).status().getOrThrow().getValue("running").jsonArray.size
+            val status = lineView(source = storeOf(more)).status().getOrThrow()
+            val running = status.getValue("running").jsonArray.size
             assertEquals(2, running)
             assertTrue(line.startsWith("Loop: $running running, "), line)
             assertTrue("turn_started" !in asked && "usage" !in asked, "$asked")
