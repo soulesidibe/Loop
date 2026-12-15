@@ -7,7 +7,9 @@ import kotlinx.serialization.json.booleanOrNull
 import loop.api.RunnerDoctorCheck
 import loop.api.RunnerDoctorCheck.Status
 import loop.api.RunnerSandbox
+import loop.runner.process.AgentHome
 import loop.runner.process.RunnerDoctor
+import loop.runner.process.SecurityCommand
 
 /**
  * The `loop doctor` checks of the claude-code runner (r1-10), read only, no model request:
@@ -19,14 +21,21 @@ import loop.runner.process.RunnerDoctor
  *   start on, never through `claude auth status`, which would load the agent home's config; with no sandbox,
  *   `claude auth status`, which reads the user's own login and makes no model request. Of its JSON only `loggedIn` is
  *   read, never the account it names.
+ *
+ * Both probes run with the agent [env] and [ClaudeCodeSettings.LOOP_ENV], as every Claude Code process of Loop does.
  */
 class ClaudeCodeDoctor(
     private val settings: ClaudeCodeSettings,
-    private val env: Map<String, String>,
+    env: Map<String, String>,
     private val sandbox: RunnerSandbox?,
     private val hostEnv: Map<String, String>,
     private val probe: (List<String>, Map<String, String>) -> RunnerDoctor.Probe? = RunnerDoctor::probe,
+    private val versionProbe: (List<String>, Map<String, String>) -> VersionProbe = ClaudeCodePreflight::runVersion,
+    private val security: ((AgentHome) -> SecurityCommand)? = null,
 ) {
+    /** The agent [env] with [ClaudeCodeSettings.LOOP_ENV] over it, as every Claude Code process of Loop gets it. */
+    private val env: Map<String, String> = env + ClaudeCodeSettings.LOOP_ENV
+
     fun checks(): List<RunnerDoctorCheck> {
         val (cli, path) = RunnerDoctor.cli(settings.command, env, INSTALL)
         path ?: return listOf(cli)
@@ -38,7 +47,7 @@ class ClaudeCodeDoctor(
         val major = pinned.substringBefore('.')
         val fix = "install Claude Code $major.x, version $pinned is the one Loop is tested with"
         val result =
-            ClaudeCodePreflight(command = command, hostEnv = env, versionProbe = ClaudeCodePreflight::runVersion).checkVersion()
+            ClaudeCodePreflight(command = command, hostEnv = env, versionProbe = versionProbe).checkVersion()
                 ?: return RunnerDoctorCheck(Status.FAIL, RunnerDoctor.VERSION, "no command to check", fix)
         result.error?.let { return RunnerDoctorCheck(Status.FAIL, RunnerDoctor.VERSION, it, fix) }
         result.warnings.firstOrNull()?.let { return RunnerDoctorCheck(Status.FAIL, RunnerDoctor.VERSION, it, fix) }
@@ -47,7 +56,7 @@ class ClaudeCodeDoctor(
     }
 
     private fun signIn(command: String): RunnerDoctorCheck {
-        sandbox?.let { return RunnerDoctor.agentHomeSignIn(ClaudeAgentHome.of(it.loopHome), it, hostEnv) }
+        sandbox?.let { return RunnerDoctor.agentHomeSignIn(ClaudeAgentHome.of(it.loopHome), it, hostEnv, security) }
         val ran =
             probe(listOf(command, "auth", "status"), env)
                 ?: return notChecked("claude auth status did not run or did not end in time")
