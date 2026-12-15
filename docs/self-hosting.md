@@ -35,6 +35,8 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
 
 ## Install
 
+Running Loop on its own issues stays on `installLoop`, a build of the checkout you work on. It installs the commits you merged, not only the last release, and it refuses while a run is live (exit 2 below), so a run's agents never lose the Loop they call in the middle of an Attempt. The one line installer, Homebrew and the release archives of the [README](../README.md#install) are for using Loop on other projects. The installer refuses an upgrade during a live run too, but installs only releases, and Homebrew cannot check for a run at all: its upgrade deletes the versioned folder the agents call.
+
 ```sh
 ./gradlew installLoop
 ./gradlew installLoop -PloopInstallDir=/path/to/dest
