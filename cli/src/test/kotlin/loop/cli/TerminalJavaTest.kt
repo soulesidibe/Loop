@@ -2,19 +2,26 @@ package loop.cli
 
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
 import org.opentest4j.TestAbortedException
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * The installed launcher started in a real terminal, on the Java the tests run on (the build's toolchain, Java 21,
  * the lowest the docs state). Mordant queries the terminal only when one is attached, and its FFM backend crashed
  * there on Java 21 before Mordant 3.1.0 (r1-02, #233). Python's `pty` module gives the launcher a pseudo terminal;
- * the test is skipped where `python3` is missing or where no pseudo terminal can be opened, as in a sandbox, but
- * fails instead when `CI` is set (Loop-426), so a skip in CI never hides a #233 regression.
+ * the test is skipped where no `python3` runs, missing or a stub that exits non zero, or where no pseudo terminal can be
+ * opened, as in a sandbox, but fails instead when `CI` is set (Loop-426), so a skip in CI never hides a #233
+ * regression.
  */
 class TerminalJavaTest {
     /**
@@ -33,9 +40,7 @@ class TerminalJavaTest {
 
     @Test
     fun `loop --version in a terminal prints the version on the tests' Java`() {
-        val python =
-            listOf("/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3")
-                .firstOrNull { File(it).canExecute() }
+        val python = workingPython(listOf("/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"))
         assumeOutsideCi(python != null, "no python3 to open a pseudo terminal")
         val javaHome = System.getProperty("java.home")
         val process =
@@ -61,7 +66,32 @@ class TerminalJavaTest {
         assertTrue(failure.message.orEmpty().contains("no pseudo terminal"), failure.message)
     }
 
+    @Test
+    fun `a python3 stub that exits non zero is passed over`(
+        @TempDir root: Path,
+    ) {
+        // The /usr/bin/python3 of a Mac without the command line tools: executable, but it only exits non zero.
+        val stub = root.resolve("python3").apply { writeText("#!/bin/sh\nexit 1\n") }
+        Files.setPosixFilePermissions(stub, PosixFilePermissions.fromString("rwxr-xr-x"))
+
+        assertNull(workingPython(listOf(stub.toString(), root.resolve("missing").toString())))
+    }
+
     private companion object {
+        /**
+         * The first of [candidates] that runs: executable and exiting 0 on an empty program. A stub, such as the
+         * /usr/bin/python3 of a Mac without the command line tools, is executable but exits non zero.
+         */
+        fun workingPython(candidates: List<String>): String? =
+            candidates.firstOrNull { candidate ->
+                File(candidate).canExecute() &&
+                    runCatching {
+                        val probe = ProcessBuilder(candidate, "-I", "-c", "").redirectErrorStream(true).start()
+                        probe.inputStream.readAllBytes()
+                        probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0
+                    }.getOrDefault(false)
+            }
+
         /** The exit code of [PTY_RUN] when it cannot open a pseudo terminal. */
         const val NO_PTY = 77
 
