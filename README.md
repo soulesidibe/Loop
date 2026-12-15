@@ -1,8 +1,10 @@
 # Loop
 
-Loop is an issue execution harness written in Kotlin. It takes issues that are ready for an agent from one or more trackers, runs one coding agent per issue in its own workspace, checks the result with checks the agent did not write, and delivers it only when the evidence holds.
+Loop runs coding agents such as Claude Code, Codex, and Gemini on your GitHub issues, checks each result with checks the agent did not write, and delivers it only when the evidence holds, as a pull request or after your approval.
 
-Loop is not a coding agent. It drives agents such as Claude Code, Codex, and Gemini (via the Antigravity CLI, `agy`), and never does the work of an issue itself.
+Loop is an issue execution harness written in Kotlin. It takes issues that are ready for an agent from one or more trackers (GitHub issues, or Markdown files in your repository), runs one agent per issue in its own workspace, and records every attempt, event, token, and dollar in a local store.
+
+Loop is not a coding agent. It drives those agents (Gemini via the Antigravity CLI, `agy`), and never does the work of an issue itself.
 
 The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff state) are defined in [`CONTEXT.md`](CONTEXT.md).
 
@@ -109,8 +111,8 @@ The archive carries its own Java in `loop-<version>/runtime`. The release also h
 With a JDK 21 or later and git:
 
 ```sh
-git clone https://github.com/soulesidibe/loop.git
-cd loop
+git clone https://github.com/soulesidibe/Loop.git
+cd Loop
 ./gradlew installLoop
 ```
 
