@@ -122,6 +122,8 @@ class DoctorRunnerChecksTest {
     private fun doctor(
         runnerSandbox: RunnerSandbox? = null,
         runners: Result<RunnerPlugins>? = null,
+        launcher: Path? = null,
+        sandboxOf: (WorkflowFile) -> Result<RunnerSandbox?> = { Result.success(runnerSandbox) },
     ): CliktCommandTestResult {
         val env =
             mapOf(
@@ -133,7 +135,7 @@ class DoctorRunnerChecksTest {
         val host =
             Host(
                 env = env,
-                launcherProperty = null,
+                launcherProperty = launcher?.toString(),
                 userHome = fixture.homeDir.toString(),
                 loopVersion = "0.5.0",
                 workingDir = fixture.projectDir,
@@ -141,7 +143,6 @@ class DoctorRunnerChecksTest {
                 osName = "Mac OS X",
                 runners = runners,
             )
-        val sandboxOf = { _: WorkflowFile -> Result.success(runnerSandbox) }
         return DoctorCommand(host, { machine() }, sandboxOf).test(emptyList())
     }
 
@@ -287,6 +288,90 @@ class DoctorRunnerChecksTest {
         val result = doctor()
 
         assertTrue(result.line("runner command").startsWith("ok    runner command: "), result.output)
+    }
+
+    @Test
+    fun `Loop-429 a CLI that sits only beside the launcher passes, as the launcher folder is first on the agent PATH`() {
+        claudeCode()
+        val launcherBin = root.resolve("install/bin").createDirectories()
+        val launcher =
+            launcherBin.resolve("loop").apply {
+                writeText("#!/bin/sh\nexit 0\n")
+                setPosixFilePermissions(permissions("rwx------"))
+            }
+        fakeClaude()
+        Files.move(bin.resolve("claude"), launcherBin.resolve("claude"))
+
+        val result = doctor(launcher = launcher)
+
+        assertEquals("ok    runner claude-code cli: ${launcherBin.resolve("claude")}", result.line("runner claude-code cli"))
+        assertTrue(result.line("runner claude-code sign in").startsWith("ok    "), result.output)
+    }
+
+    @Test
+    fun `Loop-429 a runner hook that throws gives a fail line naming the plugin's section`() {
+        workflow("legacy", "legacy: {}")
+        val plugins = RunnerPlugins.of(listOf(RunnerPlugins.Found(ThrowingProvider(IllegalStateException("boom")), "legacy.jar")))
+
+        val result = doctor(runners = plugins)
+
+        assertEquals(1, result.statusCode, result.output)
+        assertEquals(
+            "fail  runner legacy: the checks of the runner plugin failed: boom. Fix: check runners.legacy.",
+            result.line("runner legacy"),
+        )
+    }
+
+    @Test
+    fun `Loop-429 a LinkageError of a broken runner plugin gives a fail line, not an internal error`() {
+        workflow("legacy", "legacy: {}")
+        val broken = ThrowingProvider(NoClassDefFoundError("com/example/Missing"))
+        val plugins = RunnerPlugins.of(listOf(RunnerPlugins.Found(broken, "legacy.jar")))
+
+        val result = doctor(runners = plugins)
+
+        assertEquals(1, result.statusCode, result.output)
+        assertEquals(
+            "fail  runner legacy: the checks of the runner plugin failed: com/example/Missing. Fix: check runners.legacy.",
+            result.line("runner legacy"),
+        )
+    }
+
+    @Test
+    fun `Loop-429 a sandbox that cannot be built gives one fail line and runs no runner check`() {
+        claudeCode()
+        fakeClaude()
+
+        val result = doctor(sandboxOf = { Result.failure(IllegalStateException("no seatbelt here")) })
+
+        assertEquals(1, result.statusCode, result.output)
+        assertEquals(
+            "fail  runner claude-code: cannot build the sandbox of the runner, so its sign in cannot be checked: no seatbelt here. " +
+                "Fix: fix the sandbox settings of ${fixture.workflow} as the workflow line says.",
+            result.line("runner claude-code"),
+        )
+        assertEquals(emptyList(), cliCalls())
+    }
+
+    /** A runner plugin whose hook throws [error]. */
+    private class ThrowingProvider(
+        private val error: Throwable,
+    ) : RunnerProvider {
+        override val kind: String = "legacy"
+
+        override fun validate(config: Map<String, Any?>) = Unit
+
+        override fun create(
+            config: Map<String, Any?>,
+            env: AgentEnvPolicy,
+            holdoutDir: Path?,
+        ): AgentRunner = error("not built by loop doctor")
+
+        override fun doctor(
+            config: Map<String, Any?>,
+            env: AgentEnvPolicy,
+            sandbox: RunnerSandbox?,
+        ): List<loop.api.RunnerDoctorCheck> = throw error
     }
 
     /** A runner plugin built before r1-10: no [RunnerProvider.doctor] of its own. */
