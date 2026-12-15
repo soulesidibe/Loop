@@ -1,4 +1,4 @@
-package loop.cli
+package loop.core.operator
 
 import loop.api.AttemptId
 import loop.api.ParkReason
@@ -9,7 +9,6 @@ import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.waiting.Wait
-import loop.store.StoredEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Instant
@@ -27,20 +26,17 @@ class RuntimeSnapshotTest {
         attempt: String? = null,
         run: RunId = live,
         data: Map<String, String> = emptyMap(),
-    ): StoredEvent {
+    ): RecordedEvent {
         seq++
-        return StoredEvent(
-            seq,
-            RecordedEvent(
-                ts = Instant.parse("2026-11-11T10:00:00Z").plus(kotlin.time.Duration.parse("${seq}s")),
-                projectId = project,
-                kind = kind,
-                runId = run,
-                issueId = issue,
-                issueIdentifier = issue.uppercase(),
-                attemptId = attempt?.let(::AttemptId),
-                data = data,
-            ),
+        return RecordedEvent(
+            ts = Instant.parse("2026-11-11T10:00:00Z").plus(kotlin.time.Duration.parse("${seq}s")),
+            projectId = project,
+            kind = kind,
+            runId = run,
+            issueId = issue,
+            issueIdentifier = issue.uppercase(),
+            attemptId = attempt?.let(::AttemptId),
+            data = data,
         )
     }
 

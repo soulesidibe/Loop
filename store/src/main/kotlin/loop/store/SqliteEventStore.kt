@@ -44,7 +44,9 @@ import loop.api.TurnId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
+import org.sqlite.SQLiteConfig
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
@@ -1406,6 +1408,43 @@ class SqliteEventStore private constructor(
                 Result.failure(e as? StoreError ?: StoreError.Unavailable(e))
             }
         }
+
+        /**
+         * Opens the store under [loopHome] as a reader only (op-05), for `loop operator mcp`. Unlike [open] it creates
+         * nothing, no Loop home and no database file, changes no journal mode and migrates nothing. The file is opened
+         * with `SQLITE_OPEN_READONLY` and `query_only` on, so SQLite itself refuses every write, as in [StoreQuery].
+         * Fails with [StoreError.Unavailable] when the file is missing or its schema is not the current
+         * [SCHEMA_VERSION], which only a writer such as `loop run` migrates.
+         */
+        fun openReadOnly(
+            loopHome: Path,
+            redactor: Redactor,
+            ids: IssueIdForms = IssueIdForms.AS_STORED,
+        ): Result<SqliteEventStore> =
+            try {
+                val file = loopHome.resolve(FILE_NAME)
+                if (!Files.isRegularFile(file)) throw NoSuchFileException(file.toString(), null, "no store file")
+                val config =
+                    SQLiteConfig().apply {
+                        setReadOnly(true)
+                        enableLoadExtension(false)
+                        setBusyTimeout(BUSY_TIMEOUT_MS.toInt())
+                    }
+                val connection = DriverManager.getConnection("jdbc:sqlite:$file", config.toProperties())
+                try {
+                    connection.createStatement().use { it.execute("PRAGMA query_only = 1") }
+                    val version = checkedVersion(connection)
+                    check(version == SCHEMA_VERSION) {
+                        "the store schema version is $version, not $SCHEMA_VERSION, and a reader migrates nothing, run loop run once"
+                    }
+                    Result.success(SqliteEventStore(connection, redactor, ids))
+                } catch (e: Exception) {
+                    connection.close()
+                    throw e
+                }
+            } catch (e: Exception) {
+                Result.failure(e as? StoreError ?: StoreError.Unavailable(e))
+            }
 
         /** Real path of [path], or of its nearest existing ancestor plus the rest, so symlinks compare equal. */
         private fun canonical(path: Path): Path {

@@ -117,6 +117,7 @@ class InternalErrorTest {
                 "move",
                 "comment",
                 "mcp",
+                "mcp",
                 "install",
                 "claude-code",
                 "codex",
@@ -140,7 +141,7 @@ class InternalErrorTest {
 
         assertEquals(
             names(LoopCommand(host())),
-            SUBCOMMAND_NAMES + TOOL_SUBCOMMANDS + SIGN_IN_SUBCOMMANDS + KEYCHAIN_SUBCOMMANDS + GUARD_SUBCOMMANDS,
+            SUBCOMMAND_NAMES + TOOL_SUBCOMMANDS + OPERATOR_SUBCOMMANDS + SIGN_IN_SUBCOMMANDS + KEYCHAIN_SUBCOMMANDS + GUARD_SUBCOMMANDS,
         )
     }
 
