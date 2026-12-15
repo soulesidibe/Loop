@@ -117,6 +117,7 @@ class OperatorMcpCommand(
                                     limits,
                                     drain,
                                     configError?.let { redact(it) },
+                                    redactor = redactor,
                                 )
                             } catch (e: CancellationException) {
                                 throw e

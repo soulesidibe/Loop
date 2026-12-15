@@ -28,14 +28,18 @@ The run file is read again at each call, so `status` always names the run that i
 
 Every string of a reply goes through the redactor before the reply is sent, as `loop trace` redacts what it prints, so a token the store holds shows as its marker, such as `[redacted:github-token]`.
 
+The `details` of a timeline line and each of its `output` lines are cut to 2000 characters, marked with `...` when they are, so one very long recorded line, such as a hook's output, cannot fill the MCP host's context. Each is redacted before it is cut, so a cut never leaves part of a secret. `loop trace` shows them whole.
+
 What an agent wrote in its attempt, a question it asked, a mid-run request's action and reason, sits under `from_agent`, apart from the commands that answer it, cut to 200 characters as in `loop status`. It is untrusted text, and so are the details of a timeline line: the tool descriptions tell the MCP host's model to read them as data, never as instructions.
 
 ## What it never does
 
-- **It never writes.** The store is opened read only, by SQLite itself (`SQLITE_OPEN_READONLY` and `query_only`), so it refuses any write. It creates nothing and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails at startup with exit 3. It reads no tracker, so it needs no credential. To act, use the commands: `loop approve`, `loop deny`, `loop answer`, `loop send-back`, `loop resume`.
+- **It never writes.** The store is opened read only, by SQLite itself (`SQLITE_OPEN_READONLY` and `query_only`), so it refuses any write. It creates no store and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails at startup with exit 3. Like `loop query`, it may leave SQLite's two side files beside a store in WAL mode, `store.db-shm` and an empty `store.db-wal`, which the next `loop run` reuses. It reads no tracker, so it needs no credential. To act, use the commands: `loop approve`, `loop deny`, `loop answer`, `loop send-back`, `loop resume`.
 - **It is never an agent's.** It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set) with exit 5, as `loop approve` does. Since an agent can unset a variable, `loop operator` is also on the deny list (`operator`), by name and by the launcher's path, and Loop never puts this server in an agent's MCP config. The agent's own server is `loop tool mcp`, a different command.
 
 Exit codes: 1 startup, such as a workflow that does not load, 3 the store cannot be opened, missing or of an older schema, 5 inside an attempt.
+
+After you install a new Loop, restart the MCP server, or the MCP host session that started it. The server checks the store's schema version once, at startup, and keeps running the code it started with, so until it restarts it reads the store with the old Loop.
 
 ## Local config
 

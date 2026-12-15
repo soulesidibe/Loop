@@ -447,6 +447,83 @@ class OperatorViewTest {
             assertEquals(listOf("one", "two"), line.getValue("output").jsonArray.map { it.jsonPrimitive.content })
         }
 
+    /** The lines of the attempt of t-2 in [timeline], by kind. */
+    private fun linesOf(
+        timeline: JsonObject,
+        kind: String,
+    ): JsonObject =
+        timeline
+            .getValue("attempts")
+            .jsonArray
+            .single()
+            .jsonObject
+            .getValue("events")
+            .jsonArray
+            .map { it.jsonObject }
+            .single { it.string("kind") == kind }
+
+    /** A failed hook of t-2 named [hook], a details field, and whose output is [output]. */
+    private fun failedHook(
+        hook: String,
+        output: String,
+    ) = event(
+        "hook_finished",
+        "t-2",
+        "a-2",
+        100,
+        mapOf("hook" to hook, "command" to "./setup.sh", "exit_code" to "1", "output" to output),
+    )
+
+    @Test
+    fun `the timeline cuts a details string and an output line over 2000 characters, and keeps shorter ones whole`() =
+        runTest {
+            val long = "y".repeat(2500)
+            val hook = failedHook("x".repeat(2500), "$long\nshort line\n")
+
+            val timeline = view(source = storeOf(events + hook)).timeline("t-2").getOrThrow()
+
+            val line = linesOf(timeline, "hook_finished")
+            val details = line.string("details")!!
+            assertEquals(2003, details.length, details)
+            assertTrue(details.endsWith("x..."), details.takeLast(10))
+            assertEquals(
+                listOf("y".repeat(2000) + "...", "short line"),
+                line.getValue("output").jsonArray.map { it.jsonPrimitive.content },
+            )
+            // 1997 characters with "hook=" and " exit_code=1": under the limit, kept whole.
+            val short = "b".repeat(1980)
+            val whole = view(source = storeOf(events + failedHook(short, "one\n"))).timeline("t-2").getOrThrow()
+            val wholeDetails = linesOf(whole, "hook_finished").string("details")!!
+            assertTrue(wholeDetails.startsWith("hook=$short ") && wholeDetails.endsWith("exit_code=1"), wholeDetails)
+        }
+
+    @Test
+    fun `a timeline line is redacted before it is cut, so no part of a secret across the cut reaches the reply`() =
+        runTest {
+            val secret = "s3cr3t-" + "k".repeat(40)
+            // The secret starts 30 characters before the cut, so a cut first would leave a part the redactor misses.
+            val line = "z".repeat(1970) + secret + " tail"
+            val redactor = Redactor { it.replace(secret, "[redacted:token]") }
+            val hook = failedHook("x".repeat(1965) + secret, "$line\n")
+            val view =
+                OperatorView(
+                    storeOf(events + hook),
+                    project,
+                    ids,
+                    live,
+                    BudgetsConfig(),
+                    null,
+                    redactor = redactor,
+                    clock = clock,
+                )
+
+            val text = redacted(view.timeline("t-2").getOrThrow(), redactor).toString()
+
+            assertTrue("s3cr3t" !in text && "kkkkk" !in text, "no part of the secret: $text")
+            assertTrue("z".repeat(1970) + "[redacted:token] tail" in text, "the redacted line is whole, under the limit")
+            assertTrue("[redacted:token]" in linesOf(view.timeline("t-2").getOrThrow(), "hook_finished").string("details")!!)
+        }
+
     @Test
     fun `spend today says why the machine config did not read`() =
         runTest {

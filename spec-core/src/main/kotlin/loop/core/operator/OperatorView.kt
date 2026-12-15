@@ -87,8 +87,9 @@ interface OperatorStore {
  * It never writes: it holds no sink, and [store] is read only. Nothing here reads the tracker, so it needs no
  * credential. What an agent wrote in its attempt, a request's action and reason or a question, sits under
  * `from_agent`, apart from the commands that answer it, as one printable line ([PrintableText]) cut to 200
- * characters as in `loop status`. Nothing here redacts: the caller passes the reply through [redacted] before it
- * shows it. [liveRun] is the run the run file names as live, null when none is.
+ * characters as in `loop status`. A details string or an output line of a timeline is redacted then cut to 2000
+ * characters. Nothing else here redacts: the caller passes the reply through [redacted] before it shows it.
+ * [liveRun] is the run the run file names as live, null when none is.
  */
 class OperatorView(
     private val store: OperatorStore,
@@ -101,6 +102,8 @@ class OperatorView(
     private val drainAsked: Boolean = false,
     /** Why the machine config could not be read, null when it could or there is none: then the machine limits are the defaults. */
     private val machineConfigError: String? = null,
+    /** Redacts each details string and output line of a timeline before it is cut, so a cut never splits a secret. */
+    private val redactor: Redactor = Redactor.NONE,
     private val clock: Clock = Clock.System,
 ) {
     /** The runtime snapshot and the counts of what waits for the operator. */
@@ -405,10 +408,22 @@ class OperatorView(
             put("ts", event.ts.toString())
             put("kind", event.kind)
             put("name", definition.traceName(event))
-            put("details", definition.traceDetails(event, TraceContext(fullIds = true, thread = thread)).joinToString(" "))
+            val details = definition.traceDetails(event, TraceContext(fullIds = true, thread = thread)).joinToString(" ")
+            put("details", traceShown(details))
             val output = definition.traceOutput(event)
-            if (output.isNotEmpty()) put("output", JsonArray(output.map(::JsonPrimitive)))
+            if (output.isNotEmpty()) put("output", JsonArray(output.map { JsonPrimitive(traceShown(it)) }))
         }
+
+    /**
+     * [text], a details string or an output line of a timeline, redacted then cut to [TRACE_LINE_SHOWN] characters,
+     * marked with `...` when it was, so one long recorded line cannot fill the MCP host's context. Redacting first
+     * means a cut never leaves part of a secret the redactor would no longer match.
+     */
+    private fun traceShown(text: String): String {
+        val line = redactor.redact(text)
+        val cut = PrintableText.cut(line, TRACE_LINE_SHOWN)
+        return if (cut.length < line.length) cut + "..." else line
+    }
 
     /** [text] as one printable line cut to [REASON_SHOWN] characters, marked with `...` when it was, as in `loop status`. */
     private fun shown(text: String): String {
@@ -470,6 +485,9 @@ class OperatorView(
 
         /** The lines of an attempt, or of an issue outside its attempts, shown in a timeline, the last ones. */
         const val MAX_EVENTS = 200
+
+        /** How much of a details string or an output line of a timeline is shown, enough for a normal trace line. */
+        const val TRACE_LINE_SHOWN = 2000
 
         /** The run level events `loop trace` prints for each run of the issue (m4-10). */
         val DRAIN_KINDS = setOf(RunDraining.name, RunDrained.name)
