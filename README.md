@@ -35,7 +35,7 @@ What works today:
 ## Requirements
 
 - macOS (for `sandbox.kind: seatbelt` and `loop keychain`) or Linux (`sandbox.kind: none`).
-- Java 21 or later, only to build from source or to run the platform independent archive. The one line installer brings its own Java runtime. `bin/loop` uses `runtime/bin/java` inside the install when there is one, then `JAVA_HOME`, then `java` on the `PATH`, and never sets `JAVA_HOME` for your agents. It stops with a message naming the Java it found when that Java is older than 21.
+- No Java for the one line installer, Homebrew or a platform release archive: the archives carry their own Java runtime. Building from source needs a JDK 21 or later, and the platform independent archive needs Java 21 or later. `bin/loop` uses `runtime/bin/java` inside the install when there is one, then `JAVA_HOME`, then `java` on the `PATH`, and never sets `JAVA_HOME` for your agents. It stops with a message naming the Java it found when that Java is older than 21.
 - git.
 - At least one agent CLI: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), or the Antigravity CLI (`agy`) for Gemini via the `acp` runner.
 
@@ -43,7 +43,18 @@ Agents run unattended with their permission prompts off. On macOS, `sandbox.kind
 
 ## Install
 
-On macOS or Linux, arm64 or x64:
+Four ways, the first one the default:
+
+1. [The one line installer](#one-line-installer) (macOS and Linux).
+2. [Homebrew](#homebrew) (optional, Apple Silicon Macs and Linux).
+3. [A release archive](#release-archive), by hand.
+4. [From source](#from-source).
+
+Then write the workflow of a project with `loop init` (see [the quick start](#2-write-workflowmd-with-loop-init)), and run `loop doctor` when something is missing.
+
+### One line installer
+
+On macOS or Linux, arm64 or x64, with no Java, git or Homebrew needed:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/soulesidibe/Loop/main/install.sh | sh
@@ -57,7 +68,45 @@ Settings, all optional: `LOOP_VERSION` installs a given release, such as `0.5.2`
 curl -fsSL https://raw.githubusercontent.com/soulesidibe/Loop/main/install.sh | LOOP_VERSION=0.5.2 sh
 ```
 
+### Homebrew
+
+On Apple Silicon Macs and Linux (Homebrew no longer supports Intel Macs, use the one line installer there):
+
+```sh
+brew install soulesidibe/tap/loop
+```
+
+The formula installs the same platform archive, with its own Java runtime. Always write the full name `soulesidibe/tap/loop`: Homebrew has a cask named `loop`. Stop your runs with `loop stop` before you upgrade:
+
+```sh
+brew upgrade soulesidibe/tap/loop
+```
+
+A run's agents call Loop through its versioned path in Homebrew's `Cellar`, which the upgrade deletes, and Homebrew cannot check for a live run as the installer does.
+
+### Release archive
+
+Download from the [latest release](https://github.com/soulesidibe/Loop/releases/latest) the archive of your platform, `loop-<version>-<os>-<arch>.tar.gz` where `<os>` is `macos` or `linux` and `<arch>` is `arm64` or `x64`, and `SHA256SUMS`. Check the archive against `SHA256SUMS` and its build provenance attestation (the second needs `gh`, signed in):
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing      # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing  # macOS
+gh attestation verify loop-<version>-<os>-<arch>.tar.gz -R soulesidibe/Loop
+```
+
+Then unpack it and put its `bin` folder on your `PATH`:
+
+```sh
+tar -xzf loop-<version>-<os>-<arch>.tar.gz
+export PATH="$PWD/loop-<version>/bin:$PATH"
+loop --version
+```
+
+The archive carries its own Java in `loop-<version>/runtime`. The release also has `loop-<version>.tar.gz` and `loop-<version>.zip`, the same build without a Java runtime, for platforms with no archive of their own: they need Java 21 or later.
+
 ### From source
+
+With a JDK 21 or later and git:
 
 ```sh
 git clone https://github.com/soulesidibe/loop.git
