@@ -1,4 +1,4 @@
-package loop.cli
+package loop.core.operator
 
 import loop.api.AttemptId
 import loop.api.ParkedIssue
@@ -24,14 +24,14 @@ import loop.core.events.Usage
 import loop.core.orchestrator.holdsDrain
 import loop.core.waiting.MergeQueue
 import loop.core.waiting.Wait
-import loop.store.StoredEvent
 import kotlin.time.Instant
 
 /**
  * What `loop status` prints (m1-14, spec 13.3): the issues the live run is working on or will retry, and the
- * waiting (m2-04) and parked issues of the project. Built from the store only, so it works from any terminal.
+ * waiting (m2-04) and parked issues of the project. Built from the store only, so it works from any terminal. Since op-05
+ * it lives in the core, the status part of the read model [OperatorView] serves to `loop operator mcp` too.
  */
-internal data class RuntimeSnapshot(
+data class RuntimeSnapshot(
     val running: List<RunningRow>,
     val retrying: List<RetryingRow>,
     val parked: List<ParkedRow>,
@@ -51,7 +51,7 @@ internal data class RuntimeSnapshot(
  * [IssueBase.SKIP_REASONS], such as `base_missing release/m5`, and no attempt of it started after that skip, nor did the
  * skip end, `candidate_skip_ended`, as when the issue left the candidates.
  */
-internal data class SkippedRow(
+data class SkippedRow(
     val identifier: String,
     val reason: String,
     val since: Instant,
@@ -64,14 +64,14 @@ internal data class SkippedRow(
  * every running attempt, every queued retry of an issue whose attempt ran when the drain began, and every wait that
  * needs no human, by identifier in name order.
  */
-internal data class DrainRow(
+data class DrainRow(
     /** When the run noticed the drain, null while it has not yet: it does at its next poll. */
     val since: Instant?,
     val still: List<String>,
 )
 
 /** The latest `delivery_queue_paused` of the live run with no `delivery_queue_resumed` after it (bl-175). */
-internal data class QueuePauseRow(
+data class QueuePauseRow(
     /** The issue whose CI wait timed out. */
     val issue: String?,
     val reason: String?,
@@ -79,7 +79,7 @@ internal data class QueuePauseRow(
 )
 
 /** The latest `runner_hold_started` of the live run with no `runner_hold_lifted` after it (bl-39). */
-internal data class HoldRow(
+data class HoldRow(
     /** The hold period's number, 1 for the first. */
     val hold: String?,
     val probeAt: String?,
@@ -87,12 +87,12 @@ internal data class HoldRow(
 )
 
 /** An attempt as `loop trace` numbers it: its rank among the issue's attempts, in start order, and its id. */
-internal data class AttemptRef(
+data class AttemptRef(
     val number: Int,
     val id: AttemptId,
 )
 
-internal data class RunningRow(
+data class RunningRow(
     val identifier: String,
     val attempt: AttemptRef,
     val startedAt: Instant,
@@ -115,7 +115,7 @@ internal data class RunningRow(
 )
 
 /** A retry the live run scheduled and has not fired yet; the fields are those of its `retry_scheduled` event. */
-internal data class RetryingRow(
+data class RetryingRow(
     val identifier: String,
     /** The attempt the retry follows, null when none was recorded. */
     val attempt: AttemptRef?,
@@ -128,7 +128,7 @@ internal data class RetryingRow(
     val issueId: String? = null,
 )
 
-internal data class ParkedRow(
+data class ParkedRow(
     val identifier: String,
     /** The attempt that parked the issue, else its latest attempt, null when none was recorded. */
     val attempt: AttemptRef?,
@@ -140,7 +140,7 @@ internal data class ParkedRow(
 )
 
 /** An issue Loop is waiting on (m2-04), from its record in the store. */
-internal data class WaitingRow(
+data class WaitingRow(
     val identifier: String,
     /** The attempt that started the wait, else the issue's latest attempt, null when none was recorded. */
     val attempt: AttemptRef?,
@@ -153,7 +153,7 @@ internal data class WaitingRow(
 )
 
 /** The event kinds [runtimeSnapshot] reads. */
-internal val SNAPSHOT_KINDS: Set<String> =
+val SNAPSHOT_KINDS: Set<String> =
     setOf(
         AttemptStarted.name,
         AttemptFinished.name,
@@ -172,9 +172,10 @@ internal val SNAPSHOT_KINDS: Set<String> =
     ) + DeliveryQueuePaused.QUEUE_KINDS
 
 /**
- * The snapshot of [events] (any kinds, every run of the project), the [parked] and the [waiting] records. Running and
- * retrying only come from [liveRun]'s events: the retry queue lives in the run's memory and dies with it, and
- * an attempt a dead run left open is not running. Null [liveRun] means no run is in progress. Per issue, in seq
+ * The snapshot of [events] (any kinds, every run of the project, in recording order as the store gives them), the
+ * [parked] and the [waiting] records. Running and retrying only come from [liveRun]'s events: the retry queue lives in
+ * the run's memory and dies with it, and an attempt a dead run left open is not running. Null [liveRun] means no run is
+ * in progress. Per issue, in recording
  * order: a started attempt without its `attempt_finished` is running; a `retry_scheduled` is pending until a
  * later `attempt_started`, `retry_dropped` or `issue_parked`; running wins over a pending retry, because a
  * dispatched retry keeps its entry until the attempt ends. A waiting issue is listed as waiting only, whatever its
@@ -186,20 +187,19 @@ internal val SNAPSHOT_KINDS: Set<String> =
  * live run is skipped (Loop-221) while its latest `candidate_skipped` names a base reason, and no attempt started and no
  * `candidate_skip_ended` was recorded since.
  */
-internal fun runtimeSnapshot(
-    events: List<StoredEvent>,
+fun runtimeSnapshot(
+    events: List<RecordedEvent>,
     liveRun: RunId?,
     parked: List<ParkedIssue>,
     waiting: List<Wait> = emptyList(),
     drainAsked: Boolean = false,
 ): RuntimeSnapshot {
-    val ordered = events.sortedBy { it.seq }.map { it.event }
-    val numbers = attemptNumbers(ordered)
+    val numbers = attemptNumbers(events)
     val running = mutableListOf<RunningRow>()
     val retrying = mutableListOf<RetryingRow>()
     val waitingIds = waiting.map { it.issueId }.toSet()
     if (liveRun != null) {
-        ordered
+        events
             .filter { it.runId == liveRun && it.issueId != null && it.issueId !in waitingIds }
             .groupBy { it.issueId }
             .forEach { (_, issueEvents) ->
@@ -223,7 +223,7 @@ internal fun runtimeSnapshot(
                     return@forEach
                 }
                 pendingRetry(issueEvents)?.let { retry ->
-                    val latest = ordered.lastOrNull { it.kind == AttemptStarted.name && it.issueId == retry.issueId }
+                    val latest = events.lastOrNull { it.kind == AttemptStarted.name && it.issueId == retry.issueId }
                     retrying +=
                         RetryingRow(
                             identifier = retry.issueIdentifier ?: retry.issueId.orEmpty(),
@@ -242,7 +242,7 @@ internal fun runtimeSnapshot(
         waiting
             .sortedWith(compareBy({ it.since }, { it.issueId }))
             .map { record ->
-                val latest = ordered.lastOrNull { it.kind == AttemptStarted.name && it.issueId == record.issueId }
+                val latest = events.lastOrNull { it.kind == AttemptStarted.name && it.issueId == record.issueId }
                 val attempt = (record.attemptId ?: latest?.attemptId)?.let(numbers::get)
                 WaitingRow(record.identifier, attempt, record.reason.wire, record.since, places[record.issueId], record.issueId)
             }
@@ -250,21 +250,21 @@ internal fun runtimeSnapshot(
         parked
             .sortedWith(compareBy({ it.parkedAt }, { it.issueId }))
             .map { record ->
-                val parkedBy = ordered.lastOrNull { it.kind == IssueParked.name && it.issueId == record.issueId && it.attemptId != null }
-                val latest = ordered.lastOrNull { it.kind == AttemptStarted.name && it.issueId == record.issueId }
+                val parkedBy = events.lastOrNull { it.kind == IssueParked.name && it.issueId == record.issueId && it.attemptId != null }
+                val latest = events.lastOrNull { it.kind == AttemptStarted.name && it.issueId == record.issueId }
                 val attempt = (parkedBy?.attemptId ?: latest?.attemptId)?.let(numbers::get)
                 ParkedRow(record.identifier, attempt, record.reason.wire, record.state, record.parkedAt, record.issueId)
             }
-    val queuePause = liveRun?.let { queuePauseOf(ordered, it) }
+    val queuePause = liveRun?.let { queuePauseOf(events, it) }
     return RuntimeSnapshot(
         running.sortedBy { it.startedAt },
         retrying.sortedBy { it.dueAt.orEmpty() },
         parkedRows,
         waitingRows,
-        liveRun?.let { holdOf(ordered, it) },
+        liveRun?.let { holdOf(events, it) },
         queuePause,
-        liveRun?.let { drainOf(ordered, it, drainAsked, running, retrying, waiting, queuePause != null) },
-        liveRun?.let { skippedOf(ordered, it) }.orEmpty(),
+        liveRun?.let { drainOf(events, it, drainAsked, running, retrying, waiting, queuePause != null) },
+        liveRun?.let { skippedOf(events, it) }.orEmpty(),
     )
 }
 
