@@ -179,7 +179,13 @@ class DoctorCommand(
         lines += secrets
         if (path != null) {
             lines +=
-                workflowLines(path, scope, gitFailed = git.status == Status.FAIL, secretsFailed = secrets.any { it.status == Status.FAIL })
+                workflowLines(
+                    path,
+                    scope,
+                    gitFailed = git.status == Status.FAIL,
+                    gitMissing = machine.tool("git") == null,
+                    secretsFailed = secrets.any { it.status == Status.FAIL },
+                )
         }
         if (draft != null) lines += runnerLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
@@ -238,7 +244,9 @@ class DoctorCommand(
 
     /**
      * Loop-446: [toolLine] for git, which must be [CloneGitVersion.MINIMUM] or later when the workflow uses clone workspaces
-     * ([clone]), read with the parsing of the clone steps and of the startup check of `loop run`.
+     * ([clone]), read with the parsing of the clone steps and of the startup check of `loop run`. A version the doctor
+     * cannot read here (`git --version` slow, or a warning before its version line) only warns: the workflow line runs
+     * the startup check of `loop run`, which reads `git version` its own way and decides.
      */
     private fun gitLine(
         machine: DoctorMachine,
@@ -252,18 +260,15 @@ class DoctorCommand(
         if (CloneGitVersion.problem(version.orEmpty()) == null) {
             return DoctorLine(Status.OK, "git", "$found, $minimum or later as clone workspaces need")
         }
-        val why =
-            if (CloneGitVersion.parse(version.orEmpty()) == null) {
-                "a version clone workspaces cannot read, and they need $minimum or later"
-            } else {
-                "under $minimum, the minimum of clone workspaces, which turn lazy fetch off"
-            }
-        return DoctorLine(
-            Status.FAIL,
-            "git",
-            "$found, $why",
-            "install git $minimum or later and put it first on the PATH of the shell that starts loop run",
-        )
+        if (CloneGitVersion.parse(version.orEmpty()) == null) {
+            return DoctorLine(
+                Status.WARN,
+                "git",
+                "$found, a version the doctor cannot read, and clone workspaces need $minimum or later",
+                "check that git --version prints git version $minimum or later; the workflow line reads it as loop run does",
+            )
+        }
+        return DoctorLine(Status.FAIL, "git", "$found, under $minimum, the minimum of clone workspaces, which turn lazy fetch off", GIT_FIX)
     }
 
     /**
@@ -407,13 +412,15 @@ class DoctorCommand(
 
     /**
      * The workflow at [path] through the startup checks of `loop run`, the same [StartupChecks], then one read only
-     * request to each of its trackers once it passed. When [gitFailed] or [secretsFailed], a failure points at the git
-     * line or the secret lines, whose fix is the one the startup checks wait for.
+     * request to each of its trackers once it passed. A failure points at the line whose fix the startup checks wait for:
+     * the git line when it failed and the failure is git's (git [gitMissing], or the refusal of an older git), then the
+     * secret lines when [secretsFailed]. A refusal of git with no failed git line names the fix itself.
      */
     private fun workflowLines(
         path: Path,
         scope: RedactorScope,
         gitFailed: Boolean,
+        gitMissing: Boolean,
         secretsFailed: Boolean,
     ): List<DoctorLine> {
         val shown = runCatching { path.toRealPath() }.getOrDefault(path)
@@ -422,9 +429,11 @@ class DoctorCommand(
             try {
                 host.openProject(path.toString(), Access.WRITE, scope, startup::load)
             } catch (e: StartupFailure) {
+                val refused = CloneGitVersion.REFUSAL in e.sentence
                 val fix =
                     when {
-                        gitFailed -> "fix the git line above first"
+                        gitFailed && (gitMissing || refused) -> "fix the git line above first"
+                        refused -> GIT_FIX
                         secretsFailed -> "fix the secret lines above first"
                         else -> "edit $shown as the message says"
                     }
@@ -602,6 +611,9 @@ class DoctorCommand(
         const val DEFAULT_WORKFLOW = "WORKFLOW.md"
         const val GITHUB = "github"
         const val CAFFEINATE = "caffeinate"
+
+        /** Loop-446: the fix of a git older than clone workspaces need, on the git line or the workflow line. */
+        val GIT_FIX = "install git ${CloneGitVersion.MINIMUM} or later and put it first on the PATH of the shell that starts loop run"
 
         /** What a secret under [SecretRedactor.MIN_SECRET_LENGTH] characters is, as the warning of `loop run` says. */
         const val SHORT = "under ${SecretRedactor.MIN_SECRET_LENGTH} characters, so Loop does not redact it"
