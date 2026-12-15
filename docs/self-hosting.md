@@ -20,6 +20,7 @@ Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). T
    - [Sleep while work runs](#sleep-while-work-runs)
    - [Network loss](#network-loss)
    - [Gradle daemons per Attempt](#gradle-daemons-per-attempt)
+   - [A push to your phone](#a-push-to-your-phone)
    - [Approvals in the middle of a run](#approvals-in-the-middle-of-a-run)
      - [The guard model](#the-guard-model)
      - [Shadow mode](#shadow-mode)
@@ -321,6 +322,26 @@ Notes:
 - `agent.env` replaces a `GRADLE_OPTS` the host may set. Put JVM settings for the daemon in `gradle.properties` (`org.gradle.jvmargs`) instead.
 - To see an Attempt's daemons, run `./gradlew --status` in its workspace with the same `GRADLE_OPTS`. Without it, `--status` lists the shared pool.
 - `--no-daemon` in the prompt was not chosen: it relies on the agent remembering it and costs a cold JVM on every build.
+
+### A push to your phone
+
+Loop tells you it needs you through the human channel: one line on the `loop run` terminal, and `hooks.on_human_needed`, run once per notice with the notice in `LOOP_NOTICE_*` variables and as JSON on its stdin. Loop's own `WORKFLOW.md` shows a `terminal-notifier` popup, which you only see at that Mac. GitHub sends you no notification for what Loop does with your own token, so to hear about a notice away from the Mac, make the hook push it to your phone. The push is one way: you reply on GitHub, with a `loop:` comment on the issue, or with `loop approve` and the other commands over SSH.
+
+[`docs/examples/notify/ntfy-push.sh`](examples/notify/ntfy-push.sh) sends each notice through [ntfy](https://ntfy.sh): the identifier and the event as the title, the reason and the next command as the body, and a link a tap opens, the pull request when the notice has one, else the issue. Install the ntfy app on your phone, subscribe to a topic of your own with a name nobody guesses, copy the script out of Loop, into your home for example, and point the hook at it:
+
+```yaml
+hooks:
+  on_human_needed: sh "$HOME/bin/ntfy-push.sh" https://ntfy.sh/your-topic https://github.com/you/repo/issues
+```
+
+The second argument, optional, is the issues URL of a GitHub tracker: the script adds the number that ends the identifier, `Loop-259` giving `.../issues/259`. Leave it out for a files tracker, whose notices then link only to a pull request.
+
+The token stays out of the script, of `WORKFLOW.md` and of the hook's arguments. A public topic needs none. For a topic that needs one, a self hosted ntfy server or a reserved topic, the script reads it from:
+
+- **The login Keychain,** the item `loop-ntfy`, which you add once with `security add-generic-password -a "$USER" -s loop-ntfy -w` (it prompts for the value). The hook runs on the host, never in a sandbox, so `security` reads your login keychain. Loop's own keychain file, which holds the tracker token, is not for this item: Loop reads that one itself, and no hook does.
+- **Or `NTFY_TOKEN`,** in the environment of `loop run`, listed in `hooks.env_allow: [NTFY_TOKEN]`. A hook gets no other host variable, and Loop drops a listed name that `WORKFLOW.md` writes anywhere as `$NTFY_TOKEN`, so never write it in the hook line (see [hook environment](spec-decisions.md#hook-environment-extension-m5-12)).
+
+curl gets the token on its stdin as a config line, never as an argument, so `ps` never shows it. A push that fails exits non zero: Loop records `hook_failed` and the run goes on. `NtfyPushExampleTest` runs the script against a local stand in server. A Telegram bot that only sends works the same way, a `curl` to its `sendMessage` method with the bot token read from the Keychain.
 
 ### Approvals in the middle of a run
 

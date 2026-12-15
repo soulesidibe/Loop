@@ -25,7 +25,7 @@ import kotlin.io.path.deleteRecursively
  * The clone's config belongs to the agent, so every git command here runs through [git], with Loop's pins on its
  * command line (no hook, no fsmonitor), the minimal environment and lazy fetch off. Loop never reads a ref of the clone
  * to choose a base, a diff base or a push target: it passes commit ids it resolved in the project. Lazy fetch off needs
- * git 2.45 or later, so [create] and [reuse] refuse an older git (bl-246).
+ * git 2.45 or later, so [create] and [reuse] refuse an older git (bl-246), and so does [projectProblem] (Loop-446).
  *
  * In the project Loop writes three refs only: `refs/heads/loop/<key>` at an imported commit ([import]),
  * `refs/loop/workspace/<key>` at the start commit of a live clone ([keepRef]), and `refs/loop/base/<base>`, which the
@@ -387,31 +387,15 @@ class WorkspaceClones(
     }
 
     /**
-     * Fails with an [IOException] naming the version found and the minimum when the installed git is older than
-     * [MIN_GIT], which ignores `GIT_NO_LAZY_FETCH`, so an agent's promisor could run from Loop's own git (bl-246). Only the
-     * leading numbers of `git version` count, since the line can end with a vendor suffix. A version that passed is not
-     * read again.
+     * Fails with an [IOException] naming the version found and the minimum when the installed git cannot run clone
+     * workspaces ([CloneGitVersion]), so an agent's promisor could run from Loop's own git (bl-246). A version that
+     * passed is not read again.
      */
     private fun requireGitVersion(cancellation: WorkspaceGit.Cancellation?) {
         if (gitChecked) return
         val outcome = git.run(projectDir, "version", cancellation = cancellation)
         check(outcome, "read the git version")
-        val line =
-            outcome.stdout
-                .trim()
-                .lineSequence()
-                .firstOrNull()
-                .orEmpty()
-        val found =
-            GIT_VERSION.find(line)?.destructured?.let { (major, minor, patch) ->
-                listOf(major.toInt(), minor.toInt(), patch.ifEmpty { "0" }.toInt())
-            } ?: throw IOException("clone workspaces need git $MIN_GIT_TEXT or later, and git printed \"${line.take(SHOWN_MAX)}\"")
-        val older = found.zip(MIN_GIT).firstOrNull { (a, b) -> a != b }?.let { (a, b) -> a < b } ?: false
-        if (older) {
-            throw IOException(
-                "clone workspaces need git $MIN_GIT_TEXT or later, which can turn lazy fetch off, and found git ${found.joinToString(".")}",
-            )
-        }
+        CloneGitVersion.problem(outcome.stdout)?.let { throw IOException(it) }
         gitChecked = true
     }
 
@@ -565,7 +549,9 @@ class WorkspaceClones(
         /**
          * m5-17: why [workflow] cannot run in clone mode, as a preflight sentence, or null when it can or runs in `hooks`
          * mode: the folder of `WORKFLOW.md` must be the top of a usable git repository, since a `.git` there, even an
-         * empty folder or a stale file, makes `clone` the default.
+         * empty folder or a stale file, makes `clone` the default. Loop-446: and git must be one clone workspaces can run
+         * on ([CloneGitVersion]), so `loop run` and `loop doctor` refuse an older git before any dispatch, not when the
+         * first clone is made.
          */
         fun projectProblem(
             workflow: WorkflowFile,
@@ -583,10 +569,30 @@ class WorkspaceClones(
             val top = git.run(folder, "rev-parse", "--show-toplevel")
             val found = top.stdout.trim().takeIf { top.code == 0 && it.isNotEmpty() }
             val real = runCatching { folder.toRealPath() }.getOrNull()
-            if (found != null && real != null && runCatching { Path.of(found).toRealPath() }.getOrNull() == real) return null
-            val why = if (found == null) top.firstLine() else "git finds the repository at $found"
-            return "workspace.git is clone, the default when the folder of WORKFLOW.md has a .git, and $folder is not a usable " +
-                "git repository: $why; repair it, or write workspace.git: hooks"
+            if (found == null || real == null || runCatching { Path.of(found).toRealPath() }.getOrNull() != real) {
+                val why = if (found == null) top.firstLine() else "git finds the repository at $found"
+                return "workspace.git is clone, the default when the folder of WORKFLOW.md has a .git, and $folder is not a usable " +
+                    "git repository: $why; repair it, or write workspace.git: hooks"
+            }
+            return gitVersionProblem(folder, git)
+        }
+
+        /**
+         * Loop-446: why the git [git] runs cannot run clone workspaces, with the fix, or null when it can. No fallback to
+         * `hooks` is offered: an older git ignores `GIT_NO_LAZY_FETCH` there too.
+         */
+        private fun gitVersionProblem(
+            folder: Path,
+            git: WorkspaceGit,
+        ): String? {
+            val version = git.run(folder, "version")
+            val problem =
+                if (version.code == 0) {
+                    CloneGitVersion.problem(version.stdout)
+                } else {
+                    "${CloneGitVersion.REFUSAL}, and git version failed: ${version.firstLine()}"
+                }
+            return problem?.let { "$it; install git ${CloneGitVersion.MINIMUM} or later on the PATH of the shell that starts loop run" }
         }
 
         /** The branch of the workspace [key], the one a verified commit is pushed to: `loop/<key>`. */
@@ -653,14 +659,6 @@ class WorkspaceClones(
         private val COMMIT_ID = Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
         private const val SHA256_LENGTH = 64
-
-        /** The first git that honours `GIT_NO_LAZY_FETCH`, which every git Loop runs in a clone sets (bl-246). */
-        private val MIN_GIT = listOf(2, 45, 0)
-
-        private val MIN_GIT_TEXT = MIN_GIT.joinToString(".")
-
-        /** The leading numbers of `git version`, such as `git version 2.54.0 (Apple Git-157)`. */
-        private val GIT_VERSION = Regex("""^git version (\d+)\.(\d+)(?:\.(\d+))?""")
 
         private const val SHOWN_MAX = 80
 
