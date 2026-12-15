@@ -782,6 +782,42 @@ class WorkspaceClonesTest {
         assertContains(staleProblem, "repair it, or write workspace.git: hooks")
     }
 
+    @Test
+    fun `Loop-446 the preflight problem refuses a git older than 2_45_0 in a usable repository, naming both versions and the fix`() {
+        val problem = WorkspaceClones.projectProblem(project, reporting("git version 2.43.0")).orEmpty()
+
+        assertEquals(
+            "clone workspaces need git 2.45.0 or later, which can turn lazy fetch off, and found git 2.43.0; " +
+                "install git 2.45.0 or later on the PATH of the shell that starts loop run",
+            problem,
+        )
+        assertContains(
+            WorkspaceClones.projectProblem(project, reporting("no version here")).orEmpty(),
+            "clone workspaces need git 2.45.0 or later, and git printed \"no version here\"; install git 2.45.0 or later",
+        )
+    }
+
+    @Test
+    fun `Loop-446 the preflight problem passes git 2_45_0 exactly, a newer git and a vendor suffix`() {
+        assertEquals(null, WorkspaceClones.projectProblem(project, reporting("git version 2.45.0")))
+        assertEquals(null, WorkspaceClones.projectProblem(project, reporting("git version 2.45")))
+        assertEquals(null, WorkspaceClones.projectProblem(project, reporting("git version 3.0.0")))
+        assertEquals(null, WorkspaceClones.projectProblem(project, reporting("git version 2.54.0 (Apple Git-157)")))
+    }
+
+    @Test
+    fun `Loop-446 the git version is read by one parser, leading numbers only`() {
+        assertEquals(listOf(2, 43, 0), CloneGitVersion.parse("git version 2.43.0\n"))
+        assertEquals(listOf(2, 45, 0), CloneGitVersion.parse("git version 2.45"))
+        assertEquals(listOf(2, 54, 0), CloneGitVersion.parse("git version 2.54.0 (Apple Git-157)"))
+        assertEquals(listOf(2, 50, 1), CloneGitVersion.parse("git version 2.50.1.windows.1"))
+        assertEquals(null, CloneGitVersion.parse("git version 99999999999.0.0"))
+        assertEquals(null, CloneGitVersion.parse(""))
+        assertEquals(null, CloneGitVersion.problem("git version 2.45.0"))
+        assertContains(CloneGitVersion.problem("git version 2.44.9").orEmpty(), "found git 2.44.9")
+        assertContains(CloneGitVersion.problem("git version 1.99.99").orEmpty(), "found git 1.99.99")
+    }
+
     private companion object {
         const val HISTORY = 30
 
