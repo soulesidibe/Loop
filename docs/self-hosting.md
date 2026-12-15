@@ -81,7 +81,7 @@ The version shows in three places:
 
 Loop needs Java 21 or later, whether it runs in a terminal or not. Before starting the Java it found, `bin/loop` reads `JAVA_VERSION` from the `release` file of that Java's home, and when it is older than 21 stops with exit code 1 and a message such as `Loop needs Java 21 or later, found 17.0.2 at /path/to/jdk/bin/java (from JAVA_HOME)`, where the source is `runtime`, `JAVA_HOME` or `PATH`. A Java with no `release` file in its home, such as the macOS `/usr/bin/java` stub, starts without the check.
 
-On Java 21 the terminal library loads JNA, which unpacks its native library into the `jna` folder of `TMPDIR`, the attempt's own temporary folder under a sandbox, unless `jna.tmpdir` is set, for example in `LOOP_OPTS`. Java 22 and later do without JNA.
+On Java 21 the terminal library loads JNA, which unpacks its native library into the `jna` folder of `TMPDIR`, the attempt's own temporary folder under a sandbox, unless `jna.tmpdir` is set, for example in `LOOP_OPTS`. Java 25 and later, such as the bundled runtime, do without JNA.
 
 ## Known limits
 
