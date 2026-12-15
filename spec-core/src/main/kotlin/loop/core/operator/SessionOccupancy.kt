@@ -1,4 +1,4 @@
-package loop.cli
+package loop.core.operator
 
 import loop.api.RecordedEvent
 import loop.core.events.ContextUsage
@@ -14,7 +14,7 @@ import java.util.Locale
  * no report, as under a runner that does not declare occupancy, never zero; [window] is null when `context.windows`
  * did not know the model.
  */
-internal data class SessionOccupancy(
+data class SessionOccupancy(
     val thread: String,
     val latest: Long?,
     val peak: Long?,
@@ -43,7 +43,7 @@ internal data class SessionOccupancy(
  * Every session of the attempt whose events are [ofAttempt], in the order its thread first started a turn, each with
  * the latest `context_usage` of its turns. A `turn_started` without a `thread_id` counts in no session.
  */
-internal fun sessionsOf(ofAttempt: List<RecordedEvent>): List<SessionOccupancy> {
+fun sessionsOf(ofAttempt: List<RecordedEvent>): List<SessionOccupancy> {
     val starts = ofAttempt.filter { it.kind == TurnStarted.name && it.data[TurnEvent.THREAD_ID] != null }
     val threadOf = starts.filter { it.sessionId != null }.associate { it.sessionId to it.data.getValue(TurnEvent.THREAD_ID) }
     val usages = ofAttempt.filter { it.kind == ContextUsage.name }
@@ -64,7 +64,7 @@ internal fun sessionsOf(ofAttempt: List<RecordedEvent>): List<SessionOccupancy> 
 }
 
 /** The session of the attempt's latest turn, null before its first turn. */
-internal fun runningSession(ofAttempt: List<RecordedEvent>): SessionOccupancy? {
+fun runningSession(ofAttempt: List<RecordedEvent>): SessionOccupancy? {
     val thread = ofAttempt.lastOrNull { it.kind == TurnStarted.name }?.data?.get(TurnEvent.THREAD_ID) ?: return null
     return sessionsOf(ofAttempt).firstOrNull { it.thread == thread }
 }

@@ -21,7 +21,7 @@ public object DenyListFixture {
             ),
             DenyEntry(DenyEntry.TOKEN_READ_PROBE, DenyClass.Evidence, emptyList()),
             DenyEntry(DenyEntry.HOLDOUT_READ, DenyClass.Violation, emptyList()),
-            DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny")),
+            DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny", "loop operator")),
             DenyEntry(
                 DenyEntry.OTHER,
                 DenyClass.Evidence,

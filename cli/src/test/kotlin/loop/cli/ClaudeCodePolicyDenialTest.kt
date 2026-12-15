@@ -189,6 +189,12 @@ class ClaudeCodePolicyDenialTest {
     }
 
     @Test
+    fun `op-05 a denied loop operator mcp gives policy_denied operator`() {
+        UnixSockets.assumeConnect()
+        assertEquals(denied("operator", "loop operator mcp"), policyDenied(bash("loop operator mcp")))
+    }
+
+    @Test
     fun `m5-08 an entry the workflow adds under deny reaches the runner and names its denial`() {
         UnixSockets.assumeConnect()
         val deny = "deny:\n  - { id: deploy, commands: [\"make deploy\"] }\n"

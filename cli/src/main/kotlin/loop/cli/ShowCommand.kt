@@ -21,6 +21,8 @@ import loop.core.events.CheckFinished
 import loop.core.events.RunnerOutput
 import loop.core.events.SessionRotated
 import loop.core.events.Usage
+import loop.core.operator.SessionOccupancy
+import loop.core.operator.sessionsOf
 import loop.core.orchestrator.attemptFile
 import loop.core.orchestrator.attemptsFolder
 import loop.core.trackers.IssueIdDisplay
