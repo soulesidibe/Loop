@@ -133,9 +133,17 @@ class OperatorMcpServerTest {
                     .getValue("tools")
                     .jsonArray
                     .map { it.jsonObject }
-            assertEquals(listOf("issue_timeline", "spend_today", "status", "waits"), tools.map { it.getValue("name").jsonPrimitive.content }.sorted())
+            assertEquals(
+                listOf("issue_timeline", "spend_today", "status", "waits"),
+                tools.map { it.getValue("name").jsonPrimitive.content }.sorted(),
+            )
             tools.forEach { tool ->
-                val hint = tool["annotations"]?.jsonObject?.get("readOnlyHint")?.jsonPrimitive?.boolean
+                val hint =
+                    tool["annotations"]
+                        ?.jsonObject
+                        ?.get("readOnlyHint")
+                        ?.jsonPrimitive
+                        ?.boolean
                 assertEquals(true, hint, "$tool")
             }
         }
@@ -159,7 +167,7 @@ class OperatorMcpServerTest {
 
             val reply = call("issue_timeline")
             assertTrue(reply.isError(), "$reply")
-            assertEquals("issue is required, a string, such as t-1 or #42.", reply.text())
+            assertEquals("issue is required, a string, such as t-1.", reply.text())
             assertTrue(call("issue_timeline", """{"issue":7}""").isError())
             assertEquals(emptyList(), calls.toList())
         }

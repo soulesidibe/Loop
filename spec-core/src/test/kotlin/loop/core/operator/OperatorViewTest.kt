@@ -146,7 +146,13 @@ class OperatorViewTest {
 
             override suspend fun parked(projectId: ProjectId) = Result.success(parked.filter { it.projectId == projectId })
 
-            override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = Result.success(waits.filter { it.projectId == projectId })
+            override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> =
+                Result.success(
+                    waits.filter {
+                        it.projectId ==
+                            projectId
+                    },
+                )
 
             override suspend fun attemptRowsSince(
                 projectId: ProjectId,
@@ -169,14 +175,27 @@ class OperatorViewTest {
             val status = view().status().getOrThrow()
 
             assertEquals("live-run", status.string("run"))
-            val running = status.getValue("running").jsonArray.single().jsonObject
+            val running =
+                status
+                    .getValue("running")
+                    .jsonArray
+                    .single()
+                    .jsonObject
             assertEquals("t-1", running.string("issue"))
             assertEquals("a-1", running.string("attempt_id"))
             assertEquals(1, running.getValue("turns").jsonPrimitive.int)
             assertEquals(1200, running.getValue("tokens").jsonPrimitive.long)
             assertEquals(listOf("t-2", "t-3"), status.getValue("waiting").jsonArray.map { it.jsonObject.string("issue") })
             assertEquals(listOf("approval", "ask"), status.getValue("waiting").jsonArray.map { it.jsonObject.string("reason") })
-            assertEquals("max_attempts", status.getValue("parked").jsonArray.single().jsonObject.string("reason"))
+            assertEquals(
+                "max_attempts",
+                status
+                    .getValue("parked")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+                    .string("reason"),
+            )
             // The approval, the question and the mid-run request.
             assertEquals(3, status.getValue("waiting_for_you").jsonPrimitive.int)
             assertEquals(1, status.getValue("approval_requests").jsonPrimitive.int)
@@ -192,10 +211,20 @@ class OperatorViewTest {
             assertEquals(true, approval.getValue("for_you").jsonPrimitive.boolean)
             assertEquals("Blue or red?", ask.string("question"))
             assertEquals("loop answer", ask.string("answer_with"))
-            val park = waits.getValue("parked").jsonArray.single().jsonObject
+            val park =
+                waits
+                    .getValue("parked")
+                    .jsonArray
+                    .single()
+                    .jsonObject
             assertEquals("t-4", park.string("issue"))
             assertEquals("max_attempts", park.string("reason"))
-            val request = waits.getValue("approval_requests").jsonArray.single().jsonObject
+            val request =
+                waits
+                    .getValue("approval_requests")
+                    .jsonArray
+                    .single()
+                    .jsonObject
             assertEquals("3f9a1c2e", request.string("id"))
             assertEquals("registry.npmjs.org (ports 443 and 80)", request.string("action"))
             assertEquals("npm install needs it", request.string("reason"))
@@ -209,14 +238,36 @@ class OperatorViewTest {
             val timeline = view().timeline("t-2").getOrThrow()
 
             assertEquals("t-2", timeline.string("issue"))
-            val attempt = timeline.getValue("attempts").jsonArray.single().jsonObject
+            val attempt =
+                timeline
+                    .getValue("attempts")
+                    .jsonArray
+                    .single()
+                    .jsonObject
             assertEquals(1, attempt.getValue("number").jsonPrimitive.int)
             assertEquals("a-2", attempt.string("attempt_id"))
             assertEquals("succeeded", attempt.string("outcome"))
-            val running = view().timeline("t-1").getOrThrow().getValue("attempts").jsonArray.single().jsonObject
+            val running =
+                view()
+                    .timeline("t-1")
+                    .getOrThrow()
+                    .getValue("attempts")
+                    .jsonArray
+                    .single()
+                    .jsonObject
             assertEquals("running", running.string("outcome"))
-            assertTrue(running.getValue("events").jsonArray.any { it.jsonObject.string("kind") == "approval_requested_mid_run" }, "$running")
-            assertEquals(0, view().timeline("nothing").getOrThrow().getValue("attempts").jsonArray.size)
+            assertTrue(
+                running.getValue("events").jsonArray.any { it.jsonObject.string("kind") == "approval_requested_mid_run" },
+                "$running",
+            )
+            assertEquals(
+                0,
+                view()
+                    .timeline("nothing")
+                    .getOrThrow()
+                    .getValue("attempts")
+                    .jsonArray.size,
+            )
         }
 
     @Test
@@ -243,7 +294,8 @@ class OperatorViewTest {
         runTest {
             val broken =
                 object : OperatorStore by store {
-                    override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = Result.failure(IllegalStateException("locked"))
+                    override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> =
+                        Result.failure(IllegalStateException("locked"))
                 }
 
             assertEquals("locked", view(source = broken).waits().exceptionOrNull()?.message)
