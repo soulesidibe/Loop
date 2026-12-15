@@ -1,8 +1,8 @@
 # Loop
 
-Loop runs coding agents such as Claude Code, Codex, and Gemini on your GitHub issues, checks each result with checks the agent did not write, and opens a pull request only when the evidence holds.
+Loop runs coding agents such as Claude Code, Codex, and Gemini on your GitHub issues, checks each result with checks the agent did not write, and delivers it only when the evidence holds, as a pull request or after your approval.
 
-Loop is an issue execution harness written in Kotlin. It takes issues that are ready for an agent from one or more trackers (GitHub issues, or Markdown files in your repository), runs one agent per issue in its own workspace, and delivers a verified result as a pull request or holds it for your approval.
+Loop is an issue execution harness written in Kotlin. It takes issues that are ready for an agent from one or more trackers (GitHub issues, or Markdown files in your repository), runs one agent per issue in its own workspace, and records every attempt, event, token, and dollar in a local store.
 
 Loop is not a coding agent. It drives those agents (Gemini via the Antigravity CLI, `agy`), and never does the work of an issue itself.
 
