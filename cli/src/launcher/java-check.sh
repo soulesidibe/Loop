@@ -11,11 +11,17 @@ else
     loop_java_source=PATH
     loop_java_path=$( command -v java )
 fi
-# Follow symlinks (a java on the PATH is often one) to the java inside its home, at most 40 links deep.
+# Follow symlinks (a java on the PATH is often one) to the java inside its home, at most 40 links deep. With no
+# readlink on the PATH, the target comes from `ls -ld`, as the lookup of APP_HOME above reads it.
 loop_java_bin=$loop_java_path
 loop_java_links=0
 while [ -h "$loop_java_bin" ] && [ "$loop_java_links" -lt 40 ] ; do
-    loop_java_link=$( readlink "$loop_java_bin" )
+    if command -v readlink > /dev/null 2>&1 ; then
+        loop_java_link=$( readlink "$loop_java_bin" )
+    else
+        loop_java_link=$( ls -ld "$loop_java_bin" )
+        loop_java_link=${loop_java_link#*' -> '}
+    fi
     case $loop_java_link in
       /*) loop_java_bin=$loop_java_link ;;
       *)  loop_java_bin=${loop_java_bin%/*}/$loop_java_link ;;
