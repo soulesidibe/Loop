@@ -590,7 +590,7 @@ class WorkspaceClones(
                 if (version.code == 0) {
                     CloneGitVersion.problem(version.stdout)
                 } else {
-                    "clone workspaces need git ${CloneGitVersion.MINIMUM} or later, and git version failed: ${version.firstLine()}"
+                    "${CloneGitVersion.REFUSAL}, and git version failed: ${version.firstLine()}"
                 }
             return problem?.let { "$it; install git ${CloneGitVersion.MINIMUM} or later on the PATH of the shell that starts loop run" }
         }

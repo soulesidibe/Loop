@@ -74,7 +74,7 @@ class DoctorCommandTest {
         javaFeature: Int = 25,
         freeBytes: Long = 100 * GB,
         tools: Set<String> = setOf("git", "caffeinate"),
-        gitVersion: String = "git version 1.0",
+        gitVersion: String? = "git version 1.0",
     ): DoctorMachine =
         DoctorMachine(
             javaVersion = "$javaFeature.0.1",
@@ -305,16 +305,34 @@ class DoctorCommandTest {
     }
 
     @Test
-    fun `Loop-446 a git version clone workspaces cannot read fails the git line of a clone workflow`() {
+    fun `Loop-446 a git version the doctor cannot read only warns in clone mode, and the workflow line decides`() {
         fixture.writeWorkflow(git = "clone")
         TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
 
-        val result = doctor(machine = machine(gitVersion = "something else"))
+        for (version in listOf("warning: something first", null)) {
+            val result = doctor(machine = machine(gitVersion = version))
 
-        assertTrue(
-            result.line("git").startsWith("fail  git: something else at /usr/bin/git, a version clone workspaces cannot read"),
-            result.output,
-        )
+            assertEquals(0, result.statusCode, result.output)
+            val line = result.line("git")
+            assertTrue(line.startsWith("warn  git: ${version ?: "no version"} at /usr/bin/git, a version the doctor cannot read"), line)
+            assertContains(line, "clone workspaces need 2.45.0 or later")
+            assertTrue(result.line("workflow").startsWith("ok    workflow: "), result.output)
+        }
+    }
+
+    @Test
+    fun `Loop-446 an older git does not take over the fix of a workflow that fails for another reason`() {
+        // m5-20: the startup preflight refuses a workflow with no sandbox block, before the clone checks.
+        fixture.writeWorkflow(git = "clone", sandbox = null)
+        TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
+
+        val result = doctor(fixture.workflow.toString(), machine = machine(gitVersion = "git version 2.43.0"))
+
+        assertEquals(1, result.statusCode, result.output)
+        assertTrue(result.line("git").startsWith("fail  git: "), result.output)
+        val line = result.line("workflow")
+        assertContains(line, "sandbox")
+        assertContains(line, "Fix: edit ${fixture.workflow.toRealPath()} as the message says.")
     }
 
     @Test

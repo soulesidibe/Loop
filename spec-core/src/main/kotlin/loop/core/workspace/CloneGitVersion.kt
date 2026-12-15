@@ -17,7 +17,8 @@ object CloneGitVersion {
 
     private const val SHOWN_MAX = 80
 
-    private val NEED = "clone workspaces need git $MINIMUM or later"
+    /** How every refusal of an older or unreadable git starts, so a reader can tell it from other failures. */
+    val REFUSAL: String = "clone workspaces need git $MINIMUM or later"
 
     /**
      * The version in the first line of [output], what `git version` printed, as major, minor and patch, a missing patch
@@ -34,10 +35,10 @@ object CloneGitVersion {
      * its first line holds no version. Null when it can.
      */
     fun problem(output: String): String? {
-        val found = parse(output) ?: return "$NEED, and git printed \"${firstLine(output).take(SHOWN_MAX)}\""
+        val found = parse(output) ?: return "$REFUSAL, and git printed \"${firstLine(output).take(SHOWN_MAX)}\""
         val older = found.zip(MIN).firstOrNull { (a, b) -> a != b }?.let { (a, b) -> a < b } ?: false
         if (!older) return null
-        return "$NEED, which can turn lazy fetch off, and found git ${found.joinToString(".")}"
+        return "$REFUSAL, which can turn lazy fetch off, and found git ${found.joinToString(".")}"
     }
 
     private fun firstLine(output: String): String =
