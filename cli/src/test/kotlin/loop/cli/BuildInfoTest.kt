@@ -34,6 +34,13 @@ class BuildInfoTest {
     }
 
     @Test
+    fun `the install home is the folder of the build info file the property names`() {
+        assertEquals(Path("/opt/loop"), BuildInfo.installHome("/opt/loop/build-info.properties"))
+        assertEquals(null, BuildInfo.installHome(null))
+        assertEquals(null, BuildInfo.installHome(" "))
+    }
+
+    @Test
     fun `no property and a missing file give unknown`() {
         assertEquals("unknown", BuildInfo.versionOf(null))
         assertEquals("unknown", BuildInfo.versionOf(root.resolve("absent.properties")))
