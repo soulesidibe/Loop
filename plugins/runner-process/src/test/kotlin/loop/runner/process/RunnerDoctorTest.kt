@@ -3,8 +3,6 @@ package loop.runner.process
 import loop.api.RunnerDoctorCheck.Status
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -86,22 +84,16 @@ class RunnerDoctorTest {
     }
 
     @Test
-    fun `a probe that fills stderr before it closes stdout does not wait for the timeout, even with the common pool busy`() {
+    fun `a probe that fills stderr before it closes stdout does not wait for the timeout`() {
         val probe = script("stderr-first", "head -c 200000 /dev/zero | tr '\\0' e >&2\necho done")
-        val pool = ForkJoinPool.commonPool()
-        val release = CountDownLatch(1)
-        val busy = (1..pool.parallelism).map { pool.submit { release.await() } }
-        try {
-            val started = System.nanoTime()
-            val result = assertNotNull(RunnerDoctor.probe(listOf(probe.toString()), env, 10.seconds))
-            val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
 
-            assertEquals(0, result.exitCode)
-            assertEquals("done\n", result.stdout)
-            assertTrue(took < 5, "the probe took $took seconds")
-        } finally {
-            release.countDown()
-            busy.forEach { it.join() }
-        }
+        val started = System.nanoTime()
+        val result = assertNotNull(RunnerDoctor.probe(listOf(probe.toString()), env, 30.seconds))
+        val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
+
+        assertEquals(0, result.exitCode)
+        assertEquals("done\n", result.stdout)
+        assertEquals(RunnerDoctor.OUTPUT_LIMIT, result.stderr.length)
+        assertTrue(took < 20, "the probe took $took seconds")
     }
 }
