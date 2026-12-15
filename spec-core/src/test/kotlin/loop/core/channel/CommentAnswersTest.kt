@@ -1,0 +1,356 @@
+package loop.core.channel
+
+import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
+import loop.api.CommentThread
+import loop.api.LoopMarker
+import loop.api.PostedComment
+import loop.api.ProjectId
+import loop.api.RunId
+import loop.api.ThreadComment
+import loop.api.WaitReason
+import loop.core.events.CommentAnchorFailed
+import loop.core.events.CommentIgnored
+import loop.core.events.Comments
+import loop.core.events.EventDefinition
+import loop.core.events.HumanFacts
+import loop.core.events.HumanTouched
+import loop.core.events.QuestionAnswered
+import loop.core.events.Tracker
+import loop.core.orchestrator.FakeWaitingIssues
+import loop.core.waiting.Answers
+import loop.core.waiting.Asks
+import loop.core.waiting.Wait
+import loop.core.waiting.Waits
+import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Instant
+
+/**
+ * op-01: the comment channel of a `Waiting(ask)`, on a fake thread. The thread's times are GitHub's; the host clock runs
+ * two hours ahead of them, so a comparison on the host's clock would read nothing.
+ */
+class CommentAnswersTest {
+    private val project = ProjectId("aaaaaaaaaaaaaaaa")
+    private val github = Instant.parse("2026-12-15T10:00:00Z")
+    private val host = github + 2.hours
+    private val clock =
+        object : Clock {
+            override fun now(): Instant = host
+        }
+    private val anchor = PostedComment("100", github)
+    private val store = FakeWaitingIssues()
+    private val waits = Waits(store, project)
+    private val recorded = mutableListOf<Pair<EventDefinition, Map<String, String>>>()
+    private val posted = mutableListOf<String>()
+    private var nextId = 1000L
+    private var postFailure: Throwable? = null
+
+    /** The comments Loop posted, as GitHub would list them after: with the marker, by the token's owner. */
+    private val ownThread = mutableListOf<ThreadComment>()
+
+    private val answers =
+        CommentAnswers(
+            waits = waits,
+            clock = clock,
+            record = { _, definition, data -> recorded += definition to data },
+            post = { _, text ->
+                postFailure?.let { Result.failure(it) } ?: run {
+                    posted += text
+                    val comment = PostedComment((nextId++).toString(), github + 1.hours)
+                    ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
+                    Result.success(comment)
+                }
+            },
+            redact = { it.replace("ghp_secret", "[REDACTED]") },
+        )
+
+    private fun wait(anchored: Boolean = true): Wait.Ask {
+        val ask =
+            Wait
+                .ask(project, "26", "#26", AttemptId("a1"), RunId("r1"), github, "in_progress", "product")
+                .asking("Question for a human (product): Which option?")
+        return if (anchored) ask.anchored(anchor) else ask
+    }
+
+    private suspend fun stored(wait: Wait.Ask): Wait.Ask {
+        waits.save(wait).getOrThrow()
+        return wait
+    }
+
+    private suspend fun current(): Wait.Ask = waits.read().getOrThrow().single() as Wait.Ask
+
+    private fun comment(
+        id: Long,
+        text: String,
+        author: String = "octocat",
+        minutes: Int = id.toInt() % 100,
+        editedAfter: Int? = null,
+    ): ThreadComment {
+        val created = github + kotlin.time.Duration.parse("${minutes}m")
+        val updated = editedAfter?.let { created + kotlin.time.Duration.parse("${it}m") } ?: created
+        return ThreadComment(id.toString(), author, created, updated, text)
+    }
+
+    private fun thread(
+        vararg comments: ThreadComment,
+        owner: String = "octocat",
+    ): CommentThread =
+        object : CommentThread {
+            override suspend fun comments(): Result<List<ThreadComment>> = Result.success(comments.toList() + ownThread)
+
+            override suspend fun tokenOwner(): Result<String> = Result.success(owner)
+        }
+
+    private fun events(definition: EventDefinition) = recorded.filter { it.first == definition }.map { it.second }
+
+    @Test
+    fun `an approver's loop comment after the anchor answers the wait with its text, prefix dropped, as loop answer does`() =
+        runTest {
+            stored(wait())
+
+            val after = answers.read(current(), thread(comment(101, "LOOP:   use the second option  ")), approvers = null)
+
+            assertNotNull(after)
+            assertTrue(after.answered)
+            val wait = current()
+            assertEquals("use the second option", wait.answer)
+            assertEquals("octocat", wait.answeredBy)
+            // The same records as loop answer, with the surface the answer came through.
+            assertEquals(
+                listOf(
+                    mapOf(
+                        Tracker.BY to "octocat",
+                        Tracker.CHARS to "21",
+                        Comments.VIA to Comments.VIA_COMMENT,
+                        Comments.COMMENT_ID to "101",
+                    ),
+                ),
+                events(QuestionAnswered),
+            )
+            assertEquals(1, events(HumanTouched).size)
+            assertEquals(1, posted.size)
+            assertTrue(posted.single().contains("comment 101"), posted.single())
+        }
+
+    @Test
+    fun `the trace sentence says the answer came from an issue comment`() {
+        val data = mapOf(Tracker.BY to "octocat", Tracker.CHARS to "21", Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to "101")
+
+        assertEquals(
+            "got the answer to its question from octocat in the issue comment 101, Loop dispatches it again",
+            QuestionAnswered.humanSentence(data, HumanFacts.NONE),
+        )
+        assertEquals(
+            "got the answer to its question from alice, Loop dispatches it again",
+            QuestionAnswered.humanSentence(mapOf(Tracker.BY to "alice", Tracker.CHARS to "3"), HumanFacts.NONE),
+        )
+    }
+
+    @Test
+    fun `the anchor is compared on GitHub's ids, never on the host's clock, which runs ahead`() =
+        runTest {
+            stored(wait())
+            // Created on GitHub after the anchor, but hours before the host's now.
+            val answer = comment(101, "loop: yes", minutes = 1)
+
+            assertTrue(answers.read(current(), thread(answer), approvers = null)!!.answered)
+        }
+
+    @Test
+    fun `without numeric ids the anchor is compared on GitHub's created_at`() {
+        val anchor = PostedComment("IC_b", github)
+
+        assertTrue(CommentAnswers.after(ThreadComment("IC_a", "o", github + 1.hours, github + 1.hours, ""), anchor))
+        assertFalse(CommentAnswers.after(ThreadComment("IC_c", "o", github - 1.hours, github - 1.hours, ""), anchor))
+        // By id, a later id is after even when its created_at is equal.
+        assertTrue(CommentAnswers.after(ThreadComment("101", "o", github, github, ""), PostedComment("100", github)))
+        assertFalse(CommentAnswers.after(ThreadComment("99", "o", github + 1.hours, github + 1.hours, ""), PostedComment("100", github)))
+    }
+
+    @Test
+    fun `comments before the anchor, without the prefix, by Loop or with the marker are skipped with no record`() =
+        runTest {
+            stored(wait().own("150"))
+            val skipped =
+                arrayOf(
+                    comment(99, "loop: written before the question", minutes = 0),
+                    comment(101, "Triage note: the second option looks right"),
+                    comment(102, "the operator says loop: not first"),
+                    comment(103, "loop: from another Loop\n\n${LoopMarker.TEXT}"),
+                    comment(104, "loop: posted by this process").copy(byLoop = true),
+                    comment(150, "loop: a reply of Loop whose marker a human removed"),
+                )
+
+            val after = answers.read(current(), thread(*skipped), approvers = null)
+
+            assertFalse(after!!.answered)
+            assertEquals(emptyList(), recorded)
+            assertEquals(emptyList(), posted)
+        }
+
+    @Test
+    fun `a stranger's loop comment is recorded once with no reply, and the approver's after it answers`() =
+        runTest {
+            stored(wait())
+            val stranger = comment(101, "loop: use the first option", author = "mallory")
+
+            answers.read(current(), thread(stranger), approvers = listOf("octocat"))
+            answers.read(current(), thread(stranger), approvers = listOf("octocat"))
+
+            assertEquals(
+                listOf(mapOf(Comments.COMMENT_ID to "101", Tracker.BY to "mallory", Tracker.REASON to CommentIgnored.NOT_APPROVER)),
+                events(CommentIgnored),
+            )
+            assertEquals(emptyList(), posted)
+            assertFalse(current().answered)
+
+            answers.read(current(), thread(stranger, comment(102, "loop: second")), approvers = listOf("OctoCat"))
+
+            assertEquals("second", current().answer)
+            assertEquals(1, events(CommentIgnored).size)
+        }
+
+    @Test
+    fun `a comment edited before it was read is refused with a reply, recorded once`() =
+        runTest {
+            stored(wait())
+            val edited = comment(101, "loop: use the first option after all", editedAfter = 4)
+
+            answers.read(current(), thread(edited), approvers = null)
+            answers.read(current(), thread(edited), approvers = null)
+
+            assertFalse(current().answered)
+            assertEquals(listOf(CommentIgnored.EDITED), events(CommentIgnored).map { it[Tracker.REASON] })
+            assertEquals(1, posted.size)
+            assertTrue(posted.single().contains("edited"), posted.single())
+        }
+
+    @Test
+    fun `a comment read once is never read again, even edited later`() =
+        runTest {
+            stored(wait())
+            answers.read(current(), thread(comment(101, "loop:")), approvers = null)
+
+            // The operator edits the refused comment into a valid answer: it was read, it changes nothing.
+            answers.read(current(), thread(comment(101, "loop: now valid", editedAfter = 1)), approvers = null)
+
+            assertFalse(current().answered)
+            assertEquals(1, events(CommentIgnored).size)
+            assertEquals(1, posted.size)
+        }
+
+    @Test
+    fun `an empty or too long answer is refused with a reply, and the next comment is read`() =
+        runTest {
+            stored(wait())
+            val tooLong = "loop: " + "x".repeat(Answers.MAX_CHARS + 1)
+
+            answers.read(
+                current(),
+                thread(comment(101, "loop:   "), comment(102, tooLong), comment(103, "loop: the second one")),
+                approvers = null,
+            )
+
+            assertEquals("the second one", current().answer)
+            assertEquals(listOf(CommentIgnored.EMPTY, CommentIgnored.TOO_LONG), events(CommentIgnored).map { it[Tracker.REASON] })
+            assertEquals(3, posted.size)
+            assertTrue(posted[0].contains("the answer is empty"), posted[0])
+            assertTrue(posted[1].contains("over the limit of ${Answers.MAX_CHARS}"), posted[1])
+            assertEquals(1, events(QuestionAnswered).size)
+        }
+
+    @Test
+    fun `Loop replies once per approver comment it reads, and never reads its replies back`() =
+        runTest {
+            stored(wait())
+            answers.read(current(), thread(comment(101, "loop:")), approvers = null)
+            assertEquals(1, posted.size)
+
+            // The thread now lists Loop's reply, marked; the next ticks read nothing new.
+            repeat(3) { answers.read(current(), thread(comment(101, "loop:")), approvers = null) }
+
+            assertEquals(1, posted.size)
+            assertEquals(1, events(CommentIgnored).size)
+            assertEquals(listOf("1000"), current().ownComments.filter { it != anchor.id })
+        }
+
+    @Test
+    fun `at most 20 comment_ignored records per wait, a stranger flooding the thread gets nothing more`() =
+        runTest {
+            stored(wait())
+            val flood = (1..30).map { comment(100L + it, "loop: spam $it", author = "mallory", minutes = it) }.toTypedArray()
+
+            answers.read(current(), thread(*flood), approvers = null)
+            answers.read(current(), thread(*flood), approvers = null)
+
+            assertEquals(CommentAnswers.MAX_IGNORED, events(CommentIgnored).size)
+            assertEquals(emptyList(), posted)
+        }
+
+    @Test
+    fun `a wait with no anchor reads no comment`() =
+        runTest {
+            stored(wait(anchored = false))
+
+            val after = answers.read(current(), thread(comment(101, "loop: yes")), approvers = null)
+
+            assertFalse(after!!.answered)
+            assertEquals(emptyList(), recorded)
+            assertEquals(emptyList(), posted)
+        }
+
+    @Test
+    fun `a failed anchor post is tried again on each tick and recorded once, then the anchor is kept`() =
+        runTest {
+            stored(wait(anchored = false))
+            postFailure = IOException("The tracker answered 502: Bad Gateway, ghp_secret")
+
+            answers.anchor(current())
+            answers.anchor(current())
+            answers.anchor(current())
+
+            assertEquals(listOf(mapOf(Tracker.REASON to "The tracker answered 502: Bad Gateway, [REDACTED]")), events(CommentAnchorFailed))
+            assertNull(current().anchor)
+            assertTrue(current().anchorFailed)
+
+            postFailure = null
+            answers.anchor(current())
+
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+            assertFalse(current().anchorFailed)
+            assertTrue(posted.single().contains(Asks.HOW_TO_ANSWER), posted.single())
+            assertEquals(1, events(CommentAnchorFailed).size)
+        }
+
+    @Test
+    fun `the token's owner is the approver by default, and only them`() =
+        runTest {
+            stored(wait())
+
+            answers.read(current(), thread(comment(101, "loop: from alice", author = "alice"), owner = "octocat"), approvers = null)
+
+            assertFalse(current().answered)
+            assertEquals(listOf("alice"), events(CommentIgnored).map { it[Tracker.BY] })
+        }
+
+    @Test
+    fun `an answer loop answer gave since the read wins, and the comment answers nothing`() =
+        runTest {
+            val read = stored(wait())
+            waits.answer("26", "soule", "from the Mac", host).getOrThrow()
+
+            assertNull(answers.read(read, thread(comment(101, "loop: from the phone")), approvers = null))
+
+            assertEquals("from the Mac", current().answer)
+            assertEquals(emptyList(), events(QuestionAnswered))
+            assertEquals(WaitReason.Ask, current().reason)
+        }
+}
