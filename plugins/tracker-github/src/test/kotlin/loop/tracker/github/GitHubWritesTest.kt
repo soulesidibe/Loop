@@ -242,16 +242,27 @@ class GitHubWritesTest {
         }
 
     @Test
-    fun `a comment posts the text as given, with Loop's marker after it, and returns GitHub's id and time`() =
+    fun `a comment posts the text as given`() =
         runTest {
             github.on("POST", commentsUrl, FakeGitHub.recorded("create-comment-26"))
             val text = "Done, see the diff.\nIt says \"ok\" \\ and 🎉."
 
             val result = tracker().addComment("26", comment(text))
 
-            assertEquals(PostedComment("1146825", Instant.parse("2026-11-13T10:00:00Z")), result.getOrThrow())
+            assertTrue(result.isSuccess, result.toString())
+            // op-01: the text as given, then Loop's marker after a blank line.
             val marked = "$text\n\n<!-- loop:posted -->"
             assertEquals(listOf(Triple("POST", commentsUrl, JsonObject(mapOf("body" to JsonPrimitive(marked))))), writes())
+        }
+
+    @Test
+    fun `op-01 a posted comment returns GitHub's id and time`() =
+        runTest {
+            github.on("POST", commentsUrl, FakeGitHub.recorded("create-comment-26"))
+
+            val result = tracker().addComment("26", comment("Done, see the diff."))
+
+            assertEquals(PostedComment("1146825", Instant.parse("2026-11-13T10:00:00Z")), result.getOrThrow())
         }
 
     @Test
