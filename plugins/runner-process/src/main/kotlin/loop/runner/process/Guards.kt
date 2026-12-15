@@ -43,8 +43,8 @@ object DeniedCommands {
     /** How deep a quoted script is read for its commit messages. */
     private const val MAX_DEPTH = 3
 
-    /** The `loop` subcommands only the operator may run (m2-24), `deny` since m5-30. */
-    val OPERATOR_SUBCOMMANDS: List<String> = listOf("approve", "resume", "deny")
+    /** The `loop` subcommands only the operator may run (m2-24), `deny` since m5-30, `operator` since op-05. */
+    val OPERATOR_SUBCOMMANDS: List<String> = listOf("approve", "resume", "deny", "operator")
 
     /** The operator commands for the launcher [loop], a bare name or a path. */
     fun operatorCommands(loop: String): List<String> = OPERATOR_SUBCOMMANDS.map { "$loop $it" }
