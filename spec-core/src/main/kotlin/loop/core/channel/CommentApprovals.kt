@@ -1,0 +1,363 @@
+package loop.core.channel
+
+import loop.api.CommentThread
+import loop.api.LoopMarker
+import loop.api.PostedComment
+import loop.api.ThreadComment
+import loop.core.events.CommentAnchorFailed
+import loop.core.events.CommentIgnored
+import loop.core.events.Comments
+import loop.core.events.EventDefinition
+import loop.core.events.Tracker
+import loop.core.waiting.Approvals
+import loop.core.waiting.SendBacks
+import loop.core.waiting.Wait
+import loop.core.waiting.Waits
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Clock
+
+/**
+ * op-03, the comment channel for a verified result: an approver approves or sends back an unapproved
+ * `Waiting(approval)` with a comment on its GitHub issue, or, when the wait holds a pull request, in that pull request's
+ * conversation. The rules of op-01 ([CommentAnswers]) hold:
+ *
+ * - A comment counts only when its first word is `loop:`, any case, when GitHub created it after the wait's anchor,
+ *   compared on GitHub's ids or `created_at` ([CommentAnswers.after]), never a commit date, and when Loop did not post it.
+ *   A wait with no anchor reads nothing: [anchor] posts it on each tick and records a failure once.
+ * - Each approval wait has its own anchor: the evidence summary at its start, a new one each time it falls back
+ *   unapproved, which says why ([Wait.Approval.anchorReason]). So a comment written for an earlier result, or during the
+ *   merge wait, never approves a later one.
+ * - A comment is read once, by id; one already edited is refused; a stranger's is recorded, never replied to.
+ *
+ * The comment, its prefix dropped, is read by [read]er, a small model with no tool ([CommentReader]). A reader that
+ * fails leaves the comment neither read nor ignored: this tick stops there, and the next one asks again. `approve` goes
+ * through [Approvals.give] and `send_back` through [SendBacks.give], the cores of `loop approve` and `loop send-back`,
+ * the comment being the reason; the first comment they take ends the wait. `none` is a remark: Loop replies so and
+ * reads on. What a comment changed is written to the wait through [Waits.replaceApproval] before anything is recorded or
+ * posted, so a restart never records or replies twice, and a `loop approve` or `loop send-back` committed since wins.
+ */
+class CommentApprovals(
+    private val waits: Waits,
+    private val clock: Clock,
+    /** Records an event of the wait, under the attempt that asked for approval. */
+    private val record: suspend (Wait.Approval, EventDefinition, Map<String, String>) -> Unit,
+    /** Posts a comment on the wait's issue through the tracker adapter, which adds Loop's marker. */
+    private val post: suspend (Wait.Approval, String) -> Result<PostedComment?>,
+    /** Redacts a text before it is posted or recorded. */
+    private val redact: (String) -> String,
+    /** Reads one comment, its prefix dropped, as a decision; a failure is tried again on the next tick. */
+    private val read: suspend (Wait.Approval, ThreadComment, String) -> Result<ApprovalReading.Decision>,
+    /** The state an approved wait ends in, for `approval_given`. */
+    private val to: (Wait.Approval) -> String,
+    /** Logs one warning of the wait, such as a thread that cannot be read. */
+    private val warn: (Wait.Approval, String) -> Unit = { _, _ -> },
+) {
+    /**
+     * Posts the anchor of [wait], which has none (op-03): [anchorText], why it waits again when it fell back, the commit
+     * and how to answer. The wait anchored on it once posted. A failed post is recorded as `comment_anchor_failed` the
+     * first time only, and the next tick tries again. Null when the store changed since the read, which wins.
+     */
+    suspend fun anchor(wait: Wait.Approval): Wait.Approval? {
+        val text = redact(anchorText(wait)).trim()
+        val posted = guarded { post(wait, text) }
+        val comment = posted.getOrNull()
+        if (comment != null) return wait.anchored(comment).takeIf { replace(wait, it) }
+        if (wait.anchorFailed) return wait
+        val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
+        val failed = wait.anchorFailure()
+        if (!replace(wait, failed)) return null
+        record(failed, CommentAnchorFailed, mapOf(Tracker.REASON to redact(reason).take(REASON_MAX)))
+        return failed
+    }
+
+    /**
+     * Reads the comments of the [issue] thread, and of the [pullRequest] conversation when the wait holds one, for the
+     * anchored, unapproved wait [wait], oldest first by GitHub's ids, see the class. [approvers] are `channel.approvers`,
+     * null for the token's owner alone; [state] is the issue's state as this tick read it, for the refusals of
+     * `loop approve`. The wait as it is now; null when the store changed since the read, or when a thread or the token's
+     * owner cannot be read, logged through [warn].
+     */
+    suspend fun read(
+        wait: Wait.Approval,
+        issue: CommentThread,
+        pullRequest: CommentThread?,
+        approvers: List<String>?,
+        state: String?,
+    ): Wait.Approval? {
+        val anchor = wait.anchor ?: return wait
+        if (wait.approved || wait.sentBack) return wait
+        val allowed =
+            approvers ?: listOf(
+                guarded { issue.tokenOwner() }.getOrElse {
+                    warn(wait, "cannot read the tracker token's owner, the default approver: ${describe(it)}")
+                    return null
+                },
+            )
+        val onIssue =
+            guarded { issue.comments() }.getOrElse {
+                warn(wait, "cannot read the issue comments: ${describe(it)}")
+                return null
+            }
+        val onPullRequest =
+            pullRequest
+                ?.let { thread ->
+                    guarded { thread.comments() }.getOrElse {
+                        warn(wait, "cannot read the pull request conversation: ${describe(it)}")
+                        return null
+                    }
+                }.orEmpty()
+        val comments =
+            (onIssue + onPullRequest)
+                .distinctBy { it.id }
+                .sortedWith(compareBy<ThreadComment>({ it.id.toLongOrNull() ?: Long.MAX_VALUE }, { it.createdAt }))
+        var current = wait
+        for (comment in comments) {
+            if (!counts(comment, anchor, current)) continue
+            val text = CommentAnswers.addressed(comment.text) ?: continue
+            if (!CommentAnswers.isApprover(comment.author, allowed)) {
+                // A stranger gets no reply, and past the cap not even a record: a public thread can be flooded.
+                if (current.commentsIgnored >= CommentAnswers.MAX_IGNORED) continue
+                current = ignore(current, comment, CommentIgnored.NOT_APPROVER, reply = null) ?: return null
+                continue
+            }
+            if (comment.edited) {
+                val reply = refusedReply(comment, "it was edited before Loop read it")
+                current = ignore(current, comment, CommentIgnored.EDITED, reply) ?: return null
+                continue
+            }
+            val decision =
+                guarded { read(current, comment, text) }.getOrElse {
+                    // Neither read nor ignored: the next tick asks again, and no later comment is read before it.
+                    warn(current, "cannot read comment ${comment.id} with the comment reader, Loop tries again: ${describe(it)}")
+                    return current
+                }
+            when (decision) {
+                ApprovalReading.Decision.None -> current = remark(current, comment) ?: return null
+                ApprovalReading.Decision.Approve -> return approve(current, comment, state)
+                ApprovalReading.Decision.SendBack -> return sendBack(current, comment, text)
+            }
+        }
+        return current
+    }
+
+    /** Marks [comment] read in [wait] as a remark and replies so. The wait after, null when the store changed. */
+    private suspend fun remark(
+        wait: Wait.Approval,
+        comment: ThreadComment,
+    ): Wait.Approval? {
+        val read = wait.read(comment.id, ignored = false)
+        if (!replace(wait, read)) return null
+        return reply(
+            read,
+            "Loop read comment ${comment.id} by ${comment.author} as a remark and did nothing: the result still waits for approval. " +
+                "To approve it or send it back, write a new comment that starts with $PREFIX.",
+        ) ?: read
+    }
+
+    /** Approves [wait] for [comment] through the core of `loop approve`, the issue in [state]. */
+    private suspend fun approve(
+        wait: Wait.Approval,
+        comment: ThreadComment,
+        state: String?,
+    ): Wait.Approval? {
+        // Read first: a store that fails after the approval must not let the comment be read again for another wait.
+        val read = wait.read(comment.id, ignored = false)
+        if (!replace(wait, read)) return null
+        val given =
+            Approvals.give(waits, read, comment.author, clock.now(), state, to, via(comment), record).getOrElse {
+                warn(wait, "cannot write the approval of comment ${comment.id} to the store: ${describe(it)}")
+                return null
+            }
+        return when (given) {
+            is Approvals.Given.Approved -> {
+                val commit =
+                    given.wait.commit
+                        ?.let { " of the commit $it" }
+                        .orEmpty()
+                reply(
+                    given.wait,
+                    "Loop took comment ${comment.id} by ${comment.author} as the approval of the result$commit and delivers it on its next tick.",
+                )
+                given.wait
+            }
+            is Approvals.Given.Refused -> refused(read, comment, reasonOf(given.refusal.kind), given.refusal.reason)
+        }
+    }
+
+    /** Sends [wait] back for [comment] through the core of `loop send-back`, [reason] the comment without its prefix. */
+    private suspend fun sendBack(
+        wait: Wait.Approval,
+        comment: ThreadComment,
+        reason: String,
+    ): Wait.Approval? {
+        val read = wait.read(comment.id, ignored = false)
+        if (!replace(wait, read)) return null
+        val given =
+            SendBacks.give(waits, read.issueId, comment.author, redact(reason), clock.now(), via(comment), record).getOrElse {
+                warn(wait, "cannot write the send back of comment ${comment.id} to the store: ${describe(it)}")
+                return null
+            }
+        return when (given) {
+            is SendBacks.Given.Sent -> {
+                reply(
+                    given.wait,
+                    "Loop sent the result back with comment ${comment.id} by ${comment.author} as the reason, " +
+                        "and dispatches the issue again with it.",
+                )
+                given.wait
+            }
+            is SendBacks.Given.Refused -> {
+                val kind = if (given.refusal.kind == SendBacks.Kind.Empty) CommentIgnored.EMPTY else CommentIgnored.NOT_WAITING
+                refused(read, comment, kind, given.refusal.message)
+            }
+        }
+    }
+
+    /**
+     * The comment, already marked read in [read], was refused by the core function for [reason] ([kind]): recorded and
+     * replied to, nothing else. Null: the store holds another wait now, or the next tick reads on.
+     */
+    private suspend fun refused(
+        read: Wait.Approval,
+        comment: ThreadComment,
+        kind: String,
+        reason: String,
+    ): Wait.Approval? {
+        if (read.commentsIgnored < CommentAnswers.MAX_IGNORED) record(read, CommentIgnored, ignoredData(comment, kind))
+        reply(read, refusedReply(comment, "the result $reason"))
+        return null
+    }
+
+    /**
+     * Marks [comment] read in [wait], then records it as `comment_ignored` with [reason] while the wait is under the cap,
+     * then posts [reply] when there is one. The wait after, null when the store changed since the read.
+     */
+    private suspend fun ignore(
+        wait: Wait.Approval,
+        comment: ThreadComment,
+        reason: String,
+        reply: String?,
+    ): Wait.Approval? {
+        val recorded = wait.commentsIgnored < CommentAnswers.MAX_IGNORED
+        val read = wait.read(comment.id, ignored = recorded)
+        if (!replace(wait, read)) return null
+        if (recorded) record(read, CommentIgnored, ignoredData(comment, reason))
+        if (reply == null) return read
+        return reply(read, reply) ?: read
+    }
+
+    /** Posts [text] on the wait's issue and keeps its id in the wait. The wait after, null when it could not keep it. */
+    private suspend fun reply(
+        wait: Wait.Approval,
+        text: String,
+    ): Wait.Approval? {
+        val posted =
+            guarded { post(wait, redact(text)) }.getOrElse {
+                warn(wait, "cannot post the reply to a comment: ${describe(it)}")
+                return null
+            }
+        // A decided wait is read no more, so its reply id need not be kept; the marker covers it anyway.
+        if (posted == null || wait.approved || wait.sentBack) return wait
+        val owned = wait.own(posted.id)
+        return owned.takeIf { replace(wait, it) }
+    }
+
+    /** True when [comment] is one this wait may read: not Loop's, after the anchor, and not read yet. */
+    private fun counts(
+        comment: ThreadComment,
+        anchor: PostedComment,
+        wait: Wait.Approval,
+    ): Boolean =
+        !comment.byLoop &&
+            !LoopMarker.carries(comment.text) &&
+            comment.id !in wait.ownComments &&
+            CommentAnswers.after(comment, anchor) &&
+            comment.id !in wait.commentsRead
+
+    private suspend fun replace(
+        read: Wait.Approval,
+        replacement: Wait.Approval,
+    ): Boolean =
+        waits.replaceApproval(read, replacement).getOrElse {
+            warn(read, "cannot write the comment channel's state of the wait to the store: ${describe(it)}")
+            false
+        }
+
+    private fun via(comment: ThreadComment): Map<String, String> =
+        mapOf(Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to comment.id)
+
+    private fun ignoredData(
+        comment: ThreadComment,
+        reason: String,
+    ): Map<String, String> = mapOf(Comments.COMMENT_ID to comment.id, Tracker.BY to comment.author, Tracker.REASON to reason)
+
+    private fun refusedReply(
+        comment: ThreadComment,
+        reason: String,
+    ): String =
+        "Loop did not act on comment ${comment.id} by ${comment.author}: $reason. Nothing changed. " +
+            "To approve the result or send it back, write a new comment that starts with $PREFIX"
+
+    private fun reasonOf(kind: Approvals.Refusal.Kind): String =
+        when (kind) {
+            Approvals.Refusal.Kind.MOVED -> CommentIgnored.MOVED
+            Approvals.Refusal.Kind.SENT_BACK,
+            Approvals.Refusal.Kind.APPROVED,
+            Approvals.Refusal.Kind.NOT_WAITING,
+            -> CommentIgnored.NOT_WAITING
+        }
+
+    private suspend fun <T> guarded(call: suspend () -> Result<T>): Result<T> =
+        try {
+            call()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+    private fun describe(error: Throwable): String = error.message ?: error::class.simpleName ?: "unknown error"
+
+    companion object {
+        private const val PREFIX = CommentAnswers.PREFIX
+        private const val REASON_MAX = 500
+
+        /** How to approve or send back a result with a comment (op-03), the last lines of every approval anchor. */
+        const val HOW_TO_ANSWER: String =
+            "To approve it, comment on this issue with a comment that starts with loop:, for example loop: looks good, merge it. " +
+                "To send it back, say what to change, for example loop: rename the button first. " +
+                "Only the comments of the approvers written after this one count, and Loop replies when it reads one."
+
+        /** [HOW_TO_ANSWER] for a wait that holds a pull request, whose conversation counts too. */
+        const val HOW_TO_ANSWER_WITH_PULL_REQUEST: String =
+            "To approve it, comment on this issue or on its pull request with a comment that starts with loop:, for example " +
+                "loop: looks good, merge it. To send it back, say what to change, for example loop: rename the button first. " +
+                "Only the comments of the approvers written after this one count, and Loop replies when it reads one."
+
+        /** The commit line and how to answer, which an evidence summary that anchors a wait ends with. */
+        fun answerLines(
+            commit: String?,
+            pullRequest: Boolean,
+        ): String {
+            val how = if (pullRequest) HOW_TO_ANSWER_WITH_PULL_REQUEST else HOW_TO_ANSWER
+            return commit?.let { "This approval is for the commit $it.\n\n$how" } ?: how
+        }
+
+        /**
+         * The anchor Loop posts for [wait] on a tick (op-03): why it waits again when it fell back, else that it waits,
+         * then [answerLines]. Not redacted here.
+         */
+        fun anchorText(wait: Wait.Approval): String {
+            val to =
+                wait.to
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " to move to $it" }
+                    .orEmpty()
+            val head =
+                wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    "The result of ${wait.identifier} waits for approval again$to, its earlier approval is void: $it."
+                } ?: "A verified result of ${wait.identifier} waits for approval$to."
+            return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null)}"
+        }
+    }
+}

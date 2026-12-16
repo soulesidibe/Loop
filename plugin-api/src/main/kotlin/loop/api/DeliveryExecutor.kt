@@ -163,6 +163,13 @@ public interface DeliveryExecutor {
      */
     public suspend fun pullRequest(number: Long): Result<PullRequest> =
         Result.failure(DeliveryError.Rejected("this delivery cannot read a pull request"))
+
+    /**
+     * The conversation of the pull request at [url] (op-03), its comments as the comment channel reads them, never its
+     * review comments or reviews; null when [url] is not a pull request of this delivery's repository, or when this
+     * delivery has none, the default. Its token owner is the one the pull requests are opened with.
+     */
+    public fun pullRequestThread(url: String): CommentThread? = null
 }
 
 /**
