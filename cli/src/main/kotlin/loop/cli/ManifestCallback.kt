@@ -153,7 +153,15 @@ internal class ManifestCallback private constructor(
         private const val STATE_BYTES = 32
         private const val FORM_PATH_BYTES = 16
         private const val MAX_REQUEST_BYTES = 16_384
-        private val READ_TIMEOUT = 10.seconds
+
+        /**
+         * How long one connection may take to send its request. Requests are served one at a time, so a connection that
+         * sends nothing, a browser's preconnect, holds the next one this long: short, a browser sends its request at once.
+         */
+        private val READ_TIMEOUT = 2.seconds
+
+        /** The connections that may wait while one is served, a browser opens a few at once. */
+        private const val BACKLOG = 16
 
         private const val OK = 200
         private const val FOUND = 302
@@ -164,7 +172,7 @@ internal class ManifestCallback private constructor(
         private const val MISDIRECTED = 421
 
         /** Opens the page on [port] of `127.0.0.1`, any free port when 0. Fails with [java.net.BindException] when taken. */
-        fun open(port: Int = 0): ManifestCallback = ManifestCallback(ServerSocket(port, 1, InetAddress.getByName(HOST)))
+        fun open(port: Int = 0): ManifestCallback = ManifestCallback(ServerSocket(port, BACKLOG, InetAddress.getByName(HOST)))
 
         /** The form page: it posts [manifest] to [action] by itself, with a button for a browser that runs no script. */
         fun formPage(

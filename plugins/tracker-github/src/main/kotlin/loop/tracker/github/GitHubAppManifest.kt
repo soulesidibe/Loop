@@ -142,8 +142,10 @@ object GitHubAppManifest {
     }
 
     /**
-     * Why Loop should not keep [app]: an owner other than [owner], when known, or permissions other than [PERMISSIONS].
-     * A browser can be led to Loop's callback with the code of someone else's App; this is how Loop tells.
+     * Why Loop should not keep [app]: an owner other than [owner], when known, a permission of [PERMISSIONS] it lacks or
+     * holds at a lower level, or a write or admin permission Loop did not ask for. An extra read permission, one GitHub
+     * may add by itself, is kept. A browser can be led to Loop's callback with the code of someone else's App; this is
+     * how Loop tells.
      */
     fun problems(
         app: CreatedApp,
@@ -153,7 +155,9 @@ object GitHubAppManifest {
             if (owner != null && !app.owner.equals(owner, ignoreCase = true)) {
                 add("it belongs to ${app.owner}, not to $owner, so it cannot be installed on the repository of the workflow")
             }
-            if (app.permissions != PERMISSIONS) {
+            val missing = PERMISSIONS.filter { (name, level) -> rank(app.permissions[name]) < rank(level) }
+            val extra = app.permissions.filter { (name, level) -> name !in PERMISSIONS && rank(level) > rank(READ) }
+            if (missing.isNotEmpty() || extra.isNotEmpty()) {
                 val given =
                     app.permissions.entries
                         .joinToString(", ") { "${it.key} ${it.value}" }
@@ -184,6 +188,15 @@ object GitHubAppManifest {
 
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+    /** A permission level's order: none, read, write, admin; an unknown level counts as admin, the most. */
+    private fun rank(level: String?): Int =
+        when (level?.lowercase()) {
+            null -> 0
+            READ -> 1
+            "write" -> 2
+            else -> 3
+        }
+
     /** What kind of account owns a repository. */
     enum class OwnerKind { User, Organization }
 
@@ -191,6 +204,7 @@ object GitHubAppManifest {
     private const val CREATED = 201
     private const val NOT_FOUND = 404
     private const val ORGANIZATION = "Organization"
+    private const val READ = "read"
 
     /** A manifest code as GitHub gives it, which goes in a path. */
     private val CODE = Regex("[A-Za-z0-9_-]{1,200}")

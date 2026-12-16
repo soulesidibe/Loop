@@ -1,9 +1,7 @@
 package loop.cli
 
-import kotlinx.coroutines.runBlocking
+import loop.core.secrets.KeychainSecrets
 import loop.core.template.TemplateEngine
-import loop.core.workflow.Preflight
-import loop.core.workflow.PreflightResult
 import loop.core.workflow.WorkflowFile
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -16,6 +14,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * op-07: once Loop posts as a GitHub App, `channel.approvers` must be written. Their default, the owner of the tracker
@@ -104,17 +103,31 @@ class AppApproversPreflightTest {
     }
 
     @Test
-    fun `op-07 the preflight refuses the load with the sentence, as an invalid config`() {
-        val path = write(app)
-        val result =
-            runBlocking {
-                Preflight(workflowLoader(env = env, home = root), path, TemplateEngine()) {
-                    trackerProblem(it) ?: tokenProblem(it, env) ?: approversProblem(it)
-                }.check()
-            }
+    fun `op-07 the startup checks of loop run and loop doctor refuse the workflow with the sentence, written approvers pass it`() {
+        val loopHome = root.resolve("loop-home")
+        val processEnv = env + ("LOOP_HOME" to loopHome.toString())
 
-        val failed = assertIs<PreflightResult.Failed>(result, result.toString())
-        assertEquals("invalid_config", failed.code)
-        assertContains(failed.message, "channel.approvers is required when tracker.provider.app_client_id is set")
+        fun startup(path: Path): Result<WorkflowFile> {
+            val host =
+                Host(
+                    env = processEnv,
+                    launcherProperty = null,
+                    userHome = root.toString(),
+                    loopVersion = "0.5.0",
+                    workingDir = path.parent,
+                    keychain = KeychainSecrets(env = processEnv, file = root.resolve("loop.keychain-db")),
+                    osName = "Linux",
+                )
+            return StartupChecks(host, TemplateEngine()).load(host.workflowLoader(), path)
+        }
+
+        val refused = startup(write(app)).exceptionOrNull()
+        val passed = startup(write(app, channel = "channel:\n  kind: terminal\n  approvers: [octocat]\n"))
+
+        assertIs<StartupFailure>(refused, refused.toString())
+        assertContains(refused.sentence, "channel.approvers is required when tracker.provider.app_client_id is set")
+        // The other startup checks need a whole project; what matters is that the approvers no longer stop the load.
+        val later = (passed.exceptionOrNull() as? StartupFailure)?.sentence.orEmpty()
+        assertTrue("channel.approvers" !in later, later)
     }
 }

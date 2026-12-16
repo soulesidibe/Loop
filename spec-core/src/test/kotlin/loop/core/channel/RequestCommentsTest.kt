@@ -78,7 +78,7 @@ class RequestCommentsTest {
         approvers: List<String>? = null,
     ) = RequestComments(
         timeout = { timeout },
-        approvers = { approvers },
+        approvers = { _ -> approvers },
         events = { projectId, since ->
             reads += since
             Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })

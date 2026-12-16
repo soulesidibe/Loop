@@ -137,7 +137,7 @@ class GitPushTest {
         }
 
     @Test
-    fun `op-07 a credential GitHub refuses rejects the push, one it cannot reach makes it unavailable, nothing is sent`() =
+    fun `op-07 a credential GitHub refuses rejects the push, one it cannot reach, a 5xx or a rate limit makes it unavailable`() =
         runTest {
             val refused =
                 GitPush(
@@ -159,6 +159,11 @@ class GitPushTest {
             )
             assertIs<DeliveryError.Unavailable>(unreachable)
             assertEquals("Cannot get a token: Connection refused. Nothing was pushed", unreachable.message)
+            val passing = listOf<TrackerError>(TrackerError.Status(503, "the GitHub App X: Unavailable"), TrackerError.RateLimited(null))
+            passing.forEach { outage ->
+                val error = GitPush(workDir, url, GitHubCredential { throw outage }, env).push(first, "loop/k1").exceptionOrNull()
+                assertIs<DeliveryError.Unavailable>(error, "$outage passes with time, so the delivery waits and is not parked")
+            }
             assertTrue(gitServer.requests.isEmpty())
         }
 
@@ -229,8 +234,18 @@ class GitPushTest {
             hook.toFile().setExecutable(true)
             val sha = commit("ci")
             git(workDir, "branch", "--force", "loop/k1", sha)
+            val refused = mutableListOf<String>()
+            val credential =
+                object : GitHubCredential {
+                    override suspend fun token(): String = token
 
-            val error = pusher().push(sha, "loop/k1").exceptionOrNull()
+                    override suspend fun refused(token: String) {
+                        refused += token
+                    }
+                }
+
+            val error = GitPush(workDir, url, credential, env).push(sha, "loop/k1").exceptionOrNull()
+            assertEquals(listOf(token), refused, "a token minted before the permission was added is dropped")
 
             assertIs<DeliveryError.Rejected>(error)
             assertTrue("give it Workflows read and write in its settings" in error.message!!, error.message)
@@ -557,11 +572,21 @@ class GitPushTest {
                     """,
                 )
 
-            val error = pusher(gitCommand = wrapper.toString()).push(first, "loop/k1").exceptionOrNull()
+            val refused = mutableListOf<String>()
+            val credential =
+                object : GitHubCredential {
+                    override suspend fun token(): String = token
+
+                    override suspend fun refused(token: String) {
+                        refused += token
+                    }
+                }
+            val error = GitPush(workDir, url, credential, env, git = wrapper.toString()).push(first, "loop/k1").exceptionOrNull()
 
             assertIs<DeliveryError.Rejected>(error)
             assertTrue("Authentication failed" in error.message!!, error.message)
             assertFalse(token in error.message!!, "the message shows the token")
+            assertEquals(listOf(token), refused, "op-07: the credential drops the token git was refused")
         }
 
     @Test

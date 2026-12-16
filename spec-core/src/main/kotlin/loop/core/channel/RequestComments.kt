@@ -76,8 +76,11 @@ class RequestComments(
     private val warn: (String) -> Unit = {},
     /** How long a request waits for an answer, `approvals.timeout_minutes`: with [STALE_AFTER], how far back to read. */
     private val timeout: () -> Duration = { ApprovalRequest.DEFAULT_TIMEOUT },
-    /** `channel.approvers` as now written, mentioned in each anchor so GitHub notifies them (op-07). */
-    private val approvers: () -> List<String>? = { null },
+    /**
+     * The approvers an anchor on the issue of the id given mentions so GitHub notifies them (op-07): `channel.approvers`
+     * as now written when the tracker posts as a GitHub App, else none.
+     */
+    private val approvers: (String) -> List<String>? = { null },
 ) {
     private val lock = Mutex()
 
@@ -193,7 +196,7 @@ class RequestComments(
         if (request.id in anchors || !request.pending || request.timedOut(now)) return
         // Posted before and not recorded: record it again, never post a second anchor.
         unrecorded[request.id]?.let { (_, comment) -> return recordAnchor(request, comment) }
-        val posted = guarded { post(request, redact(anchorText(request, approvers())).trim()) }
+        val posted = guarded { post(request, redact(anchorText(request, approvers(request.issueId))).trim()) }
         val comment = posted.getOrNull()
         if (comment != null) return recordAnchor(request, comment)
         if (!anchorFailed.add(request.id)) return

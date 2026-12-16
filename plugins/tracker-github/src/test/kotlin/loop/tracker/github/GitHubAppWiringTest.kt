@@ -48,6 +48,27 @@ class GitHubAppWiringTest {
         }
 
     @Test
+    fun `op-07 a 401 tells the credential the token it sent was refused`() =
+        runTest {
+            val refused = mutableListOf<String>()
+            val credential =
+                object : GitHubCredential {
+                    override suspend fun token(): String = "ghs_sent"
+
+                    override suspend fun refused(token: String) {
+                        refused += token
+                    }
+                }
+            val client = GitHubClient(URI(FakeGitHub.API), credential, github, clock)
+            github.on("${FakeGitHub.API}/x", FakeGitHub.response(401, """{"message":"Bad credentials"}"""), FakeGitHub.response(403, "{}"))
+
+            runCatching { client.send("GET", URI("${FakeGitHub.API}/x"), emptySet()) }
+            runCatching { client.send("GET", URI("${FakeGitHub.API}/x"), emptySet()) }
+
+            assertEquals(listOf("ghs_sent"), refused, "a 403 is a missing permission, not a revoked token")
+        }
+
+    @Test
     fun `op-07 the tracker of an App reads issues with the installation token, a new one after the hour`() =
         runTest {
             github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))

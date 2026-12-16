@@ -72,6 +72,24 @@ class ManifestCallbackTest {
     }
 
     @Test
+    fun `op-07 connections that send nothing, like a browser's preconnects, hold the form only a moment`() {
+        lateinit var formStatus: HttpResponse<String>
+        val silent = mutableListOf<Socket>()
+        val elapsed =
+            kotlin.time.measureTime {
+                waiting({
+                    repeat(2) { silent += Socket(ManifestCallback.HOST, page.port) }
+                    formStatus = get(page.link)
+                    get("${page.callbackUrl}?code=a1b2c3&state=${page.state}")
+                })
+            }
+        silent.forEach { it.close() }
+
+        assertEquals(200, formStatus.statusCode())
+        assertTrue(elapsed < 8.seconds, "two silent connections held the page $elapsed")
+    }
+
+    @Test
     fun `op-07 a wrong state, a callback before the form and another host are refused, and the page goes on waiting`() {
         val statuses = mutableListOf<Int>()
 

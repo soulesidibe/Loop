@@ -53,18 +53,26 @@ class CommentChannelOrchestratorTest {
     private val tracker = FakeTracker(listOf(issue("t-1")))
     private val thread = mutableListOf<ThreadComment>()
 
+    /** op-07: true when the tracker posts as a GitHub App, whose anchors then mention the approvers. */
+    private var bot = false
+
     init {
         tracker.thread =
             object : CommentThread {
                 override suspend fun comments(): Result<List<ThreadComment>> = Result.success(thread.toList())
 
                 override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+
+                override val postsAsBot: Boolean get() = bot
             }
         var next = 200L
         tracker.posts = { PostedComment((next++).toString(), github + 1.hours) }
     }
 
-    private fun workflow(comments: Boolean): WorkflowFile =
+    private fun workflow(
+        comments: Boolean,
+        approvers: List<String>? = null,
+    ): WorkflowFile =
         WorkflowFile(
             path = root.resolve("WORKFLOW.md"),
             trackerKind = "files",
@@ -82,7 +90,7 @@ class CommentChannelOrchestratorTest {
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1, maxRetryBackoffMs = 1000),
                     retries = RetriesConfig(maxAttempts = 5),
-                    channel = ChannelConfig(comments = comments),
+                    channel = ChannelConfig(comments = comments, approvers = approvers),
                 ),
         )
 
@@ -90,10 +98,11 @@ class CommentChannelOrchestratorTest {
         runner: FakeRunner,
         waiting: FakeWaitingIssues,
         comments: Boolean = true,
+        approvers: List<String>? = null,
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
-        val workflow = workflow(comments)
+        val workflow = workflow(comments, approvers)
         return Orchestrator(
             workflow = workflow,
             tracker = tracker,
@@ -164,6 +173,23 @@ class CommentChannelOrchestratorTest {
                 ),
                 runner.turnInputs.map { it.second },
             )
+        }
+
+    @Test
+    fun `op-07 the anchor mentions the approvers only when the tracker posts as a GitHub App`() =
+        runTest {
+            val anchors =
+                listOf(false, true).map { asBot ->
+                    bot = asBot
+                    tracker.comments.clear()
+                    orchestrator(runner(), asked(anchored = false), approvers = listOf("octocat", "hubot")).tick()
+                    tracker.comments
+                        .single()
+                        .second.text
+                }
+
+            assertTrue("For the approvers" !in anchors[0], anchors[0])
+            assertTrue("For the approvers: @octocat, @hubot." in anchors[1], anchors[1])
         }
 
     @Test
