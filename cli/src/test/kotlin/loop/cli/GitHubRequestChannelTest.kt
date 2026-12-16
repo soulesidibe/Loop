@@ -72,7 +72,9 @@ class GitHubRequestChannelTest {
 
     private val comments =
         RequestComments(
-            events = { projectId -> Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS }) },
+            events = { projectId, since ->
+                Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
+            },
             answers = RequestAnswers(transaction, clock),
             clock = clock,
             record = { request, definition, data ->
@@ -86,6 +88,7 @@ class GitHubRequestChannelTest {
                         issueIdentifier = request.identifier,
                         attemptId = request.attemptId,
                     )
+                Result.success(Unit)
             },
             post = { request, text -> tracker.addComment(request.issueId, IssueComment("loop", clock.now(), text)) },
             redact = { it },
@@ -167,10 +170,10 @@ class GitHubRequestChannelTest {
 
             val anchor = bodyOf(posts.single())
             assertTrue(
-                anchor.startsWith("Approval request 3f9a1c2e: the agent asks for host registry.npmjs.org (ports 443 and 80)."),
+                anchor.startsWith("Approval request 3f9a1c2e: the agent asks for host ` registry.npmjs.org (ports 443 and 80) `."),
                 anchor,
             )
-            assertTrue("Its reason: npm install needs the registry" in anchor, anchor)
+            assertTrue("The agent's reason, as it wrote it: ` npm install needs the registry `" in anchor, anchor)
             assertTrue("Deadline: 2026-12-15T12:30:00Z" in anchor, anchor)
             assertTrue("`loop: approve 3f9a1c2e`" in anchor && "`loop: deny 3f9a1c2e`" in anchor, anchor)
             assertTrue(anchor.endsWith(LoopMarker.TEXT), anchor)

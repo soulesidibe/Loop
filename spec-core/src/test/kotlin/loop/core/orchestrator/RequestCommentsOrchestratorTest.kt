@@ -102,8 +102,8 @@ class RequestCommentsOrchestratorTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
-            approvalEvents = { projectId ->
-                Result.success(sink.events.filter { it.projectId == projectId && it.kind in RequestComments.KINDS })
+            approvalEvents = { projectId, since ->
+                Result.success(sink.events.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
             },
             approvalTransaction =
                 ApprovalTransaction { projectId, decide ->

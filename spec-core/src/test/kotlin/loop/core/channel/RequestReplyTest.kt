@@ -25,8 +25,7 @@ class RequestReplyTest {
     fun `loop deny id denies, with the reason after the id or none`() {
         assertEquals(RequestReply.Deny("3f9a1c2e", null), RequestReply.parse("loop: deny 3f9a1c2e"))
         assertEquals(RequestReply.Deny("3f9a1c2e", "not from an agent"), RequestReply.parse("Loop: DENY 3f9a1c2e not from an agent"))
-        assertEquals(RequestReply.Deny("3f9a1c2e", "use the mirror"), RequestReply.parse("loop: deny 3f9a1c2e, use the mirror"))
-        assertEquals(RequestReply.Deny("3f9a1c2e", "no"), RequestReply.parse("loop: deny 3f9a1c2e: no"))
+        assertEquals(RequestReply.Deny("3f9a1c2e", "use the mirror"), RequestReply.parse("loop: deny 3f9a1c2e\n\n  use the mirror "))
     }
 
     @Test
@@ -34,6 +33,14 @@ class RequestReplyTest {
         assertEquals(RequestReply.Deny("3f9a1c2e2", null), RequestReply.parse("loop: deny 3f9a1c2e2"))
         assertEquals(RequestReply.Remark, RequestReply.parse("loop: deny"))
         assertEquals(RequestReply.Remark, RequestReply.parse("loop: denying 3f9a1c2e"))
+    }
+
+    @Test
+    fun `the id of a denial ends at a blank or the end of the text, so a word glued to it makes a remark`() {
+        assertEquals(RequestReply.Remark, RequestReply.parse("loop: deny 3f9a1c2e-foo"))
+        assertEquals(RequestReply.Remark, RequestReply.parse("loop: deny 3f9a1c2e.foo"))
+        assertEquals(RequestReply.Remark, RequestReply.parse("loop: deny 3f9a1c2e, use the mirror"))
+        assertEquals(RequestReply.Remark, RequestReply.parse("loop: deny 3f9a1c2e: no"))
     }
 
     @Test

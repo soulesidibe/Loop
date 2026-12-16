@@ -643,8 +643,8 @@ class RunCommand(
                     broker = attemptBroker,
                     // op-04: the mid run requests posted on their GitHub issues and the replies that answer them, in the
                     // transaction of `loop approve --request`.
-                    approvalEvents = { project ->
-                        store.eventsOfKinds(project, RequestComments.KINDS).map { stored -> stored.map { it.event } }
+                    approvalEvents = { project, since ->
+                        store.eventsOfKindsSince(project, RequestComments.KINDS, since).map { stored -> stored.map { it.event } }
                     },
                     approvalTransaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
                     audits = audits,
