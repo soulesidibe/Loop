@@ -159,7 +159,7 @@ class PullRequestDelivery(
                 found
             } else {
                 push(sha, branch)?.let { return it.outcome(facts.commented) }
-                openOrUpdate(branch, title, body, found?.takeIf { it.state == PullRequestState.Open })
+                openOrUpdate(sha, branch, title, body, found?.takeIf { it.state == PullRequestState.Open })
                     .getOrElse { return it.outcome(facts.commented) }
             }
         val commented = comment(facts, pullRequest).getOrElse { return it.outcome(facts.commented) }
@@ -193,8 +193,12 @@ class PullRequestDelivery(
         return null
     }
 
-    /** The pull request step: updates [open] when there is one, opens a new one otherwise, and records which. */
+    /**
+     * The pull request step: updates [open] when there is one, opens a new one otherwise, and records which. The
+     * approvers are asked to review a new pull request, and an updated one whose head the push moved to [sha] (op-14).
+     */
     private suspend fun openOrUpdate(
+        sha: String,
         branch: String,
         title: String,
         body: String,
@@ -207,15 +211,16 @@ class PullRequestDelivery(
         result.onSuccess { pullRequest ->
             val definition = if (pullRequest.created) PullRequestOpened else PullRequestUpdated
             record(definition, mapOf(Delivery.NUMBER to pullRequest.number.toString(), Delivery.URL to pullRequest.url))
-            requestReview(pullRequest)
+            val moved = open?.headSha?.equals(sha, ignoreCase = true) != true
+            if (pullRequest.created || moved) requestReview(pullRequest)
         }
         return result
     }
 
     /**
      * Asks the approvers to review the pull request Loop just opened (op-07), so GitHub notifies them when Loop posts as
-     * a GitHub App, and again each time Loop updates it with a new push, after a send back (op-14): GitHub keeps no
-     * review request once the reviewer reviewed. Never a failed step: the pull request is open, so a refusal, such as an
+     * a GitHub App, and again each time a push moves its head, after a send back or a new commit (op-14): GitHub keeps
+     * no review request once the reviewer reviewed. An update that pushed nothing new asks nothing. Never a failed step: the pull request is open, so a refusal, such as an
      * approver with no access to the repository, is a warning only.
      */
     private suspend fun requestReview(pullRequest: PullRequest) {

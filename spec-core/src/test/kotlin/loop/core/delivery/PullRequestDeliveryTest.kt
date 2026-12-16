@@ -97,6 +97,17 @@ class PullRequestDeliveryTest {
         }
 
     @Test
+    fun `op-14 an open pull request whose head the push did not move asks for no review again`() =
+        runTest {
+            executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, sha.uppercase())
+
+            assertIs<DeliveryOutcome.Delivered>(reviewed(listOf("alice")).deliver(facts()))
+
+            assertEquals(listOf("find loop/t-1", "push $sha loop/t-1", "update 4 t-1: Title of t-1"), executor.calls)
+            assertEquals(listOf("branch_pushed", "pull_request_updated", "issue_commented"), kinds())
+        }
+
+    @Test
     fun `op-14 a refused review request on an update is a warning, and the delivery goes on`() =
         runTest {
             executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, "abc")

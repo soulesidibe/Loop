@@ -242,29 +242,78 @@ class GitHubAppAuthTest {
     }
 
     @Test
-    fun `op-14 each new token retires the one before the previous, so the host forgets expired tokens`() =
+    fun `op-14 a token is retired once it ended, never by count, so close refusals forget no live token`() =
         runTest {
             github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
             github.on(
                 "POST",
                 mintUrl,
                 minted("ghs_one", "2026-12-16T11:00:00Z"),
-                minted("ghs_two", "2026-12-16T12:00:00Z"),
-                minted("ghs_three", "2026-12-16T13:00:00Z"),
-                minted("ghs_four", "2026-12-16T14:00:00Z"),
+                minted("ghs_two", "2026-12-16T11:00:00Z"),
+                minted("ghs_three", "2026-12-16T11:00:00Z"),
+                minted("ghs_four", "2026-12-16T12:00:00Z"),
             )
             val auth = auth()
 
-            auth.token()
+            auth.refused(auth.token())
+            auth.refused(auth.token())
+            assertEquals("ghs_three", auth.token())
+            assertEquals(emptyList(), retired, "the refused tokens have not ended, an echo of one is still hidden")
             clock.advance(56.minutes)
-            auth.token()
-            assertEquals(emptyList(), retired, "the previous token may still be in flight")
-            clock.advance(60.minutes)
-            auth.token()
-            assertEquals(listOf("ghs_one"), retired)
-            auth.refused("ghs_three")
             assertEquals("ghs_four", auth.token())
-            assertEquals(listOf("ghs_one", "ghs_two"), retired)
+            assertEquals(emptyList(), retired)
+            clock.advance(4.minutes)
+            assertEquals("ghs_four", auth.token())
+            assertEquals(listOf("ghs_one", "ghs_two", "ghs_three"), retired)
+            auth.token()
+            assertEquals(listOf("ghs_one", "ghs_two", "ghs_three"), retired, "each token is retired once")
+        }
+
+    @Test
+    fun `op-14 a 404 on the kept installation looks it up again and gets the token in the same call`() =
+        runTest {
+            val reinstalledUrl = "${FakeGitHub.API}/app/installations/77/access_tokens"
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""), FakeGitHub.response(200, """{"id":77}"""))
+            github.on("POST", mintUrl, minted("ghs_old", "2026-12-16T11:00:00Z"), FakeGitHub.response(404, """{"message":"Not Found"}"""))
+            github.on("POST", reinstalledUrl, minted("ghs_reinstalled", "2026-12-16T11:00:00Z"))
+            val auth = auth()
+            assertEquals("ghs_old", auth.token())
+
+            auth.refused("ghs_old")
+            assertEquals("ghs_reinstalled", auth.token())
+
+            assertEquals(
+                listOf("GET $installationUrl", "POST $mintUrl", "POST $mintUrl", "GET $installationUrl", "POST $reinstalledUrl"),
+                github.requests.map { "${it.method} ${it.url}" },
+            )
+            assertEquals("ghs_reinstalled", auth.token(), "the new installation is kept")
+            assertEquals(5, github.requests.size)
+        }
+
+    @Test
+    fun `op-14 a 404 again on the new installation fails, and the next call looks it up again`() =
+        runTest {
+            github.on(
+                installationUrl,
+                FakeGitHub.response(200, """{"id":42}"""),
+                FakeGitHub.response(200, """{"id":42}"""),
+                FakeGitHub.response(200, """{"id":42}"""),
+            )
+            github.on(
+                "POST",
+                mintUrl,
+                minted("ghs_old", "2026-12-16T11:00:00Z"),
+                FakeGitHub.response(404, """{"message":"Not Found"}"""),
+                FakeGitHub.response(404, """{"message":"Not Found"}"""),
+                minted("ghs_back", "2026-12-16T11:00:00Z"),
+            )
+            val auth = auth()
+            auth.refused(auth.token())
+
+            assertEquals(404, assertFailsWith<TrackerError.Status> { auth.token() }.status)
+            assertEquals("ghs_back", auth.token())
+
+            assertEquals(3, github.requests.count { it.url == installationUrl })
         }
 
     @Test

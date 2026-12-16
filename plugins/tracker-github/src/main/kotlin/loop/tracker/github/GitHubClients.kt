@@ -65,6 +65,8 @@ class GitHubClients(
     private val onToken: (String) -> Unit = {},
     /** op-14: called with each installation token a GitHub App no longer uses, so the host can stop hiding it. */
     private val onRetired: (String) -> Unit = {},
+    /** op-14: called with one line each time a call a GitHub App's refused token failed is sent again with a new one. */
+    private val onRetry: (String) -> Unit = {},
 ) {
     private val clients = ConcurrentHashMap<Pair<String, String>, GitHubClient>()
 
@@ -115,7 +117,7 @@ class GitHubClients(
         val identity = GitHubAppAuth.identity(apiUrl, app.clientId, app.key, owner, repo)
         return apps.computeIfAbsent(identity) {
             val hold = hold(apiUrl, appKey(identity))
-            GitHubAppAuth(app.clientId, app.key, apiUrl, owner, repo, transport, clock, onToken, hold, onRetired)
+            GitHubAppAuth(app.clientId, app.key, apiUrl, owner, repo, transport, clock, onToken, hold, onRetired, onRetry)
         }
     }
 

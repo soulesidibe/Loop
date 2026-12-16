@@ -19,10 +19,12 @@ import kotlin.time.Instant
 /**
  * op-07: the installation tokens of one GitHub App on one repository. GitHub gives a token that lasts an hour: [token]
  * gives the current one and gets a new one 5 minutes before it ends, signing its request with the App's [key]. The
- * installation of the App on [owner]/[repo] is looked up at the first token and kept. Each token is asked for [repo]
- * alone (op-14), so it grants nothing on the other repositories the App is installed on. Each new token is given to
- * [onToken] first, so the host can hide it in logs, and the token held before the previous one, expired by then, to
- * [onRetired], so the host can stop hiding it. Requests go straight to [transport]: they carry the App's own short
+ * installation of the App on [owner]/[repo] is looked up at the first token and kept, and looked up again in the same
+ * call when GitHub no longer knows the kept one, after the App was uninstalled and installed again (op-14). Each token
+ * is asked for [repo] alone (op-14), so it grants nothing on the other repositories the App is installed on. Each new
+ * token is given to [onToken] first, so the host can hide it in logs, and each token past its end time to [onRetired],
+ * so the host can stop hiding it (op-14). [onRetry] gets one line each time a call GitHub refused is sent again with a
+ * new token, see [retried]. Requests go straight to [transport]: they carry the App's own short
  * token, never an installation token, and count against the App's rate limit, not the installation's. A rate limit
  * answer to one of them sets [hold], the one [GitHubClients] shares with the client of these tokens, so no App request
  * and no request of that client is sent before GitHub's time (op-14). [toString] shows no secret.
@@ -39,6 +41,7 @@ class GitHubAppAuth(
     private val onToken: (String) -> Unit = {},
     private val hold: RateLimitHold = RateLimitHold(clock),
     private val onRetired: (String) -> Unit = {},
+    private val onRetry: (String) -> Unit = {},
 ) : GitHubCredential {
     private val lock = Mutex()
 
@@ -46,9 +49,8 @@ class GitHubAppAuth(
 
     private var current: Minted? = null
 
-    /** The last token minted, refused or not, and the one before it, which [onRetired] gets at the next mint. */
-    private var latest: String? = null
-    private var previous: String? = null
+    /** The tokens minted that have not ended yet, refused or not, oldest first: [onRetired] gets each once it ends. */
+    private val live = ArrayDeque<Minted>()
 
     private var slug: String? = null
 
@@ -57,28 +59,58 @@ class GitHubAppAuth(
     /** The installation token to send now, a new one when none is held or the held one ends within 5 minutes. */
     override suspend fun token(): String =
         lock.withLock {
+            retire()
             current?.let { if (clock.now() < it.expiresAt - REFRESH_BEFORE) return@withLock it.token }
-            val id = installation ?: installationId().also { installation = it }
-            val minted =
-                try {
-                    mint(id)
-                } catch (e: TrackerError.Status) {
-                    // The App was uninstalled and installed again: look the installation up again next time.
-                    if (e.status == NOT_FOUND) installation = null
-                    throw e
-                }
+            val minted = mintInstalled()
             onToken(minted.token)
             current = minted
-            // op-14: the token before the previous one has ended; the previous one may still be in a request or a push.
-            previous?.takeIf { it != minted.token }?.let(onRetired)
-            previous = latest
-            latest = minted.token
+            live.removeAll { it.token == minted.token }
+            live.addLast(minted)
             minted.token
         }
+
+    /**
+     * A new token of the installation: the kept one, and when GitHub answers 404 for it, the App was uninstalled and
+     * installed again, so the installation is looked up again and asked once more, in this call (op-14). A refused
+     * token's one retry is not spent on the old installation then.
+     */
+    private suspend fun mintInstalled(): Minted {
+        installation?.let { kept ->
+            try {
+                return mint(kept)
+            } catch (e: TrackerError.Status) {
+                if (e.status != NOT_FOUND) throw e
+                installation = null
+            }
+        }
+        val id = installationId().also { installation = it }
+        return try {
+            mint(id)
+        } catch (e: TrackerError.Status) {
+            // Looked up again at the next call.
+            if (e.status == NOT_FOUND) installation = null
+            throw e
+        }
+    }
+
+    /** op-14: gives [onRetired] each token past its end time, which no request or push can still use. */
+    private fun retire() {
+        val now = clock.now()
+        val ended = live.filter { it.expiresAt <= now }
+        if (ended.isEmpty()) return
+        live.removeAll(ended)
+        if (current in ended) current = null
+        ended.forEach { onRetired(it.token) }
+    }
 
     /** Drops the held token when it is [token], which GitHub refused, so the next [token] call gets a new one. */
     override suspend fun refused(token: String) {
         lock.withLock { if (current?.token == token) current = null }
+    }
+
+    /** op-14: logs, through [onRetry], that [what] GitHub refused with a dropped token is sent again with a new one. */
+    override fun retried(what: String) {
+        onRetry("GitHub refused the installation token of the GitHub App $clientId, $what is sent again with a new token")
     }
 
     /** The login GitHub shows on what the App writes, `<slug>[bot]`, read once from `GET /app`. */

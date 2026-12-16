@@ -130,6 +130,58 @@ class GitHubAppWiringTest {
         }
 
     @Test
+    fun `op-14 a 401 after the App was installed again gets a token of the new installation, and the retry succeeds`() =
+        runTest {
+            val reinstalledUrl = "${FakeGitHub.API}/app/installations/77/access_tokens"
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""), FakeGitHub.response(200, """{"id":77}"""))
+            github.on(
+                "POST",
+                mintUrl,
+                minted("ghs_revoked", "2026-12-16T11:00:00Z"),
+                FakeGitHub.response(404, """{"message":"Not Found"}"""),
+            )
+            github.on("POST", reinstalledUrl, minted("ghs_reinstalled", "2026-12-16T11:00:00Z"))
+            github.on(
+                "POST",
+                "${FakeGitHub.API}/x",
+                FakeGitHub.response(401, """{"message":"Bad credentials"}"""),
+                FakeGitHub.response(201, "{}"),
+            )
+            val retries = mutableListOf<String>()
+            val clients = GitHubClients(github, clock, onRetry = { retries += it })
+            val client = clients.client(URI(FakeGitHub.API), clients.credential(settings()))
+
+            val response = client.send("POST", URI("${FakeGitHub.API}/x"), emptySet(), body = """{"a":1}""")
+
+            assertEquals(201, response?.status)
+            assertEquals(
+                listOf(
+                    "GET $installationUrl",
+                    "POST $mintUrl",
+                    "POST ${FakeGitHub.API}/x",
+                    "POST $mintUrl",
+                    "GET $installationUrl",
+                    "POST $reinstalledUrl",
+                    "POST ${FakeGitHub.API}/x",
+                ),
+                github.requests.map { "${it.method} ${it.url}" },
+            )
+            assertEquals(
+                "Bearer ghs_reinstalled",
+                github.requests
+                    .last()
+                    .headers
+                    .getValue("Authorization"),
+            )
+            assertEquals(
+                listOf(
+                    "GitHub refused the installation token of the GitHub App Iv23liExample, the request POST /x is sent again with a new token",
+                ),
+                retries,
+            )
+        }
+
+    @Test
     fun `op-14 the App's requests and its client share one rate limit hold`() =
         runTest {
             github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
@@ -146,7 +198,7 @@ class GitHubAppWiringTest {
         }
 
     @Test
-    fun `op-14 a redactor wired to the run's clients forgets each retired installation token`() =
+    fun `op-14 a redactor wired to the run's clients forgets each installation token once it ended`() =
         runTest {
             val redactor = SecretRedactor(patterns = emptyList())
             github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
@@ -154,8 +206,8 @@ class GitHubAppWiringTest {
                 "POST",
                 mintUrl,
                 minted("ghs_one0123456789", "2026-12-16T11:00:00Z"),
-                minted("ghs_two0123456789", "2026-12-16T12:00:00Z"),
-                minted("ghs_three0123456789", "2026-12-16T13:00:00Z"),
+                minted("ghs_two0123456789", "2026-12-16T11:56:00Z"),
+                minted("ghs_three0123456789", "2026-12-16T12:52:00Z"),
             )
             val clients =
                 GitHubClients(
@@ -168,7 +220,7 @@ class GitHubAppWiringTest {
 
             repeat(3) {
                 credential.token()
-                clock.advance(60.minutes)
+                clock.advance(56.minutes)
             }
 
             assertEquals(

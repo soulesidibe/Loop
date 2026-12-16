@@ -19,6 +19,12 @@ fun interface GitHubCredential {
      * request GitHub refused with its token is worth sending once more. A fixed token gives the same token again.
      */
     val refreshable: Boolean get() = false
+
+    /**
+     * op-14: says [what], a request or a git run GitHub refused with a token [refused] dropped, is sent once more with
+     * a new token, so a GitHub App logs it and a token revoked again and again shows in the run's log. Never a secret.
+     */
+    fun retried(what: String) {}
 }
 
 /** A token written in the settings, the same on every request. [toString] never shows it. */
