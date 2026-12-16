@@ -45,7 +45,7 @@ class GitHubAppTokenRedactionTest {
     }
 
     @Test
-    fun `op-14 a token the App retired is forgotten, the current and the previous ones stay redacted`() =
+    fun `op-14 a token past its end time is forgotten, the live ones stay redacted`() =
         runBlocking {
             val redactor = SecretRedactor(patterns = emptyList())
             val app =
@@ -57,7 +57,7 @@ class GitHubAppTokenRedactionTest {
 
             repeat(3) {
                 app.token()
-                now += 60.minutes
+                now += 56.minutes
             }
 
             assertEquals(

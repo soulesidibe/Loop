@@ -93,6 +93,7 @@ class GitHubClient(
             credential.refreshable &&
             UNAUTHORIZED !in expected
         ) {
+            credential.retried("the request $method ${url.path}")
             return checked(once(method, url, expected, body))
         }
         return checked(first)

@@ -277,8 +277,8 @@ class GitPush(
             }
         }
         val outcome =
-            againOnRefusal(fetchOnce()) {
-                it.code != 0 && !MISSING_REF.containsMatchIn(it.stderr) && AUTH_FAILURE.containsMatchIn(it.stderr)
+            againOnRefusal(fetchOnce(), "the fetch of $base") {
+                it.code != 0 && !MISSING_REF.containsMatchIn(it.stderr)
             }
                 ?: fetchOnce()
         when {
@@ -492,8 +492,8 @@ class GitPush(
             }
         }
         val outcome =
-            againOnRefusal(pushOnce()) {
-                it.code != 0 && it.stdout.lines().none { line -> line.startsWith("!\t") } && AUTH_FAILURE.containsMatchIn(it.stderr)
+            againOnRefusal(pushOnce(), "the push of $branch") {
+                it.code != 0 && it.stdout.lines().none { line -> line.startsWith("!\t") }
             }
                 ?: pushOnce()
         val refused = outcome.stdout.lines().any { it.startsWith("!\t") }
@@ -514,16 +514,19 @@ class GitPush(
     }
 
     /**
-     * op-14: [first], unless GitHub refused its token, as [authFailure] tells, and the credential can give a new one:
-     * then the token is dropped and null is returned, for the caller to run git once more with a new token. So a token
-     * revoked by a reinstall of the App never rejects a delivery; a second refusal does.
+     * op-14: [first], unless GitHub refused its token, as [failed] and git's words of bad credentials tell, and the
+     * credential can give a new one: then the token is dropped, [what] is logged as sent again, and null is returned,
+     * for the caller to run git once more with a new token. So a token revoked by a reinstall of the App never rejects a
+     * delivery; a second refusal does. A permission refusal is no reason: a new token holds the same permissions.
      */
     private suspend fun againOnRefusal(
         first: Outcome.Exited,
-        authFailure: (Outcome.Exited) -> Boolean,
+        what: String,
+        failed: (Outcome.Exited) -> Boolean,
     ): Outcome.Exited? {
-        if (!credential.refreshable || !authFailure(first)) return first
+        if (!credential.refreshable || !failed(first) || !BAD_CREDENTIALS.containsMatchIn(first.stderr)) return first
         first.token?.let { credential.refused(it) }
+        credential.retried(what)
         return null
     }
 
@@ -567,7 +570,7 @@ class GitPush(
                 try {
                     startProcess(builder)
                 } catch (e: IOException) {
-                    return@withContext Outcome.Failed("git could not start: ${scrub(e.message ?: "$e")}")
+                    return@withContext Outcome.Failed("git could not start: ${scrub(e.message ?: "$e", token)}")
                 }
             try {
                 process.outputStream.close()
@@ -578,7 +581,12 @@ class GitPush(
                     stop(process)
                     return@withContext Outcome.Failed("git did not finish within $timeout")
                 }
-                Outcome.Exited(process.exitValue(), scrub(stdout.await().getOrThrow()), scrub(stderr.await().getOrThrow()), token)
+                Outcome.Exited(
+                    process.exitValue(),
+                    scrub(stdout.await().getOrThrow(), token),
+                    scrub(stderr.await().getOrThrow(), token),
+                    token,
+                )
             } finally {
                 if (process.isAlive) stop(process)
             }
@@ -599,9 +607,14 @@ class GitPush(
         process.destroyForcibly()
     }
 
-    /** [text] with every token given to git replaced, in case a remote or a helper echoes one. */
-    private fun scrub(text: String): String =
-        heldTokens().filter { it.isNotEmpty() }.fold(text) { acc, token -> acc.replace(token, "<token>") }
+    /**
+     * [text] with every token given to git replaced, in case a remote or a helper echoes one: the ones [tokens] holds and
+     * [own], the token of the run that printed [text], which newer tokens may have pushed out of [tokens] (op-14).
+     */
+    private fun scrub(
+        text: String,
+        own: String? = null,
+    ): String = (heldTokens() + listOfNotNull(own)).filter { it.isNotEmpty() }.fold(text) { acc, token -> acc.replace(token, "<token>") }
 
     private sealed interface Outcome {
         data class Exited(
@@ -837,6 +850,13 @@ class GitPush(
 
         /** op-07: GitHub's reason when a GitHub App with no Workflows permission pushes a change of a workflow file. */
         private val APP_WORKFLOWS_REFUSED = Regex("refusing to allow a GitHub App to create or update workflow", RegexOption.IGNORE_CASE)
+
+        /**
+         * op-14: what git and GitHub print when the token itself is refused, bad, expired or revoked, the only failure a
+         * new token may mend. Never a missing permission, such as `Permission to x denied` or a 403.
+         */
+        private val BAD_CREDENTIALS =
+            Regex("authentication failed|invalid username or password|bad credentials|\\b401\\b", RegexOption.IGNORE_CASE)
 
         /** What git and GitHub print when the token is refused or lacks access. */
         private val AUTH_FAILURE =

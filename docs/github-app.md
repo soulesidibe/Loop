@@ -85,9 +85,9 @@ Then start `loop run` as usual. Once it runs, you can delete the old token on Gi
 ## What changes
 
 - **Comments and pull requests** show the App, `loop-octocat[bot]`, not you.
-- **Notifications.** A comment that waits for you, such as a question or an approval, ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. Each pull request Loop opens asks the approvers for a review, and so does each update Loop pushes to it, after a send back for example.
+- **Notifications.** A comment that waits for you, such as a question or an approval, ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. Each pull request Loop opens asks the approvers for a review, and so does each new commit Loop pushes to it, after a send back for example.
 - **Answers.** Loop never reads the App's own comments as an answer, so it can't answer itself. With `channel.comments: true`, your comments count when your login is in `channel.approvers`.
-- **Tokens.** Loop gets a new token from GitHub every hour by itself, valid for the workflow's repository only, even when the App is installed on others. You never handle one. When GitHub refuses a token, after a reinstall of the App for example, Loop gets a new one and tries once more.
+- **Tokens.** Loop gets a new token from GitHub every hour by itself, valid for the workflow's repository only, even when the App is installed on others. You never handle one. When GitHub refuses a token, after a reinstall of the App for example, Loop gets a new one and tries once more, and `loop log` says so.
 
 ## When something goes wrong
 

@@ -1012,6 +1012,116 @@ class GitPushTest {
         }
 
     @Test
+    fun `op-14 a push refused after the App was installed again gets a token of the new installation, and succeeds`() =
+        runTest {
+            val github = FakeGitHub()
+            val installationUrl = "${FakeGitHub.API}/repos/acme/widgets/installation"
+            val oldMint = "${FakeGitHub.API}/app/installations/42/access_tokens"
+            val newMint = "${FakeGitHub.API}/app/installations/77/access_tokens"
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""), FakeGitHub.response(200, """{"id":77}"""))
+            github.on(
+                "POST",
+                oldMint,
+                FakeGitHub.response(201, """{"token":"$revoked","expires_at":"2026-12-16T11:00:00Z"}"""),
+                FakeGitHub.response(404, """{"message":"Not Found"}"""),
+            )
+            github.on("POST", newMint, FakeGitHub.response(201, """{"token":"$token","expires_at":"2026-12-16T11:00:00Z"}"""))
+            val retries = mutableListOf<String>()
+            val app =
+                GitHubAppAuth(
+                    clientId = "Iv23liExample",
+                    key = GitHubAppKey.parse(TestAppKeys.pkcs1Pem)!!,
+                    apiUrl = URI(FakeGitHub.API),
+                    owner = "acme",
+                    repo = "widgets",
+                    transport = github,
+                    clock = TestClock(kotlin.time.Instant.parse("2026-12-16T10:00:00Z")),
+                    onRetry = { retries += it },
+                )
+
+            val result = GitPush(workDir, url, app, env).push(first, "loop/k1")
+
+            assertTrue(result.isSuccess, result.toString())
+            assertEquals(first, remoteRef("loop/k1"))
+            assertEquals(2, github.requests.count { it.url == installationUrl }, "looked up again after the 404")
+            assertEquals(
+                listOf(
+                    "GitHub refused the installation token of the GitHub App Iv23liExample, the push of loop/k1 is sent again with a new token",
+                ),
+                retries,
+            )
+        }
+
+    @Test
+    fun `op-14 a push refused for a missing permission is not sent again with a new token`() =
+        runTest {
+            val pushes = tmp.resolve("pushes")
+            val wrapper =
+                script(
+                    "no-permission",
+                    """
+                    case " $* " in
+                      *" push "*)
+                        echo push >> '$pushes'
+                        echo "remote: Permission to acme/widgets.git denied to loop-app[bot]." >&2
+                        echo "fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403" >&2
+                        exit 128 ;;
+                    esac
+                    exec '$realGit' "$@"
+                    """,
+                )
+            val credential = Refreshable(token, "ghs_op14NeverAsked0123456789abcdefghij")
+
+            val error = GitPush(workDir, url, credential, env, git = wrapper.toString()).push(first, "loop/k1").exceptionOrNull()
+
+            assertIs<DeliveryError.Rejected>(error)
+            assertEquals(1, pushes.readText().lines().count { it == "push" }, "one push, no retry")
+        }
+
+    @Test
+    fun `op-14 a run's own token is hidden in its output even after newer tokens pushed it out of the kept ones`() =
+        runTest {
+            val started = tmp.resolve("started")
+            val go = tmp.resolve("go")
+            val older = "ghs_op14OlderToken0123456789abcdefghij"
+            val wrapper =
+                script(
+                    "echo-token",
+                    """
+                    case " $* " in
+                      *" push "*)
+                        if [ "${'$'}${GitPush.TOKEN_VARIABLE}" = "$older" ]; then
+                          touch '$started'
+                          while [ ! -e '$go' ]; do sleep 0.05; done
+                        fi
+                        echo "remote: Permission to acme/widgets.git denied with ${'$'}${GitPush.TOKEN_VARIABLE}" >&2
+                        exit 128 ;;
+                    esac
+                    exec '$realGit' "$@"
+                    """,
+                )
+            var current = older
+            val pusher = GitPush(workDir, url, GitHubCredential { current }, env, git = wrapper.toString())
+
+            val error =
+                coroutineScope {
+                    val slow = async(kotlinx.coroutines.Dispatchers.IO) { pusher.push(first, "loop/k1").exceptionOrNull() }
+                    while (!started.exists()) Thread.sleep(20)
+                    current = "ghs_op14NewerOne0123456789abcdefghij"
+                    pusher.push(first, "loop/k1")
+                    current = "ghs_op14NewerTwo0123456789abcdefghij"
+                    pusher.push(first, "loop/k1")
+                    assertFalse(older in pusher.heldTokens(), "the older token was pushed out")
+                    go.writeText("")
+                    slow.await()
+                }
+
+            assertIs<DeliveryError.Rejected>(error)
+            assertTrue("<token>" in error.message!!, error.message)
+            assertFalse(older in error.message!!, error.message)
+        }
+
+    @Test
     fun `op-14 a fixed token GitHub refuses is not sent again`() =
         runTest {
             val wrong = "ghp_m226WrongToken0123456789abcdefghijklm"
