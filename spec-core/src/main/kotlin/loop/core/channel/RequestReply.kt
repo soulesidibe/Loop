@@ -27,7 +27,8 @@ sealed interface RequestReply {
 
     companion object {
         private val APPROVE = Regex("""approve\s+([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
-        private val DENY = Regex("""deny\s+([A-Za-z0-9]+)(?![A-Za-z0-9])(.*)""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val DENY =
+            Regex("""deny\s+([A-Za-z0-9]+)(?![A-Za-z0-9])(.*)""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
         /** The leading characters dropped from a denial's reason: blanks and the punctuation that ends the id. */
         private const val REASON_LEAD = " \t\r\n,.;:-"
