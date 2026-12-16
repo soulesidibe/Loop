@@ -34,7 +34,7 @@ class TrackerAdapterDefaultsTest {
             override suspend fun addComment(
                 issueId: String,
                 comment: IssueComment,
-            ): Result<Unit> = Result.success(Unit).also { writes += "comment $issueId ${comment.text}" }
+            ): Result<PostedComment?> = Result.success(null).also { writes += "comment $issueId ${comment.text}" }
         }
 
     /** An adapter whose writes need a provider id beyond the issue id, which it reads from `native_ref`. */
@@ -48,7 +48,7 @@ class TrackerAdapterDefaultsTest {
             override suspend fun addComment(
                 issue: Issue,
                 comment: IssueComment,
-            ): Result<Unit> = Result.success(Unit).also { writes += "comment ${issue.nativeRef?.get("item_id")} ${comment.text}" }
+            ): Result<PostedComment?> = Result.success(null).also { writes += "comment ${issue.nativeRef?.get("item_id")} ${comment.text}" }
         }
 
     private val issue =

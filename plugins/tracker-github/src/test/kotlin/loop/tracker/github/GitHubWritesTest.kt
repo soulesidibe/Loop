@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import loop.api.IssueComment
+import loop.api.LoopMarker
+import loop.api.PostedComment
 import loop.api.TrackerError
 import java.net.URI
 import kotlin.test.Test
@@ -248,7 +250,49 @@ class GitHubWritesTest {
             val result = tracker().addComment("26", comment(text))
 
             assertTrue(result.isSuccess, result.toString())
-            assertEquals(listOf(Triple("POST", commentsUrl, JsonObject(mapOf("body" to JsonPrimitive(text))))), writes())
+            // op-01: the text as given, then Loop's marker after a blank line.
+            val marked = "$text\n\n<!-- loop:posted -->"
+            assertEquals(listOf(Triple("POST", commentsUrl, JsonObject(mapOf("body" to JsonPrimitive(marked))))), writes())
+        }
+
+    @Test
+    fun `op-01 a posted comment returns GitHub's id and time`() =
+        runTest {
+            github.on("POST", commentsUrl, FakeGitHub.recorded("create-comment-26"))
+
+            val result = tracker().addComment("26", comment("Done, see the diff."))
+
+            assertEquals(PostedComment("1146825", Instant.parse("2026-11-13T10:00:00Z")), result.getOrThrow())
+        }
+
+    @Test
+    fun `op-01 every comment the adapter posts carries the marker once, whoever asked for it`() =
+        runTest {
+            github.on("POST", commentsUrl, FakeGitHub.recorded("create-comment-26"))
+            val texts =
+                listOf(
+                    "Question for a human (product): which option?",
+                    "Answer from alice: the second one",
+                    "Evidence summary\n\nAll checks passed.",
+                    "already marked\n\n<!-- loop:posted -->",
+                )
+
+            texts.forEach { tracker().addComment("26", comment(it)).getOrThrow() }
+
+            val bodies = github.writes.map { (Json.parseToJsonElement(it.body!!) as JsonObject).string("body") }
+            assertEquals(4, bodies.size)
+            bodies.forEach { body ->
+                assertTrue(body.endsWith(LoopMarker.TEXT), body)
+                assertEquals(1, body.split(LoopMarker.TEXT).size - 1, body)
+            }
+        }
+
+    @Test
+    fun `a comment GitHub answers without an id is posted, and returns no comment`() =
+        runTest {
+            github.on("POST", commentsUrl, FakeGitHub.response(201, "{}"))
+
+            assertEquals(null, tracker().addComment("26", comment("hello")).getOrThrow())
         }
 
     @Test
@@ -256,20 +300,23 @@ class GitHubWritesTest {
         runTest {
             github.on("POST", commentsUrl, FakeGitHub.recorded("create-comment-26"))
 
-            val error = tracker().addComment("26", comment("a".repeat(65_537))).exceptionOrNull()
+            // op-01: the marker and the blank line before it count too.
+            val room = 65_536 - "\n\n${LoopMarker.TEXT}".length
+            val error = tracker().addComment("26", comment("a".repeat(room + 1))).exceptionOrNull()
 
             assertIs<TrackerError.Rejected>(error)
             assertEquals(
-                "The comment has 65537 characters, over GitHub's limit of 65536. Nothing was posted, shorten it and comment again",
+                "The comment has 65537 characters with Loop's marker, over GitHub's limit of 65536. " +
+                    "Nothing was posted, shorten it and comment again",
                 error.message,
             )
             assertEquals(emptyList(), github.requests)
 
             // At the limit it is posted whole; an emoji is one character, as GitHub counts it.
-            assertTrue(tracker().addComment("26", comment("a".repeat(65_536))).isSuccess)
-            assertTrue(tracker().addComment("26", comment("🎉".repeat(65_536))).isSuccess)
+            assertTrue(tracker().addComment("26", comment("a".repeat(room))).isSuccess)
+            assertTrue(tracker().addComment("26", comment("🎉".repeat(room))).isSuccess)
             assertEquals(
-                listOf(65_536, 131_072),
+                listOf(65_536, 65_536 + room),
                 github.writes.map { (Json.parseToJsonElement(it.body!!) as JsonObject).string("body").length },
             )
         }

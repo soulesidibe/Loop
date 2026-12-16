@@ -6,6 +6,7 @@ import loop.api.FrozenAcceptanceCommands
 import loop.api.FrozenCommands
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
@@ -241,7 +242,7 @@ class VerificationReplay(
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = refused()
+        ): Result<PostedComment?> = refused()
 
         private fun <T> refused(): Result<T> = Result.failure(TrackerError.Unsupported("from a replay"))
     }

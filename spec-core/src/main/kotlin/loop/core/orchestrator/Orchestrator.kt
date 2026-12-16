@@ -68,6 +68,7 @@ import loop.core.audit.AuditedSession
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
+import loop.core.channel.CommentAnswers
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.delivery.AutoMerge
@@ -2843,6 +2844,8 @@ class Orchestrator(
                             Asks.noticeReason(request.questionKind),
                         ) { noticed -> storeWaiting(noticed) { waits.save(noticed) } }
                     },
+                    // op-01: with the comment channel on, the question is the wait's anchor and says how to answer.
+                    anchor = workflow.config.channel.comments && tracker.commentThread(issue.id) != null,
                 ).also { failure -> if (failure == null) asked = true }
         }
 
@@ -5271,7 +5274,8 @@ class Orchestrator(
     /**
      * Goes through the ask waits of this tick's read (m4-31): a wait whose issue a human moved, see [Wait.Ask.humanMoved],
      * ends, recorded as a human touch, and the issue is dispatched again like any other. An issue that still runs, the
-     * attempt that asked closing, or that cannot be read keeps waiting.
+     * attempt that asked closing, or that cannot be read keeps waiting. With `channel.comments` on (op-01), an unanswered
+     * wait of an active issue whose tracker has a comment thread reads its comments, see [readComments].
      */
     private suspend fun syncAsks(candidates: List<Issue>) {
         val asks = waits.current(WaitReason.Ask).filterIsInstance<Wait.Ask>().filter { it.issueId !in running }
@@ -5285,7 +5289,10 @@ class Orchestrator(
                     is Standing.Active -> found.issue
                     is Standing.Gone -> found.issue
                 }
-            if (!wait.humanMoved(issue?.state, active = found is Standing.Active)) continue
+            if (!wait.humanMoved(issue?.state, active = found is Standing.Active)) {
+                if (found is Standing.Active) readComments(wait, found.issue)
+                continue
+            }
             endWaiting(wait)
             val touch =
                 mapOfNotNull(
@@ -5303,6 +5310,45 @@ class Orchestrator(
                 "a human moved the issue",
             )
         }
+    }
+
+    /**
+     * op-01: the comment channel of the unanswered ask wait [wait] of the active [issue], when `channel.comments` is on
+     * and the issue's tracker has a comment thread, GitHub only: a wait with no anchor posts it again, an anchored one
+     * reads the comments after it, see [CommentAnswers]. An answer the channel takes holds in the store; the next tick's
+     * read lets the issue go to its dispatch, as after `loop answer`.
+     */
+    private suspend fun readComments(
+        wait: Wait.Ask,
+        issue: Issue,
+    ) {
+        val channel = effective.config.channel
+        if (!channel.comments || wait.answered) return
+        val thread = tracker.commentThread(wait.issueId) ?: return
+        val answers =
+            CommentAnswers(
+                waits = waits,
+                clock = clock,
+                record = { ask, definition, data -> recordWaitEvent(ask, definition, data) },
+                post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
+                redact = redactor::redact,
+                warn = { ask, reason ->
+                    log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(ask), reason = redactor.redact(reason).take(REASON_MAX))
+                },
+            )
+        if (wait.anchor == null) {
+            answers.anchor(wait)
+            return
+        }
+        val answered = withContext(io) { answers.read(wait, thread, channel.approvers) }?.takeIf { it.answered } ?: return
+        log.log(
+            LogLevel.INFO,
+            WAITING,
+            LogOutcome.RELEASED,
+            waitContext(answered),
+            mapOf("wait_reason" to answered.reason.wire),
+            "an approver answered the question with an issue comment",
+        )
     }
 
     /**

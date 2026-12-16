@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.AttemptId
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.WaitReason
@@ -355,6 +356,60 @@ sealed class Wait(
 
         /** True once `loop answer` answered it (m4-52). */
         val answered: Boolean get() = data[WaitingIssue.ANSWERED_AT] != null
+
+        /**
+         * The comment Loop posted for the question (op-01), the anchor of the comment channel; null for a wait whose post
+         * failed or that started before the channel was on, which reads no comment.
+         */
+        val anchor: PostedComment?
+            get() {
+                val id = data[WaitKeys.ANCHOR_ID]?.takeIf { it.isNotBlank() } ?: return null
+                val at = data[WaitKeys.ANCHOR_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+                return PostedComment(id, at)
+            }
+
+        /** This wait anchored on [posted] (op-01). */
+        fun anchored(posted: PostedComment): Ask =
+            Ask(
+                with(
+                    data = data - WaitKeys.ANCHOR_FAILED + (WaitKeys.ANCHOR_ID to posted.id) + (WaitKeys.ANCHOR_AT to posted.at.toString()),
+                ),
+            )
+
+        /** True once a failed anchor post was recorded (op-01). */
+        val anchorFailed: Boolean get() = data[WaitKeys.ANCHOR_FAILED] != null
+
+        /** This wait marked as holding a recorded anchor failure (op-01). */
+        fun anchorFailure(): Ask = Ask(with(data = data + (WaitKeys.ANCHOR_FAILED to "true")))
+
+        /** The ids of the comments the comment channel already read for this wait (op-01). */
+        val commentsRead: Set<String> get() = ids(WaitKeys.COMMENTS_READ)
+
+        /** The number of `comment_ignored` records of this wait (op-01). */
+        val commentsIgnored: Int get() = data[WaitKeys.COMMENTS_IGNORED]?.toIntOrNull() ?: 0
+
+        /** The ids of the comments Loop posted for this wait (op-01): its anchor and its replies. */
+        val ownComments: Set<String> get() = ids(WaitKeys.OWN_COMMENTS) + listOfNotNull(data[WaitKeys.ANCHOR_ID])
+
+        /** This wait having read the comment [id] (op-01), one more `comment_ignored` record when [ignored]. */
+        fun read(
+            id: String,
+            ignored: Boolean,
+        ): Ask {
+            val count = if (ignored) mapOf(WaitKeys.COMMENTS_IGNORED to (commentsIgnored + 1).toString()) else emptyMap()
+            return Ask(with(data = data + (WaitKeys.COMMENTS_READ to (commentsRead + id).joinToString(",")) + count))
+        }
+
+        /** This wait holding the id of a reply Loop posted for it (op-01). */
+        fun own(id: String): Ask = Ask(with(data = data + (WaitKeys.OWN_COMMENTS to (ids(WaitKeys.OWN_COMMENTS) + id).joinToString(","))))
+
+        private fun ids(key: String): Set<String> =
+            data[key]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toCollection(LinkedHashSet())
+                .orEmpty()
 
         /**
          * True when a human moved the issue since the ask, which ends the wait, as for an approval: the issue is gone

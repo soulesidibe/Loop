@@ -3,6 +3,7 @@ package loop.core.trackers
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import kotlin.test.Test
@@ -37,7 +38,7 @@ class FollowupsTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit)
+        ): Result<PostedComment?> = Result.success(null)
 
         override suspend fun createIssue(
             title: String,
@@ -144,6 +145,6 @@ class FollowupsTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit)
+        ): Result<PostedComment?> = Result.success(null)
     }
 }

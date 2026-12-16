@@ -103,3 +103,10 @@ Written by hand for the remote part of the audit (m5-29), after the shape GitHub
 | Name | Response |
 |---|---|
 | `matching-refs-release` | `GET /repos/owner/playground/git/matching-refs/heads/release/?per_page=100`: 200 with two refs, `refs/heads/release/1.0` at `056f58b6b635` and `refs/heads/release/2.0` at `217a4245c9fe` |
+
+Written by hand for the comment channel (op-01), after the shapes GitHub documents in "REST API endpoints for issue comments" and "for users", because no agent sees a token and the playground thread cannot be recorded before the channel exists:
+
+| Name | Response |
+|---|---|
+| `issue-comments-op01` | `GET /repos/octocat/Hello-World/issues/26/comments?per_page=100`: 200 with seven comments, oldest first: a `loop:` comment by `octocat` before the question, the question Loop posted with its marker (2310000000, the anchor), a triage note with no prefix, a `loop:` comment by `mallory`, an outsider, a `loop:` comment by `octocat` edited four minutes after it was written, a `loop:` comment that carries the marker, and `Loop: use the second option` by `octocat` |
+| `user` | `GET /user`: 200 with the login `octocat`, the token's owner |

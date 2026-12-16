@@ -213,6 +213,25 @@ public interface WaitingIssues {
         }
 
     /**
+     * Replaces the [WaitReason.Ask] wait Loop [read] by [replacement] only while the store still holds it unanswered as
+     * it was read ([WaitingIssue.holdsAskAsRead]): same reason, `since` and attempt id, and no answer (op-01). So what the
+     * comment channel writes of a wait, the comments it read and its anchor, never overwrites a `loop answer` committed
+     * since. The record as the store holds it after the call: [replacement] when it was written, the kept row otherwise,
+     * null when there is none. This default reads then writes; a store that can do it in one transaction overrides it.
+     */
+    public suspend fun replaceAsk(
+        read: WaitingIssue,
+        replacement: WaitingIssue,
+    ): Result<WaitingIssue?> =
+        waitingIssues(read.projectId).mapCatching { records ->
+            require(replacement.issueId == read.issueId) { "A replacement must be of the same issue" }
+            val found = records.firstOrNull { it.issueId == read.issueId } ?: return@mapCatching null
+            if (!found.holdsAskAsRead(read)) return@mapCatching found
+            startWaiting(replacement).getOrThrow()
+            replacement
+        }
+
+    /**
      * Marks the [WaitReason.Approval] wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32):
      * its approval keys go, so it is never delivered, and its data holds [WaitingIssue.SENT_BACK_REASON],
      * [WaitingIssue.SENT_BACK_BY] and [WaitingIssue.SENT_BACK_AT]. A wait already sent back, or a wait for another reason,
@@ -293,6 +312,19 @@ public data class WaitingIssue(
             attemptId == read.attemptId &&
             data[APPROVED_AT] == read.data[APPROVED_AT] &&
             data[SENT_BACK_AT] == read.data[SENT_BACK_AT]
+
+    /**
+     * True when this record, as the store holds it now, is still the unanswered [WaitReason.Ask] wait [read] was (op-01):
+     * the same project, reason, `since` and attempt id, and no [ANSWERED_AT] on either.
+     */
+    public fun holdsAskAsRead(read: WaitingIssue): Boolean =
+        reason == WaitReason.Ask &&
+            read.reason == WaitReason.Ask &&
+            projectId == read.projectId &&
+            since == read.since &&
+            attemptId == read.attemptId &&
+            data[ANSWERED_AT] == null &&
+            read.data[ANSWERED_AT] == null
 
     /** This record sent back by [by] at [at] with [reason] (m4-32): its approval dropped, the send back keys added. */
     public fun sentBack(

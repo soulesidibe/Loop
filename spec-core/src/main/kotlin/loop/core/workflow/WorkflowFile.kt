@@ -485,7 +485,11 @@ class WorkflowLoader(
             }?.toSet()
             .orEmpty()
 
-    /** m4-30: `channel:` is a map whose `kind` is one Loop knows, `terminal` when the key is absent. */
+    /**
+     * m4-30: `channel:` is a map whose `kind` is one Loop knows, `terminal` when the key is absent. op-01: `comments`, a
+     * boolean, turns the comment channel on, and `approvers`, a list of GitHub logins, says who may act by comment; a
+     * list that is empty or holds something that is not a login fails here, naming the setting.
+     */
     private fun parseChannel(channel: YamlMap?): ChannelConfig {
         if (channel == null) return ChannelConfig()
         val kind =
@@ -496,7 +500,22 @@ class WorkflowLoader(
                 "channel.kind is \"$kind\", which is not a channel Loop knows, use ${ChannelConfig.KINDS.joinToString(", ")}",
             )
         }
-        return ChannelConfig(kind)
+        val comments = channel.boolean("channel.${ChannelConfig.COMMENTS}", ChannelConfig.COMMENTS) ?: false
+        val approvers = ChannelConfig.approvers(channel.approverList())
+        return ChannelConfig(kind, comments, approvers)
+    }
+
+    /** op-01: `channel.approvers` as written, each entry a string, null when absent. */
+    private fun YamlMap.approverList(): List<String>? {
+        val name = "channel.${ChannelConfig.APPROVERS}"
+        return when (val node = node(ChannelConfig.APPROVERS)) {
+            null -> null
+            is YamlList ->
+                node.items.map {
+                    (it as? YamlScalar)?.content ?: throw WorkflowError.InvalidConfig("$name must be a list of GitHub logins")
+                }
+            else -> throw WorkflowError.InvalidConfig("$name must be a list of GitHub logins")
+        }
     }
 
     /** [trackerIds] are the ids of the workflow's trackers, the only keys `max_concurrent_agents_by_tracker` takes (m4-15). */

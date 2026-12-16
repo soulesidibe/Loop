@@ -117,6 +117,25 @@ object WaitKeys {
      */
     const val QUESTION: String = "question"
 
+    /**
+     * The data keys of the anchor of an ask wait (op-01): the id of the comment Loop posted for the question and GitHub's
+     * `created_at` of it. The comment channel reads only the comments GitHub created after it.
+     */
+    const val ANCHOR_ID: String = "anchor_id"
+    const val ANCHOR_AT: String = "anchor_at"
+
+    /** The data key set once an anchor post failed and was recorded (op-01), so a failure that repeats records once. */
+    const val ANCHOR_FAILED: String = "anchor_failed"
+
+    /** The data key of the ids of the comments the comment channel read for the wait, comma separated (op-01). */
+    const val COMMENTS_READ: String = "comments_read"
+
+    /** The data key of the number of `comment_ignored` records of the wait (op-01), at most 20. */
+    const val COMMENTS_IGNORED: String = "comments_ignored"
+
+    /** The data key of the ids of the replies Loop posted for the wait, comma separated (op-01): never read. */
+    const val OWN_COMMENTS: String = "own_comments"
+
     /** The merge check runs: fetch the base, merge it, run the checks again (m2-26). */
     const val PHASE_CHECK: String = "check"
 

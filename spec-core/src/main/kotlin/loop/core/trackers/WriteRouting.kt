@@ -2,6 +2,7 @@ package loop.core.trackers
 
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 
 /**
@@ -35,7 +36,7 @@ class WriteRouting(
     suspend fun addComment(
         issue: Issue,
         comment: IssueComment,
-    ): Result<Unit> = write(issue.id) { it.addComment(issue, comment) }
+    ): Result<PostedComment?> = write(issue.id) { it.addComment(issue, comment) }
 
     suspend fun moveIssue(
         issueId: String,
@@ -45,7 +46,7 @@ class WriteRouting(
     suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> = write(issueId) { it.addComment(issueId, comment) }
+    ): Result<PostedComment?> = write(issueId) { it.addComment(issueId, comment) }
 
     suspend fun updateLabels(
         issueId: String,
@@ -70,10 +71,10 @@ class WriteRouting(
     }
 
     /** [block] on the adapter of [issueId], or the failure of [route]. */
-    private inline fun write(
+    private inline fun <T> write(
         issueId: String,
-        block: (TrackerAdapter) -> Result<Unit>,
-    ): Result<Unit> = route(issueId).fold(block) { Result.failure(it) }
+        block: (TrackerAdapter) -> Result<T>,
+    ): Result<T> = route(issueId).fold(block) { Result.failure(it) }
 }
 
 /** A write for the issue [issueId], whose tracker [trackerId] is not in the project's registry: nothing was written. */

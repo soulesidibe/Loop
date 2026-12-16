@@ -10,6 +10,7 @@ import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.ParkedIssue
 import loop.api.ParkedIssues
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
@@ -83,7 +84,7 @@ class ContinuationRetryConformanceTest {
             override suspend fun addComment(
                 issueId: String,
                 comment: IssueComment,
-            ) = Result.success(Unit)
+            ) = Result.success<PostedComment?>(null)
         }
 
     /** A runner whose every run is one turn that exits 0. */
