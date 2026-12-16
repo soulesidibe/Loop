@@ -41,7 +41,8 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
  * [REASON] of a `loop deny` when one was given. The first answer of a request stands; a later one is refused. Since
  * m5-31 an answer given once the request's deadline passed has [DISMISSED] `true`: it only clears the notice, and the
  * request stays denied for want of an answer. Since m5-36 an answer of the guard model has [GUARD] `true` and [BY]
- * `guard`; no human gave it, so it is no human touch.
+ * `guard`; no human gave it, so it is no human touch. Since op-04 an answer an approver gave with a reply on the issue
+ * has [Comments.VIA] `comment` and the reply's [Comments.COMMENT_ID].
  */
 object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
     const val REQUEST = ApprovalRequestedMidRun.REQUEST
@@ -61,12 +62,33 @@ object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
-    ): String =
-        if (data[DISMISSED] == "true") {
-            "${data[BY] ?: "a human"} dismissed approval request ${data[REQUEST].orEmpty()}, denied with no answer in time"
+    ): String {
+        // op-04: an answer given with a reply on the issue names it.
+        val via = data[Comments.COMMENT_ID]?.let { " in the issue comment $it" }.orEmpty()
+        return if (data[DISMISSED] == "true") {
+            "${data[BY] ?: "a human"} dismissed approval request ${data[REQUEST].orEmpty()}$via, denied with no answer in time"
         } else {
-            "${data[BY] ?: "a human"} ${data[ANSWER] ?: "answered"} approval request ${data[REQUEST].orEmpty()}"
+            "${data[BY] ?: "a human"} ${data[ANSWER] ?: "answered"} approval request ${data[REQUEST].orEmpty()}$via"
         }
+    }
+}
+
+/**
+ * op-04: Loop posted the mid run approval [REQUEST] on its GitHub issue as the comment [Comments.COMMENT_ID], which
+ * GitHub created at [COMMENT_AT], on GitHub's clock. It is the request's anchor: only a reply GitHub created after it
+ * can decide the request. Recorded once per request.
+ */
+object ApprovalRequestAnchored : KeyedEvent("approval_request_anchored", ApprovalRequestedMidRun.REQUEST, Comments.COMMENT_ID) {
+    const val REQUEST = ApprovalRequestedMidRun.REQUEST
+    const val COMMENT_AT = "comment_at"
+
+    override val sample = mapOf(REQUEST to "3f9a1c2e", Comments.COMMENT_ID to "2310000000", COMMENT_AT to "2026-12-15T10:00:00Z")
+
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ) = "posted approval request ${data[REQUEST].orEmpty()} on the issue as comment ${data[Comments.COMMENT_ID].orEmpty()}, " +
+        "an approver answers it with a reply"
 }
 
 /**

@@ -74,8 +74,9 @@ class CommentApprovals(
      * Reads the comments of the [issue] thread, and of the [pullRequest] conversation when the wait holds one, for the
      * anchored, unapproved wait [wait], oldest first by GitHub's ids, see the class. [approvers] are `channel.approvers`,
      * null for the token's owner alone; [state] is the issue's state as this tick read it, for the refusals of
-     * `loop approve`. The wait as it is now; null when the store changed since the read, or when a thread or the token's
-     * owner cannot be read, logged through [warn].
+     * `loop approve`. A comment [claimed] by another reader, an approval or a denial of a mid run request posted on the
+     * issue (op-04), is skipped and left to it. The wait as it is now; null when the store changed since the read, or when
+     * a thread or the token's owner cannot be read, logged through [warn].
      */
     suspend fun read(
         wait: Wait.Approval,
@@ -83,6 +84,7 @@ class CommentApprovals(
         pullRequest: CommentThread?,
         approvers: List<String>?,
         state: String?,
+        claimed: suspend (ThreadComment) -> Boolean = { false },
     ): Wait.Approval? {
         val anchor = wait.anchor ?: return wait
         if (wait.approved || wait.sentBack) return wait
@@ -114,6 +116,7 @@ class CommentApprovals(
         for (comment in comments) {
             if (!counts(comment, anchor, current)) continue
             val text = CommentAnswers.addressed(comment.text) ?: continue
+            if (claimed(comment)) continue
             if (!CommentAnswers.isApprover(comment.author, allowed)) {
                 // A stranger gets no reply, and past the cap not even a record: a public thread can be flooded.
                 if (current.commentsIgnored >= CommentAnswers.MAX_IGNORED) continue
