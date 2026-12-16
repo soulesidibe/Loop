@@ -19,7 +19,7 @@ Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today
 ```
 
 - **Running** is the number of attempts the live run runs now, counted as `loop status` counts them. With no live run the line says `no run`: waits still wait without a run.
-- **Waiting for you** counts the waits for an approval not yet decided, the questions not yet answered and the pending mid-run approval requests, as `waiting_for_you` of the operator's MCP server does. `loop status` and the `waits` tool of [`loop operator mcp`](operator-mcp.md) say which ones.
+- **Waiting for you** counts the waits for an approval not yet decided, the questions not yet answered and the pending mid-run approval requests, a request denied at its deadline or one a guard still checks left out, as `waiting_for_you` of the operator's MCP server does. `loop status` and the `waits` tool of [`loop operator mcp`](operator-mcp.md) say which ones.
 - **Spend today** is what the project's finished attempts spent in the last 24 hours, in dollars, followed by `of` and `budgets.per_day_usd` when the workflow sets it. A running attempt counts once it ends, as in `spend_today`.
 
 It only reads, like `loop operator mcp`. It opens the store read only, so it creates and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails with exit 3 and a line on stderr. It reads no tracker and needs no credential. Like `loop status`, and unlike `loop operator mcp`, it has no attempt guard: it shows nothing an agent cannot already read with `loop status`.
