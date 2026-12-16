@@ -239,6 +239,7 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 ### Using Loop
 
 - [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md): setting up Seatbelt sandboxing, `loop sign-in`, `loop keychain`, network allow lists, and mid-run approvals.
+- [`docs/github-app.md`](docs/github-app.md): Loop posting as a GitHub App of your own, so GitHub notifies you of its comments and pull requests, made with `loop github-app create`.
 - [`docs/plugins/`](docs/plugins/README.md): index and configuration profiles for every tracker, runner, sandbox provider, resource provider, and exporter.
 - [`docs/operator-mcp.md`](docs/operator-mcp.md): seeing what Loop is doing from Claude Code, Codex or Cursor with `loop operator mcp`, locally or over SSH.
 - [`docs/status-line.md`](docs/status-line.md): Loop in the Claude Code status line with `loop status --line`, locally or over SSH.

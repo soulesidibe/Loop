@@ -467,12 +467,24 @@ class GitPush(
         val refused = outcome.stdout.lines().any { it.startsWith("!\t") }
         when {
             outcome.code == 0 && !refused -> Unit
-            refused -> throw DeliveryError.Rejected("$url refused the push of $branch: ${outcome.output()}")
+            refused -> throw DeliveryError.Rejected("$url refused the push of $branch: ${outcome.output()}${workflowsHint(outcome)}")
             AUTH_FAILURE.containsMatchIn(outcome.stderr) ->
                 throw DeliveryError.Rejected("$url did not accept the token for $branch: ${outcome.output()}")
             else -> throw DeliveryError.Unavailable("Cannot push $branch to $url, git exited ${outcome.code}: ${outcome.output()}")
         }
     }
+
+    /**
+     * op-07: what to do when GitHub refused the push because the GitHub App has no Workflows permission, which a change
+     * under `.github/workflows` needs; empty for any other refusal. `loop github-app create` does not ask for it.
+     */
+    private fun workflowsHint(outcome: Outcome.Exited): String =
+        if (APP_WORKFLOWS_REFUSED.containsMatchIn(outcome.stdout + "\n" + outcome.stderr)) {
+            ". The GitHub App may not change files under .github/workflows: give it Workflows read and write in its " +
+                "settings, Permissions and events, then accept the new permission on its installation"
+        } else {
+            ""
+        }
 
     /** Loop's settings for every git process of the push, see [pins]. */
     private fun pins(): List<String> = pins(url.scheme)
@@ -759,6 +771,9 @@ class GitPush(
         private const val SHA256_LENGTH = 64
 
         private val COMMIT_ID = Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+
+        /** op-07: GitHub's reason when a GitHub App with no Workflows permission pushes a change of a workflow file. */
+        private val APP_WORKFLOWS_REFUSED = Regex("refusing to allow a GitHub App to create or update workflow", RegexOption.IGNORE_CASE)
 
         /** What git and GitHub print when the token is refused or lacks access. */
         private val AUTH_FAILURE =

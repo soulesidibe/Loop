@@ -20,9 +20,10 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 12. [Writes](#writes)
 13. [Pull request delivery](#pull-request-delivery)
 14. [The token check](#the-token-check)
-15. [The ruleset line](#the-ruleset-line)
-16. [Errors](#errors)
-17. [Known gaps](#known-gaps)
+15. [Posting as a GitHub App](#posting-as-a-github-app)
+16. [The ruleset line](#the-ruleset-line)
+17. [Errors](#errors)
+18. [Known gaps](#known-gaps)
 
 ## Configuration
 
@@ -30,7 +31,9 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 |---|---|---|---|
 | `tracker.kind` | `github` | required | Selects the `github` tracker plugin, `GitHubTrackerProvider` (m3-05). `WORKFLOW.md` loading checks `tracker.provider` against its [profile](#profile), then hands it to `GitHubTrackerSettings.parse`, and `loop run` builds `GitHubTracker` from the result. |
 | `tracker.provider.repo` | `owner/name` | required | Letters, digits, `-`, `_` and `.` on each side of one `/`, such as `acme/example-app`. |
-| `tracker.provider.token` | a GitHub token, or `$NAME` | required | The secret key. A whole value `$NAME` is read from the environment, see below. |
+| `tracker.provider.token` | a GitHub token, or `$NAME` | required, unless the App keys are set | The secret key. A whole value `$NAME` is read from the environment, see below. Refused beside `app_client_id`. |
+| `tracker.provider.app_client_id` | the Client ID of a GitHub App | none | With `app_private_key`, Loop posts as that GitHub App instead of with a token (op-07), see [posting as a GitHub App](#posting-as-a-github-app). Letters and digits only. |
+| `tracker.provider.app_private_key` | the App's private key, `$NAME` or `keychain:<service>` | none | Required beside `app_client_id`. A PEM, PKCS#1 or PKCS#8, or its base64 body on one line. A secret, like `token`. |
 | `tracker.provider.api_url` | an `https` address | `https://api.github.com` | For GitHub Enterprise Server, `https://<host>/api/v3`. A trailing `/` is dropped; a query or fragment is refused. Plain `http` is refused unless the host is a loopback host (`localhost`, `127.0.0.0/8`, `::1`), the escape for a test's fake server (m2-25), since the token goes to this address. |
 | `tracker.provider.labels` | list of labels | empty | Scope labels: only issues that carry every one are in scope, see [scope](#scope). |
 | `tracker.provider.handoff_labels` | map of `review` and `needs_info` to a label | `review: needs-review`, `needs_info: needs-info` | The label a move to each handoff state adds, see [states](#states). A state left out keeps its default; any other key is refused. |
@@ -69,7 +72,11 @@ Unknown `tracker.provider` keys are ignored, with a startup warning naming each 
 | `invalid_tracker_config` | a `trusted_associations` value that is not one of the eight author associations | `tracker.provider.trusted_associations has "<value>", which is not a GitHub author association, use OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN or NONE` |
 | `invalid_tracker_config` | `token`, or the value of its `$NAME`, holds whitespace or a control character | see above |
 | `invalid_tracker_config` | `allow_classic_token` neither `true` nor `false` in any case, bare or quoted (m5-14, profile check) | `tracker.provider.allow_classic_token must be a boolean` |
-| `missing_tracker_secret` | `token` missing or blank, or its `$NAME` unset or empty | see above |
+| `missing_tracker_secret` | `token` missing or blank, or its `$NAME` unset or empty | see above; with no App keys either, `tracker.provider.token is required, or app_client_id and app_private_key to post as a GitHub App` |
+| `invalid_tracker_config` | `token` and `app_client_id` both set (op-07) | `tracker.provider.token and tracker.provider.app_client_id are both set, keep the token to post with it or the App keys to post as a GitHub App` |
+| `invalid_tracker_config` | `app_private_key` without `app_client_id`, or a client id that is not letters and digits (op-07) | `tracker.provider.app_client_id is required beside app_private_key, give the client id of the GitHub App`, `tracker.provider.app_client_id must hold only letters and digits, got "<value>"` |
+| `missing_tracker_secret` | `app_client_id` without `app_private_key`, or its `$NAME` unset or empty (op-07) | `tracker.provider.app_private_key is required beside app_client_id, give the private key of the GitHub App`, `tracker.provider.app_private_key uses $NAME, which is not set` |
+| `invalid_tracker_config` | an `app_private_key` that holds no RSA private key (op-07) | `tracker.provider.app_private_key holds no RSA private key, give the key GitHub made for the App`, never quoting the value |
 | `missing_tracker_secret` | `token` not a string (profile check, m3-05) | `tracker.provider.token must be a string` |
 
 Preflight also fails with `invalid_config` when a move to a handoff state could never take an issue out of the active set. It runs at startup and on every tick, so a reload that would cause one of these is rejected like any invalid edit, and Loop keeps the last good workflow:
@@ -198,7 +205,7 @@ GitHub gives each issue and each comment an `author_association`, the relation o
 
 - **Issues.** An issue whose author is outside the list, or that has no `author_association`, keeps its labels and state but gets `blocked_reason` `untrusted_author (<ASSOCIATION>)`, such as `untrusted_author (NONE)`, or `untrusted_author (missing)`. It is never dispatched: the orchestrator records `candidate_skipped` with that reason, so `loop trace <number>` shows why it waits, and a running attempt of such an issue ends at its next turn boundary, like that of any blocked issue.
 - **Why the author check covers body edits.** Only the author of an issue and people with triage access to the repository can edit its title and body. A trusted author means every possible editor is trusted too, so a maintainer who labels an outside issue `ready-for-agent` after reading it cannot have the body rewritten under them: that issue is blocked whatever its labels. Loop does not read the edit history. To work on an outside report, a maintainer opens a new issue in their own words.
-- **Comments.** Only the comments of trusted authors reach the agent; the others are counted in one line, see [comments](#comments). Loop's own comments are written with the configured token, whose owner is the repository owner or a collaborator, so they stay in.
+- **Comments.** Only the comments of trusted authors reach the agent; the others are counted in one line, see [comments](#comments). Loop's own comments are written with the configured token, whose owner is the repository owner or a collaborator, so they stay in. A GitHub App's bot has no such association, so since op-07 the issues and comments of Loop's own App, by its login `<slug>[bot]`, are trusted too.
 - **Widening and narrowing.** A private repository whose contributors are all trusted can add `CONTRIBUTOR`; a solo project can keep only `OWNER`. Adding `NONE` trusts every GitHub account and brings the risk back.
 
 The tracker reads no pull request comments, so no check applies to them.
@@ -391,6 +398,38 @@ unless `allow_classic_token: true` sits beside it. So a classic token (`ghp_`), 
 - **The scope stays a human step.** The check only reads the shape of the value. Loop cannot read a fine grained token's repositories or permissions (GitHub has no API for it), so a `github_pat_` token with access to every repository of its owner, or with more permissions than [delivery needs](#pull-request-delivery), passes. Giving it only the project's repository and only the permissions listed under "Token permissions" stays the human step of m5-02.
 - **Out of the check.** Commands other than `loop run`, such as `loop approve` and `loop status`, run no preflight, and the token check does not run there.
 
+## Posting as a GitHub App
+
+Written 2026-12-16 in op-07. The guide for users is [post as a GitHub App](../github-app.md); this section is the reference.
+
+With `app_client_id` and `app_private_key` in place of `token`, everything Loop writes on GitHub comes from the App's bot, `<slug>[bot]`, so GitHub notifies the people it mentions and asks for review. Each user makes their own App, with `loop github-app create` or by hand.
+
+- **Tokens.** `GitHubAppAuth` signs a JSON web token with the key (RS256, valid 9 minutes), finds the installation of the App on the repository (`GET /repos/{owner}/{repo}/installation`, kept), and gets an installation token (`POST /app/installations/{id}/access_tokens`). A token lasts an hour; a new one is fetched 5 minutes before it ends. The tracker, the pull request steps, the merge, the CI wait and git push all ask for the current token right before each request or git run, and `loop run`'s redactor learns each new one. An installation token starts with `ghs_`, which the [token check](#the-token-check) accepts.
+- **Not installed.** `the GitHub App <client id> is not installed on <owner>/<repo>, install it on that repository`, as a refused request.
+- **Pull requests.** A `kinds.code.delivery.pull_request` with no token of its own uses the tracker's App. One with a token of its own posts with that token.
+- **The bot login.** Read once from `GET /app`, as `<slug>[bot]`. The comment reader never reads a comment by that login as an answer or an approval, beside the `<!-- loop:posted -->` marker and the ids Loop posted. Issues and comments by that login are [trusted](#trusted-authors).
+- **Approvers.** An App token has no user, so the default approver, the token's owner, does not exist: the preflight of `loop run` refuses an App with no `channel.approvers`, `channel.approvers is required when tracker.provider.app_client_id is set: ...`, and the comment channel refuses to read without them.
+- **Notifications.** A comment that waits for an approver, a question, an approval or a mid run request, ends with `For the approvers: @a, @b.`, and Loop asks the approvers to review each pull request it opens as an App (`POST /pulls/{n}/requested_reviewers`). A failed review request is a warning in the log, never a failed delivery.
+- **Workflow files.** An App with no Workflows permission cannot push a change under `.github/workflows`. GitHub refuses the push, and Loop's message ends with what to do: `give it Workflows read and write in its settings, Permissions and events, then accept the new permission on its installation`. `loop github-app create` does not ask for that permission.
+- **The keychain.** An App key on one line is about 1600 bytes, so since op-07 Loop's keychain file takes values up to 1800 bytes, 1024 before.
+
+### loop github-app create
+
+Makes the user's App through [GitHub's manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) and stores its key. It reads the workflow, `./WORKFLOW.md` by default, as plain YAML, and refuses, before the browser opens:
+
+- an `api_url` other than `https://api.github.com`, GitHub Enterprise;
+- a workflow that already sets `app_client_id`, unless `--force`;
+- an `--org` that does not own the workflow's repository, since a private App installs only on its owner's account;
+- a name over 34 characters, GitHub's limit.
+
+When the repository's owner is an organization (`GET /users/{owner}`), the App is made in it. Then Loop serves one page on `127.0.0.1`, on a free port or `--port`, which posts the manifest to GitHub: the name, `loop-<owner>` by default, a private App with the permissions of [the guide](../github-app.md#make-the-app), no webhook, and the page's own address to come back to. The page answers only for its own host, serves the form once at a random path, and takes one callback with the random state it sent. Loop then exchanges the code (`POST /app-manifests/{code}/conversions`), refuses an App with another owner or other permissions, keeps the private key, and only then sends the browser on to install the App. The client secret and webhook secret are dropped.
+
+- **macOS.** The key, on one line, goes into Loop's keychain file as `github-app-<slug>`, and the workflow line is `app_private_key: keychain:github-app-<slug>`. Loop checks the file takes a key that long before it opens the browser, since GitHub gives the key only once.
+- **Linux, or a keychain that refuses it.** The key goes to `<LOOP_HOME>/github-apps/<slug>.pem`, the folder made with mode 0700 and the file with 0600, and Loop prints `export LOOP_GITHUB_APP_KEY="$(cat <file>)"` and `app_private_key: $LOOP_GITHUB_APP_KEY`.
+- **The end.** Loop prints the App's page, where the key is, the install link and the lines to write, and warns when the workflow still sets `token` or has no `channel.approvers`.
+- **Over SSH** (`SSH_CONNECTION` set), it prints an `ssh -L` line to forward the port and the link to open. `--no-browser` prints the link only.
+- **No answer** within 10 minutes stops with the link to the App settings, to delete an App GitHub made anyway.
+
 ## The ruleset line
 
 Written 2026-12-03 in m5-28, story 158. `loop status` says, for the pull request repository of the workflow, whether a ruleset protects its base on GitHub, and warns when it does not or when it cannot tell. The code is `GitHubRulesets` (`loop.tracker.github`), and the line is printed by `StatusCommand` in `cli`.
@@ -442,7 +481,7 @@ No message carries the token: errors quote GitHub's `message` field, URLs and he
 Recorded so later issues close them.
 
 - **No real write run yet.** The writes are tested against responses written by hand after GitHub's documented shapes, since no agent sees a token with write access. The run against the playground repository is bl-40, done by a human.
-- **The comment author is the token's account.** GitHub sets it; the author Loop gives a comment (`agent <id>`, `loop`) is not written, so an agent's comment reads as the token owner's in GitHub and under `## Comments`.
+- **The comment author is the token's account.** GitHub sets it; the author Loop gives a comment (`agent <id>`, `loop`) is not written, so an agent's comment reads as the token owner's in GitHub and under `## Comments`, or as the App's bot when Loop [posts as a GitHub App](#posting-as-a-github-app).
 - **A human's return is not a human touch.** The ledger records a `human_touch` when an issue is dispatched again after its last attempt left it outside the active states (m2-19). An issue handed off by labels stays `open`, so restoring `ready-for-agent` is not counted.
 - **`loop trace` takes the issue number**, such as `loop trace 26`, not the identifier `Hello-World-26`: it looks the issue up by id.
 - **Blockers past 100.** The blocked_by list is read in one page of 100. An issue with more blockers stays blocked with `blocked_by <n> unreadable`.

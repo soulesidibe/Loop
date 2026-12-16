@@ -214,7 +214,27 @@ class GitPushTest {
 
             assertIs<DeliveryError.Rejected>(error)
             assertTrue("rejected" in error.message!!, error.message)
+            assertFalse("Workflows" in error.message!!, error.message)
             assertEquals(side, remoteRef("loop/k1"))
+        }
+
+    @Test
+    fun `op-07 a push GitHub refuses for an App with no Workflows permission says which permission to add`() =
+        runTest {
+            val hook = remoteDir.resolve("hooks/pre-receive")
+            hook.writeText(
+                "#!/bin/sh\necho 'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` " +
+                    "without `workflows` permission' >&2\nexit 1\n",
+            )
+            hook.toFile().setExecutable(true)
+            val sha = commit("ci")
+            git(workDir, "branch", "--force", "loop/k1", sha)
+
+            val error = pusher().push(sha, "loop/k1").exceptionOrNull()
+
+            assertIs<DeliveryError.Rejected>(error)
+            assertTrue("give it Workflows read and write in its settings" in error.message!!, error.message)
+            assertEquals(null, remoteRef("loop/k1"))
         }
 
     @Test
