@@ -21,9 +21,12 @@ import loop.core.events.CommentIgnored
 import loop.core.events.Comments
 import loop.core.events.EventDefinition
 import loop.core.events.PrintableText
+import loop.core.events.QuestionAnswered
 import loop.core.events.Tracker
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 /**
@@ -31,8 +34,9 @@ import kotlin.time.Instant
  * GitHub issue, as `loop approve <issue> --request <id>` and `loop deny <issue> --request <id>` do.
  *
  * - **The anchor.** A new request is posted once on its issue ([anchor]): its id, the action, the agent's reason, the
- *   deadline and the two replies that decide it. Its id and GitHub's `created_at` are recorded as
- *   `approval_request_anchored`. A post that fails is recorded once as `comment_anchor_failed` and tried again on each
+ *   deadline and the two replies that decide it, the agent's text in code spans, so none of it renders. Its id and
+ *   GitHub's `created_at` are recorded as `approval_request_anchored`, and only once the store holds that does the
+ *   request read a reply; a record that fails is tried again on each tick, never a second post. A post that fails is recorded once as `comment_anchor_failed` and tried again on each
  *   tick ([read]) while the request is pending and in time. A request with no anchor reads no reply.
  * - **An exact reply decides it** ([RequestReply]). Only an approver's comment GitHub created after the request's anchor,
  *   compared on GitHub's ids or times ([CommentAnswers.after]), never on the host's clock, decides it, through
@@ -41,44 +45,66 @@ import kotlin.time.Instant
  * - **Which request.** A reply names its request by id. One naming a request of the issue is read against that
  *   request's anchor. Any other reply addressed to Loop is a remark of the latest request of the issue still in time
  *   whose anchor it follows, and is skipped with no record when there is none, or when the issue waits (its question or
- *   its approval wait reads its own comments).
+ *   its approval wait reads its own comments). An approval or a denial of a request anchored on the issue is this
+ *   channel's alone ([claims]): the wait of a question on the same issue skips it, and this channel skips every
+ *   comment that wait read (op-01).
+ * - **Stale requests.** A request is read until [STALE_AFTER] past its deadline, and the store only back to then, so
+ *   a request nobody dismissed stops costing a read of its issue on every tick.
  * - **Read once.** Loop never reads its own comments ([ThreadComment.byLoop], [LoopMarker], the anchors). A reply is
  *   read once, by id: the ids read are folded from the store's `comment_ignored` and `approval_request_answered`, and
  *   kept in memory. One edited before it was read is refused. A reply by someone outside `approvers` gets no reply and is
  *   recorded as `comment_ignored`, at most [CommentAnswers.MAX_IGNORED] per request; an approver's refused or idle reply
  *   is always recorded, so it gets one reply across a restart too.
  * - **Loop replies** once to each approver reply it reads: approved, denied with the reason, dismissed after the
- *   deadline, already answered, or read as a remark with nothing done.
+ *   deadline, already answered, or read as a remark with nothing done. A reply whose post fails is posted again on the
+ *   next ticks, at most [REPLY_TRIES] times in all.
  *
  * One lock holds [anchor] and [read], so a notice and a tick never post the same anchor twice.
  */
 class RequestComments(
-    /** The events of a project of [KINDS], every run. */
-    private val events: suspend (ProjectId) -> Result<List<RecordedEvent>>,
+    /** The events of a project of [KINDS], every run, recorded after the instant given. */
+    private val events: suspend (ProjectId, Instant) -> Result<List<RecordedEvent>>,
     private val answers: RequestAnswers,
     private val clock: Clock,
-    /** Records an event of the request, under its issue and attempt. */
-    private val record: suspend (ApprovalRequest, EventDefinition, Map<String, String>) -> Unit,
+    /** Records an event of the request, under its issue and attempt; a failure is a store that did not record it. */
+    private val record: suspend (ApprovalRequest, EventDefinition, Map<String, String>) -> Result<Unit>,
     /** Posts a comment on the request's issue through the tracker adapter, which adds Loop's marker. */
     private val post: suspend (ApprovalRequest, String) -> Result<PostedComment?>,
     /** Redacts a text before it is posted or recorded. */
     private val redact: (String) -> String,
     /** Logs one warning, a sentence without its final period. */
     private val warn: (String) -> Unit = {},
+    /** How long a request waits for an answer, `approvals.timeout_minutes`: with [STALE_AFTER], how far back to read. */
+    private val timeout: () -> Duration = { ApprovalRequest.DEFAULT_TIMEOUT },
 ) {
     private val lock = Mutex()
 
-    /** The anchor of each request, by request id: the store's and this process's. */
+    /** The anchor of each request, by request id, once its `approval_request_anchored` is in the store. */
     private val anchors = mutableMapOf<String, PostedComment>()
+
+    /** The issue of each anchored request, by request id. */
+    private val anchorIssues = mutableMapOf<String, String>()
+
+    /** The anchors posted whose record the store refused, tried again on each tick, by request id; none read a reply. */
+    private val unrecorded = mutableMapOf<String, Pair<ApprovalRequest, PostedComment>>()
 
     /** The requests whose failed anchor is recorded. */
     private val anchorFailed = mutableSetOf<String>()
 
-    /** The comment ids read for a request. */
+    /** The comment ids read, for a request or by the wait of an ask (op-01). */
     private val read = mutableSetOf<String>()
 
     /** The `comment_ignored` records of each request, by request id. */
     private val ignored = mutableMapOf<String, Int>()
+
+    /** The replies whose post failed, posted again on the next ticks, at most [REPLY_TRIES] times in all. */
+    private val unsent = mutableListOf<Unsent>()
+
+    private class Unsent(
+        val request: ApprovalRequest,
+        val text: String,
+        var tries: Int,
+    )
 
     /**
      * Posts the anchor of [request], told to the human now, unless it has one, is answered, or its deadline passed.
@@ -86,60 +112,116 @@ class RequestComments(
      */
     suspend fun anchor(request: ApprovalRequest) {
         lock.withLock {
-            val events = events(request.projectId).getOrElse { return warnStore(it) }
+            val now = clock.now()
+            val events = events(request.projectId, since(now)).getOrElse { return warnStore(it) }
             learn(events)
-            anchorLocked(request, clock.now())
+            anchorLocked(request, now)
         }
     }
 
     /**
-     * One tick of the channel for the project [projectId]: posts the anchors that failed before, then reads the replies
-     * to each pending anchored request on its issue's thread, [threadOf] it, null for an issue of a tracker with none.
-     * [approvers] are `channel.approvers`, null for the token's owner alone. [waiting] is true for an issue that waits.
+     * True when [text], a comment on the issue [issueId] of the project [projectId], is the exact approval or a denial
+     * of a request of that issue posted on it, which this channel decides: the wait of a question on the same issue
+     * (op-01) must not take it as its answer.
+     */
+    suspend fun claims(
+        projectId: ProjectId,
+        issueId: String,
+        text: String,
+    ): Boolean {
+        val id =
+            when (val reply = RequestReply.parse(text)) {
+                is RequestReply.Approve -> reply.id
+                is RequestReply.Deny -> reply.id
+                RequestReply.Remark, null -> return false
+            }
+        return lock.withLock {
+            if (!anchoredOn(issueId, id)) {
+                // A request anchored by an earlier run, or before this process read the store.
+                events(projectId, since(clock.now())).onSuccess(::learn)
+            }
+            anchoredOn(issueId, id)
+        }
+    }
+
+    private fun anchoredOn(
+        issueId: String,
+        id: String,
+    ): Boolean = anchorIssues.any { (request, issue) -> issue == issueId && request.equals(id, ignoreCase = true) }
+
+    /**
+     * One tick of the channel for the project [projectId]: posts the replies and anchors that failed before, then reads
+     * the replies to each pending anchored request on its issue's thread, [threadOf] it, null for an issue of a tracker
+     * with none. [approvers] are `channel.approvers`, null for the token's owner alone. [waiting] is true for an issue
+     * that waits. [readByWait] are the comment ids the wait of a question of the issue read or posted (op-01), which
+     * this channel never reads. A request is read until [STALE_AFTER] past its deadline, so one nobody dismissed stops
+     * costing a read of its issue on every tick.
      */
     suspend fun read(
         projectId: ProjectId,
         threadOf: (String) -> CommentThread?,
         approvers: List<String>?,
+        readByWait: (String) -> Set<String> = { emptySet() },
         waiting: (String) -> Boolean,
     ) {
         lock.withLock {
-            val events = events(projectId).getOrElse { return warnStore(it) }
-            learn(events)
             val now = clock.now()
+            val events = events(projectId, since(now)).getOrElse { return warnStore(it) }
+            learn(events)
+            retryReplies()
             val requests = ApprovalLog.requests(events)
             // A guard still judging the request has not sent it to the human yet (m5-43).
-            val open = requests.filter { it.pending && !it.guardChecking }
+            val open = requests.filter { it.pending && !it.guardChecking && now < it.deadline + STALE_AFTER }
             open.filter { it.id !in anchors && threadOf(it.issueId) != null }.forEach { anchorLocked(it, now) }
             open.filter { it.id in anchors }.groupBy { it.issueId }.forEach { (issueId, pending) ->
                 val thread = threadOf(issueId) ?: return@forEach
                 val ofIssue = requests.filter { it.issueId == issueId && it.id in anchors }
-                readIssue(projectId, thread, pending, ofIssue, approvers, waiting(issueId))
+                readIssue(projectId, thread, pending, ofIssue, approvers, readByWait(issueId), waiting(issueId))
             }
         }
     }
+
+    /** The instant from which the store is read at [now]: a request older than that is past [STALE_AFTER]. */
+    private fun since(now: Instant): Instant = now - timeout() - STALE_AFTER
 
     private suspend fun anchorLocked(
         request: ApprovalRequest,
         now: Instant,
     ) {
         if (request.id in anchors || !request.pending || request.timedOut(now)) return
+        // Posted before and not recorded: record it again, never post a second anchor.
+        unrecorded[request.id]?.let { (_, comment) -> return recordAnchor(request, comment) }
         val posted = guarded { post(request, redact(anchorText(request)).trim()) }
         val comment = posted.getOrNull()
-        if (comment != null) {
-            anchors[request.id] = comment
-            val data =
-                mapOf(
-                    ApprovalRequestAnchored.REQUEST to request.id,
-                    Comments.COMMENT_ID to comment.id,
-                    ApprovalRequestAnchored.COMMENT_AT to comment.at.toString(),
-                )
-            record(request, ApprovalRequestAnchored, data)
-            return
-        }
+        if (comment != null) return recordAnchor(request, comment)
         if (!anchorFailed.add(request.id)) return
         val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
         record(request, CommentAnchorFailed, mapOf(Tracker.REASON to redact(reason).take(REASON_MAX), Comments.REQUEST to request.id))
+    }
+
+    /**
+     * Records [comment] as the anchor of [request], and only once the store holds it reads replies after it: an anchor
+     * the store lost would be posted again after a restart, so this process keeps it and records it again on each tick.
+     */
+    private suspend fun recordAnchor(
+        request: ApprovalRequest,
+        comment: PostedComment,
+    ) {
+        val data =
+            mapOf(
+                ApprovalRequestAnchored.REQUEST to request.id,
+                Comments.COMMENT_ID to comment.id,
+                ApprovalRequestAnchored.COMMENT_AT to comment.at.toString(),
+            )
+        guarded { record(request, ApprovalRequestAnchored, data) }
+            .onSuccess {
+                unrecorded -= request.id
+                anchors[request.id] = comment
+                anchorIssues[request.id] = request.issueId
+            }.onFailure {
+                unrecorded[request.id] = request to comment
+                warn("cannot record the comment of approval request ${request.id} of ${request.identifier}: ${describe(it)}")
+            }
     }
 
     /**
@@ -152,6 +234,7 @@ class RequestComments(
         pending: List<ApprovalRequest>,
         ofIssue: List<ApprovalRequest>,
         approvers: List<String>?,
+        readByWait: Set<String>,
         waiting: Boolean,
     ) {
         val first = pending.first()
@@ -170,6 +253,8 @@ class RequestComments(
         val inTime = pending.filter { !it.timedOut(now) }
         for (comment in comments) {
             if (comment.byLoop || LoopMarker.carries(comment.text) || comment.id in anchorIds || comment.id in read) continue
+            // The wait of a question on the issue read it (op-01): it was its answer or a refused one, never a reply here.
+            if (comment.id in readByWait) continue
             val reply = RequestReply.parse(comment.text) ?: continue
             val named =
                 when (reply) {
@@ -285,13 +370,28 @@ class RequestComments(
         record(request, CommentIgnored, data)
     }
 
-    /** Posts [text] on the issue of [request]; a failure is warned about and not tried again. */
+    /** Posts [text] on the issue of [request]; one that fails is posted again on the next ticks, see [REPLY_TRIES]. */
     private suspend fun reply(
         request: ApprovalRequest,
         text: String,
     ) {
-        guarded { post(request, redact(text)) }.onFailure {
-            warn("cannot post the reply about approval request ${request.id} of ${request.identifier}: ${describe(it)}")
+        send(Unsent(request, redact(text), tries = 0))
+    }
+
+    /** Posts the replies that failed before, in order, each one try more. */
+    private suspend fun retryReplies() {
+        val due = unsent.toList()
+        unsent.clear()
+        due.forEach { send(it) }
+    }
+
+    private suspend fun send(reply: Unsent) {
+        reply.tries++
+        guarded { post(reply.request, reply.text) }.onFailure {
+            val again = reply.tries < REPLY_TRIES
+            if (again) unsent += reply
+            val then = if (again) "posted again on the next tick" else "given up after $REPLY_TRIES tries"
+            warn("cannot post the reply about approval request ${reply.request.id} of ${reply.request.identifier}, $then: ${describe(it)}")
         }
     }
 
@@ -306,14 +406,16 @@ class RequestComments(
                     val at =
                         event.data[ApprovalRequestAnchored.COMMENT_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: continue
                     anchors.putIfAbsent(request, PostedComment(id, at))
+                    event.issueId?.let { anchorIssues.putIfAbsent(request, it) }
                 }
                 CommentAnchorFailed.name -> event.data[Comments.REQUEST]?.let(anchorFailed::add)
                 CommentIgnored.name -> {
-                    val request = event.data[Comments.REQUEST] ?: continue
+                    // One with no request is a comment the wait of a question read (op-01): never read here either.
                     event.data[Comments.COMMENT_ID]?.let(read::add)
+                    val request = event.data[Comments.REQUEST] ?: continue
                     counts[request] = (counts[request] ?: 0) + 1
                 }
-                ApprovalRequestAnswered.name -> event.data[Comments.COMMENT_ID]?.let(read::add)
+                ApprovalRequestAnswered.name, QuestionAnswered.name -> event.data[Comments.COMMENT_ID]?.let(read::add)
             }
         }
         counts.forEach { (request, count) -> ignored[request] = maxOf(ignored[request] ?: 0, count) }
@@ -335,27 +437,43 @@ class RequestComments(
     companion object {
         /** The event kinds the channel reads: the requests' and its own. */
         val KINDS: Set<String> =
-            ApprovalLog.KINDS + setOf(ApprovalRequestAnchored.name, CommentIgnored.name, CommentAnchorFailed.name)
+            ApprovalLog.KINDS + setOf(ApprovalRequestAnchored.name, CommentIgnored.name, CommentAnchorFailed.name, QuestionAnswered.name)
+
+        /** How long past its deadline a request nobody dismissed is still read: a reply then is a dismissal. */
+        val STALE_AFTER: Duration = 6.hours
+
+        /** The most posts of one reply, the first included. */
+        const val REPLY_TRIES = 3
 
         private const val REASON_MAX = 500
 
         /**
-         * The anchor of [request], as Loop posts it on its issue: the request id, the action, the agent's reason, the
-         * deadline and the two replies that decide it. What the agent supplied is one printable line, the reason cut, as
-         * the notice shows it.
+         * The anchor of [request], as Loop posts it on its issue: the request id, the action, the two replies that decide
+         * it, the deadline, then the agent's reason. What the agent supplied is one printable line, the reason cut, as the
+         * notice shows it, and set in a code span ([inert]), so no markdown, HTML, link or mention of it renders: a reason
+         * cannot hide Loop's replies or show other ones. The replies come before the reason all the same.
          */
         fun anchorText(request: ApprovalRequest): String =
             "Approval request ${request.id}: the agent asks for ${what(request)}.\n\n" +
-                "Its reason: ${shown(request.reason)}\n\n" +
+                "To approve, reply with exactly `$PREFIX approve ${request.id}`. To deny, reply with `$PREFIX deny ${request.id}`, " +
+                "followed by your reason if you want. Any other reply decides nothing.\n\n" +
                 "Deadline: ${request.deadline}, ${request.timeoutMinutes} minutes after the request, on Loop's clock. " +
                 "With no answer by then the request is denied.\n\n" +
-                "To approve, reply with exactly `$PREFIX approve ${request.id}`. To deny, reply with `$PREFIX deny ${request.id}`, " +
-                "followed by your reason if you want. Any other reply decides nothing."
+                "The agent's reason, as it wrote it: ${inert(shown(request.reason))}"
 
         private const val PREFIX = CommentAnswers.PREFIX
 
-        /** The action of [request] as a human reads it, one printable line. */
-        private fun what(request: ApprovalRequest): String = "${request.kind.wire} ${PrintableText.oneLine(request.shownAction)}"
+        /** The action of [request] as a human reads it, one printable line, the agent's part in a code span. */
+        private fun what(request: ApprovalRequest): String = "${request.kind.wire} ${inert(PrintableText.oneLine(request.shownAction))}"
+
+        /**
+         * [line], one printable line the agent wrote, as a GitHub code span, which renders its text as it is: each
+         * backtick, which could end the span, becomes a quote. A blank line is said to be none.
+         */
+        internal fun inert(line: String): String {
+            val text = line.replace('`', '\'')
+            return if (text.isBlank()) "none" else "` $text `"
+        }
 
         /** [text] as one printable line cut to [TerminalChannel.REASON_MAX] characters, marked with `...` when it was. */
         private fun shown(text: String): String {

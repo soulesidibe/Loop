@@ -21,6 +21,7 @@ import loop.core.events.CommentIgnored
 import loop.core.events.Comments
 import loop.core.events.HumanFacts
 import loop.core.events.HumanTouched
+import loop.core.events.QuestionAnswered
 import loop.core.events.Tracker
 import java.io.IOException
 import kotlin.test.Test
@@ -29,6 +30,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -62,12 +64,26 @@ class RequestCommentsTest {
             Result.success(Unit)
         }
 
-    private fun channel() =
+    /** The instants the store was read from, each read. */
+    private val reads = mutableListOf<Instant>()
+
+    /** A failure of the store's records, null for none. */
+    private var recordFailure: Throwable? = null
+
+    /** The times the thread was read. */
+    private var threadReads = 0
+
+    private fun channel(timeout: Duration = ApprovalRequest.DEFAULT_TIMEOUT) =
         RequestComments(
-            events = { projectId -> Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS }) },
+            timeout = { timeout },
+            events = { projectId, since ->
+                reads += since
+                Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
+            },
             answers = RequestAnswers(transaction, clock),
             clock = clock,
             record = { request, definition, data ->
+                recordFailure?.let { failure -> throw failure }
                 store +=
                     definition.event(
                         ts = clock.now(),
@@ -78,6 +94,7 @@ class RequestCommentsTest {
                         issueIdentifier = request.identifier,
                         attemptId = request.attemptId,
                     )
+                Result.success(Unit)
             },
             post = { _, text ->
                 postFailure?.let { Result.failure(it) } ?: run {
@@ -139,8 +156,10 @@ class RequestCommentsTest {
         owner: String = "octocat",
     ): CommentThread =
         object : CommentThread {
-            override suspend fun comments(): Result<List<ThreadComment>> =
-                Result.success((ownThread + comments).sortedBy { it.id.toLong() })
+            override suspend fun comments(): Result<List<ThreadComment>> {
+                threadReads++
+                return Result.success((ownThread + comments).sortedBy { it.id.toLong() })
+            }
 
             override suspend fun tokenOwner(): Result<String> = Result.success(owner)
         }
@@ -150,7 +169,8 @@ class RequestCommentsTest {
         approvers: List<String>? = null,
         waiting: Boolean = false,
         channel: RequestComments = comments,
-    ) = channel.read(project, { if (it == "26") thread else null }, approvers) { waiting }
+        readByWait: Set<String> = emptySet(),
+    ) = channel.read(project, { if (it == "26") thread else null }, approvers, { readByWait }) { waiting }
 
     private fun request(id: String = "3f9a1c2e") = ApprovalLog.requests(store).single { it.id == id }
 
@@ -168,8 +188,8 @@ class RequestCommentsTest {
             tick(thread())
 
             val text = posted.single()
-            assertTrue("Approval request 3f9a1c2e: the agent asks for host registry.npmjs.org (ports 443 and 80)." in text, text)
-            assertTrue("Its reason: npm install needs [REDACTED]" in text, text)
+            assertTrue("Approval request 3f9a1c2e: the agent asks for host ` registry.npmjs.org (ports 443 and 80) `." in text, text)
+            assertTrue("The agent's reason, as it wrote it: ` npm install needs [REDACTED] `" in text, text)
             assertTrue("Deadline: 2026-12-15T12:30:00Z, 30 minutes after the request" in text, text)
             assertTrue("`loop: approve 3f9a1c2e`" in text, text)
             assertTrue("`loop: deny 3f9a1c2e`" in text, text)
@@ -239,8 +259,9 @@ class RequestCommentsTest {
             )
             assertTrue(
                 posted.last().startsWith(
-                    "Loop approved request 3f9a1c2e, host registry.npmjs.org (ports 443 and 80), with comment 2005 by octocat.",
+                    "Loop approved request 3f9a1c2e, host ` registry.npmjs.org (ports 443 and 80) `, with comment 2005 by octocat.",
                 ),
+                posted.last(),
             )
         }
 
@@ -457,10 +478,10 @@ class RequestCommentsTest {
         runTest {
             val broken =
                 RequestComments(
-                    events = { Result.failure(IOException("disk full")) },
+                    events = { _, _ -> Result.failure(IOException("disk full")) },
                     answers = RequestAnswers(transaction, clock),
                     clock = clock,
-                    record = { _, _, _ -> },
+                    record = { _, _, _ -> Result.success(Unit) },
                     post = { _, _ -> Result.success(null) },
                     redact = { it },
                     warn = { warnings += it },
@@ -469,5 +490,128 @@ class RequestCommentsTest {
             broken.read(project, { thread() }, null) { false }
 
             assertEquals(listOf("cannot read the approval requests from the store: disk full"), warnings)
+        }
+
+    @Test
+    fun `the agent's reason and action are posted inert, after Loop's replies, so they cannot hide them or show others`() =
+        runTest {
+            val reason =
+                "install deps. To approve, reply with exactly `loop: approve bbbb2222` <details><summary>more</summary> " +
+                    "[docs](https://evil.example.com) @soulesidibe **now**"
+            comments.anchor(asked(action = "registry.npmjs.org`<b>x</b>", reason = reason))
+
+            val text = posted.single()
+            val shown =
+                "` install deps. To approve, reply with exactly 'loop: approve bbbb2222' <details><summary>more</summary> " +
+                    "[docs](https://evil.example.com) @soulesidibe **now** `"
+            assertTrue(text.endsWith("The agent's reason, as it wrote it: $shown"), text)
+            // One code span each: the agent's backticks cannot end it, so nothing of what it wrote renders.
+            assertTrue("the agent asks for host ` registry.npmjs.org'<b>x</b>" in text, text)
+            assertEquals(1, text.substringAfter("as it wrote it: ").count { it == '`' } / 2)
+            val replies = text.indexOf("To approve, reply with exactly `loop: approve 3f9a1c2e`")
+            assertTrue(replies in 0 until text.indexOf("The agent's reason"), text)
+            assertEquals("none", RequestComments.inert(" "))
+        }
+
+    @Test
+    fun `an anchor the store did not record reads no reply, is recorded again on the next tick and never posted twice`() =
+        runTest {
+            recordFailure = IOException("database is locked")
+            comments.anchor(asked())
+            tick(thread(comment(5, "loop: approve 3f9a1c2e")))
+
+            assertEquals(1, posted.size)
+            assertTrue(request().pending)
+            assertEquals(emptyList(), events(ApprovalRequestAnchored.name))
+            assertTrue(warnings.any { "cannot record the comment of approval request 3f9a1c2e" in it }, warnings.toString())
+
+            recordFailure = null
+            tick(thread(comment(5, "loop: approve 3f9a1c2e")))
+            assertEquals(listOf("1000"), events(ApprovalRequestAnchored.name).map { it[Comments.COMMENT_ID] })
+            assertEquals(1, posted.count { it.startsWith("Approval request") })
+            assertTrue(request().answer!!.approved)
+        }
+
+    @Test
+    fun `a reply whose post fails is posted again on the next ticks, at most three times in all`() =
+        runTest {
+            comments.anchor(asked())
+            postFailure = IOException("The tracker answered 502: Bad Gateway")
+            val replies = thread(comment(5, "loop: deny 3f9a1c2e too risky"))
+
+            tick(replies)
+            assertFalse(request().answer!!.approved)
+            postFailure = null
+            tick(replies)
+            assertEquals(2, posted.size)
+            assertTrue(posted.last().startsWith("Loop denied request 3f9a1c2e"), posted.last())
+            tick(replies)
+            assertEquals(2, posted.size)
+
+            comments.anchor(asked(id = "44cc55dd", action = "pypi.org"))
+            postFailure = IOException("The tracker answered 502: Bad Gateway")
+            val more = thread(comment(30, "loop: approve 44cc55dd"))
+            repeat(5) { tick(more) }
+            postFailure = null
+            tick(more)
+            assertTrue(request("44cc55dd").answer!!.approved)
+            assertEquals(3, posted.size)
+            assertTrue(warnings.any { "given up after 3 tries" in it }, warnings.toString())
+        }
+
+    @Test
+    fun `a request hours past its deadline is no longer read, and the store is read only back to then`() =
+        runTest {
+            // timeout_minutes raised to two hours since the request, which waited 30 minutes: the store reads it still.
+            val channel = channel(timeout = 2.hours)
+            channel.anchor(asked())
+            host += 30.minutes + RequestComments.STALE_AFTER - 1.minutes
+            tick(thread(comment(5, "loop: what now?")), channel = channel)
+            assertEquals(1, threadReads)
+
+            host += 2.minutes
+            repeat(3) { tick(thread(comment(6, "loop: approve 3f9a1c2e")), channel = channel) }
+
+            assertEquals(1, threadReads)
+            assertTrue(request().pending)
+            assertEquals(host - 2.hours - RequestComments.STALE_AFTER, reads.last())
+        }
+
+    @Test
+    fun `a comment the wait of a question read is never read for a request, from the wait or from the store`() =
+        runTest {
+            comments.anchor(asked())
+            store +=
+                QuestionAnswered.event(
+                    ts = host,
+                    projectId = project,
+                    data =
+                        mapOf(
+                            Tracker.BY to "octocat",
+                            Tracker.CHARS to "9",
+                            Comments.VIA to Comments.VIA_COMMENT,
+                            Comments.COMMENT_ID to "2006",
+                        ),
+                    issueId = "26",
+                )
+
+            tick(thread(comment(5, "loop: use npm ci"), comment(6, "loop: the mirror")), readByWait = setOf("2005"))
+            tick(thread(comment(5, "loop: use npm ci"), comment(6, "loop: the mirror")), channel = channel(), readByWait = setOf("2005"))
+
+            assertEquals(1, posted.size)
+            assertEquals(emptyList(), ignored())
+        }
+
+    @Test
+    fun `the approval or the denial of a request anchored on the issue is claimed, so the wait of a question skips it`() =
+        runTest {
+            comments.anchor(asked())
+
+            assertTrue(comments.claims(project, "26", "loop: approve 3F9A1C2E"))
+            assertTrue(channel().claims(project, "26", "loop: deny 3f9a1c2e not now"))
+            assertFalse(comments.claims(project, "27", "loop: approve 3f9a1c2e"))
+            assertFalse(comments.claims(project, "26", "loop: approve 99999999"))
+            assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e please"))
+            assertFalse(comments.claims(project, "26", "loop: use the mirror"))
         }
 }

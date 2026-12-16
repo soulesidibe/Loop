@@ -197,6 +197,24 @@ class CommentAnswersTest {
         }
 
     @Test
+    fun `a comment another reader claims, a reply to a mid run request on the issue, is skipped, not read nor recorded`() =
+        runTest {
+            stored(wait())
+            val claimed: suspend (ThreadComment) -> Boolean = { it.text.contains("approve 3f9a1c2e") }
+
+            answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e")), approvers = null, claimed = claimed)
+
+            assertFalse(current().answered)
+            assertFalse("101" in current().commentsRead)
+            assertEquals(emptyList(), recorded)
+            assertEquals(emptyList(), posted)
+
+            answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e"), comment(102, "loop: second")), null, claimed)
+
+            assertEquals("second", current().answer)
+        }
+
+    @Test
     fun `a stranger's loop comment is recorded once with no reply, and the approver's after it answers`() =
         runTest {
             stored(wait())

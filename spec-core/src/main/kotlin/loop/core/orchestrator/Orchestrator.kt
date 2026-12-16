@@ -55,6 +55,7 @@ import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.SessionId
+import loop.api.ThreadComment
 import loop.api.TrackerAdapter
 import loop.api.TurnId
 import loop.api.TurnLedger
@@ -491,10 +492,10 @@ class Orchestrator(
     private val broker: AttemptBroker? = null,
     /**
      * op-04: the events of the mid run approval requests of a project in the run store, every run, those of
-     * [RequestComments.KINDS], which the comment channel reads to post each request on its GitHub issue and read the
+     * [RequestComments.KINDS] recorded after the instant given, which the comment channel reads to post each request on its GitHub issue and read the
      * replies; null, the default, posts and reads none.
      */
-    private val approvalEvents: (suspend (ProjectId) -> Result<List<RecordedEvent>>)? = null,
+    private val approvalEvents: (suspend (ProjectId, Instant) -> Result<List<RecordedEvent>>)? = null,
     /** op-04: the store transaction of `loop approve --request` and `loop deny --request`, which a reply answers in. */
     private val approvalTransaction: ApprovalTransaction? = null,
     /**
@@ -802,13 +803,24 @@ class Orchestrator(
                         attemptId = request.attemptId,
                         data = data,
                     )
-                log.guardSink(sinkName, pollContext) { sink.record(event).getOrThrow() }
+                // The channel learns of a failure too: an anchor it could not record reads no reply (op-04).
+                var failure: Throwable? = null
+                log.guardSink(sinkName, pollContext) {
+                    try {
+                        sink.record(event).getOrThrow()
+                    } catch (e: Exception) {
+                        if (e !is CancellationException) failure = e
+                        throw e
+                    }
+                }
+                failure?.let { Result.failure(it) } ?: Result.success(Unit)
             },
             post = { request, text ->
                 withContext(io) { tracker.addComment(request.issueId, IssueComment(LOOP_AUTHOR, clock.now(), text)) }
             },
             redact = redactor::redact,
             warn = ::warnRequestChannel,
+            timeout = { effective.config.approvals.timeout },
         )
     }
 
@@ -830,7 +842,14 @@ class Orchestrator(
         val comments = requestComments ?: return
         try {
             withContext(io) {
-                comments.read(projectId, tracker::commentThread, channel.approvers) { issueId ->
+                val readByWait = { issueId: String ->
+                    waits
+                        .current()
+                        .filterIsInstance<Wait.Ask>()
+                        .filter { it.issueId == issueId }
+                        .flatMapTo(mutableSetOf()) { it.commentsRead + it.ownComments }
+                }
+                comments.read(projectId, tracker::commentThread, channel.approvers, readByWait) { issueId ->
                     waits.current().any { it.issueId == issueId }
                 }
             }
@@ -5427,7 +5446,11 @@ class Orchestrator(
             answers.anchor(wait)
             return
         }
-        val answered = withContext(io) { answers.read(wait, thread, channel.approvers) }?.takeIf { it.answered } ?: return
+        // op-04: an approval or a denial of a mid run request posted on the issue is that request's, never the answer.
+        val claimed: suspend (ThreadComment) -> Boolean = { comment ->
+            requestComments?.claims(projectId, wait.issueId, comment.text) == true
+        }
+        val answered = withContext(io) { answers.read(wait, thread, channel.approvers, claimed) }?.takeIf { it.answered } ?: return
         log.log(
             LogLevel.INFO,
             WAITING,
