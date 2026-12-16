@@ -1105,7 +1105,12 @@ class OperatorViewTest {
             assertEquals(setOf(live), asked.ofRun.keys)
             assertTrue(asked.ofRun.getValue(live).containsAll(heavy), "${asked.ofRun}")
             assertEquals(view(source = storeOf(withHistory)).status().getOrThrow(), status)
-            val running = status.getValue("running").jsonArray.single().jsonObject
+            val running =
+                status
+                    .getValue("running")
+                    .jsonArray
+                    .single()
+                    .jsonObject
             assertEquals(51, running.getValue("attempt").jsonPrimitive.int, "the attempt is numbered over every run")
             assertEquals(1, running.getValue("turns").jsonPrimitive.int)
             assertEquals(1200, running.getValue("tokens").jsonPrimitive.long)
@@ -1133,8 +1138,14 @@ class OperatorViewTest {
         runTest {
             val withCost = events.map { if (it.kind == "usage") it.copy(data = it.data + ("total_cost_usd" to "0.1")) else it }
 
-            assertEquals("Loop: 1 running, 3 waiting for you, \$0.35 of \$2.00 today", lineView(source = storeOf(withCost)).line().getOrThrow())
-            assertEquals("Loop: no run, 3 waiting for you, \$0.25 of \$2.00 today", lineView(source = storeOf(withCost), liveRun = null).line().getOrThrow())
+            assertEquals(
+                "Loop: 1 running, 3 waiting for you, \$0.35 of \$2.00 today",
+                lineView(source = storeOf(withCost)).line().getOrThrow(),
+            )
+            assertEquals(
+                "Loop: no run, 3 waiting for you, \$0.25 of \$2.00 today",
+                lineView(source = storeOf(withCost), liveRun = null).line().getOrThrow(),
+            )
         }
 
     @Test

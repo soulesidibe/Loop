@@ -200,6 +200,7 @@ class StatusLineCommandTest {
 
     @Test
     fun `a live loop run keeps its status snapshot, the line reads it, and the stop removes it`() {
+        UnixSockets.assumeConnect()
         fixture.writeWorkflow()
         fixture.agentScript.toFile().writeText("#!/bin/sh\nsleep 60\n")
         fixture.issue("s-run")
@@ -213,7 +214,10 @@ class StatusLineCommandTest {
                 if (last != null && "\"running\":1" in last) break
                 Thread.sleep(300)
             }
-            assertTrue(last != null && "\"running\":1" in last, "no snapshot of the running attempt: $last\n${running.stdoutSoFar()}")
+            assertTrue(
+                last != null && "\"running\":1" in last,
+                "no snapshot of the running attempt: $last\n${running.stdoutSoFar()}\n${running.stderrSoFar()}",
+            )
             assertTrue("\"line\":\"Loop: 1 running, 0 waiting for you, \$0.00 today\"" in last, last)
 
             val line = fixture.inProcess("status", "--line", fixture.workflow.toString())
@@ -323,8 +327,20 @@ class StatusLineCommandTest {
                 }
             }
         }
-        assertTrue(fixture.query("SELECT COUNT(*) AS n FROM events").single().getValue("n")!!.toInt() >= 20_000)
-        assertTrue(fixture.query("SELECT COUNT(*) AS n FROM attempts").single().getValue("n")!!.toInt() >= 500)
+        assertTrue(
+            fixture
+                .query("SELECT COUNT(*) AS n FROM events")
+                .single()
+                .getValue("n")!!
+                .toInt() >= 20_000,
+        )
+        assertTrue(
+            fixture
+                .query("SELECT COUNT(*) AS n FROM attempts")
+                .single()
+                .getValue("n")!!
+                .toInt() >= 500,
+        )
 
         SqliteEventStore.openReadOnly(fixture.loopHome, Redactor.NONE).getOrThrow().use { store ->
             val view =

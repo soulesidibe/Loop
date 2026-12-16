@@ -7,9 +7,10 @@ Written 2026-12-15 in issue op-06 (#257). Terms follow [`CONTEXT.md`](../CONTEXT
 ## Contents
 
 1. [The line](#the-line)
-2. [How fast it is](#how-fast-it-is)
-3. [Claude Code config](#claude-code-config)
-4. [Over SSH](#over-ssh)
+2. [The status snapshot](#the-status-snapshot)
+3. [How fast it is](#how-fast-it-is)
+4. [Claude Code config](#claude-code-config)
+5. [Over SSH](#over-ssh)
 
 ## The line
 
@@ -20,11 +21,35 @@ Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today
 
 - **Running** is the number of attempts the live run runs now, counted as `loop status` counts them. With no live run the line says `no run`: waits still wait without a run.
 - **Waiting for you** counts the waits for an approval not yet decided, the questions not yet answered and the pending mid-run approval requests, a request denied at its deadline or one a guard still checks left out, as `waiting_for_you` of the operator's MCP server does. `loop status` and the `waits` tool of [`loop operator mcp`](operator-mcp.md) say which ones.
-- **Spend today** is what the project's finished attempts spent in the last 24 hours, in dollars, followed by `of` and `budgets.per_day_usd` when the workflow sets it. A running attempt counts once it ends, as in `spend_today`.
+- **Spend today** is what the project's attempts spent in the last 24 hours, in dollars, followed by `of` and `budgets.per_day_usd` when the workflow sets it: the finished attempts, and the running attempts of the live run so far, by their latest usage, as `total_usd` of `spend_today`.
 
-It only reads, like `loop operator mcp`. It opens the store read only, so it creates and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails with exit 3 and a line on stderr. It reads no tracker and needs no credential. Like `loop status`, and unlike `loop operator mcp`, it has no attempt guard: it shows nothing an agent cannot already read with `loop status`.
+It only reads, like `loop operator mcp`. During a live run it prints the run's [status snapshot](#the-status-snapshot) and opens no store. Otherwise it opens the store read only, so it creates and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails with exit 3 and a line on stderr. It reads no tracker and needs no credential. Like `loop status`, and unlike `loop operator mcp`, it has no attempt guard: it shows nothing an agent cannot already read with `loop status`.
 
 The line goes through the project's redactor, as everything `loop status` prints does. Exit codes: 0 the line was printed, 1 the workflow does not load, 2 a usage error (`--line` takes no `--full-ids` and no `--live-runs`), 3 the store or the run file cannot be read.
+
+## The status snapshot
+
+While it runs, `loop run` keeps the parts of the line in `<LOOP_HOME>/runs/<project_id>.status.json`, next to its run file `<project_id>.json`:
+
+```json
+{"run_id":"run-01","ts":"2026-12-16T09:30:02Z","running":1,"waiting":2,"approval_requests":1,"spend_usd":0.5,"budget_usd":20.0,"line":"Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today"}
+```
+
+- `run_id` is the run that wrote it, `ts` when it last counted, ISO 8601 in UTC.
+- `running`, `waiting` and `spend_usd` are the three parts of the line, `approval_requests` the mid-run requests among the waits and `budget_usd` the daily budget, `null` when the workflow sets none.
+- `line` is the line itself, through the project's redactor.
+
+The run counts every 2 seconds and writes the file when a count changed, or every 30 seconds when none did. It writes a temporary file and renames it in place, so a reader never sees half of one. The end of the run removes it with the run file. A snapshot whose `ts` is more than 90 seconds old is stale: the run stopped without removing it, or no longer counts.
+
+`loop status --line` prints `line` when the run file names a live run, the snapshot's `run_id` is that run and its `ts` is fresh, and reads the store as above otherwise. A shell status line can also read the file itself and start no JVM, for example with `jq`:
+
+```sh
+snapshot=~/.loop/runs/my-project.status.json
+# The line, when the snapshot is at most 90 seconds old. fromdateiso8601 takes no fraction of a second.
+jq -r 'select((.ts | sub("\\.[0-9]+"; "") | fromdateiso8601) > (now - 90)) | .line' "$snapshot" 2>/dev/null
+```
+
+Without a live run there is no snapshot, so such a script falls back to `loop status --line` or prints nothing. Only `loop status --line` checks that the run's process is still alive.
 
 ## How fast it is
 
@@ -36,6 +61,8 @@ Measured on 2026-12-15 on an Apple silicon Mac, seven runs each, through the ins
 | 1,000,003 events, 5,000 ledger rows (272 MB), a live run with 3 running attempts, 10 waits | 2.9 s to 3.9 s | 7.4 s to 9.3 s |
 
 The limit: **under 5 seconds** on a store of a million events. Reading the store adds about 0.7 s on that store: the line reads only the starts and ends of attempts, never the turns and usage that make most of a store. The rest is the startup that every command which opens the store pays, mostly loading SQLite's native library. Over SSH, add the time of the connection.
+
+Since op-15 the store has indexes for these reads, and SQLite's native library is copied once to `<LOOP_HOME>/native/` instead of being extracted at each start. In process, on a store of 20,400 events and 600 attempts over 10 runs, the line's reads take about 10 ms once the store is open. During a live run `loop status --line` reads the status snapshot and opens no store at all, so what is left is the start of the JVM. A script that reads the snapshot itself, as above, starts none.
 
 A status line should print at once, so the config below prints the line saved by the last run and refreshes it in the background when it is older than 30 seconds. The line is then at most about half a minute late, and Claude Code never waits on Loop.
 
