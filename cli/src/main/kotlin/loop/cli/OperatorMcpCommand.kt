@@ -13,7 +13,6 @@ import kotlinx.serialization.json.JsonObject
 import loop.api.LedgerRow
 import loop.api.ParkedIssue
 import loop.api.ProjectId
-import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.WaitingIssue
@@ -21,19 +20,26 @@ import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.operator.OperatorStore
 import loop.core.operator.OperatorView
+import loop.core.operator.SequencedEvent
 import loop.core.operator.redacted
+import loop.core.trackers.IssueIdDisplay
+import loop.core.workflow.WorkflowFile
 import loop.mcp.OperatorHandler
 import loop.mcp.OperatorMcpServer
 import loop.mcp.ToolReply
 import loop.store.SqliteEventStore
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Instant
 
-/** `loop operator <subcommand>` (op-05): the operator's commands, never an agent's. */
+/**
+ * `loop operator <subcommand>` (op-05): the operator's commands, never an agent's. Since op-10 it refuses inside an
+ * attempt itself, before any subcommand runs, so every subcommand inherits the guard.
+ */
 class OperatorCommand(
-    host: Host,
+    private val host: Host,
 ) : CliktCommand(name = "operator") {
     init {
         subcommands(OperatorMcpCommand(host))
@@ -41,7 +47,19 @@ class OperatorCommand(
 
     override fun help(context: Context): String = "Commands for the operator, refused inside an attempt"
 
-    override fun run() = Unit
+    override fun run() {
+        if (insideAttempt(host.rawEnv)) {
+            val path = listOf("loop", commandName) + currentContext.invokedSubcommands.map { it.commandName }
+            echo("${path.joinToString(" ")}: $REFUSED.", err = true)
+            throw ProgramResult(EXIT_IN_ATTEMPT)
+        }
+    }
+
+    internal companion object {
+        /** What a command of the operator says inside an attempt, before anything is read. */
+        const val REFUSED = "refused inside a Loop attempt, only an operator runs it. Nothing was read"
+        const val EXIT_IN_ATTEMPT = 5
+    }
 }
 
 /**
@@ -51,15 +69,22 @@ class OperatorCommand(
  *
  * It only reads. The store is opened read only ([SqliteEventStore.openReadOnly]): nothing is created or migrated, a
  * missing store or one of an older schema fails at startup, and SQLite itself refuses a write. It reads no tracker,
- * so it needs no credential. The run file is read again for each call, so the live run is the one of the moment.
- * Every string of a reply goes through the command's redactor before the reply is serialized, as `loop trace`
- * redacts what it prints. It opens no port: remotely it runs
- * as `ssh <host> loop operator mcp`, and the operator's SSH key is the only authentication.
+ * so it needs no credential. Every string of a reply goes through the command's redactor before the reply is
+ * serialized, as `loop trace` redacts what it prints. It opens no port: remotely it runs as `ssh <host> loop operator
+ * mcp`, and the operator's SSH key is the only authentication.
+ *
+ * Each call reads only what its tool needs, off the protocol's thread (op-10): `status` the run file, `waits` neither
+ * the run file nor the machine config, `issue_timeline` the run file to tell a running attempt from a crashed one, and
+ * `spend_today` both. The run file is read again for each call, so the live run is the one of the moment; when it
+ * cannot be read `status` fails, while `issue_timeline` and `spend_today` answer and say why in `run_file_error`.
+ * `WORKFLOW.md` is read again when its modification time changed, so new budgets or trackers apply in a long session;
+ * one that no longer loads leaves the last one that did in use, and the reason on stderr.
  *
  * It is never an agent's. It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set) with exit 5, as `loop approve`
- * does, before anything is read, and the deny list's `operator` entry denies `loop operator` to an agent by name and by
- * the launcher path. It is distinct from `loop tool mcp`, the agent's server. Stdout belongs to the protocol: every
- * line this command prints goes to stderr. Exit codes: 1 startup, 3 store, 5 inside an attempt.
+ * does, before anything is read, both in [OperatorCommand] and here, and the deny list's `operator` entry denies `loop
+ * operator` to an agent by name and by the launcher path. It is distinct from `loop tool mcp`, the agent's server.
+ * Stdout belongs to the protocol: every line this command prints goes to stderr. Exit codes: 1 startup, 3 store, 5
+ * inside an attempt.
  */
 class OperatorMcpCommand(
     private val host: Host,
@@ -68,62 +93,74 @@ class OperatorMcpCommand(
 
     override fun help(context: Context): String = "Serve the operator's read only view of Loop over MCP on stdio"
 
+    /** What a tool reads besides the store. */
+    private enum class Needs { NOTHING, RUN, RUN_OR_UNKNOWN, RUN_OR_UNKNOWN_AND_MACHINE }
+
+    /** The run file read for one call: the live run and its drain, or why the run file could not be read. */
+    private data class RunRead(
+        val live: RunId?,
+        val drain: Boolean,
+        val error: String?,
+    )
+
     override fun body(scope: RedactorScope) {
         // Before anything is read: an agent must never reach the operator's view, whatever path reached this command.
-        if (insideAttempt(host.rawEnv)) {
-            fail("refused inside a Loop attempt, only an operator runs it. Nothing was read", EXIT_IN_ATTEMPT)
-        }
+        if (insideAttempt(host.rawEnv)) fail(OperatorCommand.REFUSED, OperatorCommand.EXIT_IN_ATTEMPT)
         val project = host.openProject(workflowPath, Access.READ, scope)
-        val workflow = project.workflow
         val projectId = project.projectId
         val files = RunFiles(host.loopHome, projectId)
         val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
         val redactor = Redactor { redact(it) }
+        val workflows = Workflows(project)
         store.use {
             val source = StoreReads(store)
             val handler =
                 object : OperatorHandler {
-                    override suspend fun status() = reply { status() }
+                    override suspend fun status() = reply(Needs.RUN) { status() }
 
-                    override suspend fun waits() = reply { waits() }
+                    override suspend fun waits() = reply(Needs.NOTHING) { waits() }
 
-                    override suspend fun spendToday() = reply { spendToday() }
+                    override suspend fun spendToday() = reply(Needs.RUN_OR_UNKNOWN_AND_MACHINE) { spendToday() }
 
                     override suspend fun timeline(issue: String): ToolReply {
+                        val ids = withContext(Dispatchers.IO) { workflows.current() }.ids
                         val typed =
-                            project.ids.typed(issue).getOrElse {
+                            ids.typed(issue).getOrElse {
                                 return ToolReply(redact("${it.message}."), isError = true)
                             }
-                        return reply { timeline(typed.value) }
+                        return reply(Needs.RUN_OR_UNKNOWN) { timeline(typed.value) }
                     }
 
                     /** One read of a fresh [OperatorView], its JSON as text, or its failure as a tool error. */
-                    private suspend fun reply(read: suspend OperatorView.() -> Result<JsonObject>): ToolReply {
-                        val view =
-                            try {
-                                // The run file read may sleep once on a half written record, so off the protocol's thread.
-                                val (live, drain) =
-                                    withContext(Dispatchers.IO) {
-                                        val run = liveRun(files)
-                                        run to (run?.let { files.drainRequested(it.value) } ?: false)
-                                    }
-                                val (limits, configError) = machineLimits()
-                                OperatorView(
-                                    source,
-                                    projectId,
-                                    project.ids,
-                                    live,
-                                    workflow.config.budgets,
-                                    limits,
-                                    drain,
-                                    configError?.let { redact(it) },
-                                    redactor = redactor,
+                    private suspend fun reply(
+                        needs: Needs,
+                        read: suspend OperatorView.() -> Result<JsonObject>,
+                    ): ToolReply {
+                        // The run file read may sleep once on a half written record, and every read here touches the disk.
+                        val (loaded, run, machine) =
+                            withContext(Dispatchers.IO) {
+                                Triple(
+                                    workflows.current(),
+                                    if (needs == Needs.NOTHING) RunRead(null, false, null) else runRead(files),
+                                    if (needs == Needs.RUN_OR_UNKNOWN_AND_MACHINE) machineLimits() else null to null,
                                 )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                return ToolReply(redact("cannot read the run file at ${files.runFile}: ${e.sentence()}."), isError = true)
                             }
+                        if (needs == Needs.RUN && run.error != null) {
+                            return ToolReply(redact("cannot read the run file at ${files.runFile}: ${run.error}."), isError = true)
+                        }
+                        val view =
+                            OperatorView(
+                                source,
+                                projectId,
+                                loaded.ids,
+                                run.live,
+                                loaded.workflow.config.budgets,
+                                machine.first,
+                                run.drain,
+                                machine.second?.let { redact(it) },
+                                redactor = redactor,
+                                runFileError = run.error?.let { redact("cannot read the run file at ${files.runFile}: $it") },
+                            )
                         return view.read().fold(
                             onSuccess = { ToolReply(redacted(it, redactor).toString()) },
                             onFailure = {
@@ -139,6 +176,17 @@ class OperatorMcpCommand(
         }
     }
 
+    /** The run the run file names as live and whether a drain was asked of it, or why the run file could not be read. */
+    private fun runRead(files: RunFiles): RunRead =
+        try {
+            val live = liveRun(files)
+            RunRead(live, live?.let { files.drainRequested(it.value) } ?: false, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            RunRead(null, false, e.sentence())
+        }
+
     /** The run the run file names as live, null when none is. Throws when the run file cannot be read. */
     private fun liveRun(files: RunFiles): RunId? =
         when (val peek = files.peek()) {
@@ -149,17 +197,62 @@ class OperatorMcpCommand(
 
     /**
      * The machine's limits, null without a machine config, and why the config did not read when it did not: the limits
-     * are then the defaults, as in `loop status`, and the reply of `spend_today` says so.
+     * are then the defaults, as in `loop status`, and the reply of `spend_today` says so. It never throws: a failure to
+     * even look for the config is reported the same way, naming the machine config.
      */
     private fun machineLimits(): Pair<MachineLimits?, String?> {
-        if (!Files.exists(MachineConfig.file(host.loopHome))) return null to null
-        return MachineConfig.read(host.loopHome).fold(
-            onSuccess = { (it ?: MachineLimits()) to null },
-            onFailure = {
-                MachineLimits() to
-                    "cannot read ${MachineConfig.file(host.loopHome)}: ${it.sentence()}, the default limits are used"
-            },
+        val file = MachineConfig.file(host.loopHome)
+        val unread = { error: Throwable -> MachineLimits() to "cannot read $file: ${error.sentence()}, the default limits are used" }
+        return try {
+            if (!Files.exists(file)) return null to null
+            MachineConfig.read(host.loopHome).fold(onSuccess = { (it ?: MachineLimits()) to null }, onFailure = unread)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            unread(e)
+        }
+    }
+
+    /**
+     * The project's `WORKFLOW.md` as last loaded (op-10): read again when its modification time changed since the last
+     * try, so a long session applies new budgets or trackers. The project id stays the one of the start, from the path. A
+     * workflow that no longer loads keeps the last one that did, with the reason on stderr once per change.
+     */
+    private inner class Workflows(
+        private val project: OpenedProject,
+    ) {
+        private val file = project.workflow.path
+        private var loaded = Loaded(project.workflow, project.ids)
+        private var seen: FileTime? = modified()
+
+        /** The workflow and how ids read and show by its trackers. */
+        inner class Loaded(
+            val workflow: WorkflowFile,
+            val ids: IssueIdDisplay,
         )
+
+        @Synchronized
+        fun current(): Loaded {
+            val now = modified()
+            if (now == null || now == seen) return loaded
+            seen = now
+            host
+                .workflowLoader(deferSecrets = true)
+                .load(file)
+                .onSuccess { workflow ->
+                    project.redactor.learn(keychainSecrets(host.keychain))
+                    project.redactor.learn(secretValues(workflow, host.rawEnv))
+                    loaded = Loaded(workflow, IssueIdDisplay.of(workflow.trackers))
+                }.onFailure {
+                    echo(
+                        redact("loop operator mcp: cannot load $file again: ${it.sentence()}. The last loaded one stays in use."),
+                        err = true,
+                    )
+                }
+            return loaded
+        }
+
+        private fun modified(): FileTime? = runCatching { Files.getLastModifiedTime(file) }.getOrNull()
     }
 
     private fun fail(
@@ -172,23 +265,31 @@ class OperatorMcpCommand(
 
     private companion object {
         const val EXIT_STORE = 3
-        const val EXIT_IN_ATTEMPT = 5
     }
 }
 
-/** The reads of [OperatorView] on the store, nothing else of it, for `loop operator mcp` and `loop status --line`. */
+/**
+ * The reads of [OperatorView] on the store, nothing else of it, for `loop operator mcp` and `loop status --line`. Each
+ * event keeps the sequence number the store gave it (op-10), so a timeline orders by it, not by a clock.
+ */
 internal class StoreReads(
     private val store: SqliteEventStore,
 ) : OperatorStore {
     override suspend fun eventsOfKinds(
         projectId: ProjectId,
         kinds: Set<String>,
-    ): Result<List<RecordedEvent>> = store.eventsOfKinds(projectId, kinds).map { events -> events.map { it.event } }
+    ): Result<List<SequencedEvent>> =
+        store.eventsOfKinds(projectId, kinds).map { events ->
+            events.map { SequencedEvent(it.seq, it.event) }
+        }
 
     override suspend fun eventsForIssue(
         projectId: ProjectId,
         issueId: String,
-    ): Result<List<RecordedEvent>> = store.eventsForIssue(projectId, issueId).map { events -> events.map { it.event } }
+    ): Result<List<SequencedEvent>> =
+        store.eventsForIssue(projectId, issueId).map { events ->
+            events.map { SequencedEvent(it.seq, it.event) }
+        }
 
     override suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>> = store.list(projectId)
 
