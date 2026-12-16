@@ -71,6 +71,8 @@ Until op-07, the push is docs only: a short script for `hooks.on_human_needed` t
 
 Decided in op-07: a GitHub App or a second account, its token through M5's Keychain references. Nothing earlier waits for it, since the comment id rule works without it. Once it lands, GitHub notifies the operator natively and op-02's push becomes optional. The default of `approvers`, the tracker token's owner, would then be the bot, which the channel refuses, and an App token has no user: op-07 makes `approvers` required once the bot posts.
 
+The choice, made 2026-12-16 ([#258](https://github.com/soulesidibe/Loop/issues/258#issuecomment-7772232657)): a GitHub App, one per user. An App is not an account, so it carries the lowest risk under GitHub's terms, which allow one machine account per person. Its token lasts an hour and reaches only the repositories and permissions it was given, while a second account would need a classic token, which Loop refuses by default, to reach a repository where it is only a collaborator. A shared App, like the Claude GitHub App, needs a service that holds its key and makes tokens for every user; Loop is self hosted, so each user makes their own with `loop github-app create`, through GitHub's manifest flow, and keeps its key in Loop's keychain file. See [`docs/github-app.md`](../../docs/github-app.md).
+
 ### Where it lands
 
 Op is a milestone of its own, outside the M numbering like R1, so M6 to M10 keep their numbers. ADR 0004 lands a milestone without a number directly on `main` as patches, so Op issues carry no GitHub milestone and need no release branch. Op features ship as `0.5.x` patch releases, so the version does not name the milestone.

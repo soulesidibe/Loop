@@ -1,0 +1,111 @@
+# Post as a GitHub App
+
+By default Loop writes on GitHub with your token, so its comments and pull requests carry your name. GitHub never notifies you of your own comments, so you miss the ones that wait for you.
+
+With a GitHub App, Loop posts as a bot of its own, such as `loop-octocat[bot]`. Its comments name you, and its pull requests ask for your review, so GitHub notifies you like it would for any teammate.
+
+Each user makes their own App. It belongs to your account, or to your organization, and only you install it. One command makes it.
+
+Written 2026-12-16 in op-07 ([#258](https://github.com/soulesidibe/Loop/issues/258)). The reference is in the [github tracker profile](plugins/tracker-github.md#posting-as-a-github-app).
+
+## Contents
+
+1. [Make the App](#make-the-app)
+2. [Tell Loop to use it](#tell-loop-to-use-it)
+3. [What changes](#what-changes)
+4. [When something goes wrong](#when-something-goes-wrong)
+5. [Make the App by hand](#make-the-app-by-hand)
+
+## Make the App
+
+In the folder of your project, where `WORKFLOW.md` is, run:
+
+```sh
+loop github-app create
+```
+
+Loop opens a page in your browser. Then:
+
+1. Check the name GitHub shows, `loop-<owner>` by default, and click **Create GitHub App**.
+2. GitHub then asks where to install it. Pick **Only select repositories**, choose your project's repository, and click **Install**.
+
+That's all you do on GitHub. Loop keeps the App's private key for you:
+
+- **On macOS** it goes in Loop's keychain file, as `github-app-<name>`.
+- **On Linux** it goes in a file only you can read, `~/.loop/github-apps/<name>.pem`. Loop prints the line that gives it to Loop.
+
+The App can only do what Loop needs on the repositories you install it on:
+
+| Permission | Access | Why |
+|---|---|---|
+| Issues | read and write | Comments, labels, moves |
+| Pull requests | read and write | Open, update and merge pull requests |
+| Contents | read and write | Push branches, merge |
+| Actions | read | Wait for CI |
+| Metadata | read | GitHub requires it |
+
+Useful options:
+
+- `--name <name>`: another name for the App, at most 34 characters.
+- `--org <org>`: the organization to make it in. You rarely need it: when the repository belongs to an organization, Loop sees it and makes the App there. Its owners must let you make Apps.
+- `--no-browser`: print the link instead of opening the browser.
+- `--port <port>`: the port of the page on your machine. Over SSH, Loop prints an `ssh -L` line that forwards it, so you can open the page on your own computer.
+
+## Tell Loop to use it
+
+`loop github-app create` ends by printing the lines to write. In `WORKFLOW.md`:
+
+1. Under `tracker.provider`, replace `token` with the two lines it printed.
+2. Under `channel`, list the GitHub logins whose comments count. Loop requires this once it posts as an App.
+3. If `kinds.code.delivery.pull_request` has a `token`, remove it too, so pull requests also come from the App.
+
+On macOS it looks like this:
+
+```yaml
+tracker:
+  kind: github
+  provider:
+    repo: octocat/widgets
+    app_client_id: Iv23liExample
+    app_private_key: keychain:github-app-loop-octocat
+channel:
+  approvers: [octocat]
+```
+
+On Linux, `app_private_key: $LOOP_GITHUB_APP_KEY`, and set the variable before `loop run`, as Loop printed:
+
+```sh
+export LOOP_GITHUB_APP_KEY="$(cat ~/.loop/github-apps/loop-octocat.pem)"
+```
+
+Then start `loop run` as usual. Once it runs, you can delete the old token on GitHub, unless something else uses it.
+
+## What changes
+
+- **Comments and pull requests** show the App, `loop-octocat[bot]`, not you.
+- **Notifications.** A comment that waits for you, such as a question or an approval, ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. Each pull request Loop opens asks the approvers for a review.
+- **Answers.** Loop never reads the App's own comments as an answer, so it can't answer itself. With `channel.comments: true`, your comments count when your login is in `channel.approvers`.
+- **Tokens.** Loop gets a new token from GitHub every hour by itself. You never handle one.
+
+## When something goes wrong
+
+- **The page timed out, or you closed it.** Run the command again. If GitHub made the App anyway, delete it first in your [App settings](https://github.com/settings/apps), or keep it and [add a key by hand](#make-the-app-by-hand).
+- **`already names the GitHub App`.** Your workflow already has `app_client_id`. Pass `--force` to make another App.
+- **`channel.approvers is required`.** Add your login under `channel.approvers`, as above.
+- **A push refused for a workflow file.** The App can't change files under `.github/workflows` unless you allow it. Open the App's settings, then **Permissions and events**, set **Workflows** to read and write, and save. GitHub then asks you to accept the new permission on the installation. Loop's error message says the same.
+- **GitHub Enterprise.** The command makes Apps on github.com only. On Enterprise, make the App by hand.
+
+## Make the App by hand
+
+If you'd rather not use the command:
+
+1. Make a new App in your [App settings](https://github.com/settings/apps/new), with the permissions in the table above. Webhooks can stay off.
+2. Install it on your repository.
+3. On the App's page, generate a private key. GitHub downloads a `.pem` file.
+4. On macOS, store it on one line, then delete the file:
+
+   ```sh
+   grep -v -- ----- ~/Downloads/<file>.pem | tr -d '\n' | loop keychain set github-app-<name>
+   ```
+
+5. Write `app_client_id`, the Client ID on the App's page, and `app_private_key: keychain:github-app-<name>` in `WORKFLOW.md`, as above.

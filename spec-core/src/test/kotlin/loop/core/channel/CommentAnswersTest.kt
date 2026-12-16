@@ -56,7 +56,7 @@ class CommentAnswersTest {
     /** The comments Loop posted, as GitHub would list them after: with the marker, by the token's owner. */
     private val ownThread = mutableListOf<ThreadComment>()
 
-    private val answers =
+    private fun answers(approvers: List<String>? = null) =
         CommentAnswers(
             waits = waits,
             clock = clock,
@@ -70,7 +70,10 @@ class CommentAnswersTest {
                 }
             },
             redact = { it.replace("ghp_secret", "[REDACTED]") },
+            approvers = approvers,
         )
+
+    private val answers = answers()
 
     private fun wait(anchored: Boolean = true): Wait.Ask {
         val ask =
@@ -370,5 +373,15 @@ class CommentAnswersTest {
             assertEquals("from the Mac", current().answer)
             assertEquals(emptyList(), events(QuestionAnswered))
             assertEquals(WaitReason.Ask, current().reason)
+        }
+
+    @Test
+    fun `op-07 the anchor of a question mentions the approvers after how to answer`() =
+        runTest {
+            stored(wait(anchored = false))
+
+            answers(listOf("alice")).anchor(current())
+
+            assertTrue(posted.single().endsWith("${Asks.HOW_TO_ANSWER}\n\nFor the approvers: @alice."), posted.single())
         }
 }

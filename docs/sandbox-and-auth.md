@@ -8,8 +8,9 @@ For the full profile rules and threat model, see [the sandbox block](self-hostin
 
 1. [Sign in an agent for the sandbox](#sign-in-an-agent-for-the-sandbox)
 2. [Store tokens in Loop's keychain](#store-tokens-in-loops-keychain)
-3. [Configure the sandbox block](#configure-the-sandbox-block)
-4. [Answer mid-run approval requests](#answer-mid-run-approval-requests)
+3. [Post as a GitHub App](#post-as-a-github-app)
+4. [Configure the sandbox block](#configure-the-sandbox-block)
+5. [Answer mid-run approval requests](#answer-mid-run-approval-requests)
 
 ## Sign in an agent for the sandbox
 
@@ -59,6 +60,10 @@ tracker:
 ```
 
 You can still use `$ENV_VAR` references (for example on Linux, or when injecting tokens from a wrapper script). See [a token in the Keychain](self-hosting.md#a-token-in-the-keychain) for migration steps, `gh` CLI cleanup, and error rules.
+
+## Post as a GitHub App
+
+Instead of a token, Loop can post as a GitHub App of your own, so its comments and pull requests come from a bot and GitHub notifies you of them. `loop github-app create` makes the App and stores its private key in Loop's keychain file. See [post as a GitHub App](github-app.md).
 
 ## Configure the sandbox block
 

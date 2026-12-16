@@ -100,6 +100,17 @@ class KeychainSecretsRealTest {
     }
 
     @Test
+    fun `op-07 a value of 1700 bytes, as long as a GitHub App key on one line, is stored and read back`() {
+        seedSearchList()
+        keychain().create().getOrThrow()
+        val key = "MIIEowIBAAKCAQEA" + "a".repeat(1684)
+
+        keychain().store("loop-app-key", key).getOrThrow()
+
+        assertEquals(key, keychain().read("loop-app-key").getOrNull())
+    }
+
+    @Test
     fun `a value too long for one security -i line is refused, nothing lands in the default keychain, the old item stays`() {
         val seeded = seedSearchList()
         keychain().create().getOrThrow()
@@ -107,13 +118,13 @@ class KeychainSecretsRealTest {
 
         val errors =
             listOf(
-                1025,
+                1801,
                 4000,
                 4200,
                 5000,
             ).map { size -> keychain().store("loop-l207", "ghp_" + "a".repeat(size - 4)).exceptionOrNull() }
 
-        errors.forEach { assertContains(it?.message.orEmpty(), "over the limit of 1024") }
+        errors.forEach { assertContains(it?.message.orEmpty(), "over the limit of 1800") }
         assertFalse("loop-l207" in security("dump-keychain", seeded.toString()))
         assertSearchListIs(seeded)
         assertEquals(value, keychain().read("loop-l207").getOrNull())

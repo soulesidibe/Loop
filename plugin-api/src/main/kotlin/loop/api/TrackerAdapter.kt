@@ -146,6 +146,12 @@ public interface CommentThread {
 
     /** The login of the account whose token the tracker writes with, the default approver (op-01). */
     public suspend fun tokenOwner(): Result<String>
+
+    /**
+     * True when the tracker posts as a bot of its own, a GitHub App (op-07), whose comments then mention the approvers
+     * so GitHub notifies them. False by default: a comment posted with a person's token mentions no one.
+     */
+    public val postsAsBot: Boolean get() = false
 }
 
 /**

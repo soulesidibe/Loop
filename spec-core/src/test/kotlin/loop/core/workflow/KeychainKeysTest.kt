@@ -41,4 +41,20 @@ class KeychainKeysTest {
             KeychainKeys.naming("---\ntracker:\n", "loop-token").exceptionOrNull()?.message,
         )
     }
+
+    @Test
+    fun `op-07 scalars gives every scalar by its key, past the workflow's other problems`() {
+        val text = "---\ntracker:\n  kind: nothing\n  provider:\n    repo: octocat/widgets\n    labels: [a, b]\n---\nPrompt\n"
+
+        assertEquals(
+            mapOf(
+                "tracker.kind" to "nothing",
+                "tracker.provider.repo" to "octocat/widgets",
+                "tracker.provider.labels[0]" to "a",
+                "tracker.provider.labels[1]" to "b",
+            ),
+            KeychainKeys.scalars(text).getOrThrow(),
+        )
+        assertEquals(emptyMap(), KeychainKeys.scalars("no front matter").getOrThrow())
+    }
 }

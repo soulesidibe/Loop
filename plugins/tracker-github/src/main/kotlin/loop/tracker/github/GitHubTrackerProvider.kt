@@ -23,7 +23,10 @@ class GitHubTrackerProvider : TrackerProvider {
             keys =
                 listOf(
                     ProfileKey("repo", ProfileType.STRING, required = true),
-                    ProfileKey("token", ProfileType.STRING, required = true),
+                    // op-07: a token, or the two App keys, see GitHubTrackerSettings.
+                    ProfileKey("token", ProfileType.STRING),
+                    ProfileKey(GitHubTrackerSettings.APP_CLIENT_ID, ProfileType.STRING),
+                    ProfileKey(GitHubTrackerSettings.APP_PRIVATE_KEY, ProfileType.STRING),
                     ProfileKey("api_url", ProfileType.STRING, default = GitHubTrackerSettings.DEFAULT_API_URL.toString()),
                     ProfileKey("labels", ProfileType.LIST, default = "empty"),
                     ProfileKey(
@@ -39,7 +42,7 @@ class GitHubTrackerProvider : TrackerProvider {
                     // m5-14: lets the preflight accept a token that is neither fine grained nor an installation token.
                     ProfileKey(GitHubTokenShape.ALLOW_KEY, ProfileType.BOOLEAN, default = "false"),
                 ),
-            secrets = setOf("token"),
+            secrets = setOf("token", GitHubTrackerSettings.APP_PRIVATE_KEY),
         )
 
     override val defaultActiveStates: List<String> = listOf("open")

@@ -22,6 +22,7 @@ import loop.core.secrets.KeychainSecrets
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerRegistry
 import loop.core.verify.Holdouts
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.PullRequestConfig
@@ -40,9 +41,12 @@ import loop.runner.codex.CodexAgentHome
 import loop.runner.codex.CodexAppServerSettings
 import loop.runner.codex.CodexRiskReviewer
 import loop.runner.process.AgentHome
+import loop.tracker.github.GitHubAppSettings
 import loop.tracker.github.GitHubClients
+import loop.tracker.github.GitHubCredential
 import loop.tracker.github.GitHubDelivery
 import loop.tracker.github.GitHubRulesets
+import loop.tracker.github.GitHubToken
 import loop.tracker.github.GitHubTokenShape
 import loop.tracker.github.GitHubTracker
 import loop.tracker.github.GitHubTrackerProvider
@@ -471,18 +475,27 @@ fun pullRequestRulesets(
     workflow: WorkflowFile,
     env: Map<String, String>,
     gitHub: GitHubClients = GitHubClients(),
-): GitHubRulesets? = DeliverySettings.of(workflow, env)?.let { GitHubRulesets(gitHub.client(it.apiUrl, it.token), it.owner, it.name) }
+): GitHubRulesets? =
+    DeliverySettings.of(workflow, env)?.let { GitHubRulesets(gitHub.client(it.apiUrl, it.credential(gitHub)), it.owner, it.name) }
 
-/** What a pull request delivery is built from (m3-15): equal settings share one executor. [toString] hides the token. */
+/**
+ * What a pull request delivery is built from (m3-15): equal settings share one executor. [toString] hides the token.
+ * op-07: with no token of its own and a github tracker that posts as a GitHub App, [app] is that App and [token] null.
+ */
 private class DeliverySettings(
     val owner: String,
     val name: String,
-    val token: String,
+    val token: String?,
     val apiUrl: URI,
     val base: String,
     val projectDir: Path,
+    val app: GitHubAppSettings? = null,
 ) {
-    private val key get() = listOf(owner, name, token, apiUrl.toString(), base, projectDir.toString())
+    private val key get() = listOf(owner, name, token, app, apiUrl.toString(), base, projectDir.toString())
+
+    /** The token or the GitHub App the delivery sends, the App's tokens shared with the tracker through [gitHub]. */
+    fun credential(gitHub: GitHubClients): GitHubCredential =
+        app?.let { gitHub.app(apiUrl, it, owner, name) } ?: GitHubToken(checkNotNull(token))
 
     override fun equals(other: Any?): Boolean = other is DeliverySettings && other.key == key
 
@@ -497,7 +510,7 @@ private class DeliverySettings(
         GitHubDelivery(
             owner = owner,
             repo = name,
-            token = token,
+            credential = credential(gitHub),
             projectDir = projectDir,
             apiUrl = apiUrl,
             base = base,
@@ -517,12 +530,14 @@ private class DeliverySettings(
                     ?.pullRequest ?: return null
             val github = workflow.trackerSettings as? GitHubTrackerSettings
             val repo = pullRequest.repo ?: github?.let { "${it.owner}/${it.repo}" } ?: return null
-            val token = ownPullRequestToken(pullRequest, workflow, env) ?: github?.token ?: return null
+            val token = ownPullRequestToken(pullRequest, workflow, env) ?: github?.token
+            val app = github?.app.takeIf { token == null }
+            if (token == null && app == null) return null
             val apiUrl = pullRequest.apiUrl?.let(::URI) ?: github?.apiUrl ?: GitHubTrackerSettings.DEFAULT_API_URL
             val owner = repo.substringBefore('/')
             val name = repo.substringAfter('/')
             if (!GitPush.isPushUrl(GitPush.pushUrl(apiUrl, owner, name))) return null
-            return DeliverySettings(owner, name, token, apiUrl, pullRequest.base, workflow.path.parent)
+            return DeliverySettings(owner, name, token, apiUrl, pullRequest.base, workflow.path.parent, app)
         }
     }
 }
@@ -564,7 +579,9 @@ fun tokenProblem(
         workflow.trackers.all.withIndex().firstNotNullOfOrNull { (index, entry) ->
             val settings = entry.settings as? GitHubTrackerSettings ?: return@firstNotNullOfOrNull null
             val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
-            GitHubTokenShape.problem("$section.token", settings.token, settings.allowClassicToken, "$section.${GitHubTokenShape.ALLOW_KEY}")
+            // op-07: a tracker that posts as a GitHub App holds no token; the ones it gets are installation tokens.
+            val token = settings.token ?: return@firstNotNullOfOrNull null
+            GitHubTokenShape.problem("$section.token", token, settings.allowClassicToken, "$section.${GitHubTokenShape.ALLOW_KEY}")
         }
     if (trackers != null) return trackers
     val pullRequest =
@@ -575,6 +592,21 @@ fun tokenProblem(
     val token = ownPullRequestToken(pullRequest, workflow, env) ?: return null
     val prefix = "kinds.code.delivery.pull_request"
     return GitHubTokenShape.problem("$prefix.token", token, pullRequest.allowClassicToken, "$prefix.${GitHubTokenShape.ALLOW_KEY}")
+}
+
+/**
+ * op-07: the approvers check of the preflight. A github tracker that posts as a GitHub App needs `channel.approvers`
+ * written: their default, the owner of the tracker token, would be the App's bot, which has no user to approve. A
+ * sentence naming both settings, or null when no tracker posts as an App or the approvers are written.
+ */
+fun approversProblem(workflow: WorkflowFile): String? {
+    if (workflow.config.channel.approvers != null) return null
+    val index = workflow.trackers.all.indexOfFirst { (it.settings as? GitHubTrackerSettings)?.app != null }
+    if (index < 0) return null
+    val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
+    return "channel.${ChannelConfig.APPROVERS} is required when $section.${GitHubTrackerSettings.APP_CLIENT_ID} is set: Loop " +
+        "posts as the GitHub App, so the default approver, the token's owner, would be the App itself. " +
+        "List there the GitHub logins whose comments count"
 }
 
 /**

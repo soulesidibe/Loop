@@ -830,8 +830,18 @@ class Orchestrator(
             redact = redactor::redact,
             warn = ::warnRequestChannel,
             timeout = { effective.config.approvals.timeout },
+            approvers = { issueId -> mentioned(issueId, effective.config.channel.approvers) },
         )
     }
+
+    /**
+     * op-07: the approvers a comment on the issue [issueId] mentions, [approvers] when its tracker posts as a bot of its
+     * own, a GitHub App, else none: a comment posted with a person's token keeps the text it had before op-07.
+     */
+    private fun mentioned(
+        issueId: String,
+        approvers: List<String>?,
+    ): List<String>? = approvers?.takeIf { tracker.commentThread(issueId)?.postsAsBot == true }
 
     /** op-04: true when the comment channel is on and the tracker of the issue [issueId] has a comment thread, GitHub. */
     private fun requestChannelOn(issueId: String): Boolean = effective.config.channel.comments && tracker.commentThread(issueId) != null
@@ -2960,6 +2970,7 @@ class Orchestrator(
                     },
                     // op-01: with the comment channel on, the question is the wait's anchor and says how to answer.
                     anchor = workflow.config.channel.comments && tracker.commentThread(issue.id) != null,
+                    approvers = mentioned(issue.id, workflow.config.channel.approvers),
                 ).also { failure -> if (failure == null) asked = true }
         }
 
@@ -5451,6 +5462,7 @@ class Orchestrator(
                 warn = { ask, reason ->
                     log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(ask), reason = redactor.redact(reason).take(REASON_MAX))
                 },
+                approvers = channel.approvers.takeIf { thread.postsAsBot },
             )
         if (wait.anchor == null) {
             answers.anchor(wait)
@@ -5519,6 +5531,7 @@ class Orchestrator(
                 },
                 to = { approval -> approval.to.orEmpty() },
                 warn = warn,
+                approvers = channel.approvers.takeIf { thread.postsAsBot },
             )
         if (wait.anchor == null) {
             approvals.anchor(wait)
@@ -6075,7 +6088,17 @@ class Orchestrator(
     private fun pullRequestDelivery(
         workflow: WorkflowFile,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
-    ): PullRequestDelivery = PullRequestDelivery(executorFor(workflow), tracker, redactor, clock, io, record)
+    ): PullRequestDelivery =
+        PullRequestDelivery(
+            executorFor(workflow),
+            tracker,
+            redactor,
+            clock,
+            io,
+            record = record,
+            approvers = workflow.config.channel.approvers,
+            warn = { reason -> log.log(LogLevel.WARN, "delivery", LogOutcome.FAILED, pollContext, reason = reason.take(REASON_MAX)) },
+        )
 
     /** Records a [definition] event for the issue and attempt of [wait], outside any attempt; a sink failure is logged. */
     private suspend fun recordWaitEvent(
