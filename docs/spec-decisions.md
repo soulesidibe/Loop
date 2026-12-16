@@ -4456,6 +4456,21 @@ Loop's comments and pull requests carry a bot identity, so GitHub notifies the o
 
 Tests: `plugins/tracker-github/src/test/kotlin/loop/tracker/github/GitHubAppKeyTest.kt`, `GitHubAppAuthTest.kt`, `GitHubAppWiringTest.kt`, `GitHubBotIdentityTest.kt`, `GitHubAppManifestTest.kt`, `GitHubTrackerSettingsTest.kt` (the `op-07` tests), `spec-core/src/test/kotlin/loop/core/orchestrator/CommentChannelOrchestratorTest.kt` (the mention only as an App), `GitHubTrackerProviderTest.kt` (the App keys in the profile), `GitPushTest.kt` (a token read before each git run, the Workflows refusal), `spec-core/src/test/kotlin/loop/core/channel/ApproverMentionsTest.kt`, the `op-07` tests of `CommentAnswersTest.kt`, `CommentApprovalsTest.kt`, `RequestCommentsTest.kt` and `spec-core/src/test/kotlin/loop/core/delivery/PullRequestDeliveryTest.kt`, `spec-core/src/test/kotlin/loop/core/secrets/KeychainSecretsTest.kt` and `KeychainSecretsRealTest.kt` (the 1800 byte limit, `fits`), `spec-core/src/test/kotlin/loop/core/workflow/KeychainKeysTest.kt` (`scalars`), `cli/src/test/kotlin/loop/cli/AppApproversPreflightTest.kt`, `GitHubAppCreateCommandTest.kt`, `ManifestCallbackTest.kt` and `DeliveryExecutorsTest.kt`.
 
+### Hardening the GitHub App identity (extension, op-14)
+
+Follow-up fixes for op-07, absorbing #463 and #444.
+
+- **One repository per token.** `GitHubAppAuth` asks `POST /app/installations/{id}/access_tokens` with `{"repositories":["<repo>"]}`, so an installation token grants nothing on the other repositories the App is installed on.
+- **One rate limit hold.** `GitHubClients` gives an App the hold of the client of its tokens. A 429 or a limited 403 to the installation lookup, a token request or `GET /app` holds until GitHub's time, a secondary limit with no time for a minute, as `GitHubClient` does, so neither sends anything before then.
+- **The key's identity.** `GitHubAppAuth.identity` holds the SHA-256 of the key's encoded bytes, in hex, instead of a 32 bit hash code.
+- **One retry after a refused token.** `GitHubCredential.refreshable` is true for an App. A 401 in `GitHubClient`, and an authentication failure of a fetch or a push in `GitPush`, drops the token and sends once more with a new one; a second refusal fails as before. A 401 means GitHub did nothing, so a write is sent again too. A fixed token is never sent twice. A token revoked by a reinstall no longer unapproves a delivery wait.
+- **Bounded token retention.** Each new token hands the one before the previous one, expired by then, to `onRetired`, and `loop run` makes its redactor forget it, so a run of weeks holds two App tokens, not one per hour. The previous token stays known: a request or a push may still hold it. `GitPush` hides the current and the previous token only.
+- **Review asked again.** `PullRequestDelivery` asks the approvers to review on each update of an open pull request too, after a send back for example, since GitHub drops a review request once the reviewer reviews. A refusal stays a warning.
+- **`loop github-app create`.** The key folder is checked before the browser opens on macOS too, since a key the keychain file does not take goes to a file. The printed `export` line quotes the key file path, its `\`, `"`, `$` and backquote escaped.
+- **Operator commands.** `github-app`, `answer` and `send-back` join `DeniedCommands.OPERATOR_SUBCOMMANDS` and the deny list's `operator` entry.
+
+Tests: the `op-14` tests of `plugins/tracker-github/src/test/kotlin/loop/tracker/github/GitHubAppAuthTest.kt`, `GitHubAppWiringTest.kt` and `GitPushTest.kt`, `spec-core/src/test/kotlin/loop/core/delivery/PullRequestDeliveryTest.kt`, `plugins/runner-process/src/test/kotlin/loop/runner/process/GuardsTest.kt`, `plugins/runner-codex-app-server/src/test/kotlin/loop/runner/codex/CodexServerRequestsTest.kt`, `cli/src/test/kotlin/loop/cli/GitHubAppCreateCommandTest.kt`, `GitHubAppTokenRedactionTest.kt` and `ClaudeCodePolicyDenialTest.kt`, and `spec-core/src/test/kotlin/loop/core/sandbox/DenyListTest.kt`.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.

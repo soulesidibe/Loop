@@ -17,9 +17,9 @@ import kotlin.time.Instant
  * One token's requests to the GitHub REST API, shared by [GitHubTracker] and [GitHubPullRequests] (m2-25). Every
  * request carries the token and GitHub's headers, a write its JSON body too, and is sent once, sent again only after
  * a 401 to a GitHub App, with a new token (op-14). After a rate limit answer, or a success that spends the last
- * request, no request is sent until GitHub's reset time, and every request fails fast with [TrackerError.RateLimited]. Since m4-48 that [hold] is the one of the API
- * origin and token, which [GitHubClients] shares with every other client of the run for them (bl-50). [toString] never
- * shows the token.
+ * request, no request is sent until GitHub's reset time, and every request fails fast with
+ * [TrackerError.RateLimited]. Since m4-48 that [hold] is the one of the API origin and token, which [GitHubClients]
+ * shares with every other client of the run for them (bl-50). [toString] never shows the token.
  */
 class GitHubClient(
     /** The API root, such as `https://api.github.com`, with no trailing `/`. */
