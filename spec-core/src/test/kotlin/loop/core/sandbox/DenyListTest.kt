@@ -138,7 +138,7 @@ class DenyListTest {
     }
 
     @Test
-    fun `operator is a violation, every operator command of the launcher`() {
+    fun `operator is a violation, loop approve and loop resume`() {
         assertEquals(DenyClass.Violation, builtIn("operator").denyClass)
         assertEquals(
             listOf("loop approve", "loop resume", "loop deny", "loop operator", "loop github-app", "loop answer", "loop send-back"),
