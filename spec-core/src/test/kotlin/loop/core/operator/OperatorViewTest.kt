@@ -138,36 +138,42 @@ class OperatorViewTest {
     private val ledger =
         listOf(row(project, "t-2", 1000, 0.25, 2), row(other, "o-1", 500, 0.5, 3), row(project, "t-5", 99, 9.0, 30))
 
+    /** [events] with the sequence numbers a store gives them in that order. */
+    private fun sequenced(events: List<RecordedEvent>) = events.mapIndexed { index, event -> SequencedEvent(index + 1L, event) }
+
     /** How many times the store's waits were read. */
     private var waitReads = 0
 
     /** An in memory store of [events] that counts its reads of the waits and has no way to write. */
-    private fun storeOf(events: List<RecordedEvent>) =
-        object : OperatorStore {
-            override suspend fun eventsOfKinds(
-                projectId: ProjectId,
-                kinds: Set<String>,
-            ) = Result.success(events.filter { it.projectId == projectId && it.kind in kinds })
+    private fun storeOf(
+        events: List<RecordedEvent>,
+        waits: List<WaitingIssue> = this.waits,
+        ledger: List<LedgerRow> = this.ledger,
+    ) = object : OperatorStore {
+        override suspend fun eventsOfKinds(
+            projectId: ProjectId,
+            kinds: Set<String>,
+        ) = Result.success(sequenced(events).filter { it.event.projectId == projectId && it.event.kind in kinds })
 
-            override suspend fun eventsForIssue(
-                projectId: ProjectId,
-                issueId: String,
-            ) = Result.success(events.filter { it.projectId == projectId && it.issueId == issueId })
+        override suspend fun eventsForIssue(
+            projectId: ProjectId,
+            issueId: String,
+        ) = Result.success(sequenced(events).filter { it.event.projectId == projectId && it.event.issueId == issueId })
 
-            override suspend fun parked(projectId: ProjectId) = Result.success(parked.filter { it.projectId == projectId })
+        override suspend fun parked(projectId: ProjectId) = Result.success(parked.filter { it.projectId == projectId })
 
-            override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> {
-                waitReads++
-                return Result.success(waits.filter { it.projectId == projectId })
-            }
-
-            override suspend fun attemptRowsSince(
-                projectId: ProjectId,
-                since: Instant,
-            ) = Result.success(ledger.filter { it.attempt.projectId == projectId && it.attempt.finishedAt > since })
-
-            override suspend fun machineAttemptRowsSince(since: Instant) = Result.success(ledger.filter { it.attempt.finishedAt > since })
+        override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> {
+            waitReads++
+            return Result.success(waits.filter { it.projectId == projectId })
         }
+
+        override suspend fun attemptRowsSince(
+            projectId: ProjectId,
+            since: Instant,
+        ) = Result.success(ledger.filter { it.attempt.projectId == projectId && it.attempt.finishedAt > since })
+
+        override suspend fun machineAttemptRowsSince(since: Instant) = Result.success(ledger.filter { it.attempt.finishedAt > since })
+    }
 
     private val store = storeOf(events)
 
@@ -175,18 +181,26 @@ class OperatorViewTest {
         machine: MachineLimits? = MachineLimits(perDayTokens = 10_000),
         source: OperatorStore = store,
         machineConfigError: String? = null,
+        liveRun: RunId? = live,
+        redactor: Redactor = Redactor.NONE,
+        runFileError: String? = null,
     ) = OperatorView(
         source,
         project,
         ids,
-        live,
+        liveRun,
         BudgetsConfig(perDayTokens = 5000, perDayUsd = 2.0),
         machine,
         machineConfigError = machineConfigError,
+        redactor = redactor,
         clock = clock,
+        runFileError = runFileError,
     )
 
     private fun JsonObject.string(key: String): String? = this[key]?.takeIf { it != JsonNull }?.jsonPrimitive?.content
+
+    /** The field [key] of the `untrusted` envelope of this object. */
+    private fun JsonObject.untrusted(key: String): String? = this["untrusted"]?.jsonObject?.string(key)
 
     @Test
     fun `status gives the running attempt, the waits, the parked issue and what waits for the operator`() =
@@ -407,7 +421,7 @@ class OperatorViewTest {
                 lines
                     .last()
                     .jsonObject
-                    .string("details")
+                    .untrusted("details")
                     .orEmpty()
                     .contains("250"),
                 "${lines.last()}",
@@ -444,7 +458,15 @@ class OperatorViewTest {
                     .jsonArray
                     .map { it.jsonObject }
                     .single { it.string("kind") == "hook_finished" }
-            assertEquals(listOf("one", "two"), line.getValue("output").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(
+                listOf("one", "two"),
+                line
+                    .getValue("untrusted")
+                    .jsonObject
+                    .getValue("output")
+                    .jsonArray
+                    .map { it.jsonPrimitive.content },
+            )
         }
 
     /** The lines of the attempt of t-2 in [timeline], by kind. */
@@ -483,17 +505,22 @@ class OperatorViewTest {
             val timeline = view(source = storeOf(events + hook)).timeline("t-2").getOrThrow()
 
             val line = linesOf(timeline, "hook_finished")
-            val details = line.string("details")!!
+            val details = line.untrusted("details")!!
             assertEquals(2003, details.length, details)
             assertTrue(details.endsWith("x..."), details.takeLast(10))
             assertEquals(
                 listOf("y".repeat(2000) + "...", "short line"),
-                line.getValue("output").jsonArray.map { it.jsonPrimitive.content },
+                line
+                    .getValue("untrusted")
+                    .jsonObject
+                    .getValue("output")
+                    .jsonArray
+                    .map { it.jsonPrimitive.content },
             )
             // 1997 characters with "hook=" and " exit_code=1": under the limit, kept whole.
             val short = "b".repeat(1980)
             val whole = view(source = storeOf(events + failedHook(short, "one\n"))).timeline("t-2").getOrThrow()
-            val wholeDetails = linesOf(whole, "hook_finished").string("details")!!
+            val wholeDetails = linesOf(whole, "hook_finished").untrusted("details")!!
             assertTrue(wholeDetails.startsWith("hook=$short ") && wholeDetails.endsWith("exit_code=1"), wholeDetails)
         }
 
@@ -521,7 +548,7 @@ class OperatorViewTest {
 
             assertTrue("s3cr3t" !in text && "kkkkk" !in text, "no part of the secret: $text")
             assertTrue("z".repeat(1970) + "[redacted:token] tail" in text, "the redacted line is whole, under the limit")
-            assertTrue("[redacted:token]" in linesOf(view.timeline("t-2").getOrThrow(), "hook_finished").string("details")!!)
+            assertTrue("[redacted:token]" in linesOf(view.timeline("t-2").getOrThrow(), "hook_finished").untrusted("details")!!)
         }
 
     @Test
@@ -601,9 +628,9 @@ class OperatorViewTest {
                     override suspend fun eventsOfKinds(
                         projectId: ProjectId,
                         kinds: Set<String>,
-                    ): Result<List<RecordedEvent>> {
+                    ): Result<List<SequencedEvent>> {
                         asked += kinds
-                        return Result.success(more.filter { it.projectId == projectId && it.kind in kinds })
+                        return Result.success(sequenced(more).filter { it.event.projectId == projectId && it.event.kind in kinds })
                     }
                 }
 
@@ -628,5 +655,375 @@ class OperatorViewTest {
                 }
 
             assertEquals("locked", lineView(source = broken).line().exceptionOrNull()?.message)
+        }
+
+    /** The mid-run request of t-1 in [events] with [extra] data, and its other events as they are. */
+    private fun withRequest(extra: Map<String, String>): List<RecordedEvent> =
+        events.map { if (it.kind == "approval_requested_mid_run") it.copy(data = it.data + extra) else it }
+
+    @Test
+    fun `a secret across the 200 character cut of a question or a request reason reaches no reply, not even in part`() =
+        runTest {
+            val secret = "s3cr3t-" + "k".repeat(40)
+            // The secret starts 20 characters before the cut, so a cut before the redaction would leave a part of it.
+            val text = "q".repeat(180) + secret + " and more"
+            val redactor = Redactor { it.replace(secret, "[redacted:token]") }
+            val asked =
+                listOf(
+                    Wait.ask(project, "t-3", "t-3", AttemptId("a-3"), live, now - 60.minutes, "todo", "product").asking(text).toRecord(),
+                )
+            val source = storeOf(withRequest(mapOf("reason" to text)), waits = asked)
+
+            val reply = redacted(view(source = source, redactor = redactor).waits().getOrThrow(), redactor).toString()
+
+            assertTrue("s3cr3t" !in reply && "kkkk" !in reply, "no part of the secret: $reply")
+            assertEquals(2, Regex("q{180}\\[redacted:token]").findAll(reply).count(), reply)
+        }
+
+    @Test
+    fun `a timed out request and one a guard still checks do not wait for the operator, and a timed out one is listed apart`() =
+        runTest {
+            val timedOut = withRequest(mapOf("deadline" to (now - 1.minutes).toString()))
+            val guarded = withRequest(mapOf("guard" to "claude-haiku-5-5"))
+
+            // Only the approval of t-2 and the question of t-3 wait for the operator.
+            listOf(timedOut, guarded).forEach { seeded ->
+                assertEquals(
+                    2,
+                    view(source = storeOf(seeded))
+                        .status()
+                        .getOrThrow()
+                        .getValue("waiting_for_you")
+                        .jsonPrimitive.int,
+                )
+                assertEquals(
+                    "Loop: 1 running, 2 waiting for you, \$0.25 of \$2.00 today",
+                    lineView(source = storeOf(seeded)).line().getOrThrow(),
+                )
+            }
+            val status = view(source = storeOf(timedOut)).status().getOrThrow()
+            assertEquals(0, status.getValue("approval_requests").jsonPrimitive.int)
+            assertEquals(1, status.getValue("timed_out_requests").jsonPrimitive.int)
+
+            val waits = view(source = storeOf(timedOut)).waits().getOrThrow()
+            assertEquals(0, waits.getValue("approval_requests").jsonArray.size)
+            val denied =
+                waits
+                    .getValue("timed_out_requests")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+            assertEquals("3f9a1c2e", denied.string("id"))
+            assertEquals(true, denied.getValue("denied").jsonPrimitive.boolean)
+            assertEquals(null, denied["answer_with"], "$denied")
+            val clear = denied.string("clear_with")!!
+            assertTrue("only clears this listing" in clear && "stays denied" in clear, clear)
+
+            val checking =
+                view(source = storeOf(guarded))
+                    .waits()
+                    .getOrThrow()
+                    .getValue("approval_requests")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+            assertEquals(true, checking.getValue("guard_checking").jsonPrimitive.boolean)
+            assertEquals(false, checking.getValue("for_you").jsonPrimitive.boolean)
+            assertEquals(JsonNull, checking.getValue("guard_decision"))
+        }
+
+    @Test
+    fun `a request the guard sent on to the operator says what the guard decided and advised`() =
+        runTest {
+            val decided =
+                event(
+                    "guard_decided",
+                    "t-1",
+                    "a-1",
+                    9,
+                    mapOf(
+                        "subject_kind" to "approval_request",
+                        "subject" to "3f9a1c2e",
+                        "model" to "claude-haiku-5-5",
+                        "answer" to "deny",
+                        "decision" to "ask_human",
+                        "reason" to "the host\nis unusual",
+                    ),
+                )
+            val seeded = withRequest(mapOf("guard" to "claude-haiku-5-5")) + decided
+
+            val request =
+                view(source = storeOf(seeded))
+                    .waits()
+                    .getOrThrow()
+                    .getValue("approval_requests")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+
+            assertEquals(false, request.getValue("guard_checking").jsonPrimitive.boolean)
+            assertEquals(true, request.getValue("for_you").jsonPrimitive.boolean)
+            val decision = request.getValue("guard_decision").jsonObject
+            assertEquals("ask_human", decision.string("decision"))
+            assertEquals("claude-haiku-5-5", decision.string("model"))
+            val fromGuard = request.getValue("from_guard").jsonObject
+            assertEquals("the host is unusual", fromGuard.string("guard_reason"))
+            assertEquals("the guard advises deny: the host is unusual", fromGuard.string("guard_advice"))
+        }
+
+    @Test
+    fun `a merge wait gives its pull request url and number`() =
+        runTest {
+            val merging =
+                listOf(
+                    Wait
+                        .approval(project, "t-2", "t-2", AttemptId("a-2"), live, now - 80.minutes, "review", "f".repeat(40))
+                        .merging(7, "https://github.com/o/r/pull/7", now - 70.minutes)
+                        .toRecord(),
+                )
+
+            val wait =
+                view(source = storeOf(events, waits = merging))
+                    .waits()
+                    .getOrThrow()
+                    .getValue("waits")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+
+            assertEquals("merge", wait.string("reason"))
+            assertEquals("https://github.com/o/r/pull/7", wait.string("pull_request"))
+            assertEquals(7, wait.getValue("pull_request_number").jsonPrimitive.int)
+        }
+
+    /** The single attempt of t-1 in the timeline of [view]. */
+    private suspend fun attemptOfT1(view: OperatorView): JsonObject =
+        view
+            .timeline("t-1")
+            .getOrThrow()
+            .getValue("attempts")
+            .jsonArray
+            .single()
+            .jsonObject
+
+    @Test
+    fun `an attempt with no end is running only while its run is live, crashed once it is not, unfinished when the run file cannot say`() =
+        runTest {
+            assertEquals("running", attemptOfT1(view()).string("outcome"))
+            val crashed = attemptOfT1(view(liveRun = null))
+            assertEquals("crashed", crashed.string("outcome"))
+            assertEquals("crashed", attemptOfT1(view(liveRun = RunId("a-later-run"))).string("outcome"))
+            val unknown = view(liveRun = null, runFileError = "bad json")
+            assertEquals("unfinished", attemptOfT1(unknown).string("outcome"))
+            assertEquals("bad json", unknown.timeline("t-1").getOrThrow().string("run_file_error"))
+        }
+
+    @Test
+    fun `the timeline orders the lines outside an attempt by their sequence, not their time`() =
+        runTest {
+            // Recorded in this order, the second with an earlier clock than the first, as after a clock step back.
+            val first = RecordedEvent(ts = now - 1.minutes, projectId = project, kind = "run_draining", runId = live)
+            val second = RecordedEvent(ts = now - 5.minutes, projectId = project, kind = "run_drained", runId = live)
+
+            val timeline = view(source = storeOf(events + first + second)).timeline("t-1").getOrThrow()
+
+            assertEquals(
+                listOf("run_draining", "run_drained"),
+                timeline.getValue("issue_level").jsonArray.map { it.jsonObject.string("kind") },
+            )
+        }
+
+    @Test
+    fun `the timeline shows a kind Loop does not know, and the turns, tokens and reason of each attempt`() =
+        runTest {
+            val seeded =
+                events +
+                    listOf(
+                        event("usage", "t-2", "a-2", 95, mapOf("attempt_tokens" to "4321")),
+                        event("future_kind", "t-2", "a-2", 94, mapOf("note" to "two words")),
+                    )
+            // The end of a-2 with its turns and reason.
+            val finished =
+                seeded.map {
+                    if (it.kind == "attempt_finished" && it.issueId == "t-2") {
+                        it.copy(data = mapOf("outcome" to "failed", "turns" to "3", "reason" to "runner\nerror"))
+                    } else {
+                        it
+                    }
+                }
+
+            val attempt =
+                view(source = storeOf(finished))
+                    .timeline("t-2")
+                    .getOrThrow()
+                    .getValue("attempts")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+
+            assertEquals(3, attempt.getValue("turns").jsonPrimitive.int)
+            assertEquals(4321, attempt.getValue("tokens").jsonPrimitive.long)
+            assertEquals("runner error", attempt.untrusted("reason"))
+            val unknown =
+                attempt
+                    .getValue("events")
+                    .jsonArray
+                    .map { it.jsonObject }
+                    .single { it.string("kind") == "future_kind" }
+            assertEquals("future_kind", unknown.string("name"))
+            assertEquals("note=\"two words\"", unknown.untrusted("details"))
+            assertEquals(false, unknown.getValue("known_kind").jsonPrimitive.boolean)
+        }
+
+    @Test
+    fun `a timeline of many long lines stays under 64 KiB, keeps the latest attempt and says it was truncated`() =
+        runTest {
+            val many =
+                (1..20).flatMap { n ->
+                    listOf(event("attempt_started", "t-9", "b-$n", 5000 - n * 100)) +
+                        (1..200).map { line ->
+                            failedHook("x".repeat(1900) + "$n-$line", "out\n").copy(issueId = "t-9", attemptId = AttemptId("b-$n"))
+                        }
+                }
+
+            val timeline = view(source = storeOf(many)).timeline("t-9").getOrThrow()
+
+            val size = timeline.toString().encodeToByteArray().size
+            assertTrue(size <= 64 * 1024, "the reply is $size bytes")
+            assertEquals(true, timeline.getValue("truncated").jsonPrimitive.boolean)
+            assertEquals(true, timeline.getValue("more_attempts").jsonPrimitive.boolean)
+            val last =
+                timeline
+                    .getValue("attempts")
+                    .jsonArray
+                    .last()
+                    .jsonObject
+            assertEquals("b-20", last.string("attempt_id"))
+            assertEquals(true, last.getValue("more_events").jsonPrimitive.boolean)
+            val newest =
+                last
+                    .getValue("events")
+                    .jsonArray
+                    .last()
+                    .jsonObject
+            assertTrue(newest.untrusted("details")!!.contains("20-200"), "the newest line is kept")
+            assertEquals(
+                false,
+                view()
+                    .timeline("t-2")
+                    .getOrThrow()
+                    .getValue("truncated")
+                    .jsonPrimitive.boolean,
+            )
+        }
+
+    @Test
+    fun `a cost that is not a finite number is left out of the sums and says the cost is not all reported`() =
+        runTest {
+            val corrupt =
+                ledger +
+                    listOf(
+                        row(project, "t-6", 10, Double.NaN, 1),
+                        row(project, "t-7", 10, Double.POSITIVE_INFINITY, 1),
+                        row(project, "t-8", 10, Double.NEGATIVE_INFINITY, 1),
+                    )
+            val source = storeOf(events, ledger = corrupt)
+
+            val spend = view(source = source).spendToday().getOrThrow()
+
+            val ofProject = spend.getValue("project").jsonObject
+            assertEquals(4, ofProject.getValue("attempts").jsonPrimitive.int)
+            assertEquals(0.25, ofProject.getValue("usd").jsonPrimitive.double)
+            assertEquals(false, ofProject.getValue("cost_reported").jsonPrimitive.boolean)
+            assertEquals(
+                true,
+                view()
+                    .spendToday()
+                    .getOrThrow()
+                    .getValue("project")
+                    .jsonObject
+                    .getValue("cost_reported")
+                    .jsonPrimitive.boolean,
+            )
+            assertEquals("Loop: 1 running, 3 waiting for you, \$0.25 of \$2.00 today", lineView(source = source).line().getOrThrow())
+        }
+
+    @Test
+    fun `an attempt with no cost reported says so instead of counting it as nothing spent`() =
+        runTest {
+            val unreported = ledger + row(project, "t-6", 10, 0.0, 1).let { it.copy(attempt = it.attempt.copy(costUsd = null)) }
+
+            val ofProject =
+                view(source = storeOf(events, ledger = unreported))
+                    .spendToday()
+                    .getOrThrow()
+                    .getValue("project")
+                    .jsonObject
+
+            assertEquals(false, ofProject.getValue("cost_reported").jsonPrimitive.boolean)
+        }
+
+    @Test
+    fun `spend today gives what the running attempts of the live run spent so far, apart and in the totals`() =
+        runTest {
+            val withCost = events.map { if (it.kind == "usage") it.copy(data = it.data + ("total_cost_usd" to "0.1")) else it }
+
+            val ofProject =
+                view(source = storeOf(withCost))
+                    .spendToday()
+                    .getOrThrow()
+                    .getValue("project")
+                    .jsonObject
+
+            assertEquals(1, ofProject.getValue("live_attempts").jsonPrimitive.int)
+            assertEquals(1200, ofProject.getValue("live_tokens").jsonPrimitive.long)
+            assertEquals(0.1, ofProject.getValue("live_usd").jsonPrimitive.double)
+            assertEquals(2200, ofProject.getValue("total_tokens").jsonPrimitive.long)
+            assertEquals(0.35, ofProject.getValue("total_usd").jsonPrimitive.double)
+            assertEquals(0.25, ofProject.getValue("usd").jsonPrimitive.double, "usd stays the finished attempts'")
+            val noRun =
+                view(liveRun = null)
+                    .spendToday()
+                    .getOrThrow()
+                    .getValue("project")
+                    .jsonObject
+            assertEquals(0, noRun.getValue("live_attempts").jsonPrimitive.int)
+            // The usage of the running attempt reports no cost.
+            assertEquals(
+                false,
+                view()
+                    .spendToday()
+                    .getOrThrow()
+                    .getValue("project")
+                    .jsonObject
+                    .getValue("live_cost_reported")
+                    .jsonPrimitive.boolean,
+            )
+        }
+
+    @Test
+    fun `an error of a retry is untrusted, one printable line, redacted and cut`() =
+        runTest {
+            val secret = "s3cr3t-" + "k".repeat(40)
+            val retry =
+                event(
+                    "retry_scheduled",
+                    "t-5",
+                    "a-5",
+                    3,
+                    mapOf("kind" to "failure", "attempt" to "1", "due_at" to now.toString(), "error" to "e".repeat(180) + "\n" + secret),
+                )
+            val redactor = Redactor { it.replace(secret, "[redacted]") }
+
+            val status = view(source = storeOf(events + retry), redactor = redactor).status().getOrThrow()
+
+            val row =
+                status
+                    .getValue("retrying")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+            assertEquals(null, row["error"], "$row")
+            assertEquals("e".repeat(180) + " [redacted]", row.untrusted("error"))
         }
 }
