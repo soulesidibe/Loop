@@ -63,6 +63,8 @@ class GitHubClients(
     private val clock: Clock = Clock.System,
     /** op-07: called with each installation token a GitHub App gets, before it is used, so the host can hide it. */
     private val onToken: (String) -> Unit = {},
+    /** op-14: called with each installation token a GitHub App no longer uses, so the host can stop hiding it. */
+    private val onRetired: (String) -> Unit = {},
 ) {
     private val clients = ConcurrentHashMap<Pair<String, String>, GitHubClient>()
 
@@ -87,7 +89,7 @@ class GitHubClients(
         val key =
             when (credential) {
                 is GitHubToken -> digest(credential.value)
-                is GitHubAppAuth -> "app:${credential.identity}"
+                is GitHubAppAuth -> appKey(credential.identity)
                 else -> "credential:${System.identityHashCode(credential)}"
             }
         return client(apiUrl, key, credential)
@@ -100,15 +102,21 @@ class GitHubClients(
     fun credential(settings: GitHubTrackerSettings): GitHubCredential =
         settings.app?.let { app(settings.apiUrl, it, settings.owner, settings.repo) } ?: GitHubToken(checkNotNull(settings.token))
 
-    /** op-07: the tokens of the GitHub App [app] on [owner]/[repo], built at the first call and the same one afterwards. */
+    /**
+     * op-07: the tokens of the GitHub App [app] on [owner]/[repo], built at the first call and the same one afterwards.
+     * op-14: its own requests share the rate limit hold of the client of its tokens.
+     */
     fun app(
         apiUrl: URI,
         app: GitHubAppSettings,
         owner: String,
         repo: String,
     ): GitHubAppAuth {
-        val built = GitHubAppAuth(app.clientId, app.key, apiUrl, owner, repo, transport, clock, onToken)
-        return apps.computeIfAbsent(built.identity) { built }
+        val identity = GitHubAppAuth.identity(apiUrl, app.clientId, app.key, owner, repo)
+        return apps.computeIfAbsent(identity) {
+            val hold = hold(apiUrl, appKey(identity))
+            GitHubAppAuth(app.clientId, app.key, apiUrl, owner, repo, transport, clock, onToken, hold, onRetired)
+        }
     }
 
     private fun client(
@@ -117,9 +125,15 @@ class GitHubClients(
         credential: GitHubCredential,
     ): GitHubClient =
         clients.computeIfAbsent(apiUrl.toString() to key) {
-            val hold = holds.computeIfAbsent(origin(apiUrl) to key) { RateLimitHold(clock) }
-            GitHubClient(apiUrl, credential, transport, clock, hold)
+            GitHubClient(apiUrl, credential, transport, clock, hold(apiUrl, key))
         }
+
+    private fun hold(
+        apiUrl: URI,
+        key: String,
+    ): RateLimitHold = holds.computeIfAbsent(origin(apiUrl) to key) { RateLimitHold(clock) }
+
+    private fun appKey(identity: String): String = "app:$identity"
 
     override fun toString(): String = "GitHubClients(origins=${holds.keys.map { it.first }.distinct().sorted()})"
 

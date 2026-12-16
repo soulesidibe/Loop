@@ -948,6 +948,97 @@ class GitPushTest {
             assertNull(projectRef("refs/loop/base/main"))
         }
 
+    /** A credential that can get a new token, as a GitHub App does: [tokens] in turn, each refused one recorded. */
+    private class Refreshable(
+        vararg tokens: String,
+    ) : GitHubCredential {
+        private val left = ArrayDeque(tokens.toList())
+        private var current: String? = null
+        val refused = mutableListOf<String>()
+
+        override val refreshable: Boolean get() = true
+
+        override suspend fun token(): String = current ?: left.removeFirst().also { current = it }
+
+        override suspend fun refused(token: String) {
+            refused += token
+            if (current == token) current = null
+        }
+    }
+
+    private val revoked = "ghs_op14RevokedToken0123456789abcdefghij"
+
+    @Test
+    fun `op-14 a push whose App token GitHub refuses is sent again once with a new token`() =
+        runTest {
+            val credential = Refreshable(revoked, token)
+
+            val result = GitPush(workDir, url, credential, env).push(first, "loop/k1")
+
+            assertTrue(result.isSuccess, result.toString())
+            assertEquals(first, remoteRef("loop/k1"))
+            assertEquals(listOf(revoked), credential.refused)
+        }
+
+    @Test
+    fun `op-14 a base fetch whose App token GitHub refuses is sent again once with a new token`() =
+        runTest {
+            upstream()
+            val credential = Refreshable(revoked, token)
+
+            val result = GitPush(workDir, url, credential, env).fetch("main")
+
+            assertTrue(result.isSuccess, result.toString())
+            assertEquals(result.getOrThrow(), projectRef("refs/loop/base/main"))
+            assertEquals(listOf(revoked), credential.refused)
+        }
+
+    @Test
+    fun `op-14 a second refused token rejects the push and the fetch, one retry each`() =
+        runTest {
+            upstream()
+            val other = "ghs_op14OtherRevoked0123456789abcdefghij"
+            val push = Refreshable(revoked, other, token)
+            val pushed = GitPush(workDir, url, push, env).push(first, "loop/k1").exceptionOrNull()
+            val fetch = Refreshable(revoked, other, token)
+            val fetched = GitPush(workDir, url, fetch, env).fetch("main").exceptionOrNull()
+
+            assertIs<DeliveryError.Rejected>(pushed)
+            assertIs<DeliveryError.Rejected>(fetched)
+            assertEquals(listOf(revoked, other), push.refused)
+            assertEquals(listOf(revoked, other), fetch.refused)
+            assertNull(remoteRef("loop/k1"))
+            assertFalse(listOf(revoked, other).any { it in pushed.message!! || it in fetched.message!! }, pushed.message)
+        }
+
+    @Test
+    fun `op-14 a fixed token GitHub refuses is not sent again`() =
+        runTest {
+            val wrong = "ghp_m226WrongToken0123456789abcdefghijklm"
+            var asked = 0
+            val credential = GitHubCredential { wrong.also { asked++ } }
+
+            val error = GitPush(workDir, url, credential, env).push(first, "loop/k1").exceptionOrNull()
+
+            assertIs<DeliveryError.Rejected>(error)
+            assertEquals(2, asked, "read once to check it, once for the one push")
+        }
+
+    @Test
+    fun `op-14 a push keeps only the current and the previous token to hide`() =
+        runTest {
+            val tokens = ArrayDeque(listOf("ghs_op14One0123456789", "ghs_op14Two0123456789", "ghs_op14Three0123456789"))
+            var current = tokens.first()
+            val pusher = GitPush(workDir, url, GitHubCredential { current }, env)
+
+            repeat(3) {
+                current = tokens.removeFirst()
+                pusher.push(first, "loop/k1")
+            }
+
+            assertEquals(listOf("ghs_op14Two0123456789", "ghs_op14Three0123456789"), pusher.heldTokens())
+        }
+
     @Test
     fun `a fetch url that a rewrite would redirect is rejected and nothing is fetched`() =
         runTest {
