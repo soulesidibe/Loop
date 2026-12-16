@@ -50,23 +50,42 @@ object ApprovalRequested : KeyedEvent("approval_requested", Delivery.TO, Deliver
     ) = "waits for approval to move to ${data[Delivery.TO]}, the delivery policy is human, approve it with loop approve"
 }
 
-/** `loop approve` approved a waiting result (m2-24). */
-object ApprovalGiven : KeyedEvent("approval_given", Delivery.BY, Delivery.TO) {
+/**
+ * `loop approve` approved a waiting result (m2-24). Since op-03 an approver's issue comment can too: [Comments.VIA] is
+ * then `comment` and [Comments.COMMENT_ID] the comment's id.
+ */
+object ApprovalGiven : KeyedEvent("approval_given", Delivery.BY, Delivery.TO, Comments.VIA, Comments.COMMENT_ID) {
     override val human = HumanShow.SILENT
-    override val sample = mapOf(Delivery.BY to "alice", Delivery.TO to "review")
+    override val sample =
+        mapOf(
+            Delivery.BY to "alice",
+            Delivery.TO to "review",
+            Comments.VIA to Comments.VIA_COMMENT,
+            Comments.COMMENT_ID to "2310000005",
+        )
 }
 
 /**
  * m4-32: `loop send-back` ended a `Waiting(approval)`, approved or not, sent back [Delivery.BY] an operator with
- * [Delivery.REASON], redacted. The next attempt gets the reason as its verify findings.
+ * [Delivery.REASON], redacted. The next attempt gets the reason as its verify findings. Since op-03 an approver's issue
+ * comment can too: [Comments.VIA] is then `comment` and [Comments.COMMENT_ID] the comment's id.
  */
-object SentBack : KeyedEvent("sent_back", Delivery.BY, Delivery.REASON) {
-    override val sample = mapOf(Delivery.BY to "alice", Delivery.REASON to "The button label is wrong, use Save.")
+object SentBack : KeyedEvent("sent_back", Delivery.BY, Delivery.REASON, Comments.VIA, Comments.COMMENT_ID) {
+    override val sample =
+        mapOf(
+            Delivery.BY to "alice",
+            Delivery.REASON to "The button label is wrong, use Save.",
+            Comments.VIA to Comments.VIA_COMMENT,
+            Comments.COMMENT_ID to "2310000006",
+        )
 
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
-    ) = "was sent back by ${data[Delivery.BY]}, Loop dispatches it again with the reason"
+    ): String {
+        val via = data[Comments.COMMENT_ID]?.let { " in the issue comment $it" }.orEmpty()
+        return "was sent back by ${data[Delivery.BY]}$via, Loop dispatches it again with the reason"
+    }
 }
 
 /** m2-25: the verified commit pushed to the issue's branch. */

@@ -488,7 +488,8 @@ class WorkflowLoader(
     /**
      * m4-30: `channel:` is a map whose `kind` is one Loop knows, `terminal` when the key is absent. op-01: `comments`, a
      * boolean, turns the comment channel on, and `approvers`, a list of GitHub logins, says who may act by comment; a
-     * list that is empty or holds something that is not a login fails here, naming the setting.
+     * list that is empty or holds something that is not a login fails here, naming the setting. op-03: `reader` names the
+     * model that reads a comment on a result waiting for approval.
      */
     private fun parseChannel(channel: YamlMap?): ChannelConfig {
         if (channel == null) return ChannelConfig()
@@ -502,7 +503,18 @@ class WorkflowLoader(
         }
         val comments = channel.boolean("channel.${ChannelConfig.COMMENTS}", ChannelConfig.COMMENTS) ?: false
         val approvers = ChannelConfig.approvers(channel.approverList())
-        return ChannelConfig(kind, comments, approvers)
+        return ChannelConfig(kind, comments, approvers, channel.reader())
+    }
+
+    /** op-03: `channel.reader`, one word naming a model, [ChannelConfig.DEFAULT_READER] when absent. */
+    private fun YamlMap.reader(): String {
+        val name = "channel.${ChannelConfig.READER}"
+        val written = string(name, ChannelConfig.READER) ?: return ChannelConfig.DEFAULT_READER
+        val model = written.trim()
+        if (model.isEmpty() || model.any { it.isWhitespace() || it.isISOControl() }) {
+            throw WorkflowError.InvalidConfig("$name must name the reader's model in one word, such as ${ChannelConfig.DEFAULT_READER}")
+        }
+        return model
     }
 
     /** op-01: `channel.approvers` as written, each entry a string, null when absent. */

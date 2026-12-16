@@ -23,6 +23,7 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.ResourceDeclaration
+import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.approvals.ApprovalLog
@@ -461,8 +462,8 @@ class RunCommand(
         // Its sandbox denials are recorded as events of the attempt it judges. Loop-361: its sandbox is built once per
         // workflow load.
         val guardSandboxes = PerWorkflow { wf: WorkflowFile -> runnerSandboxFor(wf, host) }
-        val guards =
-            guardModels({ guardWorkflow.get() }) { wf, model ->
+        // op-03: the comment reader of channel.reader runs as the guard does, read only, its sandbox the guard's.
+        val readOnlyReviewer: (WorkflowFile, String) -> RiskReviewer? = { wf, model ->
                 guardReviewerFor(
                     wf,
                     model,
@@ -478,6 +479,7 @@ class RunCommand(
                         },
                 )
             }
+        val guards = guardModels({ guardWorkflow.get() }, readOnlyReviewer)
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
         val audits =
             attemptAuditsOf(
@@ -606,6 +608,8 @@ class RunCommand(
                     // m2-28: the auto merge gate reads the delivered attempt's events, and its reviewer is read only.
                     attemptEvents = { attempt -> store.eventsForAttempt(attempt).map { events -> events.map { it.event } } },
                     // m5-19: in the sandbox, the reviewer's denials are recorded as events of the attempt it reviews.
+                    // op-03: the comment reader of a result waiting for approval.
+                    commentReaderFor = readOnlyReviewer,
                     riskReviewerFor = { wf ->
                         riskReviewerFor(
                             wf,
