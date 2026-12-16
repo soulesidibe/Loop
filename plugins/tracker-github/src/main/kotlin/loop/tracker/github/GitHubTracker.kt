@@ -14,6 +14,7 @@ import loop.api.PostedComment
 import loop.api.ThreadComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
+import loop.tracker.github.GitHubComments.commentId
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -272,57 +273,19 @@ class GitHubTracker(
     }
 
     /**
-     * Every comment of issue [issueId], oldest first, page by page (op-01). A comment with no id or no readable
-     * `created_at` fails the read, since the comment channel could not place it; a missing `updated_at` is its
-     * creation time. One this process posted, or that carries [LoopMarker], is [ThreadComment.byLoop].
+     * Every comment of issue [issueId], oldest first, page by page (op-01), read by [GitHubComments.read]. One this
+     * process posted, or that carries [LoopMarker], is [ThreadComment.byLoop].
      */
-    private suspend fun threadComments(issueId: String): List<ThreadComment> {
-        var url: URI? = URI("$repoPath/issues/$issueId/comments?per_page=$MAX_PAGE_SIZE")
-        val seenPages = mutableSetOf<String>()
-        val comments = mutableListOf<ThreadComment>()
-        while (url != null) {
-            if (seenPages.size == MAX_PAGES) throw TrackerError.Pagination("more than $MAX_PAGES pages of comments")
-            if (!seenPages.add(url.toString())) throw TrackerError.Pagination("the next page link repeats $url")
-            val response = send(url, absent = emptySet()) ?: error("no status is absent for comments")
-            val items = parse(response.body, url) as? JsonArray ?: throw TrackerError.Malformed(url.toString())
-            items.forEachIndexed { index, element ->
-                comments += threadComment(element) ?: throw TrackerError.Malformed("$url, comment $index")
-            }
-            url = nextPage(response, url)
-        }
-        return comments.distinctBy { it.id }
-    }
-
-    /** One comment of a thread (op-01), null when it has no id or no readable `created_at`. */
-    private fun threadComment(element: JsonElement): ThreadComment? {
-        val item = element as? JsonObject ?: return null
-        val id = item.commentId() ?: return null
-        val created = item.string("created_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
-        val updated = item.string("updated_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: created
-        val login = (item["user"] as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() } ?: GHOST
-        val text = item.string("body").orEmpty()
-        return ThreadComment(id, login, created, updated, text, byLoop = id in posted || LoopMarker.carries(text))
-    }
+    private suspend fun threadComments(issueId: String): List<ThreadComment> =
+        GitHubComments.read(client, URI("$repoPath/issues/$issueId/comments?per_page=$MAX_PAGE_SIZE"), settings.apiUrl) { it in posted }
 
     /** The login of the token's account, `GET /user`, asked once and kept (op-01). */
     private suspend fun owner(): String {
         tokenOwner?.let { return it }
-        val url = URI("$base/user")
-        val response = send(url, absent = emptySet()) ?: error("no status is absent for the user")
-        val login =
-            (parse(response.body, url) as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw TrackerError.Malformed(url.toString())
+        val login = GitHubComments.owner(client, settings.apiUrl)
         tokenOwner = login
         return login
     }
-
-    /** A comment's numeric `id` as text, null when it is missing or not a positive whole number. */
-    private fun JsonObject.commentId(): String? =
-        (this["id"] as? JsonPrimitive)
-            ?.takeIf { !it.isString }
-            ?.longOrNull
-            ?.takeIf { it > 0 }
-            ?.toString()
 
     /**
      * Adds [add] in one request, then removes each of [remove], one request each (m2-23). Labels are trimmed and

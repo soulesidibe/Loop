@@ -328,14 +328,14 @@ internal class RecordedGitHub : GitHubTransport {
 }
 
 /** A clock that stands still. */
-private class TestClock(
+internal class TestClock(
     private val now: Instant,
 ) : Clock {
     override fun now(): Instant = now
 }
 
 /** An in-memory store of waits for the comment channel tests. */
-private class MemoryWaits : WaitingIssues {
+internal class MemoryWaits : WaitingIssues {
     val records = mutableMapOf<String, WaitingIssue>()
 
     override suspend fun startWaiting(issue: WaitingIssue): Result<Unit> {

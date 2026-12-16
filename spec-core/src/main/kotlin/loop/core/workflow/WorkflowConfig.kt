@@ -70,12 +70,15 @@ data class WorkflowConfig(
  * needs them, [TERMINAL] by default, the only kind in M4. Since op-01, [comments], `channel.comments`, turns the comment
  * channel on, off by default: an approver's comment that starts with `loop:` on a GitHub tracker issue answers its
  * question. [approvers], `channel.approvers`, are the GitHub logins whose comments count, null for the default, the
- * owner of the tracker token alone.
+ * owner of the tracker token alone. Since op-03, [reader], `channel.reader`, is the model that reads an approver's
+ * comment on a verified result waiting for approval, as an approval, a send back or a remark, [DEFAULT_READER] when
+ * absent; its runtime follows the model name, as `risk.reviewer`'s does.
  */
 data class ChannelConfig(
     val kind: String = TERMINAL,
     val comments: Boolean = false,
     val approvers: List<String>? = null,
+    val reader: String = DEFAULT_READER,
 ) {
     companion object {
         /** One line per notice on the `loop run` terminal, the core channel. */
@@ -89,6 +92,12 @@ data class ChannelConfig(
 
         /** The key of the approvers (op-01). */
         const val APPROVERS: String = "approvers"
+
+        /** The key of the model that reads a comment on a result waiting for approval (op-03). */
+        const val READER: String = "reader"
+
+        /** The reader's model when `channel.reader` is absent (op-03): a small model, the comment is short. */
+        const val DEFAULT_READER: String = "claude-haiku-4-5"
 
         /** A GitHub login: letters, digits and single hyphens inside, 1 to 39 characters. */
         private val LOGIN = Regex("^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")

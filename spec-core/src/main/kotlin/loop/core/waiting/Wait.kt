@@ -45,6 +45,54 @@ sealed class Wait(
         return !stored.trim().equals(state.trim(), ignoreCase = true)
     }
 
+    /**
+     * The comment Loop posted as the anchor of the comment channel (op-01, op-03), null for a wait whose post failed or
+     * that started before the channel was on, which reads no comment.
+     */
+    val anchor: PostedComment?
+        get() {
+            val id = data[WaitKeys.ANCHOR_ID]?.takeIf { it.isNotBlank() } ?: return null
+            val at = data[WaitKeys.ANCHOR_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+            return PostedComment(id, at)
+        }
+
+    /** True once a failed anchor post was recorded (op-01). */
+    val anchorFailed: Boolean get() = data[WaitKeys.ANCHOR_FAILED] != null
+
+    /** The ids of the comments the comment channel already read for this wait (op-01). */
+    val commentsRead: Set<String> get() = ids(WaitKeys.COMMENTS_READ)
+
+    /** The number of `comment_ignored` records of this wait (op-01). */
+    val commentsIgnored: Int get() = data[WaitKeys.COMMENTS_IGNORED]?.toIntOrNull() ?: 0
+
+    /** The ids of the comments Loop posted for this wait (op-01): its anchor and its replies. */
+    val ownComments: Set<String> get() = ids(WaitKeys.OWN_COMMENTS) + listOfNotNull(data[WaitKeys.ANCHOR_ID])
+
+    /** The data of this wait anchored on [posted], a failure recorded before forgotten. */
+    protected fun anchoredData(posted: PostedComment): Map<String, String> =
+        data - WaitKeys.ANCHOR_FAILED + (WaitKeys.ANCHOR_ID to posted.id) + (WaitKeys.ANCHOR_AT to posted.at.toString())
+
+    /** The data of this wait having read the comment [id], one more `comment_ignored` record when [ignored]. */
+    protected fun readData(
+        id: String,
+        ignored: Boolean,
+    ): Map<String, String> {
+        val count = if (ignored) mapOf(WaitKeys.COMMENTS_IGNORED to (commentsIgnored + 1).toString()) else emptyMap()
+        return data + (WaitKeys.COMMENTS_READ to (commentsRead + id).joinToString(",")) + count
+    }
+
+    /** The data of this wait holding the id of a reply Loop posted for it. */
+    protected fun ownData(id: String): Map<String, String> =
+        data + (WaitKeys.OWN_COMMENTS to (ids(WaitKeys.OWN_COMMENTS) + id).joinToString(","))
+
+    private fun ids(key: String): Set<String> =
+        data[key]
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toCollection(LinkedHashSet())
+            .orEmpty()
+
     /** The record this wait is in the store. */
     fun toRecord(): WaitingIssue = record
 
@@ -133,10 +181,41 @@ sealed class Wait(
 
         /**
          * This wait without its approval (m2-25): only a new `loop approve` delivers it now. It is a new wait for the
-         * human, so the key of the notice of the earlier one goes too (m4-30).
+         * human, so the key of the notice of the earlier one goes too (m4-30), and so does its comment channel (op-03):
+         * it gets a new anchor that says [why] it waits again, and no comment read before it counts.
          */
-        fun unapproved(): Approval =
-            Approval(with(data = data - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE))
+        fun unapproved(why: String? = null): Approval =
+            Approval(
+                with(
+                    data =
+                        data - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE - WaitKeys.CHANNEL_KEYS +
+                            listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }),
+                ),
+            )
+
+        /** Why this wait waits again after a fall back (op-03), null at its start. */
+        val anchorReason: String? get() = data[WaitKeys.ANCHOR_REASON]
+
+        /** This wait anchored on [posted] (op-03), its evidence summary or the anchor of a fall back. */
+        fun anchored(posted: PostedComment): Approval = Approval(with(data = anchoredData(posted)))
+
+        /** This wait marked as holding a recorded anchor failure (op-03). */
+        fun anchorFailure(): Approval = Approval(with(data = data + (WaitKeys.ANCHOR_FAILED to "true")))
+
+        /** This wait having read the comment [id] (op-03), one more `comment_ignored` record when [ignored]. */
+        fun read(
+            id: String,
+            ignored: Boolean,
+        ): Approval = Approval(with(data = readData(id, ignored)))
+
+        /** This wait holding the id of a reply Loop posted for it (op-03). */
+        fun own(id: String): Approval = Approval(with(data = ownData(id)))
+
+        /**
+         * The commit the result was verified on (op-03), read from a `git:` [fingerprint], null for another fingerprint.
+         * A fingerprint with uncommitted changes still names the commit they sit on.
+         */
+        val commit: String? get() = fingerprint?.let(::commitOf)
 
         /**
          * The `Waiting(merge)` of pull request [number] at [url] that follows this approved delivery (m2-26), since
@@ -152,8 +231,9 @@ sealed class Wait(
                 with(
                     reason = WaitReason.Merge,
                     since = since,
+                    // op-03: the comment channel of the approval ends with it, the merge wait reads no comment.
                     data =
-                        data - WaitKeys.CANDIDATE_KEYS - WaitKeys.MERGE_CALLED +
+                        data - WaitKeys.CANDIDATE_KEYS - WaitKeys.MERGE_CALLED - WaitKeys.CHANNEL_KEYS +
                             mapOf(
                                 WaitKeys.PULL_REQUEST to url,
                                 WaitKeys.PULL_REQUEST_NUMBER to number.toString(),
@@ -306,14 +386,21 @@ sealed class Wait(
         /**
          * The unapproved `Waiting(approval)` a refused merge falls back to, since [since]: the merge keys and the
          * approval go, the fingerprint stays the one this wait holds, the merged one after a passing check, so a new
-         * approval replays it. The key of the earlier notice goes too (m4-30): the human is told again.
+         * approval replays it. The key of the earlier notice goes too (m4-30): the human is told again. So does any comment
+         * channel key (op-03): the wait gets a new anchor that says [why] it waits again, so a comment written during the
+         * merge wait never approves it.
          */
-        fun refused(since: Instant): Approval =
+        fun refused(
+            since: Instant,
+            why: String? = null,
+        ): Approval =
             Approval(
                 with(
                     reason = WaitReason.Approval,
                     since = since,
-                    data = data - WaitKeys.MERGE_KEYS - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE,
+                    data =
+                        data - WaitKeys.MERGE_KEYS - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE -
+                            WaitKeys.CHANNEL_KEYS + listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }),
                 ),
             )
 
@@ -357,59 +444,20 @@ sealed class Wait(
         /** True once `loop answer` answered it (m4-52). */
         val answered: Boolean get() = data[WaitingIssue.ANSWERED_AT] != null
 
-        /**
-         * The comment Loop posted for the question (op-01), the anchor of the comment channel; null for a wait whose post
-         * failed or that started before the channel was on, which reads no comment.
-         */
-        val anchor: PostedComment?
-            get() {
-                val id = data[WaitKeys.ANCHOR_ID]?.takeIf { it.isNotBlank() } ?: return null
-                val at = data[WaitKeys.ANCHOR_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
-                return PostedComment(id, at)
-            }
-
-        /** This wait anchored on [posted] (op-01). */
-        fun anchored(posted: PostedComment): Ask =
-            Ask(
-                with(
-                    data = data - WaitKeys.ANCHOR_FAILED + (WaitKeys.ANCHOR_ID to posted.id) + (WaitKeys.ANCHOR_AT to posted.at.toString()),
-                ),
-            )
-
-        /** True once a failed anchor post was recorded (op-01). */
-        val anchorFailed: Boolean get() = data[WaitKeys.ANCHOR_FAILED] != null
+        /** This wait anchored on [posted] (op-01), the comment Loop posted for the question. */
+        fun anchored(posted: PostedComment): Ask = Ask(with(data = anchoredData(posted)))
 
         /** This wait marked as holding a recorded anchor failure (op-01). */
         fun anchorFailure(): Ask = Ask(with(data = data + (WaitKeys.ANCHOR_FAILED to "true")))
-
-        /** The ids of the comments the comment channel already read for this wait (op-01). */
-        val commentsRead: Set<String> get() = ids(WaitKeys.COMMENTS_READ)
-
-        /** The number of `comment_ignored` records of this wait (op-01). */
-        val commentsIgnored: Int get() = data[WaitKeys.COMMENTS_IGNORED]?.toIntOrNull() ?: 0
-
-        /** The ids of the comments Loop posted for this wait (op-01): its anchor and its replies. */
-        val ownComments: Set<String> get() = ids(WaitKeys.OWN_COMMENTS) + listOfNotNull(data[WaitKeys.ANCHOR_ID])
 
         /** This wait having read the comment [id] (op-01), one more `comment_ignored` record when [ignored]. */
         fun read(
             id: String,
             ignored: Boolean,
-        ): Ask {
-            val count = if (ignored) mapOf(WaitKeys.COMMENTS_IGNORED to (commentsIgnored + 1).toString()) else emptyMap()
-            return Ask(with(data = data + (WaitKeys.COMMENTS_READ to (commentsRead + id).joinToString(",")) + count))
-        }
+        ): Ask = Ask(with(data = readData(id, ignored)))
 
         /** This wait holding the id of a reply Loop posted for it (op-01). */
-        fun own(id: String): Ask = Ask(with(data = data + (WaitKeys.OWN_COMMENTS to (ids(WaitKeys.OWN_COMMENTS) + id).joinToString(","))))
-
-        private fun ids(key: String): Set<String> =
-            data[key]
-                ?.split(',')
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                ?.toCollection(LinkedHashSet())
-                .orEmpty()
+        fun own(id: String): Ask = Ask(with(data = ownData(id)))
 
         /**
          * True when a human moved the issue since the ask, which ends the wait, as for an approval: the issue is gone
@@ -523,6 +571,15 @@ sealed class Wait(
                     listOfNotNull(kind?.let { WaitKeys.KIND to it }, base?.let { WaitKeys.BASE to it })
             return Ask(WaitingIssue(projectId, issueId, identifier, WaitReason.Ask, attemptId, runId, since, data))
         }
+
+        /** The commit of a `git:<sha>:...` workspace [fingerprint] (op-03), null for another fingerprint. */
+        fun commitOf(fingerprint: String): String? {
+            val parts = fingerprint.split(':')
+            if (parts.size < 2 || parts[0] != "git") return null
+            return parts[1].takeIf { sha -> sha.length >= SHA_MIN && sha.all { it.isLetterOrDigit() } }
+        }
+
+        private const val SHA_MIN = 7
 
         private fun checkLines(data: Map<String, String>): List<String> =
             data[WaitKeys.CHECKS]

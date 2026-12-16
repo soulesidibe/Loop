@@ -153,9 +153,9 @@ class RequestComments(
      * One tick of the channel for the project [projectId]: posts the replies and anchors that failed before, then reads
      * the replies to each pending anchored request on its issue's thread, [threadOf] it, null for an issue of a tracker
      * with none. [approvers] are `channel.approvers`, null for the token's owner alone. [waiting] is true for an issue
-     * that waits. [readByWait] are the comment ids the wait of a question of the issue read or posted (op-01), which
-     * this channel never reads. A request is read until [STALE_AFTER] past its deadline, so one nobody dismissed stops
-     * costing a read of its issue on every tick.
+     * that waits. [readByWait] are the comment ids a wait of the issue read or posted, the wait of a question (op-01) or
+     * of an approval (op-03), which this channel never reads. A request is read until [STALE_AFTER] past its deadline, so
+     * one nobody dismissed stops costing a read of its issue on every tick.
      */
     suspend fun read(
         projectId: ProjectId,
