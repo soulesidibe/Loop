@@ -646,12 +646,13 @@ class OperatorViewTest {
     @Test
     fun `the status line fails when the store cannot be read, it does not throw`() =
         runTest {
+            // op-15: the line reads the day's costs alone, never the ledger rows.
             val broken =
                 object : OperatorStore by store {
-                    override suspend fun attemptRowsSince(
+                    override suspend fun finishedCostsSince(
                         projectId: ProjectId,
                         since: Instant,
-                    ): Result<List<LedgerRow>> = Result.failure(IllegalStateException("locked"))
+                    ): Result<List<Double?>> = Result.failure(IllegalStateException("locked"))
                 }
 
             assertEquals("locked", lineView(source = broken).line().exceptionOrNull()?.message)
@@ -1025,5 +1026,134 @@ class OperatorViewTest {
                     .jsonObject
             assertEquals(null, row["error"], "$row")
             assertEquals("e".repeat(180) + " [redacted]", row.untrusted("error"))
+        }
+
+    /** What a [recording] store was asked: the kinds read over every run, the runs and kinds read of one run, and the other reads. */
+    private class Asked {
+        val acrossRuns = mutableSetOf<String>()
+        val ofRun = mutableMapOf<RunId, MutableSet<String>>()
+        val reads = mutableListOf<String>()
+    }
+
+    /** [source] answering as it does, each read written down in [asked]; the reads of one run filter [events] itself. */
+    private fun recording(
+        events: List<RecordedEvent>,
+        asked: Asked,
+        source: OperatorStore = storeOf(events),
+    ) = object : OperatorStore by source {
+        override suspend fun eventsOfKinds(
+            projectId: ProjectId,
+            kinds: Set<String>,
+        ): Result<List<SequencedEvent>> {
+            asked.acrossRuns += kinds
+            return source.eventsOfKinds(projectId, kinds)
+        }
+
+        override suspend fun eventsOfKindsInRun(
+            projectId: ProjectId,
+            runId: RunId,
+            kinds: Set<String>,
+        ): Result<List<SequencedEvent>> {
+            asked.ofRun.getOrPut(runId) { mutableSetOf() } += kinds
+            return Result.success(
+                sequenced(events).filter { it.event.projectId == projectId && it.event.runId == runId && it.event.kind in kinds },
+            )
+        }
+
+        override suspend fun attemptRowsSince(
+            projectId: ProjectId,
+            since: Instant,
+        ): Result<List<LedgerRow>> {
+            asked.reads += "attemptRowsSince"
+            return source.attemptRowsSince(projectId, since)
+        }
+
+        override suspend fun finishedCostsSince(
+            projectId: ProjectId,
+            since: Instant,
+        ): Result<List<Double?>> {
+            asked.reads += "finishedCostsSince"
+            return source.finishedCostsSince(projectId, since)
+        }
+    }
+
+    /** [events] with an older run of t-1 before them: its attempt, turns, usage and context reports. */
+    private val withHistory: List<RecordedEvent> by lazy {
+        val old = RunId("old-run")
+        val history =
+            (1..50).flatMap { n ->
+                listOf(
+                    event("attempt_started", "t-1", "old-$n", 600 - n).copy(runId = old),
+                    event("turn_started", "t-1", "old-$n", 599 - n, mapOf("turn" to "1")).copy(runId = old),
+                    event("usage", "t-1", "old-$n", 599 - n, mapOf("attempt_tokens" to "9")).copy(runId = old),
+                    event("context_usage", "t-1", "old-$n", 599 - n).copy(runId = old),
+                    event("attempt_finished", "t-1", "old-$n", 598 - n, mapOf("outcome" to "failed")).copy(runId = old),
+                )
+            }
+        history + events
+    }
+
+    @Test
+    fun `status reads the turns, usage and context reports of the live run only, and its rows are those of every run's events`() =
+        runTest {
+            val asked = Asked()
+
+            val status = view(source = recording(withHistory, asked)).status().getOrThrow()
+
+            val heavy = setOf("turn_started", "usage", "context_usage", "context_window_unknown")
+            assertTrue(asked.acrossRuns.none { it in heavy }, "read over every run: ${asked.acrossRuns}")
+            assertEquals(setOf(live), asked.ofRun.keys)
+            assertTrue(asked.ofRun.getValue(live).containsAll(heavy), "${asked.ofRun}")
+            assertEquals(view(source = storeOf(withHistory)).status().getOrThrow(), status)
+            val running = status.getValue("running").jsonArray.single().jsonObject
+            assertEquals(51, running.getValue("attempt").jsonPrimitive.int, "the attempt is numbered over every run")
+            assertEquals(1, running.getValue("turns").jsonPrimitive.int)
+            assertEquals(1200, running.getValue("tokens").jsonPrimitive.long)
+
+            val noRun = Asked()
+            view(source = recording(withHistory, noRun), liveRun = null).status().getOrThrow()
+            assertTrue(noRun.acrossRuns.none { it in heavy } && noRun.ofRun.isEmpty(), "${noRun.acrossRuns} ${noRun.ofRun}")
+        }
+
+    @Test
+    fun `the status line reads the live run's attempts and the day's costs only, never a ledger row nor an older run's events`() =
+        runTest {
+            val asked = Asked()
+
+            val line = lineView(source = recording(withHistory, asked)).line().getOrThrow()
+
+            assertEquals("Loop: 1 running, 3 waiting for you, \$0.25 of \$2.00 today", line)
+            assertEquals(setOf(live), asked.ofRun.keys)
+            assertTrue(asked.acrossRuns.none { it.startsWith("attempt_") || it in setOf("turn_started", "usage") }, "${asked.acrossRuns}")
+            assertEquals(listOf("finishedCostsSince"), asked.reads)
+        }
+
+    @Test
+    fun `the status line counts what the running attempts of the live run spent so far`() =
+        runTest {
+            val withCost = events.map { if (it.kind == "usage") it.copy(data = it.data + ("total_cost_usd" to "0.1")) else it }
+
+            assertEquals("Loop: 1 running, 3 waiting for you, \$0.35 of \$2.00 today", lineView(source = storeOf(withCost)).line().getOrThrow())
+            assertEquals("Loop: no run, 3 waiting for you, \$0.25 of \$2.00 today", lineView(source = storeOf(withCost), liveRun = null).line().getOrThrow())
+        }
+
+    @Test
+    fun `the counts of the status line say each part of it apart`() =
+        runTest {
+            val counts = lineView().lineCounts().getOrThrow()
+
+            assertEquals(LineCounts(running = 1, waiting = 3, requests = 1, usd = 0.25, budgetUsd = 2.0), counts)
+            assertEquals(lineView().line().getOrThrow(), counts.line())
+        }
+
+    @Test
+    fun `a timeline of an issue with no recorded event reads no drain`() =
+        runTest {
+            val asked = Asked()
+
+            val timeline = view(source = recording(events, asked)).timeline("t-9").getOrThrow()
+
+            assertEquals(0, timeline.getValue("attempts").jsonArray.size)
+            assertEquals(emptySet(), asked.acrossRuns)
         }
 }
