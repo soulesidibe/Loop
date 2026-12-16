@@ -291,7 +291,7 @@ data class GitHubTrackerSettings(
         const val APP_PRIVATE_KEY: String = "app_private_key"
 
         /** A GitHub App's client id, such as `Iv23li...`, or its numeric App id. */
-        private val CLIENT_ID = Regex("[A-Za-z0-9]+")
+        internal val CLIENT_ID = Regex("[A-Za-z0-9]+")
 
         /** GitHub owner and repository names: letters, digits, `-`, `_` and `.`. */
         private val REPO = Regex("([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")

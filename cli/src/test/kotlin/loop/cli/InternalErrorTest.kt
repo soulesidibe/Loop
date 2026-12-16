@@ -126,6 +126,7 @@ class InternalErrorTest {
                 "set",
                 "list",
                 "remove",
+                "create",
                 "doctor",
                 "init",
             ),
@@ -141,7 +142,8 @@ class InternalErrorTest {
 
         assertEquals(
             names(LoopCommand(host())),
-            SUBCOMMAND_NAMES + TOOL_SUBCOMMANDS + OPERATOR_SUBCOMMANDS + SIGN_IN_SUBCOMMANDS + KEYCHAIN_SUBCOMMANDS + GUARD_SUBCOMMANDS,
+            SUBCOMMAND_NAMES + TOOL_SUBCOMMANDS + OPERATOR_SUBCOMMANDS + SIGN_IN_SUBCOMMANDS + KEYCHAIN_SUBCOMMANDS +
+                GITHUB_APP_SUBCOMMANDS + GUARD_SUBCOMMANDS,
         )
     }
 
