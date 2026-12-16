@@ -1334,7 +1334,7 @@ internal class Merges(
         event: HumanEvent,
         reason: String,
     ) {
-        val approval = wait.refused(clock.now())
+        val approval = wait.refused(clock.now(), reason)
         val save: suspend (Wait.Approval) -> Unit = { storeWait(it, waitContext(wait)) }
         if (notices == null) save(approval) else notices.waiting(approval, event, reason, save)
     }

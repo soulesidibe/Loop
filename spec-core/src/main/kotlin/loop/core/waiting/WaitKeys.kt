@@ -136,6 +136,19 @@ object WaitKeys {
     /** The data key of the ids of the replies Loop posted for the wait, comma separated (op-01): never read. */
     const val OWN_COMMENTS: String = "own_comments"
 
+    /**
+     * The data key of why an approval wait waits again (op-03), written when it falls back unapproved from a refused
+     * merge, a red CI, an auto merge fallback or a failed delivery: its new anchor says it. Absent on a wait at its start.
+     */
+    const val ANCHOR_REASON: String = "anchor_reason"
+
+    /**
+     * The keys of the comment channel of one wait (op-01, op-03). An approval wait that becomes an unapproved
+     * `Waiting(approval)` again drops them all, so it gets a new anchor and no comment read for the wait before counts.
+     */
+    internal val CHANNEL_KEYS: Set<String> =
+        setOf(ANCHOR_ID, ANCHOR_AT, ANCHOR_FAILED, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS, ANCHOR_REASON)
+
     /** The merge check runs: fetch the base, merge it, run the checks again (m2-26). */
     const val PHASE_CHECK: String = "check"
 

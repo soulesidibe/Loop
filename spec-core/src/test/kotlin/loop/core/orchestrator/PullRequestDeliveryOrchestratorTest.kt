@@ -7,19 +7,23 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import loop.api.AttemptId
+import loop.api.CommentThread
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
 import loop.api.IsolatedGit
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.PullRequestState
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.api.ThreadComment
 import loop.api.TrackerError
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.audit.AttemptAudits
+import loop.core.channel.CommentApprovals
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -29,8 +33,10 @@ import loop.core.verify.UncommittedFiles
 import loop.core.verify.WorkspaceFingerprint
 import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
+import loop.core.waiting.Wait
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
@@ -57,6 +63,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 /**
  * m2-25: pull request delivery in the Orchestrator. Under `human` the tick that sees an approved `Waiting(approval)`
@@ -79,11 +86,13 @@ class PullRequestDeliveryOrchestratorTest {
         template: String = "Work on {{ issue.identifier }}",
         checks: List<CheckConfig> = listOf(CheckConfig.Command("./gradlew test")),
         holdout: List<CheckConfig> = emptyList(),
+        channel: ChannelConfig = ChannelConfig(),
     ): WorkflowFile =
         WorkflowFile(
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1),
+                    channel = channel,
                     kinds =
                         KindsConfig(
                             KindConfig(checks, holdout = holdout, delivery = DeliveryConfig(policy, pullRequest)),
@@ -536,6 +545,55 @@ class PullRequestDeliveryOrchestratorTest {
                     .single()
                     .reason,
             )
+        }
+
+    @Test
+    fun `op-03 with the comment channel on the evidence summary is the wait's anchor, naming the commit and how to answer`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            tracker.thread =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.success(emptyList())
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+            val postedAt = Instant.parse("2026-12-15T10:00:00Z")
+            tracker.posts = { PostedComment("2320000000", postedAt) }
+            val waiting = FakeWaitingIssues()
+            val sink = FakeSink()
+            val channel = ChannelConfig(comments = true)
+
+            orchestrator(tracker, null, waiting, sink, workflow(pullRequest = null, channel = channel), submitting()).tick()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(listOf("issue_commented", "approval_requested"), sink.kinds())
+            val summary =
+                tracker.comments
+                    .single()
+                    .second.text
+            assertContains(summary, "This approval is for the commit $sha.")
+            assertContains(summary, CommentApprovals.HOW_TO_ANSWER)
+            val wait = Wait.of(waiting.records.values.single()) as Wait.Approval
+            assertEquals(PostedComment("2320000000", postedAt), wait.anchor)
+            assertFalse(wait.approved)
+        }
+
+    @Test
+    fun `op-03 with the comment channel off the evidence summary says nothing of comments and anchors nothing`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            tracker.posts = { PostedComment("2320000000", Instant.parse("2026-12-15T10:00:00Z")) }
+            val waiting = FakeWaitingIssues()
+
+            orchestrator(tracker, null, waiting, FakeSink(), workflow(pullRequest = null), submitting()).tick()
+            testScheduler.advanceUntilIdle()
+
+            val summary =
+                tracker.comments
+                    .single()
+                    .second.text
+            assertFalse(summary.contains(CommentApprovals.HOW_TO_ANSWER), summary)
+            assertNull((Wait.of(waiting.records.values.single()) as Wait.Approval).anchor)
         }
 
     @Test

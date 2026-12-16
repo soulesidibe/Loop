@@ -7,9 +7,11 @@ import loop.api.FrozenCommands
 import loop.api.HumanTouch
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.WaitReason
 import loop.core.audit.AttemptAudit
 import loop.core.audit.AuditReport
+import loop.core.channel.CommentApprovals
 import loop.core.delivery.AttachDelivery
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.DeliveryFacts
@@ -797,8 +799,10 @@ class Verification(
                 emptyList()
             }
         val policy = if (deliverable != null) DeliveryPolicy.Auto.wire else DeliveryPolicy.Human.wire
-        postSummary(current, to, notes, policy)
-        startApprovalWait(to, from, approvedBy = null, pullRequest = pullRequest)
+        // op-03: with the comment channel on, the evidence summary is the wait's anchor, naming its commit and how to answer.
+        val channel = workflow.config.channel.comments && tracker.commentThread(issueId) != null
+        val anchor = postSummary(current, to, notes, policy, anchor = channel, pullRequest = pullRequest != null)
+        startApprovalWait(to, from, approvedBy = null, pullRequest = pullRequest, anchor = anchor.takeIf { channel })
         postedDeliverables -= deliverableKey()
         record(
             ApprovalRequested,
@@ -885,12 +889,14 @@ class Verification(
      * number of judgment calls, so a delivery after a restart builds the full body, and, when [approvedBy] is set,
      * the approval of the `auto` policy, so the next tick delivers it, with the [pullRequest] URL already commented.
      * It stores [from], the state the issue was just read in, so a human move to another state rejects it (bl-252).
+     * With the comment channel on (op-03) it is anchored on [anchor], its evidence summary, once the tracker gave its id.
      */
     private suspend fun startApprovalWait(
         to: String,
         from: String,
         approvedBy: String?,
         pullRequest: String? = null,
+        anchor: PostedComment? = null,
     ) {
         // The check lines, redacted, and the number of judgment calls of the last [verify], for the body (m2-25).
         val pullRequestDelivery =
@@ -925,28 +931,41 @@ class Verification(
                         ?.base,
             )
         // m4-30: an unapproved wait tells the human once, its notice key saved with it.
-        host.startApprovalWait(wait, "a verified result waits for approval to move to $to")
+        host.startApprovalWait(anchor?.let(wait::anchored) ?: wait, "a verified result waits for approval to move to $to")
     }
 
-    /** Posts the evidence summary of the last [verify] on [issue], redacted; a failure is logged at warn. */
+    /**
+     * Posts the evidence summary of the last [verify] on [issue], redacted; a failure is logged at warn. With [anchor],
+     * the comment channel is on (op-03): the summary ends with the commit the wait is for and how to answer, on the issue
+     * or also on its [pullRequest]. The comment the tracker posted, null when it failed or gave none.
+     */
     private suspend fun postSummary(
         issue: Issue,
         to: String,
         notes: List<String> = emptyList(),
         policy: String = DeliveryPolicy.Human.wire,
-    ) {
-        val attempt = attemptId?.value ?: return
+        anchor: Boolean = false,
+        pullRequest: Boolean = false,
+    ): PostedComment? {
+        val attempt = attemptId?.value ?: return null
         val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy)
-        val text = redactor.redact(summary).trim()
+        val anchored =
+            if (anchor) {
+                summary + "\n\n" + CommentApprovals.answerLines(Wait.commitOf(verifiedFingerprint), pullRequest)
+            } else {
+                summary
+            }
+        val text = redactor.redact(anchored).trim()
         val comment = IssueComment(LOOP_AUTHOR, clock.now(), text)
-        val failure =
+        val posted =
             try {
-                withContext(io) { tracker.addComment(issue, comment) }.exceptionOrNull()
+                withContext(io) { tracker.addComment(issue, comment) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                e
+                Result.failure(e)
             }
+        val failure = posted.exceptionOrNull()
         if (failure == null) {
             record(
                 IssueCommented,
@@ -960,6 +979,7 @@ class Verification(
             val reason = redactor.redact("cannot post the evidence summary: ${failure.describe()}").take(REASON_MAX)
             log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, logContext(), reason = reason)
         }
+        return posted.getOrNull()
     }
 
     /**

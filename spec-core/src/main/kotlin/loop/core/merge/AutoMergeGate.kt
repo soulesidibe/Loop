@@ -531,4 +531,7 @@ internal class AutoMergeGate(
 object RiskReviewRow {
     const val RUNNER: String = "risk_reviewer"
     const val REASON: String = "merge_risk_review"
+
+    /** The reason of a row of the comment reader (op-03), which runs as a reviewer: its spend counts like one. */
+    const val READER_REASON: String = "comment_read"
 }
