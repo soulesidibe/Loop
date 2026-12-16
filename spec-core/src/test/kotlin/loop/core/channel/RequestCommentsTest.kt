@@ -1,5 +1,9 @@
 package loop.core.channel
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.CommentThread
@@ -11,8 +15,10 @@ import loop.api.RunId
 import loop.api.ThreadComment
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequest
+import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.ApprovalTransaction
 import loop.core.approvals.RequestAnswers
+import loop.core.events.ApprovalGiven
 import loop.core.events.ApprovalRequestAnchored
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
@@ -22,6 +28,7 @@ import loop.core.events.Comments
 import loop.core.events.HumanFacts
 import loop.core.events.HumanTouched
 import loop.core.events.QuestionAnswered
+import loop.core.events.SentBack
 import loop.core.events.Tracker
 import java.io.IOException
 import kotlin.test.Test
@@ -120,6 +127,7 @@ class RequestCommentsTest {
         issue: String = "26",
         action: String = "registry.npmjs.org",
         reason: String = "npm install needs the registry",
+        guard: String? = null,
     ): ApprovalRequest {
         store +=
             ApprovalRequestedMidRun.event(
@@ -132,7 +140,7 @@ class RequestCommentsTest {
                         ApprovalRequestedMidRun.ACTION to action,
                         ApprovalRequestedMidRun.REASON to reason,
                         ApprovalRequestedMidRun.DEADLINE to (host + 30.minutes).toString(),
-                    ),
+                    ) + listOfNotNull(guard?.let { ApprovalRequestedMidRun.GUARD to it }),
                 runId = RunId("r1"),
                 issueId = issue,
                 issueIdentifier = "#$issue",
@@ -627,5 +635,222 @@ class RequestCommentsTest {
             val mention = text.indexOf("For the approvers: @alice, @bob.")
             assertTrue(mention > text.indexOf("With no answer by then the request is denied."), text)
             assertTrue(mention < text.indexOf("The agent's reason"), text)
+        }
+
+    @Test
+    fun `op-11 the anchor of a request the guard advised to deny shows the advice inert, after the agent's reason`() {
+        val advised = asked().copy(advice = ApprovalRequest.deniedAdvice("the issue needs no `network` <b>here</b>"))
+
+        val text = RequestComments.anchorText(advised)
+
+        assertTrue(
+            text.endsWith("The guard's advice: ` the guard advises deny: the issue needs no 'network' <b>here</b> `"),
+            text,
+        )
+        assertTrue(text.indexOf("The guard's advice") > text.indexOf("The agent's reason"), text)
+        assertFalse("guard's advice" in RequestComments.anchorText(asked("bbbb2222")))
+    }
+
+    @Test
+    fun `op-11 a request whose guard decision was not recorded is anchored with its advice and still reads its replies`() =
+        runTest {
+            val checking = asked(guard = "haiku")
+            assertTrue(checking.guardChecking)
+            val told = checking.copy(advice = ApprovalRequest.deniedAdvice("not needed"))
+
+            comments.anchor(told)
+            tick(thread(comment(5, "loop: approve 3f9a1c2e")))
+
+            assertTrue("The guard's advice: ` the guard advises deny: not needed `" in posted.first(), posted.first())
+            assertTrue(request().answer!!.approved)
+        }
+
+    @Test
+    fun `op-11 a denial reason is redacted before it is cut, so a cut never leaves part of a secret`() =
+        runTest {
+            comments.anchor(asked())
+            val reason = "x".repeat(ApprovalRequests.REASON_MAX - 5) + "ghp_secret"
+
+            tick(thread(comment(5, "loop: deny 3f9a1c2e $reason")))
+
+            val kept = request().answer!!.reason!!
+            assertFalse("ghp_" in kept, kept)
+            assertTrue(kept.endsWith("[REDA"), kept)
+        }
+
+    @Test
+    fun `op-11 a reply to a request denied by its deadline says so, never that someone denied it`() =
+        runTest {
+            comments.anchor(asked())
+            host += 31.minutes
+
+            tick(thread(comment(5, "loop: approve 3f9a1c2e"), comment(6, "loop: approve 3f9a1c2e")))
+
+            assertTrue(posted[1].startsWith("Request 3f9a1c2e had no answer in 30 minutes, so it was denied before"), posted[1])
+            assertEquals(
+                "Request 3f9a1c2e had no answer in 30 minutes, so it was already denied, and comment 2006 by octocat changed nothing.",
+                posted[2].substringBefore("\n"),
+            )
+        }
+
+    @Test
+    fun `op-11 a remark after a reply decided the only request of the tick is not answered with how to decide it`() =
+        runTest {
+            comments.anchor(asked())
+
+            tick(thread(comment(5, "loop: approve 3f9a1c2e"), comment(6, "loop: thanks")))
+
+            assertTrue(request().answer!!.approved)
+            assertEquals(2, posted.size)
+            assertFalse(posted.any { "To decide request" in it }, posted.toString())
+        }
+
+    @Test
+    fun `op-11 only an open request is claimed, one answered or stale is left to the wait`() =
+        runTest {
+            comments.anchor(asked())
+            comments.anchor(asked("bbbb2222"))
+            assertTrue(comments.claims(project, "26", "loop: approve 3f9a1c2e"))
+
+            RequestAnswers(transaction, clock).answer(project, "3f9a1c2e", true, "soule", null) { true }
+            assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e"), "answered from a terminal since")
+
+            host += 30.minutes + RequestComments.STALE_AFTER
+            assertFalse(comments.claims(project, "26", "loop: deny bbbb2222"), "past its deadline and stale")
+        }
+
+    @Test
+    fun `op-11 a comment a wait took as its approval or send back is never read as a reply`() =
+        runTest {
+            comments.anchor(asked())
+            for ((definition, id) in listOf(ApprovalGiven to "2005", SentBack to "2006")) {
+                store +=
+                    definition.event(
+                        ts = host,
+                        projectId = project,
+                        data = mapOf(Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to id),
+                        runId = RunId("r1"),
+                        issueId = "26",
+                        issueIdentifier = "#26",
+                        attemptId = AttemptId("a1"),
+                    )
+            }
+
+            tick(thread(comment(5, "loop: looks good, merge it"), comment(6, "loop: rename the button first")))
+
+            assertEquals(1, posted.size)
+            assertEquals(emptyList(), ignored())
+        }
+
+    @Test
+    fun `op-11 a remark the store does not record gets no reply, and the next tick records it and replies once`() =
+        runTest {
+            comments.anchor(asked())
+            val remark = thread(comment(5, "loop: use the mirror"))
+
+            recordFailure = IOException("disk full")
+            tick(remark)
+            assertEquals(1, posted.size, "no reply while the record failed")
+
+            recordFailure = null
+            tick(remark)
+            tick(remark)
+
+            assertEquals(listOf("2005" to CommentIgnored.REMARK), ignored())
+            assertEquals(2, posted.size)
+        }
+
+    @Test
+    fun `op-11 a flood of strangers past the cap never silences an approver's records`() =
+        runTest {
+            comments.anchor(asked())
+            val flood = (1..25).map { comment(it, "loop: approve 3f9a1c2e", author = "mallory") }
+
+            tick(thread(*(flood + comment(30, "loop: use the mirror")).toTypedArray()))
+
+            val reasons = ignored().map { it.second }
+            assertEquals(CommentAnswers.MAX_IGNORED, reasons.count { it == CommentIgnored.NOT_APPROVER })
+            assertEquals(1, reasons.count { it == CommentIgnored.REMARK })
+        }
+
+    @Test
+    fun `op-11 an anchor the store did not record is recorded again after the deadline, never posted twice`() =
+        runTest {
+            recordFailure = IOException("disk full")
+            comments.anchor(asked())
+            recordFailure = null
+            host += 31.minutes
+
+            tick(thread())
+
+            assertEquals(1, posted.size)
+            assertEquals("1000", events(ApprovalRequestAnchored.name).single()[Comments.COMMENT_ID])
+        }
+
+    @Test
+    fun `op-11 an anchor call with a stale copy of a request answered since posts nothing`() =
+        runTest {
+            val stale = asked()
+            RequestAnswers(transaction, clock).answer(project, "3f9a1c2e", false, "soule", null) { true }
+
+            comments.anchor(stale)
+
+            assertEquals(emptyList(), posted)
+        }
+
+    @Test
+    fun `op-11 a lower timeout loaded since never hides a request asked with a longer one`() =
+        runTest {
+            var timeout = 120.minutes
+            val live =
+                RequestComments(
+                    events = { projectId, since ->
+                        reads += since
+                        Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
+                    },
+                    answers = RequestAnswers(transaction, clock),
+                    clock = clock,
+                    record = { request, definition, data ->
+                        store += definition.event(ts = clock.now(), projectId = request.projectId, data = data, issueId = request.issueId)
+                        Result.success(Unit)
+                    },
+                    post = { _, text ->
+                        posted += text
+                        Result.success(PostedComment((nextId++).toString(), github))
+                    },
+                    redact = { it },
+                    timeout = { timeout },
+                )
+            live.read(project, { null }, null) { false }
+
+            timeout = 5.minutes
+            live.read(project, { null }, null) { false }
+
+            assertEquals(reads[0], reads[1], "the store is read back as far as before the reload")
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `op-11 an anchor post never waits behind a tick that reads a slow thread`() =
+        runTest {
+            comments.anchor(asked())
+            val gate = CompletableDeferred<Unit>()
+            val slow =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> {
+                        gate.await()
+                        return Result.success(ownThread.toList())
+                    }
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+
+            val reading = launch { tick(slow) }
+            runCurrent()
+            comments.anchor(asked("bbbb2222", issue = "27"))
+
+            assertEquals(2, posted.size, "the second anchor is posted while the tick still waits for the thread")
+            gate.complete(Unit)
+            reading.join()
         }
 }
