@@ -118,6 +118,8 @@ object EventDefinitions {
             // m5-30: approvals in the middle of a run.
             ApprovalRequestedMidRun,
             ApprovalRequestAnswered,
+            // op-04: a request posted on its GitHub issue, which an approver's reply answers.
+            ApprovalRequestAnchored,
             ApprovedCommandRan,
             ApprovedCommandRefused,
             // m5-36: the guard model.
