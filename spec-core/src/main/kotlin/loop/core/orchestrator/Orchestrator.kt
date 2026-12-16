@@ -50,6 +50,7 @@ import loop.api.PullRequestState
 import loop.api.RecordedEvent
 import loop.api.ResourceLockStore
 import loop.api.RetryStates
+import loop.api.RiskReview
 import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerEvent
@@ -69,6 +70,8 @@ import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
 import loop.core.channel.CommentAnswers
+import loop.core.channel.CommentApprovals
+import loop.core.channel.CommentReader
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.delivery.AutoMerge
@@ -156,6 +159,7 @@ import loop.core.merge.AutoMergeGate
 import loop.core.merge.MergeAudit
 import loop.core.merge.Merges
 import loop.core.merge.Recheck
+import loop.core.merge.RiskReviewRow
 import loop.core.merge.RecheckOutcome
 import loop.core.merge.WorkspaceMergeGit
 import loop.core.reactions.CiFailedReaction
@@ -450,6 +454,11 @@ class Orchestrator(
     },
     /** The read only reviewer of the merge risk assessment (m2-28); null when this host has none, which falls back. */
     private val riskReviewerFor: (WorkflowFile) -> RiskReviewer? = { null },
+    /**
+     * op-03: the read only reviewer of the runtime the comment reader's model picks, for the workflow and the model of
+     * `channel.reader`; null when this host has none, and then no comment on a result waiting for approval is read.
+     */
+    private val commentReaderFor: (WorkflowFile, String) -> RiskReviewer? = { _, _ -> null },
     /** m3-16: the machine limits, read every tick, and the machine slots of the shared store. */
     private val machine: Machine = Machine.NONE,
     /**
@@ -5220,6 +5229,8 @@ class Orchestrator(
                 )
                 continue
             }
+            // op-03: an unapproved wait reads its approvers' comments; one it takes as an approval delivers on the next tick.
+            if (!wait.approved && !wait.sentBack && wait.issueId !in running) readApprovalComments(wait, candidate)
             // The attempt that asked for the approval may still be closing: it delivers on a later tick.
             if (wait.approved && wait.issueId !in running && deliverApproved(wait, candidate, to)) delivered += wait.issueId
         }
@@ -5349,6 +5360,121 @@ class Orchestrator(
             mapOf("wait_reason" to answered.reason.wire),
             "an approver answered the question with an issue comment",
         )
+    }
+
+    /**
+     * op-03: the comment channel of the unapproved approval wait [wait] of the active [issue], when `channel.comments` is
+     * on and the issue's tracker has a comment thread, GitHub only: a wait with no anchor posts it, see
+     * [CommentApprovals.anchor], an anchored one reads the comments after it on the issue and, when the wait holds a pull
+     * request, in its conversation, see [CommentApprovals.read]. The reader is `channel.reader`, run read only with no
+     * tool ([CommentReader]); a host with no reviewer for it reads nothing and warns. An approval or a send back the
+     * channel takes holds in the store; the next tick delivers or dispatches the issue, as after `loop approve`.
+     */
+    private suspend fun readApprovalComments(
+        wait: Wait.Approval,
+        issue: Issue,
+    ) {
+        val workflow = effective
+        val channel = workflow.config.channel
+        if (!channel.comments) return
+        val thread = tracker.commentThread(wait.issueId) ?: return
+        val warn = { approval: Wait.Approval, reason: String ->
+            log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(approval), reason = redactor.redact(reason).take(REASON_MAX))
+        }
+        // A reviewer that cannot be built, its sandbox for one, reads nothing: the comment waits for a later tick.
+        val reviewer =
+            try {
+                commentReaderFor(workflow, channel.reader)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                warn(wait, "cannot build the comment reader: ${e.describe()}")
+                null
+            }
+        val reader =
+            reviewer?.let {
+                CommentReader(it, channel.reader, workflow.workspaceRoot, clock = clock) { started, answer ->
+                    writeReaderSpend(wait, issue, workflow, channel.reader, started, answer)
+                }
+            }
+        val approvals =
+            CommentApprovals(
+                waits = waits,
+                clock = clock,
+                record = { approval, definition, data -> recordWaitEvent(approval, definition, data) },
+                post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
+                redact = redactor::redact,
+                read = { approval, _, text ->
+                    reader?.read(approval.identifier, approval.issueId, approval.attemptId, text)?.map { it.decision }
+                        ?: Result.failure(IllegalStateException(NO_READER))
+                },
+                to = { approval -> approval.to.orEmpty() },
+                warn = warn,
+            )
+        if (wait.anchor == null) {
+            approvals.anchor(wait)
+            return
+        }
+        val pullRequest = wait.pullRequest?.let { executorFor(workflow).pullRequestThread(it) }
+        val decided = withContext(io) { approvals.read(wait, thread, pullRequest, channel.approvers, issue.state) } ?: return
+        val outcome =
+            when {
+                decided.approved -> "an approver approved the result with a comment"
+                decided.sentBack -> "an approver sent the result back with a comment"
+                else -> return
+            }
+        log.log(LogLevel.INFO, WAITING, LogOutcome.RELEASED, waitContext(decided), mapOf("wait_reason" to decided.reason.wire), outcome)
+    }
+
+    /**
+     * Writes the spend of one session of the comment reader (op-03) as a ledger row of its own, as the merge risk
+     * reviewer's ([AutoMergeGate]): runner [RiskReviewRow.RUNNER], reason [RiskReviewRow.READER_REASON], so the spend
+     * budgets and `loop report` read it like a reviewer's. A write that fails is logged at warn and changes nothing else.
+     */
+    private suspend fun writeReaderSpend(
+        wait: Wait.Approval,
+        issue: Issue,
+        workflow: WorkflowFile,
+        model: String,
+        started: Instant,
+        answer: Result<RiskReview>,
+    ) {
+        val review = answer.getOrNull()
+        val row =
+            LedgerAttempt(
+                projectId = projectId,
+                runId = runId,
+                issueId = wait.issueId,
+                identifier = wait.identifier,
+                attemptId = AttemptId(newId()),
+                setup =
+                    LedgerMeter.setupOf(workflow).copy(
+                        tracker = workflow.trackers.entryOf(wait.issueId).id,
+                        runner = RiskReviewRow.RUNNER,
+                        model = model,
+                    ),
+                startedAt = started,
+                finishedAt = clock.now(),
+                outcome = if (review != null) "succeeded" else "failed",
+                reason = RiskReviewRow.READER_REASON,
+                turns = 1,
+                issueState = issue.state,
+                tokens = review?.tokens,
+                costUsd = review?.costUsd,
+                checks = null,
+                guards = null,
+                verdict = null,
+            )
+        val failure =
+            try {
+                attemptLedger.recordAttempt(row).exceptionOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            } ?: return
+        val reason = "the comment reader's spend was not written to the ledger, so the spend budgets miss it: ${failure.describe()}"
+        log.log(LogLevel.WARN, LEDGER, LogOutcome.FAILED, waitContext(wait), reason = redactor.redact(reason).take(REASON_MAX))
     }
 
     /**
@@ -5804,7 +5930,7 @@ class Orchestrator(
         reason: String,
         kept: Wait.Approval = read,
     ) {
-        notices.waitingIfSaved(kept.unapproved(), HumanEvent.DeliveryFailed, reason) { replaceWait(read, it, "clear its approval") }
+        notices.waitingIfSaved(kept.unapproved(reason), HumanEvent.DeliveryFailed, reason) { replaceWait(read, it, "clear its approval") }
     }
 
     /**
@@ -6225,6 +6351,9 @@ class Orchestrator(
         const val BY_HOST = Tracker.BY_HOST
         const val UNKNOWN_REQUEST = ToolRequestEvent.UNKNOWN
         const val REASON_MAX = 200
+
+        /** Why a comment on a result waiting for approval is not read: this host cannot run `channel.reader` (op-03). */
+        const val NO_READER = "this Loop cannot run the comment reader of channel.reader, so no approval comment is read"
 
         /** The hook variable of the base commit fetched before an attempt (bl-59). */
         const val LOOP_BASE_REF = "LOOP_BASE_REF"

@@ -6,20 +6,13 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
-import loop.api.HumanTouch
 import loop.api.IssueComment
 import loop.api.TrackerAdapter
-import loop.api.WaitingIssue
-import loop.core.events.Delivery
-import loop.core.events.HumanTouched
-import loop.core.events.SentBack
 import loop.core.waiting.SendBacks
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
-import loop.store.SqliteEventStore
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
-import kotlin.time.Instant
 
 /**
  * `loop send-back <issue> --reason "<text>" [--workflow WORKFLOW.md]`: sends back an issue waiting as
@@ -97,14 +90,32 @@ class SendBackCommand(
             checkApproval(identifier, waiting)
             val by = operator()
             val now = Clock.System.now()
-            // Null when the running Loop ended the wait in between, for example after it delivered it.
+            var unrecorded: Throwable? = null
+            // op-03: the core of a send back, which the comment channel goes through too. It refuses a wait the running
+            // Loop ended or another send back decided in between, for example after it delivered it.
+            val given =
+                runBlocking {
+                    SendBacks.give(waits, waiting.issueId, by, reason, now) { wait, definition, data ->
+                        if (unrecorded != null) return@give
+                        val event =
+                            definition.event(
+                                ts = now,
+                                projectId = wait.projectId,
+                                data = data,
+                                issueId = wait.issueId,
+                                issueIdentifier = wait.identifier,
+                                attemptId = wait.attemptId,
+                            )
+                        unrecorded = store.record(event).exceptionOrNull()
+                    }
+                }.getOrElse { fail("cannot write the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
             val sent =
-                runBlocking { waits.sendBack(waiting.issueId, by, reason, now) }
-                    .getOrElse { fail("cannot write the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
-                    ?.let { checkApproval(identifier, it, sentBackAt = now) }
-                    ?: fail("$identifier ${SendBacks.NOT_WAITING}. Nothing changed", EXIT_NOT_WAITING)
+                when (given) {
+                    is SendBacks.Given.Sent -> given.wait
+                    is SendBacks.Given.Refused -> fail("$identifier ${given.refusal.message}. Nothing changed", exitOf(given.refusal))
+                }
             val name = ids.name(sent.issueId, sent.identifier)
-            record(store, sent, by, now)?.let { error ->
+            unrecorded?.let { error ->
                 echo(redact("loop send-back: the send back was not recorded in the store at $storeFile: ${error.sentence()}."), err = true)
             }
             // The reason is in the store, so it reaches the agent even when the comment cannot be posted.
@@ -114,38 +125,6 @@ class SendBackCommand(
             }
             echo("Sent back $name. Loop dispatches it again with the reason on its next tick.")
         }
-    }
-
-    /**
-     * Records `sent_back` and the human touch of the send back, under the attempt that asked for approval, with the
-     * reason as the store kept it, redacted. The failure, null once both are in.
-     */
-    private fun record(
-        store: SqliteEventStore,
-        wait: Wait.Approval,
-        by: String,
-        now: Instant,
-    ): Throwable? {
-        val event =
-            SentBack.event(
-                ts = now,
-                projectId = wait.projectId,
-                data = mapOf(Delivery.BY to by, Delivery.REASON to wait.sentBackReason.orEmpty()),
-                issueId = wait.issueId,
-                issueIdentifier = wait.identifier,
-                attemptId = wait.attemptId,
-            )
-        // A send back is a human touch, counted by the next ledger row of the issue (m2-19).
-        val touch =
-            HumanTouched.event(
-                ts = now,
-                projectId = wait.projectId,
-                data = mapOf(HumanTouched.TOUCH to HumanTouch.SEND_BACK),
-                issueId = wait.issueId,
-                issueIdentifier = wait.identifier,
-                attemptId = wait.attemptId,
-            )
-        return runBlocking { store.record(event).mapCatching { store.record(touch).getOrThrow() } }.exceptionOrNull()
     }
 
     /** Posts [comment] on [issueId] through [tracker]. The failure, null once it is posted. */
@@ -168,30 +147,23 @@ class SendBackCommand(
             .firstNotNullOfOrNull { name -> host.rawEnv[name]?.takeIf { it.isNotBlank() } }
             ?: UNKNOWN_HUMAN
 
-    /**
-     * Fails unless [wait] is an approval wait not sent back yet, with the exit code of its refusal. With [sentBackAt],
-     * [wait] is as the store returned it after the write, and it must be sent back at that instant: a send back written
-     * in between by another `loop send-back` wins.
-     */
+    /** Fails unless [wait] is an approval wait not sent back yet, with the exit code of its refusal. */
     private fun checkApproval(
         identifier: String,
         wait: Wait,
-        sentBackAt: Instant? = null,
     ): Wait.Approval {
-        val ours =
-            sentBackAt != null && wait is Wait.Approval && wait.toRecord().data[WaitingIssue.SENT_BACK_AT] == sentBackAt.toString()
-        val refusal = SendBacks.refusal(wait)
-        if (refusal != null && !ours) {
-            val code =
-                when (refusal.kind) {
-                    SendBacks.Kind.NotWaiting -> EXIT_NOT_WAITING
-                    SendBacks.Kind.Merge -> EXIT_MERGE
-                    SendBacks.Kind.Ask -> EXIT_ASK
-                }
-            fail("$identifier ${refusal.message}. Nothing changed", code)
-        }
+        SendBacks.refusal(wait)?.let { fail("$identifier ${it.message}. Nothing changed", exitOf(it)) }
         return wait as Wait.Approval
     }
+
+    /** The exit code of [refusal]. */
+    private fun exitOf(refusal: SendBacks.Refusal): Int =
+        when (refusal.kind) {
+            SendBacks.Kind.NotWaiting -> EXIT_NOT_WAITING
+            SendBacks.Kind.Merge -> EXIT_MERGE
+            SendBacks.Kind.Ask -> EXIT_ASK
+            SendBacks.Kind.Empty -> EXIT_EMPTY
+        }
 
     private fun fail(
         message: String,
