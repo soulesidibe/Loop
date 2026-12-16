@@ -10,6 +10,7 @@ import java.io.IOException
 import java.net.URI
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -56,6 +57,11 @@ class GitHubAppAuth(
             current = minted
             minted.token
         }
+
+    /** Drops the held token when it is [token], which GitHub refused, so the next [token] call gets a new one. */
+    override suspend fun refused(token: String) {
+        lock.withLock { if (current?.token == token) current = null }
+    }
 
     /** The login GitHub shows on what the App writes, `<slug>[bot]`, read once from `GET /app`. */
     suspend fun botLogin(): String =
@@ -117,6 +123,25 @@ class GitHubAppAuth(
         url: URI,
     ): JsonObject {
         if (response.status !in SUCCESS) {
+            // GitHub's rate limit answers, as GitHubClient reads them, pass with time: a delivery waits, never parks.
+            val remaining = response.header("x-ratelimit-remaining")?.trim()
+            if (response.status == TOO_MANY ||
+                (response.status == FORBIDDEN && (remaining == "0" || response.header("retry-after") != null))
+            ) {
+                val retryAfter =
+                    response
+                        .header("retry-after")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?.let { clock.now() + it.seconds }
+                val reset =
+                    response
+                        .header("x-ratelimit-reset")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?.let(Instant::fromEpochSeconds)
+                throw TrackerError.RateLimited(retryAfter ?: reset?.takeIf { remaining == "0" })
+            }
             val detail = GitHubClient.detail(response.body)
             throw TrackerError.Status(response.status, "the GitHub App $clientId: $detail")
         }
@@ -136,6 +161,8 @@ class GitHubAppAuth(
 
         private val REFRESH_BEFORE = 5.minutes
         private const val NOT_FOUND = 404
+        private const val FORBIDDEN = 403
+        private const val TOO_MANY = 429
         private val SUCCESS = 200..299
     }
 }

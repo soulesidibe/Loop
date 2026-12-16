@@ -163,8 +163,8 @@ class GitHubBotIdentityTest {
             val owner = appTracker().commentThread("26")!!.tokenOwner()
 
             val failure = assertIs<TrackerError.Rejected>(owner.exceptionOrNull())
-            assertEquals("Loop posts as the GitHub App $bot, which is no approver, write channel.approvers", failure.message)
-            assertTrue(github.requests.none { it.url == "${FakeGitHub.API}/user" })
+            assertEquals("Loop posts as a GitHub App, which is no approver, write channel.approvers", failure.message)
+            assertTrue(github.requests.isEmpty(), "no request at all, ${github.requests.map { it.url }}")
         }
 
     @Test

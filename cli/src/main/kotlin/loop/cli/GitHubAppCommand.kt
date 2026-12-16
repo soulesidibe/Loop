@@ -88,24 +88,46 @@ class GitHubAppCreateCommand(
         val read = readWorkflow()
         val scalars = read?.second.orEmpty()
         val path = read?.first
-        scalars[API_URL]?.let { apiUrl ->
-            if (URI(apiUrl.trim().trimEnd('/')) != GitHubTrackerSettings.DEFAULT_API_URL) {
-                fail(
-                    "$path sets $API_URL to $apiUrl, and this command makes Apps on github.com only. " +
-                        "Register the App on your GitHub Enterprise server by hand",
-                )
+        val providers = githubProviders(scalars)
+        providers.forEach { provider ->
+            scalars["$provider.$API_URL"]?.let { apiUrl ->
+                val address = runCatching { URI(apiUrl.trim().trimEnd('/')) }.getOrNull()
+                if (address != GitHubTrackerSettings.DEFAULT_API_URL) {
+                    fail(
+                        "$path sets $provider.$API_URL to $apiUrl, and this command makes Apps on github.com only. " +
+                            "Register the App on your GitHub Enterprise server by hand",
+                    )
+                }
+            }
+            scalars["$provider.$CLIENT_ID"]?.let { id ->
+                if (!force) fail("$path already names the GitHub App $id at $provider.$CLIENT_ID. Pass --force to make another one")
             }
         }
-        scalars[CLIENT_ID]?.let { id ->
-            if (!force) fail("$path already names the GitHub App $id at $CLIENT_ID. Pass --force to make another one")
+        val repos = providers.mapNotNull { provider -> scalars["$provider.$REPO"]?.trim()?.let { provider to it } }
+        val owners =
+            repos.map { (provider, repo) ->
+                REPO_SHAPE.matchEntire(repo)?.groupValues?.get(1) ?: fail("$path sets $provider.$REPO to \"$repo\", not owner/name")
+            }
+        if (owners.distinctBy { it.lowercase() }.size > 1) {
+            fail(
+                "$path has GitHub trackers of ${owners.distinct().joinToString(" and ")}, and a private App installs only on its " +
+                    "owner's account. Give this command a workflow whose trackers belong to one owner",
+            )
         }
-        val repo = scalars[REPO]?.trim()
-        val owner = repo?.let { REPO_SHAPE.matchEntire(it)?.groupValues?.get(1) ?: fail("$path sets $REPO to \"$it\", not owner/name") }
+        val owner = owners.firstOrNull()
+        val repo =
+            repos
+                .map { it.second }
+                .distinct()
+                .joinToString(" and ")
+                .ifEmpty { null }
+        val provider = repos.firstOrNull()?.first ?: providers.firstOrNull() ?: PROVIDER
         val madeIn = org(owner)
         val appName =
             name?.trim()?.also { written -> GitHubAppManifest.nameProblem(written)?.let { fail(it) } }
                 ?: (madeIn ?: owner)?.let(GitHubAppManifest::defaultName)
         val keychain = keychainReady()
+        if (!keychain) keyFolderReady()
         val callback =
             try {
                 ManifestCallback.open(port)
@@ -139,7 +161,7 @@ class GitHubAppCreateCommand(
                         )
                     }
                 is Outcome.Refused -> fail(done.sentence)
-                is Outcome.Made -> report(done, path, scalars, repo, inOrg = madeIn != null)
+                is Outcome.Made -> report(done, path, scalars, repo, provider, inOrg = madeIn != null)
             }
         }
     }
@@ -214,7 +236,53 @@ class GitHubAppCreateCommand(
                     "Its key was not stored. If you made it, delete it there",
             )
         }
-        return Outcome.Made(app, store(app, keychain))
+        val stored =
+            try {
+                store(app, keychain)
+            } catch (e: IOException) {
+                return Outcome.Refused(
+                    "GitHub made the App ${app.name} at ${app.htmlUrl}, but Loop could not save its key: ${e.sentence()}. " +
+                        "Generate a new private key on that page, or delete the App there and run this command again",
+                )
+            }
+        return Outcome.Made(app, stored)
+    }
+
+    /**
+     * Makes sure the folder of the key files can take a file, before GitHub gives the key once: creates it with mode
+     * 0700 when missing and writes and deletes a probe file in it.
+     */
+    private fun keyFolderReady() {
+        val folder = host.loopHome.resolve(KEY_FOLDER)
+        try {
+            keyFolder(folder)
+            val probe = Files.createTempFile(folder, ".probe-", ".tmp")
+            Files.delete(probe)
+        } catch (e: IOException) {
+            fail("cannot write the App's key to $folder: ${e.sentence()}")
+        }
+    }
+
+    /** [folder], made with mode 0700 when missing, its mode set to 0700. */
+    private fun keyFolder(folder: Path) {
+        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectories(folder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(FOLDER_MODE)))
+        }
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
+    }
+
+    /**
+     * The `provider` key paths of the workflow's GitHub trackers, as [scalars] names them: `tracker.provider` unless the
+     * workflow's one tracker is of another kind, and each `trackers[<i>].provider` of kind github.
+     */
+    private fun githubProviders(scalars: Map<String, String>): List<String> {
+        val single = PROVIDER.takeIf { scalars["tracker.kind"].let { it == null || it.trim() == GITHUB } }
+        val listed =
+            scalars.keys
+                .mapNotNull { TRACKERS_KIND.matchEntire(it)?.groupValues?.get(1) }
+                .filter { scalars["trackers[$it].kind"]?.trim() == GITHUB }
+                .map { "trackers[$it].provider" }
+        return listOfNotNull(single) + listed
     }
 
     /** Stores the key of [app]: in Loop's keychain file when [keychain], else, or when that fails, in a file. */
@@ -234,10 +302,7 @@ class GitHubAppCreateCommand(
     /** Writes the key of [app] on one line to a new file of `LOOP_HOME/github-apps`, mode 0600, in a folder of mode 0700. */
     private fun writeKeyFile(app: CreatedApp): Path {
         val folder = host.loopHome.resolve(KEY_FOLDER)
-        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
-            Files.createDirectories(folder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(FOLDER_MODE)))
-        }
-        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(FOLDER_MODE))
+        keyFolder(folder)
         val bytes = (app.pem + "\n").toByteArray(Charsets.US_ASCII)
         for (n in 1..MAX_KEY_FILES) {
             val file = folder.resolve(if (n == 1) "${app.slug}.pem" else "${app.slug}-$n.pem")
@@ -261,6 +326,7 @@ class GitHubAppCreateCommand(
         path: Path?,
         scalars: Map<String, String>,
         repo: String?,
+        provider: String,
         inOrg: Boolean,
     ) {
         val app = made.app
@@ -280,14 +346,16 @@ class GitHubAppCreateCommand(
         val install = GitHubAppManifest.installUrl(app.slug)
         echo("Your browser went on to install it. If it did not, install it on ${repo ?: "your repository"} at $install")
         echo("")
-        echo("Then write these lines in WORKFLOW.md, under tracker.provider:")
+        echo("Then write these lines in WORKFLOW.md, under $provider:")
         echo("  app_client_id: ${app.clientId}")
         echo("  app_private_key: $value")
         echo("and list the GitHub logins whose comments count under channel, as Loop needs them to post as the App:")
         // Under a person's account the App's owner is the one who made it, the operator.
         echo("  approvers: [${if (inOrg) "your-login" else app.owner}]")
         if (path != null) {
-            if (scalars.containsKey(TOKEN)) echo("$path still sets $TOKEN. Remove it: a tracker posts with a token or as an App, not both.")
+            if (scalars.containsKey("$provider.$TOKEN")) {
+                echo("$path still sets $provider.$TOKEN. Remove it: a tracker posts with a token or as an App, not both.")
+            }
             if (scalars.keys.none { it == APPROVERS || it.startsWith("$APPROVERS[") }) echo("$path has no $APPROVERS yet.")
         }
     }
@@ -366,10 +434,13 @@ class GitHubAppCreateCommand(
         private const val CODE_NAME = "GITHUB_APP_CODE"
         private const val KEY_NAME = "GITHUB_APP_KEY"
 
-        private const val REPO = "tracker.provider.repo"
-        private const val API_URL = "tracker.provider.api_url"
-        private const val CLIENT_ID = "tracker.provider.app_client_id"
-        private const val TOKEN = "tracker.provider.token"
+        private const val PROVIDER = "tracker.provider"
+        private const val GITHUB = "github"
+        private val TRACKERS_KIND = Regex("""trackers\[(\d+)]\.kind""")
+        private const val REPO = "repo"
+        private const val API_URL = "api_url"
+        private const val CLIENT_ID = "app_client_id"
+        private const val TOKEN = "token"
         private const val APPROVERS = "channel.approvers"
         private val REPO_SHAPE = Regex("""([A-Za-z0-9][A-Za-z0-9-]*)/[A-Za-z0-9._-]+""")
     }

@@ -203,7 +203,7 @@ class GitHubAppCreateCommandTest {
         assertContains(result.stderr, "is not the one Loop asked for: it belongs to mallory, not to octocat")
         assertContains(result.stderr, "its permissions are contents write, administration write")
         assertEquals(200, callbackStatus)
-        assertFalse(Files.exists(loopHome.resolve("github-apps")))
+        assertEquals(emptyList(), Files.list(loopHome.resolve("github-apps")).use { it.toList() }, "the folder was checked, no key kept")
     }
 
     @Test
@@ -224,6 +224,76 @@ class GitHubAppCreateCommandTest {
         assertContains(create("--org", "acme").stderr, "--org is acme, but the repository of the workflow belongs to octocat")
         assertContains(create("--name", "n".repeat(35)).stderr, "over GitHub's limit of 34")
         assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `op-07 a GitHub tracker under trackers is read like tracker provider`() {
+        fun trackers(provider: String) =
+            project.resolve("WORKFLOW.md").writeText(
+                "---\ntrackers:\n  - name: files\n    kind: files\n  - name: gh\n    kind: github\n    provider:\n$provider---\nPrompt\n",
+            )
+
+        trackers("      repo: octocat/widgets\n      api_url: https://ghe.example.com/api/v3\n")
+        assertContains(create().stderr, "sets trackers[1].provider.api_url to https://ghe.example.com/api/v3, and this command makes Apps")
+        trackers("      repo: octocat/widgets\n      app_client_id: Iv23liOld\n")
+        assertContains(create().stderr, "already names the GitHub App Iv23liOld at trackers[1].provider.app_client_id")
+        trackers("      repo: acme/widgets\n      token: \$GITHUB_TOKEN\n")
+        appOwner = "acme"
+
+        val result = create()
+
+        assertEquals(0, result.statusCode, result.stderr)
+        assertContains(formPage, "action=\"https://github.com/organizations/acme/settings/apps/new?state=")
+        assertContains(result.stdout, "Then write these lines in WORKFLOW.md, under trackers[1].provider:")
+        assertContains(result.stdout, "still sets trackers[1].provider.token. Remove it")
+    }
+
+    @Test
+    fun `op-07 a malformed api_url and trackers of two owners are refused with a sentence`() {
+        workflow("    repo: octocat/widgets\n    api_url: \"https://exa mple.com\"\n")
+        assertContains(create().stderr, "makes Apps on github.com only")
+        project.resolve("WORKFLOW.md").writeText(
+            "---\ntracker:\n  kind: github\n  provider:\n    repo: octocat/widgets\n" +
+                "trackers:\n  - name: gh\n    kind: github\n    provider:\n      repo: acme/tools\n---\nPrompt\n",
+        )
+        assertContains(create().stderr, "has GitHub trackers of octocat and acme")
+        assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `op-07 a key folder Loop cannot write is refused before the browser opens`() {
+        workflow("    repo: octocat/widgets\n")
+        loopHome.createDirectories()
+        loopHome.resolve("github-apps").writeText("not a folder")
+
+        val result = create()
+
+        assertEquals(1, result.statusCode)
+        assertContains(result.stderr, "cannot write the App's key to $loopHome/github-apps")
+        assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `op-07 a key that cannot be saved after GitHub gave it says how to get a new one`() {
+        workflow("    repo: octocat/widgets\n")
+
+        val result =
+            create(
+                browse = { link ->
+                    // The folder passed its check; it becomes a file before GitHub comes back.
+                    Files.delete(loopHome.resolve("github-apps"))
+                    loopHome.resolve("github-apps").writeText("not a folder")
+                    browser(link)
+                },
+            )
+
+        assertEquals(1, result.statusCode)
+        assertContains(
+            result.stderr,
+            "GitHub made the App loop-octocat at https://github.com/apps/loop-octocat, but Loop could not save its key",
+        )
+        assertContains(result.stderr, "Generate a new private key on that page, or delete the App there")
+        assertEquals(200, callbackStatus)
     }
 
     @Test

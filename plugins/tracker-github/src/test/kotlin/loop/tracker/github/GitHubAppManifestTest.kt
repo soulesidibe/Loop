@@ -146,4 +146,24 @@ class GitHubAppManifestTest {
                 GitHubAppManifest.problems(theirs, "octocat"),
             )
         }
+
+    @Test
+    fun `op-07 an extra read permission is kept, a lower, missing or extra write permission is refused`() =
+        runTest {
+            val asked = GitHubAppManifest.PERMISSIONS
+            val cases =
+                listOf(
+                    asked + ("emails" to "read") to true,
+                    asked + ("issues" to "admin") to true,
+                    asked + ("issues" to "read") to false,
+                    asked - "metadata" to false,
+                    asked + ("administration" to "write") to false,
+                    asked + ("secrets" to "something-new") to false,
+                )
+            cases.forEach { (permissions, kept) ->
+                github.on("POST", conversion, FakeGitHub.response(201, created(permissions = permissions)))
+                val app = GitHubAppManifest.convert("a1b2c3", github)
+                assertEquals(kept, GitHubAppManifest.problems(app, "octocat").isEmpty(), permissions.toString())
+            }
+        }
 }

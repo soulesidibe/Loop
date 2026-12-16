@@ -7,6 +7,12 @@ package loop.tracker.github
  */
 fun interface GitHubCredential {
     suspend fun token(): String
+
+    /**
+     * Says GitHub refused [token], a 401 or a push it would not take: a GitHub App drops it when it is the one it holds,
+     * so the next [token] gets a new one, after a reinstall or a new permission. A fixed token has nothing to drop.
+     */
+    suspend fun refused(token: String) {}
 }
 
 /** A token written in the settings, the same on every request. [toString] never shows it. */

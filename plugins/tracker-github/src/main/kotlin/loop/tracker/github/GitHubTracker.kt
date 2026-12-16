@@ -272,6 +272,8 @@ class GitHubTracker(
             override suspend fun comments(): Result<List<ThreadComment>> = catching { threadComments(issueId) }
 
             override suspend fun tokenOwner(): Result<String> = catching { owner() }
+
+            override val postsAsBot: Boolean = settings.app != null
         }
     }
 

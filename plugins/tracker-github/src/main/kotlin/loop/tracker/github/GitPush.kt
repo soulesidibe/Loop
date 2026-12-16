@@ -160,6 +160,8 @@ class GitPush(
             try {
                 credential.token()
             } catch (e: TrackerError.Status) {
+                // op-07: a 5xx answer passes with time, like the delivery's own requests (GitHubDelivery.deliveryError).
+                if (e.status >= SERVER_ERROR) throw DeliveryError.Unavailable("Cannot get a token: ${e.message}. $nothing", e)
                 throw DeliveryError.Rejected("${e.message}. $nothing", e)
             } catch (e: TrackerError) {
                 throw DeliveryError.Unavailable("Cannot get a token: ${e.message}. $nothing", e)
@@ -261,8 +263,10 @@ class GitPush(
             outcome.code == 0 -> Unit
             MISSING_REF.containsMatchIn(outcome.stderr) ->
                 throw DeliveryError.Rejected("$url has no branch $base: ${outcome.output()}")
-            AUTH_FAILURE.containsMatchIn(outcome.stderr) ->
+            AUTH_FAILURE.containsMatchIn(outcome.stderr) -> {
+                outcome.token?.let { credential.refused(it) }
                 throw DeliveryError.Rejected("$url did not accept the token for a fetch of $base: ${outcome.output()}")
+            }
             else -> throw DeliveryError.Unavailable("Cannot fetch $base from $url, git exited ${outcome.code}: ${outcome.output()}")
         }
         val read = run(listOf(gitDir) + pins() + listOf("rev-parse", "--verify", "-q", FETCHED_REF), repository.parent, isolated = true)
@@ -467,9 +471,16 @@ class GitPush(
         val refused = outcome.stdout.lines().any { it.startsWith("!\t") }
         when {
             outcome.code == 0 && !refused -> Unit
-            refused -> throw DeliveryError.Rejected("$url refused the push of $branch: ${outcome.output()}${workflowsHint(outcome)}")
-            AUTH_FAILURE.containsMatchIn(outcome.stderr) ->
+            refused -> {
+                val hint = workflowsHint(outcome)
+                // op-07: a token minted before the App got the Workflows permission lacks it; the next push gets a new one.
+                if (hint.isNotEmpty()) outcome.token?.let { credential.refused(it) }
+                throw DeliveryError.Rejected("$url refused the push of $branch: ${outcome.output()}$hint")
+            }
+            AUTH_FAILURE.containsMatchIn(outcome.stderr) -> {
+                outcome.token?.let { credential.refused(it) }
                 throw DeliveryError.Rejected("$url did not accept the token for $branch: ${outcome.output()}")
+            }
             else -> throw DeliveryError.Unavailable("Cannot push $branch to $url, git exited ${outcome.code}: ${outcome.output()}")
         }
     }
@@ -525,7 +536,7 @@ class GitPush(
                     stop(process)
                     return@withContext Outcome.Failed("git did not finish within $timeout")
                 }
-                Outcome.Exited(process.exitValue(), scrub(stdout.await().getOrThrow()), scrub(stderr.await().getOrThrow()))
+                Outcome.Exited(process.exitValue(), scrub(stdout.await().getOrThrow()), scrub(stderr.await().getOrThrow()), token)
             } finally {
                 if (process.isAlive) stop(process)
             }
@@ -554,7 +565,11 @@ class GitPush(
             val code: Int,
             val stdout: String,
             val stderr: String,
+            /** The token git was given, null when none. */
+            val token: String? = null,
         ) : Outcome {
+            override fun toString(): String = "Exited(code=$code)"
+
             /** Git's first lines, each cut short: refused refs first, then stderr without hints, then the rest of stdout. */
             fun output(): String {
                 val (refused, other) = stdout.lines().partition { it.startsWith("!\t") }
@@ -585,6 +600,8 @@ class GitPush(
 
         /** The variable that holds the token in the environment of the push and of the helpers git starts for it, nowhere else. */
         internal const val TOKEN_VARIABLE: String = "LOOP_DELIVERY_TOKEN"
+
+        private const val SERVER_ERROR = 500
 
         /**
          * The host git asks credentials for when it pushes to the GitHub whose API is at [apiUrl]: `api.github.com`

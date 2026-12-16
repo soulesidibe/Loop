@@ -46,10 +46,16 @@ class GitHubClient(
      */
     suspend fun botLogin(): String? = (credential as? GitHubAppAuth)?.botLogin()
 
-    private suspend fun headers(write: Boolean): Map<String, String> {
+    /** op-07: true when this client sends a GitHub App's tokens, known with no request. */
+    val postsAsApp: Boolean get() = credential is GitHubAppAuth
+
+    private fun headers(
+        token: String,
+        write: Boolean,
+    ): Map<String, String> {
         val headers =
             mapOf(
-                "Authorization" to "Bearer ${credential.token()}",
+                "Authorization" to "Bearer $token",
                 "Accept" to "application/vnd.github+json",
                 "X-GitHub-Api-Version" to API_VERSION,
                 "User-Agent" to USER_AGENT,
@@ -81,13 +87,16 @@ class GitHubClient(
         body: String? = null,
     ): GitHubResponse {
         val ticket = hold.ticket()
-        val headers = headers(write = body != null)
+        val token = credential.token()
+        val headers = headers(token, write = body != null)
         val response =
             try {
                 transport.send(method, url, headers, body)
             } catch (e: IOException) {
                 throw TrackerError.Unavailable(e)
             }
+        // op-07: a GitHub App's token GitHub no longer takes, revoked by a reinstall, is not sent again.
+        if (response.status == UNAUTHORIZED) credential.refused(token)
         val remaining = response.header("x-ratelimit-remaining")?.trim()
         val reset =
             response
@@ -124,6 +133,7 @@ class GitHubClient(
         const val USER_AGENT: String = "loop"
 
         private val SUCCESS = 200..299
+        private const val UNAUTHORIZED = 401
 
         /** GitHub asks to wait at least a minute after a secondary rate limit that names no time. */
         private val SECONDARY_LIMIT_WAIT = 60.seconds

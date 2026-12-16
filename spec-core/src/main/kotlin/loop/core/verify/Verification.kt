@@ -952,7 +952,13 @@ class Verification(
         val anchored =
             if (anchor) {
                 summary + "\n\n" +
-                    CommentApprovals.answerLines(Wait.commitOf(verifiedFingerprint), pullRequest, workflow.config.channel.approvers)
+                    CommentApprovals.answerLines(
+                        Wait.commitOf(verifiedFingerprint),
+                        pullRequest,
+                        // op-07: mentioned only when the tracker posts as a GitHub App, so GitHub notifies them.
+                        workflow.config.channel.approvers
+                            ?.takeIf { tracker.commentThread(issue.id)?.postsAsBot == true },
+                    )
             } else {
                 summary
             }

@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class GitHubAppAuthTest {
@@ -104,6 +105,48 @@ class GitHubAppAuthTest {
             github.on("POST", mintUrl, FakeGitHub.response(201, """{"token":"ghs_x"}"""))
             assertFailsWith<TrackerError.Malformed> { auth().token() }
             assertTrue(seen.isEmpty())
+        }
+
+    @Test
+    fun `op-07 a rate limit answer is a rate limit, with the time GitHub gives, and a 5xx keeps its status`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on(
+                "POST",
+                mintUrl,
+                FakeGitHub.response(429, """{"message":"slow down"}""", "Retry-After" to "60"),
+                FakeGitHub.response(
+                    403,
+                    """{"message":"API rate limit exceeded"}""",
+                    "X-RateLimit-Remaining" to "0",
+                    "X-RateLimit-Reset" to "1797415200",
+                ),
+                FakeGitHub.response(503, """{"message":"Unavailable"}"""),
+                FakeGitHub.response(403, """{"message":"Resource not accessible by integration"}"""),
+            )
+            val auth = auth()
+
+            assertEquals(clock.now() + 60.seconds, assertFailsWith<TrackerError.RateLimited> { auth.token() }.retryAt)
+            assertEquals(Instant.fromEpochSeconds(1797415200), assertFailsWith<TrackerError.RateLimited> { auth.token() }.retryAt)
+            assertEquals(503, assertFailsWith<TrackerError.Status> { auth.token() }.status)
+            assertEquals(403, assertFailsWith<TrackerError.Status> { auth.token() }.status)
+            assertTrue(seen.isEmpty())
+        }
+
+    @Test
+    fun `op-07 a token GitHub refused is dropped and the next call gets a new one, another token is no reason`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on("POST", mintUrl, minted("ghs_old", "2026-12-16T11:00:00Z"), minted("ghs_new", "2026-12-16T11:00:00Z"))
+            val auth = auth()
+            assertEquals("ghs_old", auth.token())
+
+            auth.refused("ghs_other")
+            assertEquals("ghs_old", auth.token())
+            auth.refused("ghs_old")
+            assertEquals("ghs_new", auth.token())
+
+            assertEquals(listOf("ghs_old", "ghs_new"), seen)
         }
 
     @Test
