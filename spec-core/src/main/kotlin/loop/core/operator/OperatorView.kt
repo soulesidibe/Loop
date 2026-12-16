@@ -327,7 +327,10 @@ class OperatorView(
             val running = run?.let { runningOf(it, waits) }
             val now = clock.now()
             val requests = pendingRequests().count { !it.timedOut(now) && forYou(it) }
-            val finished = store.finishedCostsSince(projectId, now - DAY).getOrThrow().sumOf { cost -> cost?.takeIf { it.isFinite() } ?: 0.0 }
+            val finished =
+                store.finishedCostsSince(projectId, now - DAY).getOrThrow().sumOf { cost ->
+                    cost?.takeIf { it.isFinite() } ?: 0.0
+                }
             val live = run?.let { liveSpendOf(it) }.orEmpty().sumOf { it.usd ?: 0.0 }
             LineCounts(running?.size, waits.count(::forYou) + requests, requests, finished + live, budgets.perDayUsd)
         }

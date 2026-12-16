@@ -733,7 +733,9 @@ class RunCommand(
                                             OperatorView(StoreReads(store), projectId, project.ids, runId, budgets, null, clock = clock)
                                                 .lineCounts()
                                         },
-                                        onFailure = { reason -> log.log(LogLevel.WARN, "status", LogOutcome.FAILED, context, reason = reason) },
+                                        onFailure = { reason ->
+                                            log.log(LogLevel.WARN, "status", LogOutcome.FAILED, context, reason = reason)
+                                        },
                                     )
                                 withResourceTicks(resourceGrants, resourcesAt::get, log, context, snapshots) {
                                     if (once) {

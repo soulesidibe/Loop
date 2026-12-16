@@ -191,15 +191,14 @@ class SqliteEventStore private constructor(
     private fun selectKinds(
         projectId: ProjectId,
         kinds: List<String>,
-    ): List<StoredEvent> {
-        return connection.prepareStatement(kindsSql(kinds.size)).use { st ->
+    ): List<StoredEvent> =
+        connection.prepareStatement(kindsSql(kinds.size)).use { st ->
             st.setString(1, projectId.value)
             kinds.forEachIndexed { index, kind -> st.setString(index + 2, kind) }
             st.executeQuery().use { rs ->
                 buildList { while (rs.next()) add(rs.toStoredEvent(ids)) }
             }
         }
-    }
 
     /**
      * Every event of the run [runId] of [projectId] whose kind is in [kinds], in recording order (op-15, read by the
@@ -1218,6 +1217,7 @@ class SqliteEventStore private constructor(
         internal fun runKindsSql(count: Int): String = "$SELECT_BY_PROJECT AND run_id = ? AND kind IN (${marks(count)}) ORDER BY seq"
 
         private fun marks(count: Int): String = List(count) { "?" }.joinToString(", ")
+
         private const val SLOT_COLUMNS = "project_id, holder, run_id, pid, claimed_at"
         private const val SELECT_SLOTS = "SELECT $SLOT_COLUMNS FROM machine_slots ORDER BY claimed_at, rowid"
         private const val INSERT_SLOT = "INSERT INTO machine_slots ($SLOT_COLUMNS) VALUES (?, ?, ?, ?, ?)"
