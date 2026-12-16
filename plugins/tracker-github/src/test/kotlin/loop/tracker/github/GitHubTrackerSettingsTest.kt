@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -79,7 +80,7 @@ class GitHubTrackerSettingsTest {
             val error = failure(provider)
 
             assertIs<GitHubConfigError.MissingSecret>(error, provider.toString())
-            assertEquals("tracker.provider.token is required", error.message)
+            assertEquals("tracker.provider.token is required, or app_client_id and app_private_key to post as a GitHub App", error.message)
         }
     }
 
@@ -305,5 +306,92 @@ class GitHubTrackerSettingsTest {
 
         assertFalse(token in settings.toString(), settings.toString())
         assertTrue("o/r" in settings.toString() || "owner=o" in settings.toString(), settings.toString())
+    }
+
+    @Test
+    fun `op-07 the App keys give App settings and no token`() {
+        val settings =
+            parse(
+                mapOf("repo" to "o/r", "app_client_id" to " Iv23liExample ", "app_private_key" to "\$APP_KEY"),
+                env = mapOf("APP_KEY" to TestAppKeys.pkcs1Pem),
+            ).getOrThrow()
+
+        assertNull(settings.token)
+        val app = assertNotNull(settings.app)
+        assertEquals("Iv23liExample", app.clientId)
+        assertEquals(GitHubAppKey.parse(TestAppKeys.pkcs1Pem), app.key)
+        assertEquals("APP_KEY", app.keyEnvName)
+        assertFalse(settings.toString().contains(TestAppKeys.pkcs1Pem.lines()[1]))
+        assertTrue(settings.toString().contains("app=GitHubAppSettings(clientId=Iv23liExample, key=\$APP_KEY)"))
+    }
+
+    @Test
+    fun `op-07 a key on one line, as a keychain item holds it, is read`() {
+        val settings =
+            parse(
+                mapOf("repo" to "o/r", "app_client_id" to "123456", "app_private_key" to GitHubAppKey.oneLine(TestAppKeys.pkcs1Pem)),
+            ).getOrThrow()
+
+        assertEquals("123456", settings.app?.clientId)
+        assertNull(settings.app?.keyEnvName)
+    }
+
+    @Test
+    fun `op-07 a token beside the App keys is refused`() {
+        val error =
+            failure(mapOf("repo" to "o/r", "token" to token, "app_client_id" to "Iv23li", "app_private_key" to TestAppKeys.pkcs1Pem))
+
+        assertIs<GitHubConfigError.Invalid>(error)
+        assertEquals(
+            "tracker.provider.token and tracker.provider.app_client_id are both set, keep the token to post with it or the App keys " +
+                "to post as a GitHub App",
+            error.message,
+        )
+    }
+
+    @Test
+    fun `op-07 one App key without the other is refused naming the missing one`() {
+        val noClient = failure(mapOf("repo" to "o/r", "app_private_key" to TestAppKeys.pkcs1Pem))
+        assertEquals(
+            "tracker.provider.app_client_id is required beside app_private_key, give the client id of the GitHub App",
+            noClient.message,
+        )
+
+        val noKey = failure(mapOf("repo" to "o/r", "app_client_id" to "Iv23li"))
+        assertIs<GitHubConfigError.MissingSecret>(noKey)
+        assertEquals(
+            "tracker.provider.app_private_key is required beside app_client_id, give the private key of the GitHub App",
+            noKey.message,
+        )
+    }
+
+    @Test
+    fun `op-07 neither a token nor the App keys names both ways`() {
+        val error = failure(mapOf("repo" to "o/r"))
+
+        assertIs<GitHubConfigError.MissingSecret>(error)
+        assertEquals("tracker.provider.token is required, or app_client_id and app_private_key to post as a GitHub App", error.message)
+    }
+
+    @Test
+    fun `op-07 a bad client id, a key that is not one and an unset key variable are refused without the value`() {
+        val badClient = failure(mapOf("repo" to "o/r", "app_client_id" to "Iv23 li", "app_private_key" to TestAppKeys.pkcs1Pem))
+        assertEquals("tracker.provider.app_client_id must hold only letters and digits, got \"Iv23 li\"", badClient.message)
+
+        val notAKey =
+            failure(
+                mapOf("repo" to "o/r", "app_client_id" to "Iv23li", "app_private_key" to "\$APP_KEY"),
+                mapOf(
+                    "APP_KEY" to token,
+                ),
+            )
+        assertEquals(
+            "tracker.provider.app_private_key uses \$APP_KEY, which holds no RSA private key, give the key GitHub made for the App",
+            notAKey.message,
+        )
+
+        val unset = failure(mapOf("repo" to "o/r", "app_client_id" to "Iv23li", "app_private_key" to "\$APP_KEY"))
+        assertIs<GitHubConfigError.MissingSecret>(unset)
+        assertEquals("tracker.provider.app_private_key uses \$APP_KEY, which is not set", unset.message)
     }
 }

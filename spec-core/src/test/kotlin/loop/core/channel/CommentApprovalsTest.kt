@@ -70,7 +70,7 @@ class CommentApprovalsTest {
     /** The comments Loop posted, as GitHub would list them after: with the marker, by the token's owner. */
     private val ownThread = mutableListOf<ThreadComment>()
 
-    private val approvals =
+    private fun approvals(approvers: List<String>? = null) =
         CommentApprovals(
             waits = waits,
             clock = clock,
@@ -89,7 +89,10 @@ class CommentApprovalsTest {
                 answers[text]?.let { Result.success(it) } ?: Result.failure(IOException("the reader timed out"))
             },
             to = { it.to.orEmpty() },
+            approvers = approvers,
         )
+
+    private val approvals = approvals()
 
     private fun approval(pullRequest: String? = null): Wait.Approval =
         Wait.approval(
@@ -530,5 +533,34 @@ class CommentApprovalsTest {
 
     private companion object {
         const val PULL_REQUEST = "https://github.com/octocat/Hello-World/pull/31"
+    }
+
+    @Test
+    fun `op-07 the anchor ends by mentioning the approvers, so GitHub notifies them`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST))
+
+            approvals(listOf("alice", "bob")).anchor(current())
+
+            assertTrue(
+                posted.single().endsWith(
+                    "or on its pull request with a comment that starts with loop:, for example " +
+                        "loop: looks good, merge it. To send it back, say what to change, for example loop: rename the button first. " +
+                        "Only the comments of the approvers written after this one count, and Loop replies when it reads one.\n\n" +
+                        "For the approvers: @alice, @bob.",
+                ),
+                posted.single(),
+            )
+        }
+
+    @Test
+    fun `op-07 the evidence summary that anchors a wait mentions the approvers after how to answer`() {
+        val lines = CommentApprovals.answerLines("abc1234", pullRequest = false, approvers = listOf("alice"))
+
+        assertEquals("This approval is for the commit abc1234.\n\n${CommentApprovals.HOW_TO_ANSWER}\n\nFor the approvers: @alice.", lines)
+        assertEquals(
+            "This approval is for the commit abc1234.\n\n${CommentApprovals.HOW_TO_ANSWER}",
+            CommentApprovals.answerLines("abc1234", false),
+        )
     }
 }

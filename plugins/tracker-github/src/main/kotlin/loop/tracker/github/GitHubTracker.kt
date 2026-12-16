@@ -59,7 +59,7 @@ class GitHubTracker(
     override val definedStates: List<String> = DEFINED_STATES
 
     /** The requests, their headers and the rate limit hold, shared with pull request delivery (m2-25, m4-48). */
-    private val client = clients.client(settings.apiUrl, settings.token)
+    private val client = clients.client(settings.apiUrl, clients.credential(settings))
 
     private val blockers = GitHubBlockers(client, settings.owner, settings.repo)
 
@@ -109,6 +109,7 @@ class GitHubTracker(
     override suspend fun fetchIssuesByIds(ids: List<String>): Result<List<Issue>> =
         catching {
             val required = required()
+            val bot = client.botLogin()
             var repositoryChecked = false
             ids.filter { ISSUE_NUMBER.matches(it) }.distinct().mapNotNull { number ->
                 val url = URI("$base/repos/${settings.owner}/${settings.repo}/issues/$number")
@@ -121,7 +122,7 @@ class GitHubTracker(
                 }
                 val item = parse(response.body, url) as? JsonObject ?: throw TrackerError.Malformed(url.toString())
                 if (item.isPullRequest()) return@mapNotNull null
-                val issue = normalize(item) ?: throw TrackerError.Malformed(url.toString())
+                val issue = normalize(item, bot) ?: throw TrackerError.Malformed(url.toString())
                 if (item.inScope()) withBlockers(item, issue, required) else null
             }
         }
@@ -133,7 +134,8 @@ class GitHubTracker(
      * page when it counted more than one page, so the newest comments are the ones kept. An issue this tracker never
      * read is asked for anyway. Blank comments are left out, and an issue with no other comment is returned as is.
      * A comment whose `author_association` is missing or outside `trusted_associations` is left out too (bl-157):
-     * the section then opens with one line that counts them, and shows nothing of their text or author.
+     * the section then opens with one line that counts them, and shows nothing of their text or author. A comment by
+     * the bot login of the tracker's GitHub App is Loop's own and always kept (op-07).
      */
     override suspend fun completeIssue(issue: Issue): Result<Issue> =
         catching {
@@ -148,10 +150,11 @@ class GitHubTracker(
                 )
             val response = send(url, absent = emptySet()) ?: error("no status is absent for comments")
             val items = parse(response.body, url) as? JsonArray ?: throw TrackerError.Malformed(url.toString())
+            val bot = client.botLogin()
             val (kept, untrusted) =
                 items
                     .mapIndexed { index, element -> comment(element) ?: throw TrackerError.Malformed("$url, comment $index") }
-                    .partition { isTrusted(it.association) }
+                    .partition { isTrusted(it.association) || isBot(it.comment.author, bot) }
             val blocks = kept.map { it.comment }.sortedBy { it.at }.mapNotNull(::formatComment)
             if (blocks.isEmpty() && untrusted.isEmpty()) return@catching issue
             val hidden =
@@ -269,12 +272,15 @@ class GitHubTracker(
             override suspend fun comments(): Result<List<ThreadComment>> = catching { threadComments(issueId) }
 
             override suspend fun tokenOwner(): Result<String> = catching { owner() }
+
+            override val postsAsBot: Boolean = settings.app != null
         }
     }
 
     /**
      * Every comment of issue [issueId], oldest first, page by page (op-01), read by [GitHubComments.read]. One this
-     * process posted, or that carries [LoopMarker], is [ThreadComment.byLoop].
+     * process posted, that carries [LoopMarker], or by the bot login of the tracker's GitHub App (op-07), is
+     * [ThreadComment.byLoop].
      */
     private suspend fun threadComments(issueId: String): List<ThreadComment> =
         GitHubComments.read(client, URI("$repoPath/issues/$issueId/comments?per_page=$MAX_PAGE_SIZE"), settings.apiUrl) { it in posted }
@@ -347,7 +353,7 @@ class GitHubTracker(
                 )
             val response = send("POST", url, absent = emptySet(), body = request.toString()) ?: error("no status is absent for a create")
             val item = parse(response.body, url) as? JsonObject ?: throw TrackerError.Malformed(url.toString())
-            normalize(item) ?: throw TrackerError.Malformed(url.toString())
+            normalize(item, client.botLogin()) ?: throw TrackerError.Malformed(url.toString())
         }
     }
 
@@ -364,6 +370,7 @@ class GitHubTracker(
         val seenPages = mutableSetOf<String>()
         val seenNumbers = mutableSetOf<Long>()
         val issues = mutableListOf<Pair<JsonObject, Issue>>()
+        val bot = client.botLogin()
         while (url != null) {
             if (seenPages.size == MAX_PAGES) throw TrackerError.Pagination("more than $MAX_PAGES pages of $pageSize issues")
             if (!seenPages.add(url.toString())) throw TrackerError.Pagination("the next page link repeats $url")
@@ -379,7 +386,7 @@ class GitHubTracker(
                     item != null && item.isPullRequest() -> Unit
                     item == null -> onMalformed(TrackerError.Malformed("$url, item $index"))
                     else ->
-                        normalize(item)?.let { if (item.inScope()) issues += item to it }
+                        normalize(item, bot)?.let { if (item.inScope()) issues += item to it }
                             ?: onMalformed(TrackerError.Malformed("$url, item $index"))
                 }
             }
@@ -429,7 +436,15 @@ class GitHubTracker(
         current: URI,
     ): URI? = GitHubClient.nextPage(response, current, settings.apiUrl)
 
-    private fun normalize(item: JsonObject): Issue? {
+    /**
+     * The issue [item] as Loop reads it, null when it has no number, title or state. Its author is trusted when its
+     * `author_association` is in `trusted_associations` (bl-157) or when it is [bot], the login of the tracker's GitHub
+     * App, whose follow-up issues are Loop's own (op-07).
+     */
+    private fun normalize(
+        item: JsonObject,
+        bot: String?,
+    ): Issue? {
         val number = item.number() ?: return null
         val title = item.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val state = item.string("state")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -467,7 +482,14 @@ class GitHubTracker(
             priority = priorities.minOrNull(),
             labels = labels,
             blockedBy = emptyList(),
-            blockedReason = if (isTrusted(association)) null else "${IssueTextTrust.UNTRUSTED_AUTHOR} (${association ?: "missing"})",
+            blockedReason =
+                if (isTrusted(association) ||
+                    isBot(item.author(), bot)
+                ) {
+                    null
+                } else {
+                    "${IssueTextTrust.UNTRUSTED_AUTHOR} (${association ?: "missing"})"
+                },
             description = item.string("body")?.trim()?.takeIf { it.isNotEmpty() },
             createdAt = item.string("created_at")?.let { runCatching { Instant.parse(it) }.getOrNull() },
             nativeRef =
@@ -537,6 +559,15 @@ class GitHubTracker(
 
     /** True when [association] is in `trusted_associations`; a missing one never is (bl-157). */
     private fun isTrusted(association: String?): Boolean = association != null && association in trusted
+
+    /** True when [login] is [bot], the login of the tracker's GitHub App (op-07); never when there is no App. */
+    private fun isBot(
+        login: String?,
+        bot: String?,
+    ): Boolean = bot != null && login != null && login.equals(bot, ignoreCase = true)
+
+    /** The login of the issue's author, null when GitHub gives none. */
+    private fun JsonObject.author(): String? = (this["user"] as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() }
 
     /** The comment's lines in the files tracker's shape; null when it is blank. */
     private fun formatComment(comment: IssueComment): String? {

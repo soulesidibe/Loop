@@ -224,6 +224,18 @@ class KeychainSecrets(
             deleted
         }.onSuccess { read.remove(service) }
 
+    /**
+     * op-07: true when a value of [valueBytes] printable ASCII bytes under [service] fits the line [store] sends: within
+     * [MAX_VALUE_BYTES] and, with the longest account and this [file]'s path, within [MAX_LINE_BYTES]. `loop github-app
+     * create` asks before it opens the browser, since GitHub gives an App's private key once.
+     */
+    fun fits(
+        service: String,
+        valueBytes: Int,
+    ): Boolean =
+        valueBytes in 1..MAX_VALUE_BYTES &&
+            addLine(service, "A".repeat(valueBytes), accountNumbered(MAX_DELETES)).toByteArray(Charsets.UTF_8).size <= MAX_LINE_BYTES
+
     /** The `security -i` command that adds the item of [service] with [value] under [account] to [file], with its line ending. */
     private fun addLine(
         service: String,
@@ -543,9 +555,10 @@ class KeychainSecrets(
 
         /**
          * The longest value [store] takes, in bytes. `security -i` reads at most 4095 bytes per line and runs the rest as
-         * another command, so the value and the whole line ([MAX_LINE_BYTES]) stay well under that.
+         * another command, so the value and the whole line ([MAX_LINE_BYTES]) stay well under that. op-07: room for the
+         * private key of a GitHub App on one line, about 1,600 bytes for GitHub's 2048 bit keys.
          */
-        const val MAX_VALUE_BYTES: Int = 1024
+        const val MAX_VALUE_BYTES: Int = 1800
 
         /** The longest `security -i` line [store] sends, in bytes, its service and file path included. */
         const val MAX_LINE_BYTES: Int = 2048

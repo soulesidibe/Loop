@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import loop.api.DeliveryError
+import loop.api.TrackerError
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.io.TempDir
@@ -123,6 +124,50 @@ class GitPushTest {
         }
 
     @Test
+    fun `op-07 a push with a credential gives git the token it holds at that moment`() =
+        runTest {
+            var asked = 0
+            val credential = GitHubCredential { token.also { asked++ } }
+
+            val result = GitPush(workDir, url, credential, env).push(first, "loop/k1")
+
+            assertTrue(result.isSuccess, result.toString())
+            assertEquals(first, remoteRef("loop/k1"))
+            assertEquals(2, asked, "read once to check it before any git runs, once for the push itself")
+        }
+
+    @Test
+    fun `op-07 a credential GitHub refuses rejects the push, one it cannot reach, a 5xx or a rate limit makes it unavailable`() =
+        runTest {
+            val refused =
+                GitPush(
+                    workDir,
+                    url,
+                    GitHubCredential { throw TrackerError.Status(404, "the GitHub App X is not installed on acme/widgets") },
+                    env,
+                ).push(first, "loop/k1")
+                    .exceptionOrNull()
+            val unreachable =
+                GitPush(workDir, url, GitHubCredential { throw TrackerError.Unavailable(java.io.IOException("Connection refused")) }, env)
+                    .push(first, "loop/k1")
+                    .exceptionOrNull()
+
+            assertIs<DeliveryError.Rejected>(refused)
+            assertEquals(
+                "The tracker answered 404: the GitHub App X is not installed on acme/widgets. Nothing was pushed",
+                refused.message,
+            )
+            assertIs<DeliveryError.Unavailable>(unreachable)
+            assertEquals("Cannot get a token: Connection refused. Nothing was pushed", unreachable.message)
+            val passing = listOf<TrackerError>(TrackerError.Status(503, "the GitHub App X: Unavailable"), TrackerError.RateLimited(null))
+            passing.forEach { outage ->
+                val error = GitPush(workDir, url, GitHubCredential { throw outage }, env).push(first, "loop/k1").exceptionOrNull()
+                assertIs<DeliveryError.Unavailable>(error, "$outage passes with time, so the delivery waits and is not parked")
+            }
+            assertTrue(gitServer.requests.isEmpty())
+        }
+
+    @Test
     fun `a push sends the verified commit to the remote branch`() =
         runTest {
             val result = pusher().push(first, "loop/k1")
@@ -174,7 +219,37 @@ class GitPushTest {
 
             assertIs<DeliveryError.Rejected>(error)
             assertTrue("rejected" in error.message!!, error.message)
+            assertFalse("Workflows" in error.message!!, error.message)
             assertEquals(side, remoteRef("loop/k1"))
+        }
+
+    @Test
+    fun `op-07 a push GitHub refuses for an App with no Workflows permission says which permission to add`() =
+        runTest {
+            val hook = remoteDir.resolve("hooks/pre-receive")
+            hook.writeText(
+                "#!/bin/sh\necho 'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` " +
+                    "without `workflows` permission' >&2\nexit 1\n",
+            )
+            hook.toFile().setExecutable(true)
+            val sha = commit("ci")
+            git(workDir, "branch", "--force", "loop/k1", sha)
+            val refused = mutableListOf<String>()
+            val credential =
+                object : GitHubCredential {
+                    override suspend fun token(): String = token
+
+                    override suspend fun refused(token: String) {
+                        refused += token
+                    }
+                }
+
+            val error = GitPush(workDir, url, credential, env).push(sha, "loop/k1").exceptionOrNull()
+            assertEquals(listOf(token), refused, "a token minted before the permission was added is dropped")
+
+            assertIs<DeliveryError.Rejected>(error)
+            assertTrue("give it Workflows read and write in its settings" in error.message!!, error.message)
+            assertEquals(null, remoteRef("loop/k1"))
         }
 
     @Test
@@ -497,11 +572,21 @@ class GitPushTest {
                     """,
                 )
 
-            val error = pusher(gitCommand = wrapper.toString()).push(first, "loop/k1").exceptionOrNull()
+            val refused = mutableListOf<String>()
+            val credential =
+                object : GitHubCredential {
+                    override suspend fun token(): String = token
+
+                    override suspend fun refused(token: String) {
+                        refused += token
+                    }
+                }
+            val error = GitPush(workDir, url, credential, env, git = wrapper.toString()).push(first, "loop/k1").exceptionOrNull()
 
             assertIs<DeliveryError.Rejected>(error)
             assertTrue("Authentication failed" in error.message!!, error.message)
             assertFalse(token in error.message!!, "the message shows the token")
+            assertEquals(listOf(token), refused, "op-07: the credential drops the token git was refused")
         }
 
     @Test

@@ -45,6 +45,8 @@ class CommentAnswers(
     private val redact: (String) -> String,
     /** Logs one warning of the wait, such as a thread that cannot be read. */
     private val warn: (Wait.Ask, String) -> Unit = { _, _ -> },
+    /** `channel.approvers`, mentioned in the anchor so GitHub notifies them (op-07); null for the token's owner. */
+    private val approvers: List<String>? = null,
 ) {
     /**
      * Posts the anchor of [wait], which has none (op-01): the question as Loop posted it with how to answer. The wait
@@ -52,7 +54,7 @@ class CommentAnswers(
      * marked so, is tried again on the next tick. Null when the store changed since the read, which wins.
      */
     suspend fun anchor(wait: Wait.Ask): Wait.Ask? {
-        val text = redact(Asks.anchorText(wait.question)).trim()
+        val text = redact(Asks.anchorText(wait.question, approvers)).trim()
         val posted = guarded { post(wait, text) }
         val comment = posted.getOrNull()
         if (comment != null) return wait.anchored(comment).takeIf { replace(wait, it) }

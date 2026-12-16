@@ -73,41 +73,44 @@ class RequestCommentsTest {
     /** The times the thread was read. */
     private var threadReads = 0
 
-    private fun channel(timeout: Duration = ApprovalRequest.DEFAULT_TIMEOUT) =
-        RequestComments(
-            timeout = { timeout },
-            events = { projectId, since ->
-                reads += since
-                Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
-            },
-            answers = RequestAnswers(transaction, clock),
-            clock = clock,
-            record = { request, definition, data ->
-                recordFailure?.let { failure -> throw failure }
-                store +=
-                    definition.event(
-                        ts = clock.now(),
-                        projectId = request.projectId,
-                        data = data,
-                        runId = RunId("r2"),
-                        issueId = request.issueId,
-                        issueIdentifier = request.identifier,
-                        attemptId = request.attemptId,
-                    )
-                Result.success(Unit)
-            },
-            post = { _, text ->
-                postFailure?.let { Result.failure(it) } ?: run {
-                    posted += text
-                    val id = nextId++
-                    val comment = PostedComment(id.toString(), github + (id - 1000).minutes)
-                    ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
-                    Result.success(comment)
-                }
-            },
-            redact = { it.replace("ghp_secret", "[REDACTED]") },
-            warn = { warnings += it },
-        )
+    private fun channel(
+        timeout: Duration = ApprovalRequest.DEFAULT_TIMEOUT,
+        approvers: List<String>? = null,
+    ) = RequestComments(
+        timeout = { timeout },
+        approvers = { _ -> approvers },
+        events = { projectId, since ->
+            reads += since
+            Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
+        },
+        answers = RequestAnswers(transaction, clock),
+        clock = clock,
+        record = { request, definition, data ->
+            recordFailure?.let { failure -> throw failure }
+            store +=
+                definition.event(
+                    ts = clock.now(),
+                    projectId = request.projectId,
+                    data = data,
+                    runId = RunId("r2"),
+                    issueId = request.issueId,
+                    issueIdentifier = request.identifier,
+                    attemptId = request.attemptId,
+                )
+            Result.success(Unit)
+        },
+        post = { _, text ->
+            postFailure?.let { Result.failure(it) } ?: run {
+                posted += text
+                val id = nextId++
+                val comment = PostedComment(id.toString(), github + (id - 1000).minutes)
+                ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
+                Result.success(comment)
+            }
+        },
+        redact = { it.replace("ghp_secret", "[REDACTED]") },
+        warn = { warnings += it },
+    )
 
     private val comments = channel()
 
@@ -613,5 +616,16 @@ class RequestCommentsTest {
             assertFalse(comments.claims(project, "26", "loop: approve 99999999"))
             assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e please"))
             assertFalse(comments.claims(project, "26", "loop: use the mirror"))
+        }
+
+    @Test
+    fun `op-07 the anchor mentions the approvers after Loop's replies and before the agent's reason`() =
+        runTest {
+            channel(approvers = listOf("alice", "bob")).anchor(asked())
+
+            val text = posted.single()
+            val mention = text.indexOf("For the approvers: @alice, @bob.")
+            assertTrue(mention > text.indexOf("With no answer by then the request is denied."), text)
+            assertTrue(mention < text.indexOf("The agent's reason"), text)
         }
 }

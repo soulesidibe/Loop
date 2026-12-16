@@ -76,6 +76,11 @@ class RequestComments(
     private val warn: (String) -> Unit = {},
     /** How long a request waits for an answer, `approvals.timeout_minutes`: with [STALE_AFTER], how far back to read. */
     private val timeout: () -> Duration = { ApprovalRequest.DEFAULT_TIMEOUT },
+    /**
+     * The approvers an anchor on the issue of the id given mentions so GitHub notifies them (op-07): `channel.approvers`
+     * as now written when the tracker posts as a GitHub App, else none.
+     */
+    private val approvers: (String) -> List<String>? = { null },
 ) {
     private val lock = Mutex()
 
@@ -191,7 +196,7 @@ class RequestComments(
         if (request.id in anchors || !request.pending || request.timedOut(now)) return
         // Posted before and not recorded: record it again, never post a second anchor.
         unrecorded[request.id]?.let { (_, comment) -> return recordAnchor(request, comment) }
-        val posted = guarded { post(request, redact(anchorText(request)).trim()) }
+        val posted = guarded { post(request, redact(anchorText(request, approvers(request.issueId))).trim()) }
         val comment = posted.getOrNull()
         if (comment != null) return recordAnchor(request, comment)
         if (!anchorFailed.add(request.id)) return
@@ -451,14 +456,19 @@ class RequestComments(
          * The anchor of [request], as Loop posts it on its issue: the request id, the action, the two replies that decide
          * it, the deadline, then the agent's reason. What the agent supplied is one printable line, the reason cut, as the
          * notice shows it, and set in a code span ([inert]), so no markdown, HTML, link or mention of it renders: a reason
-         * cannot hide Loop's replies or show other ones. The replies come before the reason all the same.
+         * cannot hide Loop's replies or show other ones. The replies come before the reason all the same, and so does the
+         * line that mentions [approvers] when they are written (op-07).
          */
-        fun anchorText(request: ApprovalRequest): String =
+        fun anchorText(
+            request: ApprovalRequest,
+            approvers: List<String>? = null,
+        ): String =
             "Approval request ${request.id}: the agent asks for ${what(request)}.\n\n" +
                 "To approve, reply with exactly `$PREFIX approve ${request.id}`. To deny, reply with `$PREFIX deny ${request.id}`, " +
                 "followed by your reason if you want. Any other reply decides nothing.\n\n" +
                 "Deadline: ${request.deadline}, ${request.timeoutMinutes} minutes after the request, on Loop's clock. " +
                 "With no answer by then the request is denied.\n\n" +
+                ApproverMentions.line(approvers)?.let { "$it\n\n" }.orEmpty() +
                 "The agent's reason, as it wrote it: ${inert(shown(request.reason))}"
 
         private const val PREFIX = CommentAnswers.PREFIX

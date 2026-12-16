@@ -217,7 +217,7 @@ class GitHubPullRequests(
     /**
      * The conversation of pull request [number] (op-03), the comments of the issue of the same number, oldest first,
      * never its review comments or reviews; see [GitHubComments.read]. Loop posts nothing there, so only [LoopMarker]
-     * marks a comment as Loop's.
+     * and the bot login of a GitHub App (op-07) mark a comment as Loop's.
      */
     suspend fun conversation(number: Long): List<ThreadComment> =
         GitHubComments.read(
@@ -225,6 +225,24 @@ class GitHubPullRequests(
             URI("${client.apiUrl}/repos/$owner/$repo/issues/$number/comments?per_page=${GitHubComments.PAGE_SIZE}"),
             client.apiUrl,
         ) { false }
+
+    /**
+     * Asks [logins] to review pull request [number] (op-07), `POST .../pulls/{number}/requested_reviewers`, sent once,
+     * only when the client posts as a GitHub App: its pull requests are the App's bot's, so none of [logins] is their
+     * author, whom GitHub refuses as a reviewer. False with no request for a token, or when [logins] hold none. A login
+     * GitHub refuses, such as one with no access to the repository, fails with [TrackerError.Status].
+     */
+    suspend fun requestReviewers(
+        number: Long,
+        logins: List<String>,
+    ): Boolean {
+        val reviewers = logins.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        if (reviewers.isEmpty() || client.botLogin() == null) return false
+        val url = URI("$pullsPath/$number/requested_reviewers")
+        val body = JsonObject(mapOf("reviewers" to JsonArray(reviewers.map(::JsonPrimitive)))).toString()
+        client.send("POST", url, absent = emptySet(), body = body)
+        return true
+    }
 
     /** The login of the token's account (op-03), the default approver, asked once and kept. */
     suspend fun tokenOwner(): String {

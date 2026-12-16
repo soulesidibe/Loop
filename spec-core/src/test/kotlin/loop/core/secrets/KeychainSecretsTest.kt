@@ -585,14 +585,14 @@ class KeychainSecretsTest {
     }
 
     @Test
-    fun `store refuses a value over 1024 bytes and a command line over 2048, before any security runs`() {
-        val long = "ghp_" + "a".repeat(1021)
+    fun `store refuses a value over 1800 bytes and a command line over 2048, before any security runs`() {
+        val long = "ghp_" + "a".repeat(1797)
         val longService = "loop-" + "s".repeat(1100)
 
         val tooLong = keychain().store("loop-new", long).exceptionOrNull()
         val tooLongLine = keychain().store(longService, "ghp_" + "a".repeat(1000)).exceptionOrNull()
 
-        assertEquals("the value of loop-new is 1025 bytes, over the limit of 1024", tooLong?.message)
+        assertEquals("the value of loop-new is 1801 bytes, over the limit of 1800", tooLong?.message)
         assertTrue(
             tooLongLine?.message.orEmpty().startsWith("the command that stores $longService is ") &&
                 tooLongLine?.message.orEmpty().endsWith(" bytes, over the limit of 2048 that security -i reads safely"),
@@ -619,5 +619,15 @@ class KeychainSecretsTest {
 
         assertEquals("KeychainValues(loop-token)", values.toString())
         assertEquals(mapOf("keychain:loop-token" to value), values.asSecrets())
+    }
+
+    @Test
+    fun `op-07 fits says ahead whether an App key of a given size fits one line, with the file's path`() {
+        assertTrue(keychain().fits("github-app-" + "x".repeat(34), 1700))
+        assertFalse(keychain().fits("github-app-x", KeychainSecrets.MAX_VALUE_BYTES + 1))
+        val deep = root.resolve("d".repeat(200)).resolve("e".repeat(200)).resolve("loop.keychain-db")
+        assertFalse(
+            KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), file = deep).fits("github-app-x", 1700),
+        )
     }
 }

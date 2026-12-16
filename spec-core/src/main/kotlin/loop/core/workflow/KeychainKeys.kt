@@ -23,36 +23,43 @@ object KeychainKeys {
         text: String,
         service: String,
     ): Result<List<String>> =
+        scalars(text).map { values -> values.filterValues { KeychainReference.serviceOf(it) == service }.keys.toList() }
+
+    /**
+     * op-07: every scalar of the front matter of [text] by its key, written with dots and list indexes as in [naming], in
+     * the order written, or a failure saying why the front matter could not be read as YAML. `loop github-app create`
+     * reads the tracker's repository and keys from it, past the workflow's other problems.
+     */
+    fun scalars(text: String): Result<Map<String, String>> =
         runCatching {
             val lines = text.lines()
-            if (lines.firstOrNull()?.trim() != FENCE) return@runCatching emptyList()
+            if (lines.firstOrNull()?.trim() != FENCE) return@runCatching emptyMap()
             val end = lines.drop(1).indexOfFirst { it.trim() == FENCE }
             if (end < 0) throw IllegalArgumentException("its front matter has no closing $FENCE")
             val frontMatter = lines.subList(1, end + 1).joinToString("\n")
-            if (frontMatter.isBlank()) return@runCatching emptyList()
+            if (frontMatter.isBlank()) return@runCatching emptyMap()
             val root =
                 try {
                     Yaml.default.parseToYamlNode(frontMatter)
                 } catch (e: RuntimeException) {
                     throw IllegalArgumentException("its front matter is not valid YAML")
                 }
-            buildList { collect(root, "", service, this) }
+            linkedMapOf<String, String>().also { collect(root, "", it) }
         }
 
     private fun collect(
         node: YamlNode,
         path: String,
-        service: String,
-        keys: MutableList<String>,
+        values: MutableMap<String, String>,
     ) {
         when (node) {
             is YamlMap ->
                 node.entries.forEach { (key, value) ->
-                    collect(value, if (path.isEmpty()) key.content else "$path.${key.content}", service, keys)
+                    collect(value, if (path.isEmpty()) key.content else "$path.${key.content}", values)
                 }
-            is YamlList -> node.items.forEachIndexed { index, item -> collect(item, "$path[$index]", service, keys) }
-            is YamlTaggedNode -> collect(node.innerNode, path, service, keys)
-            is YamlScalar -> if (KeychainReference.serviceOf(node.content) == service) keys += path
+            is YamlList -> node.items.forEachIndexed { index, item -> collect(item, "$path[$index]", values) }
+            is YamlTaggedNode -> collect(node.innerNode, path, values)
+            is YamlScalar -> values[path] = node.content
             else -> Unit
         }
     }

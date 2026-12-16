@@ -6,13 +6,14 @@ import java.net.URISyntaxException
 
 /**
  * The `tracker.provider` settings of the `github` tracker, see `docs/plugins/tracker-github.md`.
- * [token] is the resolved secret; [tokenEnvName] is the variable it came from, null for a literal.
- * [toString] never shows the token.
+ * [token] is the resolved secret; [tokenEnvName] is the variable it came from, null for a literal. op-07: with [app]
+ * Loop posts as a GitHub App instead, and [token] is null; exactly one of them is set.
+ * [toString] never shows the token or the App's key.
  */
 data class GitHubTrackerSettings(
     val owner: String,
     val repo: String,
-    val token: String,
+    val token: String?,
     val apiUrl: URI = DEFAULT_API_URL,
     /** Labels every issue in scope carries, as written; GitHub compares them case insensitively. */
     val scopeLabels: List<String> = emptyList(),
@@ -29,11 +30,17 @@ data class GitHubTrackerSettings(
      * App installation token, see [GitHubTokenShape]. False by default.
      */
     val allowClassicToken: Boolean = false,
+    /** op-07: `app_client_id` and `app_private_key`, the GitHub App Loop posts as, null when it posts with [token]. */
+    val app: GitHubAppSettings? = null,
 ) {
+    init {
+        require((token == null) != (app == null)) { "the github tracker posts either with a token or as a GitHub App" }
+    }
+
     override fun toString(): String =
         "GitHubTrackerSettings(repo=$owner/$repo, apiUrl=$apiUrl, scopeLabels=$scopeLabels, handoffLabels=$handoffLabels, " +
             "trustedAssociations=$trustedAssociations, allowClassicToken=$allowClassicToken, " +
-            "token=${tokenEnvName?.let { "\$$it" } ?: "literal"})"
+            (app?.let { "app=$it)" } ?: "token=${tokenEnvName?.let { "\$$it" } ?: "literal"})")
 
     companion object {
         val DEFAULT_API_URL: URI = URI("https://api.github.com")
@@ -76,11 +83,13 @@ data class GitHubTrackerSettings(
             val repoMatch =
                 REPO.matchEntire(repoValue.trim())
                     ?: throw GitHubConfigError.Invalid("tracker.provider.repo must be owner/name, got \"$repoValue\"")
-            val (token, tokenEnvName) = token(provider["token"], env)
+            val app = app(provider, env)
+            val (token, tokenEnvName) = if (app == null) token(provider["token"], env) else null to null
             return GitHubTrackerSettings(
                 owner = repoMatch.groupValues[1],
                 repo = repoMatch.groupValues[2],
                 token = token,
+                app = app,
                 apiUrl = apiUrl(provider["api_url"]),
                 scopeLabels = labels(provider["labels"]),
                 tokenEnvName = tokenEnvName,
@@ -90,13 +99,68 @@ data class GitHubTrackerSettings(
             )
         }
 
+        /**
+         * op-07: the GitHub App of `app_client_id` and `app_private_key`, null when neither is written. Both are needed,
+         * and `token` is refused beside them, so it is clear which identity Loop posts as. The key is a literal or a
+         * whole `$NAME`, like `token`, and must hold an RSA private key, see [GitHubAppKey.parse].
+         */
+        private fun app(
+            provider: Map<String, Any?>,
+            env: Map<String, String>,
+        ): GitHubAppSettings? {
+            val clientValue = provider[APP_CLIENT_ID]
+            val keyValue = provider[APP_PRIVATE_KEY]
+            if (clientValue == null && keyValue == null) return null
+            if (provider["token"] != null) {
+                throw GitHubConfigError.Invalid(
+                    "tracker.provider.token and tracker.provider.$APP_CLIENT_ID are both set, keep the token to post with it or " +
+                        "the App keys to post as a GitHub App",
+                )
+            }
+            val clientId =
+                (clientValue as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: throw GitHubConfigError.Invalid(
+                        "tracker.provider.$APP_CLIENT_ID is required beside $APP_PRIVATE_KEY, give the client id of the GitHub App",
+                    )
+            if (!CLIENT_ID.matches(clientId)) {
+                throw GitHubConfigError.Invalid("tracker.provider.$APP_CLIENT_ID must hold only letters and digits, got \"$clientId\"")
+            }
+            val written =
+                (keyValue as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: throw GitHubConfigError.MissingSecret(
+                        "tracker.provider.$APP_PRIVATE_KEY is required beside $APP_CLIENT_ID, give the private key of the GitHub App",
+                    )
+            val name = ENV_REF.matchEntire(written)?.groupValues?.get(1)
+            val text =
+                if (name == null) {
+                    written
+                } else {
+                    val resolved =
+                        env[name]
+                            ?: throw GitHubConfigError.MissingSecret("tracker.provider.$APP_PRIVATE_KEY uses \$$name, which is not set")
+                    if (resolved.isBlank()) {
+                        throw GitHubConfigError.MissingSecret("tracker.provider.$APP_PRIVATE_KEY uses \$$name, which is empty")
+                    }
+                    resolved
+                }
+            val key =
+                GitHubAppKey.parse(text)
+                    ?: throw GitHubConfigError.Invalid(
+                        "tracker.provider.$APP_PRIVATE_KEY " + (name?.let { "uses \$$it, which " } ?: "") +
+                            "holds no RSA private key, give the key GitHub made for the App",
+                    )
+            return GitHubAppSettings(clientId, key, name)
+        }
+
         private fun token(
             value: Any?,
             env: Map<String, String>,
         ): Pair<String, String?> {
             val written =
                 (value as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: throw GitHubConfigError.MissingSecret("tracker.provider.token is required")
+                    ?: throw GitHubConfigError.MissingSecret(
+                        "tracker.provider.token is required, or $APP_CLIENT_ID and $APP_PRIVATE_KEY to post as a GitHub App",
+                    )
             val name = ENV_REF.matchEntire(written)?.groupValues?.get(1)
             if (name == null) {
                 if (!usable(written)) {
@@ -222,12 +286,31 @@ data class GitHubTrackerSettings(
         val AUTHOR_ASSOCIATIONS: List<String> =
             listOf("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE")
 
+        /** op-07: the keys of the GitHub App Loop posts as. */
+        const val APP_CLIENT_ID: String = "app_client_id"
+        const val APP_PRIVATE_KEY: String = "app_private_key"
+
+        /** A GitHub App's client id, such as `Iv23li...`, or its numeric App id. */
+        internal val CLIENT_ID = Regex("[A-Za-z0-9]+")
+
         /** GitHub owner and repository names: letters, digits, `-`, `_` and `.`. */
         private val REPO = Regex("([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 
         /** A whole value `$NAME`, the same rule as the core `$VAR` paths (plan D3). */
         private val ENV_REF = Regex("\\$([A-Za-z_][A-Za-z0-9_]*)")
     }
+}
+
+/**
+ * op-07: the GitHub App the tracker posts as: its [clientId] and private [key]. [keyEnvName] is the variable the key came
+ * from, null for a literal or a keychain item. [toString] never shows the key.
+ */
+data class GitHubAppSettings(
+    val clientId: String,
+    val key: GitHubAppKey,
+    val keyEnvName: String? = null,
+) {
+    override fun toString(): String = "GitHubAppSettings(clientId=$clientId, key=${keyEnvName?.let { "\$$it" } ?: "set"})"
 }
 
 /** A `tracker.provider` setting the `github` tracker cannot use, with its spec 11.4 [category]. */

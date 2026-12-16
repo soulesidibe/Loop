@@ -108,6 +108,10 @@ class PullRequestDelivery(
     private val redactor: Redactor,
     private val clock: Clock,
     private val io: CoroutineContext = EmptyCoroutineContext,
+    /** `channel.approvers`, asked to review each pull request Loop opens (op-07); null for none. */
+    private val approvers: List<String>? = null,
+    /** Logs one warning, such as a review request the provider refused. */
+    private val warn: (String) -> Unit = {},
     private val record: suspend (definition: EventDefinition, data: Map<String, String>) -> Unit,
 ) {
     /**
@@ -203,8 +207,29 @@ class PullRequestDelivery(
         result.onSuccess { pullRequest ->
             val definition = if (pullRequest.created) PullRequestOpened else PullRequestUpdated
             record(definition, mapOf(Delivery.NUMBER to pullRequest.number.toString(), Delivery.URL to pullRequest.url))
+            if (pullRequest.created) requestReview(pullRequest)
         }
         return result
+    }
+
+    /**
+     * Asks the approvers to review the pull request Loop just opened (op-07), so GitHub notifies them when Loop posts as
+     * a GitHub App. Once, never on an update, and never a failed step: the pull request is open, so a refusal, such as an
+     * approver with no access to the repository, is a warning only.
+     */
+    private suspend fun requestReview(pullRequest: PullRequest) {
+        val logins = approvers?.takeIf { it.isNotEmpty() } ?: return
+        val failure =
+            try {
+                withContext(io) { executor.requestReviewers(pullRequest.number, logins) }.exceptionOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            }
+        failure?.let {
+            warn(redactor.redact("cannot ask the approvers to review pull request #${pullRequest.number}: ${it.message ?: it}"))
+        }
     }
 
     /** The comment step: the URL of [pullRequest] on the issue, unless an earlier try commented it. The URL commented. */

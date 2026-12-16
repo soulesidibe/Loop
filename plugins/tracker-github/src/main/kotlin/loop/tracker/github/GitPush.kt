@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import loop.api.BranchName
 import loop.api.DeliveryError
+import loop.api.TrackerError
 import java.io.IOException
 import java.net.URI
 import java.nio.file.Files
@@ -47,12 +48,27 @@ import kotlin.time.Duration.Companion.minutes
 class GitPush(
     private val projectDir: Path,
     private val url: URI,
-    private val token: String,
+    /** op-07: the token of each git run that reaches [url], read right before it starts, a GitHub App's current one. */
+    private val credential: GitHubCredential,
     private val env: Map<String, String> = System.getenv(),
     private val git: String = "git",
     private val timeout: Duration = DEFAULT_TIMEOUT,
     private val startProcess: (ProcessBuilder) -> Process = { it.start() },
 ) {
+    /** A push with the fixed [token]. */
+    constructor(
+        projectDir: Path,
+        url: URI,
+        token: String,
+        env: Map<String, String> = System.getenv(),
+        git: String = "git",
+        timeout: Duration = DEFAULT_TIMEOUT,
+        startProcess: (ProcessBuilder) -> Process = { it.start() },
+    ) : this(projectDir, url, GitHubToken(token), env, git, timeout, startProcess)
+
+    /** Every token a git run of this push was given, so [scrub] hides each one, an App's older ones too. */
+    private val tokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     init {
         require(isPushUrl(url)) { "url must be https://<host>/<owner>/<repo>.git, http only for a loopback host, got \"$url\"" }
     }
@@ -113,7 +129,7 @@ class GitPush(
                 val shown = GitHubClient.short(base.map { if (it.isISOControl()) '?' else it }.joinToString(""))
                 throw DeliveryError.Rejected("\"$shown\" is not a branch name Loop fetches. Nothing was fetched")
             }
-            checkToken("Nothing was fetched")
+            token("Nothing was fetched")
             val objects = objects()
             val sha =
                 fetchLock(objects).withLock {
@@ -134,11 +150,27 @@ class GitPush(
             Result.failure(e)
         }
 
-    /** Fails when the token could break a credential helper's answer; [nothing] ends the message. */
-    private fun checkToken(nothing: String) {
+    /**
+     * The token to give git now. Fails when it could break a credential helper's answer, and, op-07, when a GitHub App
+     * cannot give one: rejected when GitHub refused, unavailable when it could not be reached or held requests; [nothing]
+     * ends the message.
+     */
+    private suspend fun token(nothing: String): String {
+        val token =
+            try {
+                credential.token()
+            } catch (e: TrackerError.Status) {
+                // op-07: a 5xx answer passes with time, like the delivery's own requests (GitHubDelivery.deliveryError).
+                if (e.status >= SERVER_ERROR) throw DeliveryError.Unavailable("Cannot get a token: ${e.message}. $nothing", e)
+                throw DeliveryError.Rejected("${e.message}. $nothing", e)
+            } catch (e: TrackerError) {
+                throw DeliveryError.Unavailable("Cannot get a token: ${e.message}. $nothing", e)
+            }
         if (token.any { it.isWhitespace() || it.isISOControl() }) {
             throw DeliveryError.Rejected("The token holds whitespace or a control character. $nothing")
         }
+        tokens += token
+        return token
     }
 
     /**
@@ -223,7 +255,7 @@ class GitPush(
                     "+refs/heads/$base:$FETCHED_REF",
                 )
         val outcome =
-            when (val result = run(args, repository.parent, isolated = true, withToken = true)) {
+            when (val result = run(args, repository.parent, isolated = true, tokenFor = "Nothing was fetched")) {
                 is Outcome.Failed -> throw DeliveryError.Unavailable("Cannot fetch $base from $url: ${result.reason}")
                 is Outcome.Exited -> result
             }
@@ -231,8 +263,10 @@ class GitPush(
             outcome.code == 0 -> Unit
             MISSING_REF.containsMatchIn(outcome.stderr) ->
                 throw DeliveryError.Rejected("$url has no branch $base: ${outcome.output()}")
-            AUTH_FAILURE.containsMatchIn(outcome.stderr) ->
+            AUTH_FAILURE.containsMatchIn(outcome.stderr) -> {
+                outcome.token?.let { credential.refused(it) }
                 throw DeliveryError.Rejected("$url did not accept the token for a fetch of $base: ${outcome.output()}")
+            }
             else -> throw DeliveryError.Unavailable("Cannot fetch $base from $url, git exited ${outcome.code}: ${outcome.output()}")
         }
         val read = run(listOf(gitDir) + pins() + listOf("rev-parse", "--verify", "-q", FETCHED_REF), repository.parent, isolated = true)
@@ -326,7 +360,7 @@ class GitPush(
         branch: String,
     ) {
         if (!COMMIT_ID.matches(sha)) throw DeliveryError.Rejected("\"$sha\" is not a full commit id. Nothing was pushed")
-        checkToken("Nothing was pushed")
+        token("Nothing was pushed")
         val tip =
             when (val outcome = run(listOf("rev-parse", "--verify", "-q", "refs/heads/$branch"), projectDir)) {
                 is Outcome.Failed -> throw DeliveryError.Unavailable("Cannot read the branch $branch: ${outcome.reason}")
@@ -430,40 +464,61 @@ class GitPush(
             listOf("--git-dir=$repository") + pins() + credentialArgs(host, url.scheme) +
                 listOf("push", "--no-verify", "--porcelain", url.toString(), "$sha:refs/heads/$branch")
         val outcome =
-            when (val result = run(args, repository.parent, isolated = true, withToken = true)) {
+            when (val result = run(args, repository.parent, isolated = true, tokenFor = "Nothing was pushed")) {
                 is Outcome.Failed -> throw DeliveryError.Unavailable("Cannot push $branch to $url: ${result.reason}")
                 is Outcome.Exited -> result
             }
         val refused = outcome.stdout.lines().any { it.startsWith("!\t") }
         when {
             outcome.code == 0 && !refused -> Unit
-            refused -> throw DeliveryError.Rejected("$url refused the push of $branch: ${outcome.output()}")
-            AUTH_FAILURE.containsMatchIn(outcome.stderr) ->
+            refused -> {
+                val hint = workflowsHint(outcome)
+                // op-07: a token minted before the App got the Workflows permission lacks it; the next push gets a new one.
+                if (hint.isNotEmpty()) outcome.token?.let { credential.refused(it) }
+                throw DeliveryError.Rejected("$url refused the push of $branch: ${outcome.output()}$hint")
+            }
+            AUTH_FAILURE.containsMatchIn(outcome.stderr) -> {
+                outcome.token?.let { credential.refused(it) }
                 throw DeliveryError.Rejected("$url did not accept the token for $branch: ${outcome.output()}")
+            }
             else -> throw DeliveryError.Unavailable("Cannot push $branch to $url, git exited ${outcome.code}: ${outcome.output()}")
         }
     }
+
+    /**
+     * op-07: what to do when GitHub refused the push because the GitHub App has no Workflows permission, which a change
+     * under `.github/workflows` needs; empty for any other refusal. `loop github-app create` does not ask for it.
+     */
+    private fun workflowsHint(outcome: Outcome.Exited): String =
+        if (APP_WORKFLOWS_REFUSED.containsMatchIn(outcome.stdout + "\n" + outcome.stderr)) {
+            ". The GitHub App may not change files under .github/workflows: give it Workflows read and write in its " +
+                "settings, Permissions and events, then accept the new permission on its installation"
+        } else {
+            ""
+        }
 
     /** Loop's settings for every git process of the push, see [pins]. */
     private fun pins(): List<String> = pins(url.scheme)
 
     /**
      * Runs git with [args] in [cwd] with [minimalEnv], no prompt and no lazy fetch. [isolated] adds no user or system config, for
-     * the push repository; the token variable is in the environment only when [withToken].
+     * the push repository; the token variable is in the environment only when [tokenFor] is set, the end of the message
+     * that says nothing happened when no token can be had.
      */
     private suspend fun run(
         args: List<String>,
         cwd: Path,
         isolated: Boolean = false,
-        withToken: Boolean = false,
-    ): Outcome =
-        withContext(Dispatchers.IO) {
+        tokenFor: String? = null,
+    ): Outcome {
+        val token = tokenFor?.let { token(it) }
+        return withContext(Dispatchers.IO) {
             val builder = ProcessBuilder(listOf(git) + args).directory(cwd.toFile())
             builder.environment().clear()
             builder.environment().putAll(minimalEnv(env))
             builder.environment()["GIT_TERMINAL_PROMPT"] = "0"
             if (isolated) builder.environment().putAll(NO_CONFIG_FILES)
-            if (withToken) builder.environment()[TOKEN_VARIABLE] = token
+            if (token != null) builder.environment()[TOKEN_VARIABLE] = token
             // bl-246: last. A promisor an agent writes in the project's config from its worktree never runs as the operator.
             builder.environment()["GIT_NO_LAZY_FETCH"] = "1"
             val process =
@@ -481,11 +536,12 @@ class GitPush(
                     stop(process)
                     return@withContext Outcome.Failed("git did not finish within $timeout")
                 }
-                Outcome.Exited(process.exitValue(), scrub(stdout.await().getOrThrow()), scrub(stderr.await().getOrThrow()))
+                Outcome.Exited(process.exitValue(), scrub(stdout.await().getOrThrow()), scrub(stderr.await().getOrThrow()), token)
             } finally {
                 if (process.isAlive) stop(process)
             }
         }
+    }
 
     // Keep a reader failure in its result so stopping git cannot fail the timeout's coroutine scope.
     private fun readOutput(stream: java.io.InputStream): Result<String> =
@@ -501,15 +557,19 @@ class GitPush(
         process.destroyForcibly()
     }
 
-    /** [text] with the token replaced, in case a remote or a helper echoes it. */
-    private fun scrub(text: String): String = if (token.isEmpty()) text else text.replace(token, "<token>")
+    /** [text] with every token given to git replaced, in case a remote or a helper echoes one. */
+    private fun scrub(text: String): String = tokens.filter { it.isNotEmpty() }.fold(text) { acc, token -> acc.replace(token, "<token>") }
 
     private sealed interface Outcome {
         data class Exited(
             val code: Int,
             val stdout: String,
             val stderr: String,
+            /** The token git was given, null when none. */
+            val token: String? = null,
         ) : Outcome {
+            override fun toString(): String = "Exited(code=$code)"
+
             /** Git's first lines, each cut short: refused refs first, then stderr without hints, then the rest of stdout. */
             fun output(): String {
                 val (refused, other) = stdout.lines().partition { it.startsWith("!\t") }
@@ -540,6 +600,8 @@ class GitPush(
 
         /** The variable that holds the token in the environment of the push and of the helpers git starts for it, nowhere else. */
         internal const val TOKEN_VARIABLE: String = "LOOP_DELIVERY_TOKEN"
+
+        private const val SERVER_ERROR = 500
 
         /**
          * The host git asks credentials for when it pushes to the GitHub whose API is at [apiUrl]: `api.github.com`
@@ -726,6 +788,9 @@ class GitPush(
         private const val SHA256_LENGTH = 64
 
         private val COMMIT_ID = Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+
+        /** op-07: GitHub's reason when a GitHub App with no Workflows permission pushes a change of a workflow file. */
+        private val APP_WORKFLOWS_REFUSED = Regex("refusing to allow a GitHub App to create or update workflow", RegexOption.IGNORE_CASE)
 
         /** What git and GitHub print when the token is refused or lacks access. */
         private val AUTH_FAILURE =

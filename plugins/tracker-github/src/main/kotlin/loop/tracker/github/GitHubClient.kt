@@ -24,21 +24,44 @@ import kotlin.time.Instant
 class GitHubClient(
     /** The API root, such as `https://api.github.com`, with no trailing `/`. */
     val apiUrl: URI,
-    token: String,
+    /** op-07: the token each request carries, read right before it is sent, so a GitHub App's hourly token is current. */
+    private val credential: GitHubCredential,
     private val transport: GitHubTransport = JdkGitHubTransport(),
     private val clock: Clock = Clock.System,
     /** The rate limit hold of this client's origin and token, its own unless [GitHubClients] shares one (m4-48). */
     private val hold: RateLimitHold = RateLimitHold(clock),
 ) {
-    private val headers =
-        mapOf(
-            "Authorization" to "Bearer $token",
-            "Accept" to "application/vnd.github+json",
-            "X-GitHub-Api-Version" to API_VERSION,
-            "User-Agent" to USER_AGENT,
-        )
+    /** A client that sends the fixed [token]. */
+    constructor(
+        apiUrl: URI,
+        token: String,
+        transport: GitHubTransport = JdkGitHubTransport(),
+        clock: Clock = Clock.System,
+        hold: RateLimitHold = RateLimitHold(clock),
+    ) : this(apiUrl, GitHubToken(token), transport, clock, hold)
 
-    private val writeHeaders = headers + ("Content-Type" to "application/json")
+    /**
+     * op-07: the login of the GitHub App this client writes as, `<slug>[bot]`, read once from `GET /app`; null for a
+     * token, whose account is a person.
+     */
+    suspend fun botLogin(): String? = (credential as? GitHubAppAuth)?.botLogin()
+
+    /** op-07: true when this client sends a GitHub App's tokens, known with no request. */
+    val postsAsApp: Boolean get() = credential is GitHubAppAuth
+
+    private fun headers(
+        token: String,
+        write: Boolean,
+    ): Map<String, String> {
+        val headers =
+            mapOf(
+                "Authorization" to "Bearer $token",
+                "Accept" to "application/vnd.github+json",
+                "X-GitHub-Api-Version" to API_VERSION,
+                "User-Agent" to USER_AGENT,
+            )
+        return if (write) headers + ("Content-Type" to "application/json") else headers
+    }
 
     /**
      * Sends one request, once: a write with its JSON [body] is never retried here. The response on a success, null
@@ -64,12 +87,16 @@ class GitHubClient(
         body: String? = null,
     ): GitHubResponse {
         val ticket = hold.ticket()
+        val token = credential.token()
+        val headers = headers(token, write = body != null)
         val response =
             try {
-                transport.send(method, url, if (body == null) headers else writeHeaders, body)
+                transport.send(method, url, headers, body)
             } catch (e: IOException) {
                 throw TrackerError.Unavailable(e)
             }
+        // op-07: a GitHub App's token GitHub no longer takes, revoked by a reinstall, is not sent again.
+        if (response.status == UNAUTHORIZED) credential.refused(token)
         val remaining = response.header("x-ratelimit-remaining")?.trim()
         val reset =
             response
@@ -106,6 +133,7 @@ class GitHubClient(
         const val USER_AGENT: String = "loop"
 
         private val SUCCESS = 200..299
+        private const val UNAUTHORIZED = 401
 
         /** GitHub asks to wait at least a minute after a secondary rate limit that names no time. */
         private val SECONDARY_LIMIT_WAIT = 60.seconds
