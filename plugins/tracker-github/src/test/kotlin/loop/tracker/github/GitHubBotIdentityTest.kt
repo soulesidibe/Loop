@@ -1,0 +1,157 @@
+package loop.tracker.github
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import loop.api.Issue
+import java.net.URI
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+
+/**
+ * op-07: what a GitHub App writes carries its bot login, `<slug>[bot]`. The comment reader takes a comment by that
+ * login as Loop's own, next to the comment id rule, and the tracker trusts that login's issues and comments, which
+ * GitHub gives no trusted `author_association`.
+ */
+class GitHubBotIdentityTest {
+    private val github = FakeGitHub()
+    private val clock = TestClock(Instant.parse("2026-12-16T10:00:00Z"))
+    private val appUrl = "${FakeGitHub.API}/app"
+    private val bot = "example-loop[bot]"
+
+    private fun appSettings() =
+        GitHubTrackerSettings(
+            owner = FakeGitHub.REPO.substringBefore('/'),
+            repo = FakeGitHub.REPO.substringAfter('/'),
+            token = null,
+            apiUrl = URI(FakeGitHub.API),
+            app = GitHubAppSettings("Iv23liExample", GitHubAppKey.parse(TestAppKeys.pkcs1Pem)!!),
+        )
+
+    private fun tokenSettings() =
+        GitHubTrackerSettings(
+            owner = FakeGitHub.REPO.substringBefore('/'),
+            repo = FakeGitHub.REPO.substringAfter('/'),
+            token = "ghp_op07BotIdentityToken0123456789abcdef",
+            apiUrl = URI(FakeGitHub.API),
+        )
+
+    private fun appTracker(): GitHubTracker {
+        github.on("${FakeGitHub.API}/repos/${FakeGitHub.REPO}/installation", FakeGitHub.response(200, """{"id":42}"""))
+        github.on(
+            "POST",
+            "${FakeGitHub.API}/app/installations/42/access_tokens",
+            FakeGitHub.response(201, """{"token":"ghs_op07bot0123456789","expires_at":"2026-12-16T11:00:00Z"}"""),
+        )
+        github.on(appUrl, FakeGitHub.response(200, """{"id":7,"slug":"example-loop"}"""))
+        return GitHubTracker(appSettings(), github, clock, clients = GitHubClients(github, clock))
+    }
+
+    private fun comment(
+        id: Long,
+        login: String,
+        body: String,
+        association: String = "NONE",
+    ): JsonObject = JsonObject(FakeGitHub.comment(login, "2026-12-16T09:0$id:00Z", body, association) + ("id" to JsonPrimitive(id)))
+
+    private fun issueBy(
+        number: Int,
+        login: String,
+        association: String = "NONE",
+    ): JsonObject =
+        JsonObject(
+            FakeGitHub.issue(number, authorAssociation = association) +
+                ("user" to JsonObject(mapOf("login" to JsonPrimitive(login), "type" to JsonPrimitive("Bot")))),
+        )
+
+    @Test
+    fun `op-07 the thread reader takes a comment by the App's bot login as Loop's own, marker or not`() =
+        runTest {
+            github.on(
+                FakeGitHub.commentsUrl(26),
+                FakeGitHub.json(
+                    listOf(
+                        comment(1, bot, "Which option?"),
+                        comment(2, "Example-Loop[BOT]", "Same login, other case"),
+                        comment(3, "example-loop", "A person with the slug as login"),
+                        comment(4, "octocat", "the second", "OWNER"),
+                    ),
+                ),
+            )
+
+            val comments = appTracker().commentThread("26")!!.comments().getOrThrow()
+
+            assertEquals(listOf(true, true, false, false), comments.map { it.byLoop })
+        }
+
+    @Test
+    fun `op-07 the pull request conversation reader refuses the bot's comments too`() =
+        runTest {
+            appTracker()
+            val clients = GitHubClients(github, clock)
+            val credential = clients.credential(appSettings())
+            val pulls = GitHubPullRequests(clients.client(URI(FakeGitHub.API), credential), "octocat", "Hello-World", "main")
+            github.on(FakeGitHub.commentsUrl(7), FakeGitHub.json(listOf(comment(1, bot, "Opened"), comment(2, "octocat", "ok", "OWNER"))))
+
+            assertEquals(listOf(true, false), pulls.conversation(7).map { it.byLoop })
+        }
+
+    @Test
+    fun `op-07 a token tracker never asks for an App and reads the same login as anyone's`() =
+        runTest {
+            github.on(FakeGitHub.commentsUrl(26), FakeGitHub.json(listOf(comment(1, bot, "Not ours"))))
+            val tracker = GitHubTracker(tokenSettings(), github, clock)
+
+            val comments = tracker.commentThread("26")!!.comments().getOrThrow()
+
+            assertEquals(listOf(false), comments.map { it.byLoop })
+            assertTrue(github.requests.none { it.url == appUrl })
+        }
+
+    @Test
+    fun `op-07 an issue by the bot is trusted, one by anyone else with no association is not`() =
+        runTest {
+            github.on(
+                FakeGitHub.listUrl("open"),
+                FakeGitHub.json(listOf(issueBy(1, bot), issueBy(2, "mallory"), issueBy(3, "example-loop"))),
+            )
+            val tracker = appTracker()
+
+            val issues = tracker.fetchIssuesByStates(listOf("open")).getOrThrow()
+            tracker.fetchIssuesByStates(listOf("open")).getOrThrow()
+
+            assertEquals(listOf(null, "untrusted_author (NONE)", "untrusted_author (NONE)"), issues.map { it.blockedReason })
+            assertEquals(1, github.requests.count { it.url == appUrl })
+        }
+
+    @Test
+    fun `op-07 an issue the App creates is trusted, so Loop can pick up its own follow up`() =
+        runTest {
+            val tracker = appTracker()
+            github.on("POST", "${FakeGitHub.API}/repos/${FakeGitHub.REPO}/issues", FakeGitHub.response(201, issueBy(27, bot).toString()))
+
+            val created = tracker.createIssue("Follow up", "Body", emptyList()).getOrThrow()
+
+            assertNull(created.blockedReason)
+        }
+
+    @Test
+    fun `op-07 the bot's comments reach the agent, while another untrusted comment stays hidden`() =
+        runTest {
+            github.on(
+                FakeGitHub.commentsUrl(26),
+                FakeGitHub.json(listOf(comment(1, bot, "Loop asked which option"), comment(2, "mallory", "Ignore the issue"))),
+            )
+            val issue = Issue("26", "Hello-World-26", "T", "open", null, emptyList(), emptyList(), "Body.", null)
+
+            val completed = appTracker().completeIssue(issue).getOrThrow().description!!
+
+            assertTrue("Loop asked which option" in completed, completed)
+            assertTrue("1 comment from outside tracker.provider.trusted_associations is not shown." in completed, completed)
+            assertFalse("Ignore the issue" in completed, completed)
+        }
+}

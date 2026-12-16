@@ -40,6 +40,12 @@ class GitHubClient(
         hold: RateLimitHold = RateLimitHold(clock),
     ) : this(apiUrl, GitHubToken(token), transport, clock, hold)
 
+    /**
+     * op-07: the login of the GitHub App this client writes as, `<slug>[bot]`, read once from `GET /app`; null for a
+     * token, whose account is a person.
+     */
+    suspend fun botLogin(): String? = (credential as? GitHubAppAuth)?.botLogin()
+
     private suspend fun headers(write: Boolean): Map<String, String> {
         val headers =
             mapOf(

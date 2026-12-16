@@ -58,6 +58,7 @@ class GitHubAppWiringTest {
                 minted("ghs_second0123456789", "2026-12-16T12:00:00Z"),
             )
             github.on(FakeGitHub.listUrl("open"), FakeGitHub.json(emptyList()))
+            github.on("${FakeGitHub.API}/app", FakeGitHub.response(200, """{"id":7,"slug":"example-loop"}"""))
             val tracker = GitHubTracker(settings(), github, clock, clients = GitHubClients(github, clock))
 
             tracker.fetchIssuesByStates(listOf("open")).getOrThrow()
