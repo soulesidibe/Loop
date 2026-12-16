@@ -166,4 +166,36 @@ class GitHubBotIdentityTest {
             assertEquals("Loop posts as the GitHub App $bot, which is no approver, write channel.approvers", failure.message)
             assertTrue(github.requests.none { it.url == "${FakeGitHub.API}/user" })
         }
+
+    @Test
+    fun `op-07 an App asks the approvers to review its pull request, once each, in one request`() =
+        runTest {
+            appTracker()
+            val clients = GitHubClients(github, clock)
+            val pulls =
+                GitHubPullRequests(clients.client(URI(FakeGitHub.API), clients.credential(appSettings())), "octocat", "Hello-World", "main")
+            val url = "${FakeGitHub.API}/repos/octocat/Hello-World/pulls/7/requested_reviewers"
+            github.on("POST", url, FakeGitHub.response(201, "{}"))
+
+            assertTrue(pulls.requestReviewers(7, listOf("alice", " Bob ", "ALICE")))
+
+            val sent = github.requests.single { it.url == url }
+            assertEquals("POST", sent.method)
+            assertEquals("""{"reviewers":["alice","Bob"]}""", sent.body)
+        }
+
+    @Test
+    fun `op-07 a token never asks for a review, its own account may be the author GitHub refuses`() =
+        runTest {
+            val pulls =
+                GitHubPullRequests(
+                    GitHubClient(URI(FakeGitHub.API), tokenSettings().token!!, github, clock),
+                    "octocat",
+                    "Hello-World",
+                    "main",
+                )
+
+            assertFalse(pulls.requestReviewers(7, listOf("alice")))
+            assertTrue(github.requests.isEmpty())
+        }
 }

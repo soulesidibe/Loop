@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.PostedComment
+import loop.core.channel.ApproverMentions
 import loop.core.events.EventDefinition
 import loop.core.events.IssueCommented
 import loop.core.events.QuestionAsked
@@ -67,9 +68,10 @@ object Asks {
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
         save: suspend (Wait.Ask) -> Unit,
         anchor: Boolean = false,
+        approvers: List<String>? = null,
     ): String? {
         val asked = redact(comment(question.kind, question.text, question.options, question.recommendation)).trim()
-        val text = if (anchor) anchorText(asked) else asked
+        val text = if (anchor) anchorText(asked, approvers) else asked
         val posted =
             try {
                 post(text)
@@ -98,11 +100,15 @@ object Asks {
 
     /**
      * The anchor of the comment channel for a question (op-01): the [question] as Loop posted it, a generic line for a
-     * wait stored before m4-52 that holds none, then how to answer. Not redacted here.
+     * wait stored before m4-52 that holds none, then how to answer, and the line that mentions [approvers] when they
+     * are written (op-07). Not redacted here.
      */
-    fun anchorText(question: String?): String {
+    fun anchorText(
+        question: String?,
+        approvers: List<String>? = null,
+    ): String {
         val asked = question?.trim()?.takeIf { it.isNotEmpty() } ?: "The agent asked a question and waits for the answer."
-        return "$asked\n\n$HOW_TO_ANSWER"
+        return ApproverMentions.appended("$asked\n\n$HOW_TO_ANSWER", approvers)
     }
 
     /** How to answer a question with a comment (op-01). */

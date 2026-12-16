@@ -168,6 +168,13 @@ class GitHubDelivery(
     override suspend fun releaseBranches(): Result<List<String>> =
         github("Cannot list the release branches of $repository") { pullRequests.releaseBranches() }
 
+    /** Requests through [GitHubPullRequests.requestReviewers] (op-07). */
+    override suspend fun requestReviewers(
+        number: Long,
+        logins: List<String>,
+    ): Result<Boolean> =
+        github("Cannot request a review of pull request #$number on $repository") { pullRequests.requestReviewers(number, logins) }
+
     /** Reads through [GitHubPullRequests.pull] (m5-29). */
     override suspend fun pullRequest(number: Long): Result<PullRequest> =
         github("Cannot read pull request #$number on $repository") { pullRequests.pull(number) }

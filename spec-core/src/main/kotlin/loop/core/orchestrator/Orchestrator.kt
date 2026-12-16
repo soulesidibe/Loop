@@ -830,6 +830,7 @@ class Orchestrator(
             redact = redactor::redact,
             warn = ::warnRequestChannel,
             timeout = { effective.config.approvals.timeout },
+            approvers = { effective.config.channel.approvers },
         )
     }
 
@@ -2960,6 +2961,7 @@ class Orchestrator(
                     },
                     // op-01: with the comment channel on, the question is the wait's anchor and says how to answer.
                     anchor = workflow.config.channel.comments && tracker.commentThread(issue.id) != null,
+                    approvers = workflow.config.channel.approvers,
                 ).also { failure -> if (failure == null) asked = true }
         }
 
@@ -5451,6 +5453,7 @@ class Orchestrator(
                 warn = { ask, reason ->
                     log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(ask), reason = redactor.redact(reason).take(REASON_MAX))
                 },
+                approvers = channel.approvers,
             )
         if (wait.anchor == null) {
             answers.anchor(wait)
@@ -5519,6 +5522,7 @@ class Orchestrator(
                 },
                 to = { approval -> approval.to.orEmpty() },
                 warn = warn,
+                approvers = channel.approvers,
             )
         if (wait.anchor == null) {
             approvals.anchor(wait)
@@ -6075,7 +6079,17 @@ class Orchestrator(
     private fun pullRequestDelivery(
         workflow: WorkflowFile,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
-    ): PullRequestDelivery = PullRequestDelivery(executorFor(workflow), tracker, redactor, clock, io, record)
+    ): PullRequestDelivery =
+        PullRequestDelivery(
+            executorFor(workflow),
+            tracker,
+            redactor,
+            clock,
+            io,
+            record = record,
+            approvers = workflow.config.channel.approvers,
+            warn = { reason -> log.log(LogLevel.WARN, "delivery", LogOutcome.FAILED, pollContext, reason = reason.take(REASON_MAX)) },
+        )
 
     /** Records a [definition] event for the issue and attempt of [wait], outside any attempt; a sink failure is logged. */
     private suspend fun recordWaitEvent(

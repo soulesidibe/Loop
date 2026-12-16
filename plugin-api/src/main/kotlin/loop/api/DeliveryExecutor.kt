@@ -170,6 +170,16 @@ public interface DeliveryExecutor {
      * delivery has none, the default. Its token owner is the one the pull requests are opened with.
      */
     public fun pullRequestThread(url: String): CommentThread? = null
+
+    /**
+     * op-07: asks [logins] to review pull request [number], so the provider notifies each one. True when the request was
+     * sent; false when this delivery opens pull requests as a person, who may be one of [logins] and whom a provider such
+     * as GitHub refuses as a reviewer of their own pull request, and by default.
+     */
+    public suspend fun requestReviewers(
+        number: Long,
+        logins: List<String>,
+    ): Result<Boolean> = Result.success(false)
 }
 
 /**
