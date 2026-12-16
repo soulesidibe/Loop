@@ -3,6 +3,7 @@ package loop.cli
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import loop.api.LoopMarker
 import loop.core.delivery.AttachComment
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -175,7 +176,7 @@ class AttachDeliveryRunTest {
             val identifier = fixture.query("SELECT identifier FROM waiting_issues").single()["identifier"]
             assertEquals(
                 "Loop attached the deliverable of $identifier, verified in attempt ${attemptId()}: 1 file.\n\n" +
-                    "`out/post.md`, ${post.length} bytes:\n\n````\n$post````",
+                    "`out/post.md`, ${post.length} bytes:\n\n````\n$post````\n\n${LoopMarker.TEXT}",
                 body,
             )
         }

@@ -3,6 +3,7 @@ package loop.core.trackers
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import kotlin.test.Test
@@ -34,7 +35,7 @@ class NamespacedTrackerTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit).also { writes += "comment $issueId ${comment.text}" }
+        ): Result<PostedComment?> = Result.success(null).also { writes += "comment $issueId ${comment.text}" }
 
         override suspend fun updateLabels(
             issueId: String,

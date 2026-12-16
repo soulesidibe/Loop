@@ -3,6 +3,7 @@ package loop.core.trackers
 import kotlinx.coroutines.test.runTest
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import java.nio.file.Path
@@ -318,6 +319,6 @@ class CrossTrackerBlockersTest {
         override suspend fun addComment(
             issueId: String,
             comment: IssueComment,
-        ): Result<Unit> = Result.success(Unit)
+        ): Result<PostedComment?> = Result.success(null)
     }
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.PluginProfile
+import loop.api.PostedComment
 import loop.api.ProfileKey
 import loop.api.ProfileType
 import loop.api.TrackerAdapter
@@ -246,7 +247,7 @@ class TrackerPluginsTest {
                 override suspend fun addComment(
                     issueId: String,
                     comment: IssueComment,
-                ): Result<Unit> = Result.success(Unit)
+                ): Result<PostedComment?> = Result.success(null)
             }.also { built = it }
         }
     }

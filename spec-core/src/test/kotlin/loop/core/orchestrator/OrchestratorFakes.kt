@@ -10,6 +10,7 @@ import loop.api.AgentSession
 import loop.api.AttemptContext
 import loop.api.Claim
 import loop.api.Claims
+import loop.api.CommentThread
 import loop.api.EventSink
 import loop.api.Freeze
 import loop.api.FrozenAcceptanceCommands
@@ -19,6 +20,7 @@ import loop.api.IssueComment
 import loop.api.LedgerRow
 import loop.api.ParkedIssue
 import loop.api.ParkedIssues
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RetryState
@@ -303,13 +305,21 @@ class FakeTracker(
     override suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> {
+    ): Result<PostedComment?> {
         commentFailure?.let { return Result.failure(it) }
         commentFailureFor(comment)?.let { return Result.failure(it) }
         if (issues.none { it.id == issueId }) return Result.failure(TrackerError.NotFound(issueId))
         comments += issueId to comment
-        return Result.success(Unit)
+        return Result.success(posts?.invoke(comment))
     }
+
+    /** op-01: what [addComment] returns for a posted comment, null by default, like a tracker that gives no id. */
+    var posts: ((IssueComment) -> PostedComment)? = null
+
+    /** op-01: the comment thread of every issue, none by default. */
+    var thread: CommentThread? = null
+
+    override fun commentThread(issueId: String): CommentThread? = thread
 
     /** Every issue given to the move or the comment by issue (m4-14), in order, as the core passed it. */
     val writtenIssues = mutableListOf<Issue>()
@@ -322,7 +332,7 @@ class FakeTracker(
     override suspend fun addComment(
         issue: Issue,
         comment: IssueComment,
-    ): Result<Unit> = addComment(issue.id, comment).also { writtenIssues += issue }
+    ): Result<PostedComment?> = addComment(issue.id, comment).also { writtenIssues += issue }
 
     /** Every issue [createIssue] created, in order (m4-33). */
     val created = mutableListOf<Issue>()

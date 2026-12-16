@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import loop.api.LoopMarker
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
@@ -322,7 +323,7 @@ class GitHubRunCommandTest {
             listOf(
                 "POST $issue/labels" to """{"labels":["needs-review"]}""",
                 "DELETE $issue/labels/ready-for-agent" to "",
-                "POST $issue/comments" to """{"body":"Ready for review"}""",
+                "POST $issue/comments" to JsonObject(mapOf("body" to JsonPrimitive(LoopMarker.mark("Ready for review")))).toString(),
             ),
             writes.toList(),
         )

@@ -6,13 +6,9 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
-import loop.api.HumanTouch
 import loop.api.IssueComment
 import loop.api.TrackerAdapter
-import loop.api.WaitingIssue
-import loop.core.events.HumanTouched
-import loop.core.events.QuestionAnswered
-import loop.core.events.Tracker
+import loop.core.events.EventDefinition
 import loop.core.waiting.Answers
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
@@ -46,11 +42,9 @@ class AnswerCommand(
         if (insideAttempt(host.rawEnv)) {
             fail("refused inside a Loop attempt, only an operator answers a question. Nothing changed", EXIT_IN_ATTEMPT)
         }
-        val answer = text.trim().ifEmpty { fail("the answer is empty. Nothing changed", EXIT_EMPTY) }
-        // bl-221: the prompt fill never cuts loop.answer, so its size is capped here.
-        if (answer.length > Answers.MAX_CHARS) {
-            fail("the answer is ${answer.length} characters, over the limit of ${Answers.MAX_CHARS}. Nothing changed", EXIT_TOO_LONG)
-        }
+        // bl-221: the prompt fill never cuts loop.answer, so its size is capped here, by the check the comment channel shares.
+        Answers.check(text)?.let { fail("${it.reason}. Nothing changed", exitOf(it)) }
+        val answer = text.trim()
         val project = host.openProject(workflowPath, Access.WRITE, scope)
         val ids = project.ids
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
@@ -97,14 +91,22 @@ class AnswerCommand(
             checkAsk(identifier, waiting)
             val by = operator()
             val now = Clock.System.now()
-            // Null when the running Loop ended the wait in between, for example after a human moved the issue.
+            // op-01: the core the comment channel goes through too. Refused when the running Loop ended the wait in
+            // between, for example after a human moved the issue, or when another answer won.
+            var unrecorded: Throwable? = null
+            val given =
+                runBlocking {
+                    Answers.give(waits, waiting.issueId, by, answer, now) { wait, definition, data ->
+                        if (unrecorded == null) unrecorded = record(store, wait, definition, data, now)
+                    }
+                }.getOrElse { fail("cannot write the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
             val answered =
-                runBlocking { waits.answer(waiting.issueId, by, answer, now) }
-                    .getOrElse { fail("cannot write the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
-                    ?.let { checkAsk(identifier, it, answeredAt = now) }
-                    ?: fail("$identifier is not waiting for an answer. Nothing changed", EXIT_NOT_WAITING)
+                when (given) {
+                    is Answers.Given.Answered -> given.wait
+                    is Answers.Given.Refused -> fail("$identifier ${given.refusal.reason}. Nothing changed", exitOf(given.refusal))
+                }
             val name = ids.name(answered.issueId, answered.identifier)
-            record(store, answered, by, answer.length, now)?.let { error ->
+            unrecorded?.let { error ->
                 echo(redact("loop answer: the answer was not recorded in the store at $storeFile: ${error.sentence()}."), err = true)
             }
             // The answer is in the store, so it reaches the agent even when the comment cannot be posted.
@@ -116,35 +118,33 @@ class AnswerCommand(
         }
     }
 
-    /** Records `question_answered` and the human touch of the answer, under the attempt that asked. The failure, null once both are in. */
-    private fun record(
+    /** Records one event [Answers.give] asks for, under the attempt that asked. The failure, null once it is in. */
+    private suspend fun record(
         store: SqliteEventStore,
         wait: Wait.Ask,
-        by: String,
-        chars: Int,
+        definition: EventDefinition,
+        data: Map<String, String>,
         now: Instant,
     ): Throwable? {
         val event =
-            QuestionAnswered.event(
+            definition.event(
                 ts = now,
                 projectId = wait.projectId,
-                data = mapOf(Tracker.BY to by, Tracker.CHARS to chars.toString()),
+                data = data,
                 issueId = wait.issueId,
                 issueIdentifier = wait.identifier,
                 attemptId = wait.attemptId,
             )
-        // An answer is a human touch, counted by the next ledger row of the issue (m2-19).
-        val touch =
-            HumanTouched.event(
-                ts = now,
-                projectId = wait.projectId,
-                data = mapOf(HumanTouched.TOUCH to HumanTouch.ANSWER),
-                issueId = wait.issueId,
-                issueIdentifier = wait.identifier,
-                attemptId = wait.attemptId,
-            )
-        return runBlocking { store.record(event).mapCatching { store.record(touch).getOrThrow() } }.exceptionOrNull()
+        return store.record(event).exceptionOrNull()
     }
+
+    /** The exit code of a [refusal] of the answer. */
+    private fun exitOf(refusal: Answers.Refusal): Int =
+        when (refusal.kind) {
+            Answers.Refusal.Kind.EMPTY -> EXIT_EMPTY
+            Answers.Refusal.Kind.TOO_LONG -> EXIT_TOO_LONG
+            Answers.Refusal.Kind.NOT_WAITING -> EXIT_NOT_WAITING
+        }
 
     /** Posts [comment] on [issueId] through [tracker]. The failure, null once it is posted. */
     private fun postComment(
@@ -166,19 +166,12 @@ class AnswerCommand(
             .firstNotNullOfOrNull { name -> host.rawEnv[name]?.takeIf { it.isNotBlank() } }
             ?: UNKNOWN_HUMAN
 
-    /**
-     * Fails unless [wait] is an ask wait not answered yet. With [answeredAt], [wait] is as the store returned it after
-     * the write, and it must be answered at that instant: an answer written in between by another `loop answer` wins.
-     */
+    /** Fails unless [wait] is an ask wait not answered yet. [Answers.give] checks it again in its store write. */
     private fun checkAsk(
         identifier: String,
         wait: Wait,
-        answeredAt: Instant? = null,
-    ): Wait.Ask {
-        val ours = answeredAt != null && wait is Wait.Ask && wait.toRecord().data[WaitingIssue.ANSWERED_AT] == answeredAt.toString()
-        val refusal = Answers.refusal(wait)
-        if (refusal != null && !ours) fail("$identifier $refusal. Nothing changed", EXIT_NOT_WAITING)
-        return wait as Wait.Ask
+    ) {
+        Answers.refusal(wait)?.let { fail("$identifier $it. Nothing changed", EXIT_NOT_WAITING) }
     }
 
     private fun fail(

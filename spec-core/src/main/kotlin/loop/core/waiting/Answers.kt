@@ -1,5 +1,13 @@
 package loop.core.waiting
 
+import loop.api.HumanTouch
+import loop.api.WaitingIssue
+import loop.core.events.EventDefinition
+import loop.core.events.HumanTouched
+import loop.core.events.QuestionAnswered
+import loop.core.events.Tracker
+import kotlin.time.Instant
+
 /**
  * m4-52: what `loop answer` writes for the answer to an agent's question, and what the attempt after it is shown. The
  * answer is kept in the ask wait ([Wait.Ask.answer]); an answered wait no longer holds its issue, which dispatches again
@@ -36,6 +44,67 @@ object Answers {
      * so a longer answer could push the prompt over its limit; a longer text belongs in the issue itself.
      */
     const val MAX_CHARS: Int = 4_000
+
+    /** Why an answer was refused (op-01): its kind, which `loop answer` maps to an exit code, and the [reason] in words. */
+    data class Refusal(
+        val kind: Kind,
+        val reason: String,
+    ) {
+        enum class Kind { EMPTY, TOO_LONG, NOT_WAITING }
+    }
+
+    /** What [give] did with an answer (op-01): [Answered] the wait, or [Refused] it with nothing changed. */
+    sealed interface Given {
+        data class Answered(
+            val wait: Wait.Ask,
+        ) : Given
+
+        data class Refused(
+            val refusal: Refusal,
+        ) : Given
+    }
+
+    /** Why [answer], as given, cannot be an answer, null when it can: it is empty or over [MAX_CHARS] once trimmed. */
+    fun check(answer: String): Refusal? {
+        val trimmed = answer.trim()
+        return when {
+            trimmed.isEmpty() -> Refusal(Refusal.Kind.EMPTY, "the answer is empty")
+            trimmed.length > MAX_CHARS ->
+                Refusal(Refusal.Kind.TOO_LONG, "the answer is ${trimmed.length} characters, over the limit of $MAX_CHARS")
+            else -> null
+        }
+    }
+
+    /**
+     * The core of `loop answer` (m4-52, bl-221), which the comment channel goes through too (op-01): refuses an [answer]
+     * [check] refuses, else marks the ask wait of [issueId] answered by [by] at [at] in one store write through [waits],
+     * then records `question_answered`, with [via] added to its data, and the `human_touch` of the answer through
+     * [record], under the attempt that asked. A wait that is not an ask wait, or that another answer won, is refused with
+     * nothing changed. A store that cannot be written is a failure; null from [waits] means the issue does not wait.
+     */
+    suspend fun give(
+        waits: Waits,
+        issueId: String,
+        by: String,
+        answer: String,
+        at: Instant,
+        via: Map<String, String> = emptyMap(),
+        record: suspend (Wait.Ask, EventDefinition, Map<String, String>) -> Unit,
+    ): Result<Given> {
+        check(answer)?.let { return Result.success(Given.Refused(it)) }
+        val trimmed = answer.trim()
+        val written = waits.answer(issueId, by, trimmed, at).getOrElse { return Result.failure(it) }
+        val ours = written is Wait.Ask && written.toRecord().data[WaitingIssue.ANSWERED_AT] == at.toString()
+        if (written == null || !ours) {
+            val reason = written?.let { refusal(it) } ?: "is not waiting for an answer"
+            return Result.success(Given.Refused(Refusal(Refusal.Kind.NOT_WAITING, reason)))
+        }
+        val wait: Wait.Ask = written
+        record(wait, QuestionAnswered, mapOf(Tracker.BY to by, Tracker.CHARS to trimmed.length.toString()) + via)
+        // An answer is a human touch, counted by the next ledger row of the issue (m2-19).
+        record(wait, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.ANSWER))
+        return Result.success(Given.Answered(wait))
+    }
 
     /** Who answered when the wait does not say. */
     private const val UNKNOWN_HUMAN = "a human"

@@ -1,7 +1,9 @@
 package loop.core.trackers
 
+import loop.api.CommentThread
 import loop.api.Issue
 import loop.api.IssueComment
+import loop.api.PostedComment
 import loop.api.TrackerAdapter
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -121,7 +123,7 @@ class TrackerPoll(
     override suspend fun addComment(
         issueId: String,
         comment: IssueComment,
-    ): Result<Unit> = writes.addComment(issueId, comment)
+    ): Result<PostedComment?> = writes.addComment(issueId, comment)
 
     override suspend fun moveIssue(
         issue: Issue,
@@ -131,13 +133,16 @@ class TrackerPoll(
     override suspend fun addComment(
         issue: Issue,
         comment: IssueComment,
-    ): Result<Unit> = writes.addComment(issue, comment)
+    ): Result<PostedComment?> = writes.addComment(issue, comment)
 
     override suspend fun updateLabels(
         issueId: String,
         add: List<String>,
         remove: List<String>,
     ): Result<Unit> = writes.updateLabels(issueId, add, remove)
+
+    /** The comment thread of [issueId] in its own tracker (op-01), null when that tracker has none or is not here. */
+    override fun commentThread(issueId: String): CommentThread? = writes.route(issueId).getOrNull()?.commentThread(issueId)
 
     override suspend fun completeIssue(issue: Issue): Result<Issue> = adapterOf(trackerOf(issue.id)).completeIssue(issue)
 
