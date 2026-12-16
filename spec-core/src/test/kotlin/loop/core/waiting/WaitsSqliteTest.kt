@@ -75,7 +75,7 @@ class WaitsSqliteTest {
                 assertEquals("head1", merged.mergedHead)
                 assertEquals("auto", merged.approvedBy)
 
-                val approved = Waits(store, project).approve("id-2", "soule", since).getOrThrow()
+                val approved = assertIs<Waits.Decision.Written>(Waits(store, project).approve("id-2", "soule", since).getOrThrow()).wait
                 assertEquals("soule", assertIs<Wait.Approval>(approved).approvedBy)
             }
         }

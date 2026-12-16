@@ -1,5 +1,7 @@
 package loop.core.waiting
 
+import loop.api.WaitingIssue
+
 /**
  * The data keys of a wait record in the store (m2-04, m2-24, m2-25, m2-26). The store keeps the data as an opaque
  * map, so a record written by an earlier Loop decodes with these same keys. Only [Wait] and [Waits] read them;
@@ -128,7 +130,7 @@ object WaitKeys {
     const val ANCHOR_FAILED: String = "anchor_failed"
 
     /** The data key of the ids of the comments the comment channel read for the wait, comma separated (op-01). */
-    const val COMMENTS_READ: String = "comments_read"
+    const val COMMENTS_READ: String = WaitingIssue.COMMENTS_READ
 
     /** The data key of the number of `comment_ignored` records of the wait (op-01), at most 20. */
     const val COMMENTS_IGNORED: String = "comments_ignored"

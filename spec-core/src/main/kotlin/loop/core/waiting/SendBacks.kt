@@ -1,7 +1,6 @@
 package loop.core.waiting
 
 import loop.api.HumanTouch
-import loop.api.WaitingIssue
 import loop.core.events.Delivery
 import loop.core.events.EventDefinition
 import loop.core.events.HumanTouched
@@ -28,6 +27,9 @@ object SendBacks {
 
         /** The reason is empty once trimmed (op-03). */
         Empty,
+
+        /** The reason is over [MAX_CHARS] once trimmed (op-11). */
+        TooLong,
     }
 
     /** Why a wait cannot be sent back: its [kind] and the [message] that follows the issue's name. */
@@ -77,8 +79,13 @@ object SendBacks {
             val wait: Wait.Approval,
         ) : Given
 
+        /**
+         * [lost] is true when the store refused the write (op-11): another send back won since the read, or the issue no
+         * longer waits for approval. False for an empty reason.
+         */
         data class Refused(
             val refusal: Refusal,
+            val lost: Boolean = false,
         ) : Given
     }
 
@@ -86,12 +93,30 @@ object SendBacks {
     const val EMPTY: String = "the reason is empty"
 
     /**
-     * The core of `loop send-back` (m4-32), which the comment channel goes through too (op-03): refuses an empty [reason],
+     * The longest reason a send back takes, in characters once trimmed (op-11), the cap of an answer: the reason goes
+     * into the next prompt as `loop.verify_findings`, which the prompt fill never cuts.
+     */
+    const val MAX_CHARS: Int = Answers.MAX_CHARS
+
+    /** Why [reason], as given, cannot be a send back reason, null when it can: empty or over [MAX_CHARS] once trimmed. */
+    fun check(reason: String): Refusal? {
+        val trimmed = reason.trim()
+        return when {
+            trimmed.isEmpty() -> Refusal(Kind.Empty, EMPTY)
+            trimmed.length > MAX_CHARS -> Refusal(Kind.TooLong, "the reason is ${trimmed.length} characters, over the limit of $MAX_CHARS")
+            else -> null
+        }
+    }
+
+    /**
+     * The core of `loop send-back` (m4-32), which the comment channel goes through too (op-03): refuses a [reason] [check]
+     * refuses,
      * else marks the wait of [issueId] sent back by [by] at [at] in one store write through [waits], then records
      * `sent_back`, with the reason as the store kept it and [via] added to its data, and the `human_touch` of the send
      * back through [record], under the attempt that asked. A wait [refusal] refuses, or that another send back won, is
      * refused with nothing changed; null from [waits] means the issue does not wait. A store that cannot be written is a
-     * failure. Posting the reason on the issue stays with the caller.
+     * failure. Posting the reason on the issue stays with the caller. [readCommentId], the comment that sent it back
+     * (op-11), is read in the same store write, and only then.
      */
     suspend fun give(
         waits: Waits,
@@ -100,15 +125,17 @@ object SendBacks {
         reason: String,
         at: Instant,
         via: Map<String, String> = emptyMap(),
+        readCommentId: String? = null,
         record: suspend (Wait.Approval, EventDefinition, Map<String, String>) -> Unit,
     ): Result<Given> {
+        check(reason)?.let { return Result.success(Given.Refused(it)) }
         val trimmed = reason.trim()
-        if (trimmed.isEmpty()) return Result.success(Given.Refused(Refusal(Kind.Empty, EMPTY)))
-        val written = waits.sendBack(issueId, by, trimmed, at).getOrElse { return Result.failure(it) }
-        val ours = written is Wait.Approval && written.toRecord().data[WaitingIssue.SENT_BACK_AT] == at.toString()
-        if (written == null) return Result.success(Given.Refused(Refusal(Kind.NotWaiting, NOT_WAITING)))
-        if (!ours) return Result.success(Given.Refused(refusal(written) ?: Refusal(Kind.NotWaiting, NOT_WAITING)))
-        val sent: Wait.Approval = written
+        val decision = waits.sendBack(issueId, by, trimmed, at, readCommentId).getOrElse { return Result.failure(it) }
+        val sent = (decision as? Waits.Decision.Written)?.wait as? Wait.Approval
+        if (sent == null) {
+            val refused = decision.wait?.let { refusal(it) } ?: Refusal(Kind.NotWaiting, NOT_WAITING)
+            return Result.success(Given.Refused(refused, lost = true))
+        }
         record(sent, SentBack, mapOf(Delivery.BY to by, Delivery.REASON to sent.sentBackReason.orEmpty()) + via)
         // A send back is a human touch, counted by the next ledger row of the issue (m2-19).
         record(sent, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.SEND_BACK))

@@ -29,10 +29,12 @@ import kotlin.time.Clock
  * - The first approver comment that [Answers.give], the core of `loop answer`, takes is the answer, without its prefix.
  *   One it refuses ends nothing and the next one is read.
  * - Loop replies once to each approver comment it reads, never to someone outside `approvers`. Each refused comment is
- *   recorded once as `comment_ignored`, at most [MAX_IGNORED] per wait; skipped comments are not recorded.
+ *   recorded once as `comment_ignored`, a stranger's at most [MAX_IGNORED] per wait, an approver's always (op-11);
+ *   skipped comments are not recorded.
  *
  * What a comment changed is written to the wait through [Waits.replaceAsk] before anything is recorded or posted, so a
- * restart or a later tick never records or replies twice, and a `loop answer` committed since always wins.
+ * restart or a later tick never records or replies twice, and a `loop answer` committed since always wins. The comment
+ * that answers is read in the same store write as the answer (op-11), so a write that fails leaves it unread.
  */
 class CommentAnswers(
     private val waits: Waits,
@@ -101,7 +103,7 @@ class CommentAnswers(
             if (!isApprover(comment.author, allowed)) {
                 // A stranger gets no reply, and past the cap not even a record: a public thread can be flooded.
                 if (current.commentsIgnored >= MAX_IGNORED) continue
-                current = ignore(current, comment, CommentIgnored.NOT_APPROVER, reply = null) ?: return null
+                current = ignore(current, comment, CommentIgnored.NOT_APPROVER, reply = null, stranger = true) ?: return null
                 continue
             }
             if (comment.edited) {
@@ -119,18 +121,19 @@ class CommentAnswers(
         return current
     }
 
-    /** Answers [wait] with [text], the [comment] without its prefix, through the core of `loop answer`. */
+    /**
+     * Answers [wait] with [text], the [comment] without its prefix, through the core of `loop answer`, the comment read in
+     * the same store write (op-11): a write that fails leaves the comment unread, read again on the next tick. Null once
+     * the wait took no answer, the loop then stops.
+     */
     private suspend fun answer(
         wait: Wait.Ask,
         comment: ThreadComment,
         text: String,
     ): Wait.Ask? {
-        // Read first: a store that fails after the answer must not let the comment be read again for another wait.
-        val read = wait.read(comment.id, ignored = false)
-        if (!replace(wait, read)) return null
         val via = mapOf(Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to comment.id)
         val given =
-            Answers.give(waits, wait.issueId, comment.author, text, clock.now(), via, record).getOrElse {
+            Answers.give(waits, wait.issueId, comment.author, text, clock.now(), via, readCommentId = comment.id, record).getOrElse {
                 warn(wait, "cannot write the answer of comment ${comment.id} to the store: ${describe(it)}")
                 return null
             }
@@ -143,35 +146,40 @@ class CommentAnswers(
                 given.wait
             }
             is Answers.Given.Refused -> {
-                // The wait took no answer, for example a loop answer won since the read: recorded, replied, nothing else.
-                if (read.commentsIgnored < MAX_IGNORED) {
-                    record(read, CommentIgnored, ignoredData(comment, reasonOf(given.refusal)))
-                }
-                reply(read, refusedReply(comment, given.refusal.reason))
+                // The store holds another wait now, a loop answer committed since for one: recorded, replied, and the loop
+                // stops, since the wait reads no more comments.
+                record(wait, CommentIgnored, ignoredData(comment, reasonOf(given.refusal)))
+                reply(wait, refusedReply(comment, "the issue ${given.refusal.reason}"))
                 null
             }
         }
     }
 
     /**
-     * Marks [comment] read in [wait], then records it as `comment_ignored` with [reason] while the wait is under the cap,
-     * then posts [reply] when there is one. The wait after, null when the store changed since the read.
+     * Marks [comment] read in [wait], then records it as `comment_ignored` with [reason], a stranger's only while the wait
+     * is under [MAX_IGNORED] (op-11: an approver's is always recorded, so a flood of strangers never silences it), then
+     * posts [reply] when there is one. The wait after, null when the store changed since the read.
      */
     private suspend fun ignore(
         wait: Wait.Ask,
         comment: ThreadComment,
         reason: String,
         reply: String?,
+        stranger: Boolean = false,
     ): Wait.Ask? {
-        val recorded = wait.commentsIgnored < MAX_IGNORED
-        val read = wait.read(comment.id, ignored = recorded)
+        val recorded = !stranger || wait.commentsIgnored < MAX_IGNORED
+        val read = wait.read(comment.id, ignored = stranger && recorded)
         if (!replace(wait, read)) return null
         if (recorded) record(read, CommentIgnored, ignoredData(comment, reason))
         if (reply == null) return read
-        return reply(read, reply) ?: read
+        return reply(read, reply)
     }
 
-    /** Posts [text] on the wait's issue and keeps its id in the wait. The wait after, null when it could not keep it. */
+    /**
+     * Posts [text] on the wait's issue and keeps its id in the wait. The wait after: [wait] as it is when the post failed,
+     * logged, since the comment is read already and the loop goes on (op-11); null when the store changed since the
+     * read, so the loop stops.
+     */
     private suspend fun reply(
         wait: Wait.Ask,
         text: String,
@@ -179,7 +187,7 @@ class CommentAnswers(
         val posted =
             guarded { post(wait, redact(text)) }.getOrElse {
                 warn(wait, "cannot post the reply to a comment: ${describe(it)}")
-                return null
+                return wait
             }
         // An answered wait is read no more, so its reply id need not be kept; the marker covers it anyway.
         if (posted == null || wait.answered) return wait
@@ -242,7 +250,7 @@ class CommentAnswers(
         /** The first word of a comment addressed to Loop, compared in any case. */
         const val PREFIX: String = "loop:"
 
-        /** The most `comment_ignored` records of one wait. */
+        /** The most `comment_ignored` records of strangers of one wait (op-11: an approver's are not counted). */
         const val MAX_IGNORED: Int = 20
 
         private const val REASON_MAX = 500

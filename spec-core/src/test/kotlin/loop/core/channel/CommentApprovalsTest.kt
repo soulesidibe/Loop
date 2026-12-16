@@ -19,6 +19,7 @@ import loop.core.events.HumanTouched
 import loop.core.events.SentBack
 import loop.core.events.Tracker
 import loop.core.orchestrator.FakeWaitingIssues
+import loop.core.waiting.SendBacks
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
 import java.io.IOException
@@ -383,7 +384,13 @@ class CommentApprovalsTest {
             assertEquals(3, asked.size)
             assertEquals(3, posted.size)
             assertTrue(posted.all { it.contains("as a remark and did nothing") }, posted.toString())
-            assertTrue(recorded.isEmpty())
+            // op-11: each remark is recorded, so the channel of the mid run requests never reads it once the wait ends.
+            assertEquals(listOf("108", "109", "110"), recorded.map { it.second[Comments.COMMENT_ID] })
+            assertTrue(
+                recorded.all { it.first == CommentIgnored && it.second[Tracker.REASON] == CommentIgnored.REMARK },
+                recorded.toString(),
+            )
+            assertEquals(0, wait.commentsIgnored, "a remark does not count toward the cap of strangers")
         }
 
     @Test
@@ -551,6 +558,111 @@ class CommentApprovalsTest {
                 ),
                 posted.single(),
             )
+        }
+
+    @Test
+    fun `op-11 a store write that fails leaves the approving comment unread, and the next tick approves with it`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            store.writeFailure = IOException("the disk is full")
+
+            assertNull(read(thread(comment(101, "loop: looks good, merge it"))))
+
+            store.writeFailure = null
+            assertFalse(current().approved)
+            assertEquals(emptySet(), current().commentsRead, "the comment that approves is read only with the approval")
+            assertEquals(emptyList(), events(ApprovalGiven))
+
+            read(thread(comment(101, "loop: looks good, merge it")))
+
+            assertTrue(current().approved)
+            assertEquals(setOf("101"), current().commentsRead, "read in the same write as the approval")
+            assertEquals(1, events(ApprovalGiven).size)
+        }
+
+    @Test
+    fun `op-11 a send back the store refuses since the read stops the loop with a whole sentence`() =
+        runTest {
+            val read = stored(approval().anchored(anchor))
+            waits.sendBack("27", "soule", "Use Save.", host).getOrThrow()
+
+            val after =
+                approvals.read(
+                    read,
+                    thread(comment(101, "loop: rename the button first"), comment(102, "loop: looks good, merge it")),
+                    null,
+                    approvers = null,
+                    state = "in_progress",
+                )
+
+            assertNull(after)
+            assertEquals(listOf("rename the button first"), asked)
+            assertTrue(
+                posted.single().startsWith(
+                    "Loop did not act on comment 101 by octocat: the result is already sent back, Loop dispatches it with the first reason.",
+                ),
+                posted.single(),
+            )
+            assertEquals("Use Save.", current().sentBackReason)
+        }
+
+    @Test
+    fun `op-11 a reason over the cap is refused, read once, and the next comment still decides`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            val long = "x".repeat(SendBacks.MAX_CHARS + 1)
+            answers[long] = ApprovalReading.Decision.SendBack
+
+            read(thread(comment(101, "loop: $long"), comment(102, "loop: looks good, merge it")))
+
+            assertTrue(current().approved)
+            assertFalse(current().sentBack)
+            assertEquals(setOf("101", "102"), current().commentsRead)
+            assertTrue(
+                posted.first().startsWith(
+                    "Loop did not act on comment 101 by octocat: the reason is ${SendBacks.MAX_CHARS + 1} characters, over the limit of " +
+                        "${SendBacks.MAX_CHARS}. Nothing changed.",
+                ),
+                posted.first(),
+            )
+            assertEquals(listOf(CommentIgnored.TOO_LONG), events(CommentIgnored).map { it[Tracker.REASON] })
+        }
+
+    @Test
+    fun `op-11 a pull request comment is never asked about as a mid run request's`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+            val asked = mutableListOf<String>()
+            val claimed: suspend (ThreadComment) -> Boolean = {
+                asked += it.id
+                true
+            }
+
+            approvals.read(
+                current(),
+                thread(comment(101, "loop: approve 3f9a1c2e")),
+                thread(comment(102, "loop: looks good, merge it"), own = false),
+                approvers = null,
+                state = "in_progress",
+                claimed = claimed,
+            )
+
+            assertEquals(listOf("101"), asked)
+            assertTrue(current().approved)
+            assertEquals(setOf("102"), current().commentsRead)
+        }
+
+    @Test
+    fun `op-11 a stranger flood past the cap never silences an approver's records`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            val flood = (1..25).map { comment(100L + it, "loop: spam $it", author = "mallory", minutes = it) }
+
+            read(thread(*(flood + comment(130, "loop: let me check tonight", minutes = 30)).toTypedArray()))
+
+            val ignored = events(CommentIgnored)
+            assertEquals(CommentAnswers.MAX_IGNORED, ignored.count { it[Tracker.BY] == "mallory" })
+            assertEquals(listOf(CommentIgnored.REMARK), ignored.filter { it[Tracker.BY] == "octocat" }.map { it[Tracker.REASON] })
         }
 
     @Test

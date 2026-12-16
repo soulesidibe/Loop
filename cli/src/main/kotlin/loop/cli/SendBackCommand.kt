@@ -44,7 +44,9 @@ class SendBackCommand(
                 EXIT_IN_ATTEMPT,
             )
         }
-        val reason = text.trim().ifEmpty { fail("the reason is empty. Nothing changed", EXIT_EMPTY) }
+        // op-11: the reason goes into the next prompt, so its size is capped like an answer's.
+        SendBacks.check(text)?.let { fail("${it.message}. Nothing changed", exitOf(it)) }
+        val reason = text.trim()
         val project = host.openProject(workflowPath, Access.WRITE, scope)
         val ids = project.ids
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
@@ -171,6 +173,7 @@ class SendBackCommand(
             SendBacks.Kind.Merge -> EXIT_MERGE
             SendBacks.Kind.Ask -> EXIT_ASK
             SendBacks.Kind.Empty -> EXIT_EMPTY
+            SendBacks.Kind.TooLong -> EXIT_TOO_LONG
         }
 
     private fun fail(
@@ -191,5 +194,6 @@ class SendBackCommand(
         const val EXIT_EMPTY = 6
         const val EXIT_MERGE = 7
         const val EXIT_ASK = 8
+        const val EXIT_TOO_LONG = 9
     }
 }

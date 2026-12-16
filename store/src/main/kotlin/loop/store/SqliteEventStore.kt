@@ -41,6 +41,7 @@ import loop.api.RetryStates
 import loop.api.RunId
 import loop.api.SessionId
 import loop.api.TurnId
+import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
@@ -492,39 +493,26 @@ class SqliteEventStore private constructor(
 
     /**
      * Marks an approval wait approved in one write transaction (m2-24), so `loop approve` and a running Loop that
-     * ends the wait at the same time never leave half of each. See [WaitingIssues.approve].
+     * ends the wait at the same time never leave half of each. The comment read, when given, is written in the same
+     * transaction (op-11). See [WaitingIssues.approve].
      */
     override suspend fun approve(
         projectId: ProjectId,
         issueId: String,
         by: String,
         at: Instant,
-    ): Result<WaitingIssue?> =
-        transaction {
-            val found =
-                connection.prepareStatement(SELECT_WAITING_ONE).use { st ->
-                    st.setString(1, projectId.value)
-                    st.setIssue(2, issueId)
-                    st.executeQuery().use { rs -> if (rs.next()) rs.toWaitingIssue(ids) else null }
-                }
-            if (found == null || found.reason != WaitReason.Approval || found.approved || found.sentBack) {
-                found
-            } else {
-                val data =
-                    found.data + mapOf(WaitingIssue.APPROVED_BY to redactor.redact(by), WaitingIssue.APPROVED_AT to at.toString())
-                connection.prepareStatement(UPDATE_WAITING_DATA).use { st ->
-                    st.setNullable(1, encodeData(data))
-                    st.setString(2, projectId.value)
-                    st.setIssue(3, issueId)
-                    st.executeUpdate()
-                }
-                found.copy(data = data)
-            }
+        readCommentId: String?,
+    ): Result<WaitDecision> =
+        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.approved && !it.sentBack }) { found ->
+            found
+                .copy(data = found.data + mapOf(WaitingIssue.APPROVED_BY to redactor.redact(by), WaitingIssue.APPROVED_AT to at.toString()))
+                .withCommentRead(readCommentId)
         }
 
     /**
      * Marks an ask wait answered in one write transaction (m4-52), so `loop answer` and a running Loop that ends the
-     * wait at the same time never leave half of each. The answer and who gave it are redacted. See [WaitingIssues.answer].
+     * wait at the same time never leave half of each. The answer and who gave it are redacted; the comment read, when
+     * given, is written in the same transaction (op-11). See [WaitingIssues.answer].
      */
     override suspend fun answer(
         projectId: ProjectId,
@@ -532,32 +520,18 @@ class SqliteEventStore private constructor(
         by: String,
         answer: String,
         at: Instant,
-    ): Result<WaitingIssue?> =
-        transaction {
-            val found =
-                connection.prepareStatement(SELECT_WAITING_ONE).use { st ->
-                    st.setString(1, projectId.value)
-                    st.setIssue(2, issueId)
-                    st.executeQuery().use { rs -> if (rs.next()) rs.toWaitingIssue(ids) else null }
-                }
-            if (found == null || found.reason != WaitReason.Ask || found.data[WaitingIssue.ANSWERED_AT] != null) {
-                found
-            } else {
-                val data = found.data + WaitingIssue.answerData(redactor.redact(by), redactor.redact(answer), at)
-                connection.prepareStatement(UPDATE_WAITING_DATA).use { st ->
-                    st.setNullable(1, encodeData(data))
-                    st.setString(2, projectId.value)
-                    st.setIssue(3, issueId)
-                    st.executeUpdate()
-                }
-                found.copy(data = data)
-            }
+        readCommentId: String?,
+    ): Result<WaitDecision> =
+        decide(projectId, issueId, { it.reason == WaitReason.Ask && it.data[WaitingIssue.ANSWERED_AT] == null }) { found ->
+            found
+                .copy(data = found.data + WaitingIssue.answerData(redactor.redact(by), redactor.redact(answer), at))
+                .withCommentRead(readCommentId)
         }
 
     /**
      * Marks an approval wait sent back in one write transaction (m4-32), so `loop send-back` and a running Loop that
-     * delivers or ends the wait at the same time never leave half of each. The reason and who gave it are redacted. See
-     * [WaitingIssues.sendBack].
+     * delivers or ends the wait at the same time never leave half of each. The reason and who gave it are redacted; the
+     * comment read, when given, is written in the same transaction (op-11). See [WaitingIssues.sendBack].
      */
     override suspend fun sendBack(
         projectId: ProjectId,
@@ -565,7 +539,22 @@ class SqliteEventStore private constructor(
         by: String,
         reason: String,
         at: Instant,
-    ): Result<WaitingIssue?> =
+        readCommentId: String?,
+    ): Result<WaitDecision> =
+        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack }) { found ->
+            found.sentBack(redactor.redact(by), redactor.redact(reason), at).withCommentRead(readCommentId)
+        }
+
+    /**
+     * The one write transaction of [approve], [answer] and [sendBack]: the row of [issueId] [decided] when [open] holds
+     * for it, else kept as it is.
+     */
+    private suspend fun decide(
+        projectId: ProjectId,
+        issueId: String,
+        open: (WaitingIssue) -> Boolean,
+        decided: (WaitingIssue) -> WaitingIssue,
+    ): Result<WaitDecision> =
         transaction {
             val found =
                 connection.prepareStatement(SELECT_WAITING_ONE).use { st ->
@@ -573,17 +562,19 @@ class SqliteEventStore private constructor(
                     st.setIssue(2, issueId)
                     st.executeQuery().use { rs -> if (rs.next()) rs.toWaitingIssue(ids) else null }
                 }
-            if (found == null || found.reason != WaitReason.Approval || found.sentBack) {
-                found
-            } else {
-                val sent = found.sentBack(redactor.redact(by), redactor.redact(reason), at)
-                connection.prepareStatement(UPDATE_WAITING_DATA).use { st ->
-                    st.setNullable(1, encodeData(sent.data))
-                    st.setString(2, projectId.value)
-                    st.setIssue(3, issueId)
-                    st.executeUpdate()
+            when {
+                found == null -> WaitDecision.Missing
+                !open(found) -> WaitDecision.Unchanged(found)
+                else -> {
+                    val written = decided(found)
+                    connection.prepareStatement(UPDATE_WAITING_DATA).use { st ->
+                        st.setNullable(1, encodeData(written.data))
+                        st.setString(2, projectId.value)
+                        st.setIssue(3, issueId)
+                        st.executeUpdate()
+                    }
+                    WaitDecision.Written(written)
                 }
-                sent
             }
         }
 
