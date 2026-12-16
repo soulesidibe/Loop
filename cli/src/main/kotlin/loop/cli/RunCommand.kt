@@ -41,6 +41,7 @@ import loop.core.broker.BrokerSocket
 import loop.core.broker.NetworkProxyBroker
 import loop.core.broker.SocketBroker
 import loop.core.broker.ToolBroker
+import loop.core.channel.RequestComments
 import loop.core.channel.TerminalChannel
 import loop.core.events.DeliveryQueuePaused
 import loop.core.events.MergeCheckFinished
@@ -644,6 +645,12 @@ class RunCommand(
                     // m4-25: and each provider gives back what an attempt prepared before its locks go.
                     resourceGrants = resourceGrants,
                     broker = attemptBroker,
+                    // op-04: the mid run requests posted on their GitHub issues and the replies that answer them, in the
+                    // transaction of `loop approve --request`.
+                    approvalEvents = { project, since ->
+                        store.eventsOfKindsSince(project, RequestComments.KINDS, since).map { stored -> stored.map { it.event } }
+                    },
+                    approvalTransaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
                     audits = audits,
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.

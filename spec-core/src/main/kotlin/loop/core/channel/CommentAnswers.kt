@@ -67,13 +67,16 @@ class CommentAnswers(
     /**
      * Reads the comments of [thread] for the anchored ask wait [wait] (op-01), see the class: refuses, records and replies
      * to what it must, and answers the wait with the first approver comment [Answers.give] takes. [approvers] are
-     * `channel.approvers`, null for the token's owner alone. The wait as it is now, answered or not; null when the store
-     * changed since the read, or when the thread or the token's owner cannot be read, logged through [warn].
+     * `channel.approvers`, null for the token's owner alone. A comment [claimed] by another reader, an approval or a
+     * denial of a mid run request posted on the issue (op-04), is skipped and left to it. The wait as it is now,
+     * answered or not; null when the store changed since the read, or when the thread or the token's owner cannot be
+     * read, logged through [warn].
      */
     suspend fun read(
         wait: Wait.Ask,
         thread: CommentThread,
         approvers: List<String>?,
+        claimed: suspend (ThreadComment) -> Boolean = { false },
     ): Wait.Ask? {
         val anchor = wait.anchor ?: return wait
         val allowed =
@@ -92,6 +95,7 @@ class CommentAnswers(
         for (comment in comments) {
             if (!counts(comment, anchor, current)) continue
             val text = addressed(comment.text) ?: continue
+            if (claimed(comment)) continue
             if (!isApprover(comment.author, allowed)) {
                 // A stranger gets no reply, and past the cap not even a record: a public thread can be flooded.
                 if (current.commentsIgnored >= MAX_IGNORED) continue
