@@ -217,7 +217,7 @@ class GitHubPullRequests(
     /**
      * The conversation of pull request [number] (op-03), the comments of the issue of the same number, oldest first,
      * never its review comments or reviews; see [GitHubComments.read]. Loop posts nothing there, so only [LoopMarker]
-     * marks a comment as Loop's.
+     * and the bot login of a GitHub App (op-07) mark a comment as Loop's.
      */
     suspend fun conversation(number: Long): List<ThreadComment> =
         GitHubComments.read(

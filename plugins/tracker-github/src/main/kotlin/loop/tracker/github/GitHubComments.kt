@@ -27,7 +27,8 @@ internal object GitHubComments {
     /**
      * Every comment of the thread at [first], oldest first, page by page through [client] on [apiUrl]. A comment with no
      * id or no readable `created_at` fails the read, since the comment channel could not place it; a missing `updated_at`
-     * is its creation time. One [posted] holds, or that carries [LoopMarker], is [ThreadComment.byLoop].
+     * is its creation time. One [posted] holds, that carries [LoopMarker], or whose author is the bot login of the
+     * client's GitHub App (op-07), is [ThreadComment.byLoop].
      */
     suspend fun read(
         client: GitHubClient,
@@ -38,13 +39,14 @@ internal object GitHubComments {
         var url: URI? = first
         val seenPages = mutableSetOf<String>()
         val comments = mutableListOf<ThreadComment>()
+        val bot = client.botLogin()
         while (url != null) {
             if (seenPages.size == MAX_PAGES) throw TrackerError.Pagination("more than $MAX_PAGES pages of comments")
             if (!seenPages.add(url.toString())) throw TrackerError.Pagination("the next page link repeats $url")
             val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for comments")
             val items = GitHubClient.parse(response.body, url) as? JsonArray ?: throw TrackerError.Malformed(url.toString())
             items.forEachIndexed { index, element ->
-                comments += comment(element, posted) ?: throw TrackerError.Malformed("$url, comment $index")
+                comments += comment(element, posted, bot) ?: throw TrackerError.Malformed("$url, comment $index")
             }
             url = GitHubClient.nextPage(response, url, apiUrl)
         }
@@ -55,6 +57,7 @@ internal object GitHubComments {
     private fun comment(
         element: JsonElement,
         posted: (String) -> Boolean,
+        bot: String?,
     ): ThreadComment? {
         val item = element as? JsonObject ?: return null
         val id = item.commentId() ?: return null
@@ -62,7 +65,8 @@ internal object GitHubComments {
         val updated = item.string("updated_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: created
         val login = (item["user"] as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() } ?: GHOST
         val text = item.string("body").orEmpty()
-        return ThreadComment(id, login, created, updated, text, byLoop = posted(id) || LoopMarker.carries(text))
+        val byBot = bot != null && login.equals(bot, ignoreCase = true)
+        return ThreadComment(id, login, created, updated, text, byLoop = posted(id) || LoopMarker.carries(text) || byBot)
     }
 
     /** The login of the token's account, `GET /user` on [apiUrl]. */
