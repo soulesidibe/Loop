@@ -186,7 +186,8 @@ class StatusCommand(
      * `loop status --line` (op-06): the one line of [OperatorView.line] for the Claude Code status line, as `Loop: 1
      * running, 2 waiting for you, $0.25 of $2.00 today`. It reads the store read only, like `loop operator mcp`: a
      * missing store, or one of an older schema, fails with exit 3 and is not created. It reads no tracker and no machine
-     * config, and, like `loop status`, has no attempt guard.
+     * config, and, like `loop status`, has no attempt guard. Since op-15, while a run is live and its status snapshot
+     * is of that run and fresh ([StatusSnapshots.fresh]), the line is the snapshot's and the store is not opened.
      */
     private fun statusLine(scope: RedactorScope) {
         if (liveRuns || fullIds) throw UsageError("--line takes no --live-runs and no --full-ids")
@@ -198,6 +199,11 @@ class StatusCommand(
                 is RunFiles.Peek.Unreadable -> fail("cannot read the run file at ${files.runFile}: ${peek.error.sentence()}", EXIT_STORE)
                 RunFiles.Peek.Nothing, is RunFiles.Peek.Gone -> null
             }
+        // op-15: the live run's fresh snapshot gives the line without opening the store.
+        live?.let { StatusSnapshots.fresh(files.statusFile, it.value, Clock.System.now()) }?.let { line ->
+            echo(redact(line))
+            return
+        }
         val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
         val read =
             store.use {
