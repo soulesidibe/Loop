@@ -10,13 +10,13 @@ import loop.api.ActionsJobs
 import loop.api.ActionsRun
 import loop.api.ActionsRuns
 import loop.api.ActionsStep
+import loop.api.LoopMarker
 import loop.api.Mergeability
 import loop.api.PullRequest
 import loop.api.PullRequestReview
 import loop.api.PullRequestReviews
 import loop.api.PullRequestState
 import loop.api.ReviewComment
-import loop.api.LoopMarker
 import loop.api.ThreadComment
 import loop.api.TrackerError
 import java.net.URI

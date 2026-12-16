@@ -432,7 +432,10 @@ class CommentApprovalsTest {
             read(thread(approve), state = "todo")
 
             assertFalse(current().approved)
-            assertEquals(listOf("118" to CommentIgnored.MOVED), events(CommentIgnored).map { it[Comments.COMMENT_ID] to it[Tracker.REASON] })
+            assertEquals(
+                listOf("118" to CommentIgnored.MOVED),
+                events(CommentIgnored).map { it[Comments.COMMENT_ID] to it[Tracker.REASON] },
+            )
             assertEquals(1, posted.size)
             assertEquals(1, asked.size)
         }

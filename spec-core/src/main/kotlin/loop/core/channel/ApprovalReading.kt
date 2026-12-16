@@ -79,7 +79,9 @@ object ApprovalReading {
             appendLine(close)
             if (cut) appendLine("The comment above is cut to its first $COMMENT_MAX characters.")
             appendLine()
-            appendLine("Answer with one JSON object and nothing else: {\"$KEY\": \"approve\"}, {\"$KEY\": \"send_back\"} or {\"$KEY\": \"none\"}.")
+            appendLine(
+                "Answer with one JSON object and nothing else: {\"$KEY\": \"approve\"}, {\"$KEY\": \"send_back\"} or {\"$KEY\": \"none\"}.",
+            )
             appendLine("- approve: the comment approves the result and asks for nothing else.")
             appendLine("- send_back: the comment asks for a change, a fix or more work, even when it also approves the result.")
             appendLine(

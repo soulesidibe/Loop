@@ -149,8 +149,7 @@ class CommentApprovalOrchestratorTest {
         return FakeWaitingIssues((if (anchored) wait.anchored(anchor) else wait).toRecord())
     }
 
-    private fun FakeWaitingIssues.approval(): Wait.Approval? =
-        records[project.value to "id-t-1"]?.let { Wait.of(it) as? Wait.Approval }
+    private fun FakeWaitingIssues.approval(): Wait.Approval? = records[project.value to "id-t-1"]?.let { Wait.of(it) as? Wait.Approval }
 
     @Test
     fun `an approver's loop comment approves the wait, the reader's spend is in the ledger, and the next tick delivers`() =
@@ -172,7 +171,13 @@ class CommentApprovalOrchestratorTest {
             assertEquals(TOKENS, row.tokens)
             assertEquals(COST, row.costUsd)
             assertEquals("id-t-1", row.issueId)
-            assertTrue(tracker.comments.single().second.text.contains("comment 101"), tracker.comments.toString())
+            assertTrue(
+                tracker.comments
+                    .single()
+                    .second.text
+                    .contains("comment 101"),
+                tracker.comments.toString(),
+            )
 
             advanceTimeBy(1_000)
             orchestrator.tick()

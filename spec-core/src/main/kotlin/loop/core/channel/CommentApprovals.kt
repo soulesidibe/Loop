@@ -99,12 +99,13 @@ class CommentApprovals(
                 return null
             }
         val onPullRequest =
-            pullRequest?.let { thread ->
-                guarded { thread.comments() }.getOrElse {
-                    warn(wait, "cannot read the pull request conversation: ${describe(it)}")
-                    return null
-                }
-            }.orEmpty()
+            pullRequest
+                ?.let { thread ->
+                    guarded { thread.comments() }.getOrElse {
+                        warn(wait, "cannot read the pull request conversation: ${describe(it)}")
+                        return null
+                    }
+                }.orEmpty()
         val comments =
             (onIssue + onPullRequest)
                 .distinctBy { it.id }
@@ -169,7 +170,10 @@ class CommentApprovals(
             }
         return when (given) {
             is Approvals.Given.Approved -> {
-                val commit = given.wait.commit?.let { " of the commit $it" }.orEmpty()
+                val commit =
+                    given.wait.commit
+                        ?.let { " of the commit $it" }
+                        .orEmpty()
                 reply(
                     given.wait,
                     "Loop took comment ${comment.id} by ${comment.author} as the approval of the result$commit and delivers it on its next tick.",
@@ -344,7 +348,11 @@ class CommentApprovals(
          * then [answerLines]. Not redacted here.
          */
         fun anchorText(wait: Wait.Approval): String {
-            val to = wait.to?.takeIf { it.isNotBlank() }?.let { " to move to $it" }.orEmpty()
+            val to =
+                wait.to
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " to move to $it" }
+                    .orEmpty()
             val head =
                 wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     "The result of ${wait.identifier} waits for approval again$to, its earlier approval is void: $it."

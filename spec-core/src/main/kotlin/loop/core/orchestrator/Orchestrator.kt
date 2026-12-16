@@ -159,8 +159,8 @@ import loop.core.merge.AutoMergeGate
 import loop.core.merge.MergeAudit
 import loop.core.merge.Merges
 import loop.core.merge.Recheck
-import loop.core.merge.RiskReviewRow
 import loop.core.merge.RecheckOutcome
+import loop.core.merge.RiskReviewRow
 import loop.core.merge.WorkspaceMergeGit
 import loop.core.reactions.CiFailedReaction
 import loop.core.reactions.ReactionMarks
