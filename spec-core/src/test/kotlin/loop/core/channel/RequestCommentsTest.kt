@@ -139,7 +139,8 @@ class RequestCommentsTest {
         owner: String = "octocat",
     ): CommentThread =
         object : CommentThread {
-            override suspend fun comments(): Result<List<ThreadComment>> = Result.success((ownThread + comments).sortedBy { it.id.toLong() })
+            override suspend fun comments(): Result<List<ThreadComment>> =
+                Result.success((ownThread + comments).sortedBy { it.id.toLong() })
 
             override suspend fun tokenOwner(): Result<String> = Result.success(owner)
         }
@@ -173,7 +174,13 @@ class RequestCommentsTest {
             assertTrue("`loop: approve 3f9a1c2e`" in text, text)
             assertTrue("`loop: deny 3f9a1c2e`" in text, text)
             assertEquals(
-                listOf(mapOf(ApprovalRequestAnchored.REQUEST to "3f9a1c2e", Comments.COMMENT_ID to "1000", ApprovalRequestAnchored.COMMENT_AT to "2026-12-15T10:00:00Z")),
+                listOf(
+                    mapOf(
+                        ApprovalRequestAnchored.REQUEST to "3f9a1c2e",
+                        Comments.COMMENT_ID to "1000",
+                        ApprovalRequestAnchored.COMMENT_AT to "2026-12-15T10:00:00Z",
+                    ),
+                ),
                 events(ApprovalRequestAnchored.name),
             )
         }
@@ -230,7 +237,11 @@ class RequestCommentsTest {
                 "octocat approved approval request 3f9a1c2e in the issue comment 2005",
                 ApprovalRequestAnswered.humanSentence(answered, HumanFacts.NONE),
             )
-            assertTrue(posted.last().startsWith("Loop approved request 3f9a1c2e, host registry.npmjs.org (ports 443 and 80), with comment 2005 by octocat."))
+            assertTrue(
+                posted.last().startsWith(
+                    "Loop approved request 3f9a1c2e, host registry.npmjs.org (ports 443 and 80), with comment 2005 by octocat.",
+                ),
+            )
         }
 
     @Test

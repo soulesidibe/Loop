@@ -192,7 +192,10 @@ class RequestComments(
             }
             if (comment.edited) {
                 ignore(subject, comment, CommentIgnored.EDITED)
-                reply(subject, "Loop did not read comment ${comment.id} by ${comment.author}: it was edited before Loop read it. " + nothing(subject))
+                reply(
+                    subject,
+                    "Loop did not read comment ${comment.id} by ${comment.author}: it was edited before Loop read it. " + nothing(subject),
+                )
                 continue
             }
             if (target == null) {
@@ -225,7 +228,9 @@ class RequestComments(
             }.getOrElse {
                 // Nothing was recorded: the reply is read again on the next tick.
                 read -= comment.id
-                return warn("cannot write the answer of comment ${comment.id} to approval request ${request.id} to the store: ${describe(it)}")
+                return warn(
+                    "cannot write the answer of comment ${comment.id} to approval request ${request.id} to the store: ${describe(it)}",
+                )
             }
         val by = "comment ${comment.id} by ${comment.author}"
         val text =
@@ -236,7 +241,8 @@ class RequestComments(
                             "time it asks. ${actedOn(request.kind)}"
                     } else {
                         val said = reason?.let { ", reason: $it" } ?: ", with no reason"
-                        "Loop denied request ${request.id}, ${what(request)}, with $by$said. The agent gets the answer the next time it asks."
+                        "Loop denied request ${request.id}, ${what(request)}, with $by$said. The agent gets the answer " +
+                            "the next time it asks."
                     }
                 is ApprovalAnswerOutcome.Dismissed ->
                     "Request ${request.id} had no answer in ${request.timeoutMinutes} minutes, so it was denied before Loop read $by, " +
@@ -297,7 +303,8 @@ class RequestComments(
                 ApprovalRequestAnchored.name -> {
                     val request = event.data[ApprovalRequestAnchored.REQUEST] ?: continue
                     val id = event.data[Comments.COMMENT_ID] ?: continue
-                    val at = event.data[ApprovalRequestAnchored.COMMENT_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: continue
+                    val at =
+                        event.data[ApprovalRequestAnchored.COMMENT_AT]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: continue
                     anchors.putIfAbsent(request, PostedComment(id, at))
                 }
                 CommentAnchorFailed.name -> event.data[Comments.REQUEST]?.let(anchorFailed::add)

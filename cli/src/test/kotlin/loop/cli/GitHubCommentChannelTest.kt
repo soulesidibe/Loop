@@ -255,7 +255,7 @@ class GitHubCommentChannelTest {
  * A GitHub API with no network: exact URLs answer with scripted responses, usually the recordings of the GitHub
  * adapter's tests (`loop.githubRecorded`), and every request is kept. Any other URL answers 404.
  */
-private class RecordedGitHub : GitHubTransport {
+internal class RecordedGitHub : GitHubTransport {
     data class Request(
         val url: String,
         val method: String,
