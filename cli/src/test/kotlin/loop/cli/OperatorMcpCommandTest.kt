@@ -1,5 +1,8 @@
 package loop.cli
 
+import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.core.subcommands
+import com.github.ajalt.clikt.testing.test
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -20,10 +23,13 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.waiting.Wait
 import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -348,6 +354,144 @@ class OperatorMcpCommandTest {
         assertEquals("", run.stdout)
         assertTrue(run.stderr.startsWith("loop operator mcp: cannot open the store at"), run.stderr)
         assertTrue(!Files.exists(store), "the store was created")
+    }
+
+    @Test
+    fun `waits and spend today answer when the run file cannot be read, status says why, and the store is unchanged`() {
+        seed()
+        val runFile = fixture.loopHome.resolve("runs").resolve("${project.value}.json")
+        Files.createDirectories(runFile.parent)
+        runFile.writeText("not a run record")
+        val before = dump()
+
+        val (replies, run) =
+            session(call(2, "waits"), call(3, "spend_today"), call(4, "status"), call(5, "issue_timeline", """{"issue":"t-4"}"""))
+
+        assertEquals(0, run.exitCode, run.toString())
+        assertTrue(!replies.getValue(2).isError(), replies.toString())
+        assertEquals(listOf("t-2"), replies.getValue(2).answer().issues("waits"))
+        val spend = replies.getValue(3).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(
+            1200L,
+            spend
+                .getValue("project")
+                .jsonObject
+                .getValue("tokens")
+                .jsonPrimitive.long,
+        )
+        assertTrue("cannot read the run file at $runFile" in spend.getValue("run_file_error").jsonPrimitive.content, "$spend")
+        val status = replies.getValue(4)
+        assertTrue(status.isError(), "$status")
+        assertTrue(status.text().startsWith("cannot read the run file at $runFile"), status.text())
+        val attempt =
+            replies
+                .getValue(5)
+                .answer()
+                .getValue("attempts")
+                .jsonArray
+                .single()
+                .jsonObject
+        assertEquals("unfinished", attempt.getValue("outcome").jsonPrimitive.content)
+        assertEquals(before, dump(), "loop operator mcp wrote to the store")
+    }
+
+    @Test
+    fun `a new WORKFLOW_md is read again when its modification time changes, in the same session`() {
+        seed()
+        val run = fixture.start("operator", "mcp", "--workflow", fixture.workflow.toString(), cwd = root)
+        val stdin = run.process.outputStream.bufferedWriter()
+
+        fun send(line: String) {
+            stdin.write(line + "\n")
+            stdin.flush()
+        }
+
+        fun replyTo(id: Int): JsonObject {
+            val deadline = System.nanoTime() + 60_000_000_000L
+            while (System.nanoTime() < deadline && run.process.isAlive) {
+                messages(run.stdoutSoFar()).firstOrNull { it["id"]?.jsonPrimitive?.content == "$id" }?.let {
+                    return it.getValue("result").jsonObject
+                }
+                Thread.sleep(50)
+            }
+            fail("no reply to $id: ${run.stdoutSoFar()}")
+        }
+
+        fun budget(reply: JsonObject) =
+            reply
+                .answer()
+                .getValue("project")
+                .jsonObject
+                .getValue("budget_usd")
+                .jsonPrimitive.content
+
+        send(initialize)
+        send(initialized)
+        send(call(2, "spend_today"))
+        assertEquals("2.0", budget(replyTo(2)))
+
+        val before = Files.getLastModifiedTime(fixture.workflow)
+        fixture.writeWorkflow(extra = "budgets:\n  per_day_tokens: 5000\n  per_day_usd: 7.5")
+        Files.setLastModifiedTime(fixture.workflow, FileTime.fromMillis(before.toMillis() + 10_000))
+        send(call(3, "spend_today"))
+        assertEquals("7.5", budget(replyTo(3)))
+
+        stdin.close()
+        val result = run.await()
+        assertEquals(0, result.exitCode, result.toString())
+    }
+
+    @Test
+    fun `a token across the 200 character cut of a request reason or a question reaches no reply, not even in part`() {
+        val token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        // The token starts 10 characters before the cut: cut first, its first 10 characters would no longer match. Redacted
+        // first, the cut falls inside the redaction mark.
+        val text = "q".repeat(189) + " " + token + " and more"
+        fixture.writeWorkflow()
+        fixture.seed(
+            fixture.attemptStarted(T4_ATTEMPT, "t-4"),
+            fixture.approvalRequested("req-1", T4_ATTEMPT, "t-4", reason = text),
+        )
+        SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
+            val ask =
+                Wait
+                    .ask(project, "t-3", "t-3", AttemptId(T2_ATTEMPT), RunId(LoopFixture.RUN_ID), Clock.System.now(), "todo", "product")
+                    .asking(text)
+                    .toRecord()
+            runBlocking { store.startWaiting(ask).getOrThrow() }
+        }
+
+        val (replies, run) = session(call(2, "waits"))
+
+        assertEquals(0, run.exitCode, run.toString())
+        val reply = replies.getValue(2).text()
+        assertTrue(token.take(6) !in reply && "a1B2c3" !in reply, reply)
+        assertEquals(2, Regex("q{189} \\[redacted:").findAll(reply).count(), reply)
+    }
+
+    @Test
+    fun `loop operator itself refuses inside an attempt, so every subcommand inherits the guard`() {
+        var ran = false
+        // A subcommand with no guard of its own, as a later one could be.
+        val probe =
+            object : CliktCommand(name = "probe") {
+                override fun run() {
+                    ran = true
+                }
+            }
+        val host = { env: Map<String, String> -> Host(env = env, launcherProperty = null, userHome = root.toString(), workingDir = root) }
+
+        val inside = OperatorCommand(host(mapOf("LOOP_ATTEMPT_ID" to T4_ATTEMPT))).subcommands(probe).test("probe")
+
+        assertEquals(5, inside.statusCode, inside.toString())
+        assertEquals(
+            "loop operator probe: refused inside a Loop attempt, only an operator runs it. Nothing was read.",
+            inside.stderr.trim(),
+        )
+        assertTrue(!ran, "the subcommand ran inside an attempt")
+        val outside = OperatorCommand(host(emptyMap())).subcommands(probe).test("probe")
+        assertEquals(0, outside.statusCode, outside.toString())
+        assertTrue(ran)
     }
 
     private companion object {
