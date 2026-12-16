@@ -9,6 +9,8 @@ import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
 import loop.core.orchestrator.FakeWaitingIssues
+import loop.core.orchestrator.issue
+import loop.core.reactions.Reactions
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -640,7 +642,18 @@ class WaitsTest {
             val store = FakeWaitingIssues()
             val waits = Waits(store, project)
             val approval =
-                Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, to = "review", fingerprint = "fp", state = "todo")
+                Wait.approval(
+                    project,
+                    "id-1",
+                    "t-1",
+                    AttemptId("a1"),
+                    RunId("r1"),
+                    since,
+                    to = "review",
+                    fingerprint = "fp",
+                    state = "todo",
+                    pullRequest = "https://github.com/o/r/pull/7",
+                )
             val ask = Wait.ask(project, "id-2", "t-2", AttemptId("a2"), RunId("r2"), since, state = "todo", questionKind = "human")
             waits.save(approval)
             waits.save(ask)
@@ -653,6 +666,9 @@ class WaitsTest {
             assertTrue(seen.sentBack)
             assertEquals(setOf("101"), seen.commentsRead)
             assertFalse(waits.isBusy("id-1"), "a sent back wait lets its issue go on the same tick")
+            val active = listOf(issue("1"))
+            assertEquals(1, Reactions.watched(listOf(approval), active, emptySet()).size, "watched before the decision")
+            assertEquals(emptyList(), Reactions.watched(waits.current(WaitReason.Approval).map { it as Wait.Approval }, active, emptySet()))
             assertEquals("Yes.", (waits.current(WaitReason.Ask).single() as Wait.Ask).answer)
             assertFalse(waits.isBusy("id-2"))
         }
@@ -663,7 +679,7 @@ class WaitsTest {
             val store = FakeWaitingIssues()
             val waits = Waits(store, project)
             waits.save(
-                Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, to = "review", fingerprint = "fp", state = "todo"),
+                Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, "review", "fp", state = "todo"),
             )
             store.writeFailure = IOException("disk full")
 

@@ -720,6 +720,21 @@ class RequestCommentsTest {
         }
 
     @Test
+    fun `op-11 a comment that answered a request stays claimed once the request is answered, so no wait reads it again`() =
+        runTest {
+            comments.anchor(asked())
+            tick(thread(comment(5, "loop: approve 3f9a1c2e")))
+            assertTrue(request().answer!!.approved)
+
+            assertTrue(comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
+            assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2009"), "a later comment is the wait's")
+
+            // A restarted channel learns it from the store.
+            val restarted = channel()
+            assertTrue(restarted.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
+        }
+
+    @Test
     fun `op-11 a comment a wait took as its approval or send back is never read as a reply`() =
         runTest {
             comments.anchor(asked())
