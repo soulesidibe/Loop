@@ -1,0 +1,361 @@
+package loop.core.orchestrator
+
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
+import loop.api.AttemptLedger
+import loop.api.CommentThread
+import loop.api.DeliveryExecutor
+import loop.api.LedgerTokens
+import loop.api.PostedComment
+import loop.api.ProjectId
+import loop.api.PullRequest
+import loop.api.Redactor
+import loop.api.RiskReview
+import loop.api.RiskReviewer
+import loop.api.RunId
+import loop.api.SecretRedactor
+import loop.api.ThreadComment
+import loop.core.approvals.ApprovalLog
+import loop.core.approvals.ApprovalRequest
+import loop.core.approvals.ApprovalTransaction
+import loop.core.audit.AttemptAudits
+import loop.core.channel.RequestComments
+import loop.core.events.ApprovalRequestAnswered
+import loop.core.events.ApprovalRequestedMidRun
+import loop.core.events.CommentIgnored
+import loop.core.events.Comments
+import loop.core.log.KeyValueLog
+import loop.core.waiting.Wait
+import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
+import loop.core.workflow.HooksConfig
+import loop.core.workflow.RetriesConfig
+import loop.core.workflow.WorkflowConfig
+import loop.core.workflow.WorkflowFile
+import loop.core.workflow.commandRunner
+import loop.core.workspace.WorkspaceManager
+import loop.core.workspace.Workspaces
+import java.nio.file.Path
+import kotlin.coroutines.CoroutineContext
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
+
+/**
+ * op-11: the comment channels of an approval wait (op-03), an ask (op-01) and the mid run requests (op-04) share one
+ * read of an issue's thread per tick, route each comment to one of them, and touch the waits only on the tick's own
+ * coroutine, the thread's network calls on `io`.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class CommentCoexistenceOrchestratorTest {
+    private val root: Path = createTempDirectory("loop-comment-coexistence").toRealPath()
+    private val project = ProjectId("p1")
+    private val github = Instant.parse("2026-12-15T10:00:00Z")
+    private val anchor = PostedComment("100", github)
+    private val tracker = FakeTracker(listOf(issue("t-1")))
+    private val thread = mutableListOf<ThreadComment>()
+    private val pullRequestComments = mutableListOf<ThreadComment>()
+    private val sink = FakeSink()
+
+    /** The texts the comment reader of the approval wait was asked about. */
+    private val read = mutableListOf<String>()
+
+    /** The names of the coroutines that read a thread, one per read. */
+    private val threadReads = mutableListOf<String?>()
+    private var answer = """{"decision": "approve"}"""
+
+    private val reviewer =
+        RiskReviewer { request ->
+            read += request.prompt
+            Result.success(RiskReview(answer, TOKENS, 0.001))
+        }
+
+    init {
+        tracker.thread = threadOf(thread)
+        var next = 200L
+        tracker.posts = { PostedComment((next++).toString(), github + 1.hours) }
+    }
+
+    private fun threadOf(comments: List<ThreadComment>): CommentThread =
+        object : CommentThread {
+            override suspend fun comments(): Result<List<ThreadComment>> {
+                threadReads += currentCoroutineContext()[CoroutineName]?.name
+                return Result.success(comments.toList())
+            }
+
+            override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+        }
+
+    private val delivery =
+        object : DeliveryExecutor {
+            override val repository: String = "o/r"
+
+            override suspend fun push(
+                sha: String,
+                branch: String,
+            ): Result<Unit> = Result.failure(UnsupportedOperationException("push"))
+
+            override suspend fun findPullRequest(branch: String): Result<PullRequest?> = Result.success(null)
+
+            override suspend fun openPullRequest(
+                branch: String,
+                title: String,
+                body: String,
+            ): Result<PullRequest> = Result.failure(UnsupportedOperationException("open"))
+
+            override suspend fun updatePullRequest(
+                number: Long,
+                title: String,
+                body: String,
+            ): Result<PullRequest> = Result.failure(UnsupportedOperationException("update"))
+
+            override fun pullRequestThread(url: String): CommentThread = threadOf(pullRequestComments)
+        }
+
+    private fun workflow(): WorkflowFile =
+        WorkflowFile(
+            path = root.resolve("WORKFLOW.md"),
+            trackerKind = "files",
+            trackerDir = root.resolve(".loop/issues"),
+            activeStates = listOf("todo"),
+            terminalStates = listOf("done", "canceled"),
+            requiredLabels = listOf("ready-for-agent"),
+            workspaceRoot = root.resolve("workspaces"),
+            runner = commandRunner("./agent.sh"),
+            pollingIntervalMs = 1000,
+            promptTemplate = "Work on {{ issue.identifier }}.",
+            config =
+                WorkflowConfig(
+                    agent = AgentConfig(maxTurns = 1, maxRetryBackoffMs = 1000),
+                    retries = RetriesConfig(maxAttempts = 5),
+                    channel = ChannelConfig(comments = true, reader = "claude-haiku-4-5"),
+                ),
+        )
+
+    private fun TestScope.orchestrator(
+        waiting: FakeWaitingIssues,
+        io: CoroutineContext = CoroutineName(IO),
+    ): Orchestrator {
+        var next = 0
+        val clock = SchedulerClock(testScheduler)
+        val workflow = workflow()
+        return Orchestrator(
+            workflow = workflow,
+            tracker = tracker,
+            runner = FakeRunner(),
+            sink = sink,
+            log = KeyValueLog(out = {}, clock = clock, redactor = Redactor.NONE),
+            clock = clock,
+            workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(), FakeHookRunner()),
+            newId = { "a${++next}" },
+            runId = RunId("r1"),
+            projectId = project,
+            launcher = root.resolve("install/bin/loop"),
+            loopHome = root.resolve("home"),
+            hostPath = "/usr/bin",
+            parked = FakeParkedIssues(),
+            redactor = SecretRedactor(),
+            secretsOf = { emptyMap() },
+            waiting = waiting,
+            io = io,
+            deliveryFor = { delivery },
+            approvalEvents = { projectId, since ->
+                Result.success(sink.events.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
+            },
+            approvalTransaction =
+                ApprovalTransaction { projectId, decide ->
+                    decide(sink.events.filter { it.projectId == projectId && it.kind in ApprovalLog.KINDS }).forEach { sink.record(it) }
+                    Result.success(Unit)
+                },
+            audits = AttemptAudits.ofEmptyHome(),
+            attemptLedger = AttemptLedger.NONE,
+            commentReaderFor = { _, model -> reviewer.takeIf { model == "claude-haiku-4-5" } },
+        )
+    }
+
+    private fun approvalWait(pullRequest: String? = null): FakeWaitingIssues =
+        FakeWaitingIssues(
+            Wait
+                .approval(
+                    project,
+                    "id-t-1",
+                    "t-1",
+                    AttemptId("a0"),
+                    RunId("r0"),
+                    github,
+                    to = "review",
+                    fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
+                    state = "todo",
+                    pullRequest = pullRequest,
+                ).anchored(anchor)
+                .toRecord(),
+        )
+
+    /** Records a request of issue t-1 asked at [at], as the broker of `loop run` does. */
+    private fun asked(at: Instant): ApprovalRequest {
+        sink.events +=
+            ApprovalRequestedMidRun.event(
+                ts = at,
+                projectId = project,
+                data =
+                    mapOf(
+                        ApprovalRequestedMidRun.REQUEST to REQUEST,
+                        ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST,
+                        ApprovalRequestedMidRun.ACTION to "registry.npmjs.org",
+                        ApprovalRequestedMidRun.REASON to "npm install",
+                        ApprovalRequestedMidRun.DEADLINE to (at + 30.minutes).toString(),
+                    ),
+                runId = RunId("r1"),
+                issueId = "id-t-1",
+                issueIdentifier = "t-1",
+                attemptId = AttemptId("a0"),
+            )
+        return ApprovalLog.requests(sink.events).single()
+    }
+
+    private fun comment(
+        id: String,
+        text: String,
+    ): ThreadComment = ThreadComment(id, "octocat", github + 1.hours, github + 1.hours, text)
+
+    private fun FakeWaitingIssues.approval(): Wait.Approval? = records[project.value to "id-t-1"]?.let { Wait.of(it) as? Wait.Approval }
+
+    private fun repliesTo(id: String): List<String> =
+        tracker.comments.map { it.second.text }.filter { it.contains("comment $id") || it.contains("#issuecomment-$id") }
+
+    @Test
+    fun `op-11 the waits are read and written on the tick's own coroutine, and only the thread's reads run on io`() =
+        runTest {
+            val store = approvalWait()
+            val onIo = mutableListOf<String>()
+            store.onAccess = { if (currentCoroutineContext()[CoroutineName]?.name == IO) onIo += "store reached on io" }
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            thread += comment("201", "loop: looks good, merge it")
+
+            orchestrator.tick()
+
+            assertTrue(store.approval()!!.approved)
+            assertEquals(emptyList(), onIo)
+            assertTrue(threadReads.isNotEmpty())
+            assertTrue(threadReads.all { it == IO }, threadReads.toString())
+            assertEquals(1, threadReads.size, "the approval wait and the requests share one read of the thread per tick")
+        }
+
+    @Test
+    fun `op-11 a decision on an open request goes to the request, any other loop comment to the approval wait`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            thread += comment("201", "loop: approve $REQUEST")
+            thread += comment("202", "loop: looks good, merge it")
+
+            orchestrator.tick()
+
+            val answered = sink.events.single { it.kind == ApprovalRequestAnswered.name }
+            assertEquals("201", answered.data[Comments.COMMENT_ID])
+            assertTrue(store.approval()!!.approved)
+            assertEquals(setOf("202"), store.approval()!!.commentsRead)
+            assertEquals(1, read.size)
+            assertTrue(read.single().contains("looks good, merge it"))
+            assertFalse(read.single().contains("approve $REQUEST"))
+        }
+
+    @Test
+    fun `op-11 a comment an approval wait took is never read again by the requests once the wait has ended`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            thread += comment("202", "loop: looks good, merge it")
+
+            orchestrator.tick()
+            val after = tracker.comments.size
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertEquals(listOf("id-t-1" to "review"), tracker.moves)
+            assertEquals(null, store.approval(), "the approved wait delivered and ended")
+            assertEquals(after, tracker.comments.size, tracker.comments.toString())
+            assertTrue(sink.events.none { it.kind == CommentIgnored.name && it.data[Comments.COMMENT_ID] == "202" })
+            assertTrue(ApprovalLog.requests(sink.events).single().pending)
+        }
+
+    @Test
+    fun `op-11 a comment a send back took is never read again by the requests once the wait has ended`() =
+        runTest {
+            answer = """{"decision": "send_back"}"""
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            thread += comment("202", "loop: the button needs a label")
+
+            orchestrator.tick()
+            val after = tracker.comments.size
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertTrue(sink.events.none { it.kind == CommentIgnored.name && it.data[Comments.COMMENT_ID] == "202" })
+            assertEquals(after, tracker.comments.size, tracker.comments.toString())
+            assertTrue(ApprovalLog.requests(sink.events).single().pending)
+        }
+
+    @Test
+    fun `op-11 a decision naming a request already answered goes to the approval wait, never into a black hole`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            thread += comment("201", "loop: approve $REQUEST")
+            // The request is decided before the wait reads, so only the next comment can reach the wait.
+            orchestrator.tick()
+            assertFalse(ApprovalLog.requests(sink.events).single().pending)
+            answer = """{"decision": "none"}"""
+            read.clear()
+
+            thread += comment("203", "loop: approve $REQUEST")
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertTrue("203" in store.approval()!!.commentsRead, store.approval().toString())
+            assertEquals(1, read.size)
+            assertTrue(read.single().contains("approve $REQUEST"))
+        }
+
+    @Test
+    fun `op-11 a decision naming an open request on the pull request is the approval wait's, never the request's`() =
+        runTest {
+            val store = approvalWait(pullRequest = "https://github.com/o/r/pull/7")
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            pullRequestComments += comment("301", "loop: approve $REQUEST")
+
+            orchestrator.tick()
+
+            assertTrue(ApprovalLog.requests(sink.events).single().pending)
+            assertTrue(store.approval()!!.approved)
+            assertTrue("301" in store.approval()!!.commentsRead)
+            assertTrue(read.single().contains("approve $REQUEST"))
+        }
+
+    private companion object {
+        const val IO = "io"
+        const val REQUEST = "3f9a1c2e"
+        val TOKENS = LedgerTokens(input = 900, output = 12, cacheRead = 0, cacheCreation = 0)
+    }
+}

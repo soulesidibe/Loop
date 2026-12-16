@@ -5511,7 +5511,7 @@ class Orchestrator(
         }
         // op-04: an approval or a denial of a mid run request posted on the issue is that request's, never the answer.
         val claimed: suspend (ThreadComment) -> Boolean = { comment ->
-            requestComments?.claims(projectId, wait.issueId, comment.text) == true
+            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id) == true
         }
         // op-11: on the tick's own coroutine, which alone touches the waits; the thread's network calls go to io.
         val answered = answers.read(wait, thread, channel.approvers, claimed)?.takeIf { it.answered } ?: return
@@ -5569,7 +5569,8 @@ class Orchestrator(
                 redact = redactor::redact,
                 // op-11: the reader is a process of its own, run on io; it touches no wait.
                 read = { approval, _, text ->
-                    reader?.let { withContext(io) { it.read(approval.identifier, approval.issueId, approval.attemptId, text) } }
+                    reader
+                        ?.let { withContext(io) { it.read(approval.identifier, approval.issueId, approval.attemptId, text) } }
                         ?.map { it.decision }
                         ?: Result.failure(IllegalStateException(NO_READER))
                 },
@@ -5585,7 +5586,7 @@ class Orchestrator(
         val pullRequest = wait.pullRequest?.let { executorFor(workflow).pullRequestThread(it) }?.let { OnceThread(it, io) }
         // op-04: an approval or a denial of a mid run request posted on the issue is that request's, never the result's.
         val claimed: suspend (ThreadComment) -> Boolean = { comment ->
-            requestComments?.claims(projectId, wait.issueId, comment.text) == true
+            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id) == true
         }
         // op-11: on the tick's own coroutine, which alone touches the waits; the threads' network calls go to io.
         val decided = approvals.read(wait, thread, pullRequest, channel.approvers, issue.state, claimed) ?: return

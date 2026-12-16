@@ -164,7 +164,11 @@ class FakeWaitingIssues(
     var writeFailure: Throwable? = null
     var reads = 0
 
+    /** Runs at the start of every read and write, so a test sees from which coroutine the store is reached (op-11). */
+    var onAccess: suspend () -> Unit = {}
+
     override suspend fun startWaiting(issue: WaitingIssue): Result<Unit> {
+        onAccess()
         writeFailure?.let { return Result.failure(it) }
         records[issue.projectId.value to issue.issueId] = issue
         history += issue
@@ -178,6 +182,7 @@ class FakeWaitingIssues(
     var afterRead: suspend (read: Int) -> Unit = {}
 
     override suspend fun waitingIssues(projectId: ProjectId): Result<List<WaitingIssue>> {
+        onAccess()
         reads++
         readFailure?.let { return Result.failure(it) }
         val read = records.values.filter { it.projectId == projectId }
@@ -189,6 +194,7 @@ class FakeWaitingIssues(
         projectId: ProjectId,
         issueId: String,
     ): Result<Unit> {
+        onAccess()
         writeFailure?.let { return Result.failure(it) }
         records.remove(projectId.value to issueId)
         return Result.success(Unit)

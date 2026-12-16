@@ -114,6 +114,12 @@ class RequestComments(
     /** The comment ids read, for a request or by a wait (op-01, op-03). */
     private val read: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /**
+     * The comment ids this channel took for a request (op-11): the ones that answered it and the ones it recorded as
+     * ignored. A wait of the issue never reads them, even once their request is no longer open.
+     */
+    private val taken: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The `comment_ignored` records of strangers of each request, by request id (op-11: an approver's are not counted). */
     private val ignored: MutableMap<String, Int> = ConcurrentHashMap()
 
@@ -147,13 +153,17 @@ class RequestComments(
      * True when [text], a comment on the issue [issueId] of the project [projectId], is the exact approval or a denial
      * of an open request of that issue posted on it, pending and not past [STALE_AFTER], which this channel decides:
      * the wait of the same issue (op-01, op-03) must not take it. One naming a request answered or stale is the wait's,
-     * so no comment is lost to a request that reads it no more (op-11).
+     * so no comment is lost to a request that reads it no more (op-11). A comment [commentId] this channel already took
+     * for a request, its answer or one it recorded as ignored, is claimed whatever its request is now, so a wait never
+     * reads it a second time.
      */
     suspend fun claims(
         projectId: ProjectId,
         issueId: String,
         text: String,
+        commentId: String? = null,
     ): Boolean {
+        if (commentId != null && commentId in taken) return true
         val id =
             when (val reply = RequestReply.parse(text)) {
                 is RequestReply.Approve -> reply.id
@@ -164,6 +174,7 @@ class RequestComments(
         // The store as it is now: a request answered since the last tick, from a terminal too, claims nothing.
         val events = events(projectId, since(now)).getOrElse { return false }
         learn(events)
+        if (commentId != null && commentId in taken) return true
         return requestsOf(events).any { request ->
             request.issueId == issueId &&
                 request.id.equals(id, ignoreCase = true) &&
@@ -332,6 +343,7 @@ class RequestComments(
                 // A stranger gets no reply, and past the cap not even a record: a public thread can be flooded.
                 if ((ignored[subject.id] ?: 0) >= CommentAnswers.MAX_IGNORED) {
                     read += comment.id
+                    taken += comment.id
                     continue
                 }
                 ignore(subject, comment, CommentIgnored.NOT_APPROVER, stranger = true)
@@ -373,12 +385,14 @@ class RequestComments(
         val via = mapOf(Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to comment.id)
         // Read first, so a slow store never lets a second tick of this process read it again.
         read += comment.id
+        taken += comment.id
         val outcome =
             guarded {
                 answers.answer(projectId, request.id, approved, comment.author, reason, via) { it.issueId == request.issueId }
             }.getOrElse {
                 // Nothing was recorded: the reply is read again on the next tick.
                 read -= comment.id
+                taken -= comment.id
                 warn("cannot write the answer of comment ${comment.id} to approval request ${request.id} to the store: ${describe(it)}")
                 return false
             }
@@ -428,6 +442,7 @@ class RequestComments(
         stranger: Boolean = false,
     ): Boolean {
         read += comment.id
+        taken += comment.id
         val data =
             mapOf(
                 Comments.COMMENT_ID to comment.id,
@@ -438,6 +453,7 @@ class RequestComments(
         val recorded = guarded { record(request, CommentIgnored, data) }
         if (recorded.isFailure) {
             read -= comment.id
+            taken -= comment.id
             warn(
                 "cannot record comment ${comment.id} of approval request ${request.id} as ignored: ${describe(
                     recorded.exceptionOrNull()!!,
@@ -494,11 +510,16 @@ class RequestComments(
                     // One with no request is a comment a wait read (op-01, op-03): never read here either.
                     event.data[Comments.COMMENT_ID]?.let(read::add)
                     val request = event.data[Comments.REQUEST] ?: continue
+                    event.data[Comments.COMMENT_ID]?.let(taken::add)
                     if (event.data[Tracker.REASON] != CommentIgnored.NOT_APPROVER) continue
                     counts[request] = (counts[request] ?: 0) + 1
                 }
-                ApprovalRequestAnswered.name, QuestionAnswered.name, ApprovalGiven.name, SentBack.name ->
-                    event.data[Comments.COMMENT_ID]?.let(read::add)
+                ApprovalRequestAnswered.name ->
+                    event.data[Comments.COMMENT_ID]?.let {
+                        read += it
+                        taken += it
+                    }
+                QuestionAnswered.name, ApprovalGiven.name, SentBack.name -> event.data[Comments.COMMENT_ID]?.let(read::add)
             }
         }
         counts.forEach { (request, count) -> ignored.merge(request, count) { a, b -> maxOf(a, b) } }
