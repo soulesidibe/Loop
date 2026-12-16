@@ -67,14 +67,15 @@ class ChannelPreflightTest {
     }
 
     @Test
-    fun `preflight refuses a channel that is not a map, and a channel with no kind`() {
+    fun `preflight refuses a channel that is not a map, and takes a channel with no kind as terminal`() {
         val notMap = check("channel: terminal")
         val noKind = check("channel: { }")
 
         assertIs<PreflightResult.Failed>(notMap, notMap.toString())
         assertEquals("invalid_config", notMap.code)
-        assertIs<PreflightResult.Failed>(noKind, noKind.toString())
-        assertEquals("invalid_config", noKind.code)
+        // op-11: channel.kind defaults to terminal.
+        assertIs<PreflightResult.Ok>(noKind, noKind.toString())
+        assertEquals("terminal", noKind.workflow.config.channel.kind)
     }
 
     @Test

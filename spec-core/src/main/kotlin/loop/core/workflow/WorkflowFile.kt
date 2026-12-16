@@ -493,9 +493,20 @@ class WorkflowLoader(
      */
     private fun parseChannel(channel: YamlMap?): ChannelConfig {
         if (channel == null) return ChannelConfig()
+        // op-11: a misspelled key, such as approver, would turn a setting off without a word, so it fails the load.
+        channel.entries.keys
+            .map { it.content }
+            .firstOrNull { it !in ChannelConfig.KEYS }
+            ?.let { unknown ->
+                throw WorkflowError.InvalidConfig(
+                    "channel.$unknown is not a setting of channel, use one of ${ChannelConfig.KEYS.joinToString(", ")}",
+                )
+            }
+        // op-11: channel.kind defaults to terminal, so channel: { comments: true } is enough.
+        val written = channel.string("channel.kind", "kind") ?: ChannelConfig.TERMINAL
         val kind =
-            channel.string("channel.kind", "kind")?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw WorkflowError.InvalidConfig("channel.kind is required, use ${ChannelConfig.KINDS.joinToString(", ")}")
+            written.trim().takeIf { it.isNotEmpty() }
+                ?: throw WorkflowError.InvalidConfig("channel.kind is empty, use ${ChannelConfig.KINDS.joinToString(", ")}")
         if (kind !in ChannelConfig.KINDS) {
             throw WorkflowError.InvalidConfig(
                 "channel.kind is \"$kind\", which is not a channel Loop knows, use ${ChannelConfig.KINDS.joinToString(", ")}",

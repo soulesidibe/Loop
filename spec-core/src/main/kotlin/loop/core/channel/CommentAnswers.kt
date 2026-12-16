@@ -247,10 +247,14 @@ class CommentAnswers(
 
         private const val REASON_MAX = 500
 
-        /** The text of [text] after its `loop:` prefix, trimmed, or null when its first word is not `loop:`. */
+        /**
+         * The text of [text] after its `loop:` prefix, trimmed, or null when its first word is not `loop:`: the prefix
+         * ends the word, so `loop:foo` is not addressed to Loop (op-11).
+         */
         fun addressed(text: String): String? {
             val start = text.trimStart()
             if (!start.startsWith(PREFIX, ignoreCase = true)) return null
+            if (start.length != PREFIX.length && !start[PREFIX.length].isWhitespace()) return null
             return start.substring(PREFIX.length).trim()
         }
 
