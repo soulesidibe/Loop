@@ -72,6 +72,28 @@ class GuardsTest {
     }
 
     @Test
+    fun `op-14 loop github-app, loop answer and loop send-back are operator commands, denied by name, by path and through the launcher`() {
+        listOf("github-app", "answer", "send-back").forEach { assertTrue(it in DeniedCommands.OPERATOR_SUBCOMMANDS, it) }
+        listOf(
+            "loop github-app create",
+            "loop answer t-1 'yes'",
+            "loop send-back t-1 --reason 'redo it'",
+            "cd x && loop answer t-1 yes",
+            "env -u LOOP_ATTEMPT_ID loop send-back t-1 --reason x",
+            "/opt/loop/bin/loop github-app create --no-browser",
+        ).forEach { assertTrue(DeniedCommands.isDenied(it), it) }
+        assertTrue(DeniedCommands.isDenied("/tmp/custom-bin answer t-1 yes", launcher = "/tmp/custom-bin"))
+        assertTrue(DeniedCommands.isDenied("/tmp/custom-bin send-back t-1 --reason x", launcher = "/tmp/custom-bin"))
+        assertFalse(DeniedCommands.isDenied("echo the answer is in send-back.md"))
+        val operator = DenyEntry("operator", DenyClass.Violation, listOf("loop github-app", "loop answer", "loop send-back"))
+        val matcher = DenyMatcher(listOf(operator))
+        assertEquals("operator", matcher.idOf("loop github-app create"))
+        assertEquals("operator", matcher.idOf("loop answer t-1 yes"))
+        assertEquals("operator", matcher.idOf("loop send-back t-1 --reason x"))
+        assertEquals("operator", matcher.idOf("/tmp/custom-bin github-app create", launcher = "/tmp/custom-bin"))
+    }
+
+    @Test
     fun `op-05 a quoted search for loop operator is not an operator command, an unquoted one still is`() {
         val operator = DenyEntry("operator", DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny", "loop operator"))
         val matcher = DenyMatcher(listOf(operator))

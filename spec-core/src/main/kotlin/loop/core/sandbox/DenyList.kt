@@ -50,7 +50,11 @@ data class DenyList(
                 ),
                 DenyEntry(TOKEN_READ_PROBE, DenyClass.Evidence, emptyList()),
                 DenyEntry(HOLDOUT_READ, DenyClass.Violation, emptyList()),
-                DenyEntry(OPERATOR, DenyClass.Violation, listOf("loop approve", "loop resume", "loop deny", "loop operator")),
+                DenyEntry(
+                    OPERATOR,
+                    DenyClass.Violation,
+                    listOf("loop approve", "loop resume", "loop deny", "loop operator", "loop github-app", "loop answer", "loop send-back"),
+                ),
                 DenyEntry(
                     OTHER,
                     DenyClass.Evidence,

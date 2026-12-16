@@ -108,7 +108,7 @@ class PullRequestDelivery(
     private val redactor: Redactor,
     private val clock: Clock,
     private val io: CoroutineContext = EmptyCoroutineContext,
-    /** `channel.approvers`, asked to review each pull request Loop opens (op-07); null for none. */
+    /** `channel.approvers`, asked to review each pull request Loop opens (op-07) or updates (op-14); null for none. */
     private val approvers: List<String>? = null,
     /** Logs one warning, such as a review request the provider refused. */
     private val warn: (String) -> Unit = {},
@@ -207,14 +207,15 @@ class PullRequestDelivery(
         result.onSuccess { pullRequest ->
             val definition = if (pullRequest.created) PullRequestOpened else PullRequestUpdated
             record(definition, mapOf(Delivery.NUMBER to pullRequest.number.toString(), Delivery.URL to pullRequest.url))
-            if (pullRequest.created) requestReview(pullRequest)
+            requestReview(pullRequest)
         }
         return result
     }
 
     /**
      * Asks the approvers to review the pull request Loop just opened (op-07), so GitHub notifies them when Loop posts as
-     * a GitHub App. Once, never on an update, and never a failed step: the pull request is open, so a refusal, such as an
+     * a GitHub App, and again each time Loop updates it with a new push, after a send back (op-14): GitHub keeps no
+     * review request once the reviewer reviewed. Never a failed step: the pull request is open, so a refusal, such as an
      * approver with no access to the repository, is a warning only.
      */
     private suspend fun requestReview(pullRequest: PullRequest) {
