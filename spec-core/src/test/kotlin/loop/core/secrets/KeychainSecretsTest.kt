@@ -620,4 +620,14 @@ class KeychainSecretsTest {
         assertEquals("KeychainValues(loop-token)", values.toString())
         assertEquals(mapOf("keychain:loop-token" to value), values.asSecrets())
     }
+
+    @Test
+    fun `op-07 fits says ahead whether an App key of a given size fits one line, with the file's path`() {
+        assertTrue(keychain().fits("github-app-" + "x".repeat(34), 1700))
+        assertFalse(keychain().fits("github-app-x", KeychainSecrets.MAX_VALUE_BYTES + 1))
+        val deep = root.resolve("d".repeat(200)).resolve("e".repeat(200)).resolve("loop.keychain-db")
+        assertFalse(
+            KeychainSecrets(security = fakeSecurity(), env = mapOf("HOME" to root.toString()), file = deep).fits("github-app-x", 1700),
+        )
+    }
 }

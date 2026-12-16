@@ -39,6 +39,7 @@ class LoopCommand(
             InstallCommand(host),
             SignInCommand(host),
             KeychainCommand(host),
+            GitHubAppCommand(host),
             DoctorCommand(host),
             InitCommand(host),
         )
@@ -131,13 +132,14 @@ private fun workflowRedactor(
 /** `loop` followed by the leading subcommand names of [args], for an error that happens before a command is known. */
 internal fun commandPathOf(args: Array<String>): String {
     val first = args.firstOrNull()?.takeIf { it in SUBCOMMAND_NAMES } ?: return "loop"
-    // Only `tool`, `operator`, `sign-in`, `keychain` and `guard` have subcommands: `loop trace run` is `loop trace`, `loop move` is `loop`.
+    // Only `tool`, `operator`, `sign-in`, `keychain`, `github-app` and `guard` have subcommands: `loop trace run` is `loop trace`, `loop move` is `loop`.
     val second =
         args.getOrNull(1)?.takeIf {
             (first == "tool" && it in TOOL_SUBCOMMANDS) ||
                 (first == "operator" && it in OPERATOR_SUBCOMMANDS) ||
                 (first == "sign-in" && it in SIGN_IN_SUBCOMMANDS) ||
                 (first == "keychain" && it in KEYCHAIN_SUBCOMMANDS) ||
+                (first == "github-app" && it in GITHUB_APP_SUBCOMMANDS) ||
                 (first == "guard" && it in GUARD_SUBCOMMANDS)
         }
     return listOfNotNull("loop", first, second).joinToString(" ")
@@ -166,6 +168,7 @@ internal val SUBCOMMAND_NAMES =
         "install",
         "sign-in",
         "keychain",
+        "github-app",
         "doctor",
         "init",
     )
@@ -177,6 +180,8 @@ internal val OPERATOR_SUBCOMMANDS = setOf("mcp")
 internal val SIGN_IN_SUBCOMMANDS = setOf("claude-code", "codex", "agy")
 
 internal val KEYCHAIN_SUBCOMMANDS = setOf("init", "set", "list", "remove")
+
+internal val GITHUB_APP_SUBCOMMANDS = setOf("create")
 
 internal val GUARD_SUBCOMMANDS = setOf("replay")
 
