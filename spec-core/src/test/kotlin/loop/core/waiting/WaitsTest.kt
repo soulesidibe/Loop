@@ -635,6 +635,48 @@ class WaitsTest {
         }
 
     @Test
+    fun `op-11 a decision a comment wrote is in memory at once, so the reactions of the same tick see the wait decided`() =
+        runTest {
+            val store = FakeWaitingIssues()
+            val waits = Waits(store, project)
+            val approval =
+                Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, to = "review", fingerprint = "fp", state = "todo")
+            val ask = Wait.ask(project, "id-2", "t-2", AttemptId("a2"), RunId("r2"), since, state = "todo", questionKind = "human")
+            waits.save(approval)
+            waits.save(ask)
+
+            waits.sendBack("id-1", "soule", "Use Save.", later, readCommentId = "101").getOrThrow()
+            waits.answer("id-2", "soule", "Yes.", later, readCommentId = "102").getOrThrow()
+
+            // What the tick gives the reactions, with no read of the store in between.
+            val seen = waits.current(WaitReason.Approval).single() as Wait.Approval
+            assertTrue(seen.sentBack)
+            assertEquals(setOf("101"), seen.commentsRead)
+            assertFalse(waits.isBusy("id-1"), "a sent back wait lets its issue go on the same tick")
+            assertEquals("Yes.", (waits.current(WaitReason.Ask).single() as Wait.Ask).answer)
+            assertFalse(waits.isBusy("id-2"))
+        }
+
+    @Test
+    fun `op-11 a decision the store refuses leaves memory as the store holds it, the comment unread`() =
+        runTest {
+            val store = FakeWaitingIssues()
+            val waits = Waits(store, project)
+            waits.save(
+                Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, to = "review", fingerprint = "fp", state = "todo"),
+            )
+            store.writeFailure = IOException("disk full")
+
+            assertTrue(waits.approve("id-1", "soule", later, readCommentId = "101").isFailure)
+
+            store.writeFailure = null
+            val kept = waits.current().single() as Wait.Approval
+            assertFalse(kept.approved)
+            assertEquals(emptySet(), kept.commentsRead)
+            assertEquals(emptySet(), (Wait.of(store.records.values.single()) as Wait.Approval).commentsRead)
+        }
+
+    @Test
     fun `m4-32 a send back goes through the store's own sendBack, drops the approval and holds who and why`() =
         runTest {
             val calls = mutableListOf<String>()
