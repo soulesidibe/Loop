@@ -1,5 +1,13 @@
 package loop.core.waiting
 
+import loop.api.HumanTouch
+import loop.api.WaitingIssue
+import loop.core.events.Delivery
+import loop.core.events.EventDefinition
+import loop.core.events.HumanTouched
+import loop.core.events.SentBack
+import kotlin.time.Instant
+
 /**
  * m4-32: what `loop send-back` writes for the reason a human sends a waiting delivery back, what it refuses, and what
  * the attempt after it is shown. The reason is kept in the approval wait ([Wait.Approval.sentBackReason]); a sent back
@@ -17,6 +25,9 @@ object SendBacks {
 
         /** The issue waits for an answer, `Waiting(ask)`, which `loop answer` ends. */
         Ask,
+
+        /** The reason is empty once trimmed (op-03). */
+        Empty,
     }
 
     /** Why a wait cannot be sent back: its [kind] and the [message] that follows the issue's name. */
@@ -58,6 +69,50 @@ object SendBacks {
     fun findings(wait: Wait.Approval): String? {
         val reason = wait.sentBackReason?.takeIf { wait.sentBack } ?: return null
         return comment(wait.sentBackBy.orEmpty().ifBlank { UNKNOWN_HUMAN }, reason)
+    }
+
+    /** What [give] did (op-03): [Sent] the wait back, or [Refused] it with nothing changed. */
+    sealed interface Given {
+        data class Sent(
+            val wait: Wait.Approval,
+        ) : Given
+
+        data class Refused(
+            val refusal: Refusal,
+        ) : Given
+    }
+
+    /** The refusal of an empty reason (op-03); `loop send-back` refuses it before anything is read. */
+    const val EMPTY: String = "the reason is empty"
+
+    /**
+     * The core of `loop send-back` (m4-32), which the comment channel goes through too (op-03): refuses an empty [reason],
+     * else marks the wait of [issueId] sent back by [by] at [at] in one store write through [waits], then records
+     * `sent_back`, with the reason as the store kept it and [via] added to its data, and the `human_touch` of the send
+     * back through [record], under the attempt that asked. A wait [refusal] refuses, or that another send back won, is
+     * refused with nothing changed; null from [waits] means the issue does not wait. A store that cannot be written is a
+     * failure. Posting the reason on the issue stays with the caller.
+     */
+    suspend fun give(
+        waits: Waits,
+        issueId: String,
+        by: String,
+        reason: String,
+        at: Instant,
+        via: Map<String, String> = emptyMap(),
+        record: suspend (Wait.Approval, EventDefinition, Map<String, String>) -> Unit,
+    ): Result<Given> {
+        val trimmed = reason.trim()
+        if (trimmed.isEmpty()) return Result.success(Given.Refused(Refusal(Kind.Empty, EMPTY)))
+        val written = waits.sendBack(issueId, by, trimmed, at).getOrElse { return Result.failure(it) }
+        val ours = written is Wait.Approval && written.toRecord().data[WaitingIssue.SENT_BACK_AT] == at.toString()
+        if (written == null) return Result.success(Given.Refused(Refusal(Kind.NotWaiting, NOT_WAITING)))
+        if (!ours) return Result.success(Given.Refused(refusal(written) ?: Refusal(Kind.NotWaiting, NOT_WAITING)))
+        val sent: Wait.Approval = written
+        record(sent, SentBack, mapOf(Delivery.BY to by, Delivery.REASON to sent.sentBackReason.orEmpty()) + via)
+        // A send back is a human touch, counted by the next ledger row of the issue (m2-19).
+        record(sent, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.SEND_BACK))
+        return Result.success(Given.Sent(sent))
     }
 
     /** Who sent it back when the wait does not say. */

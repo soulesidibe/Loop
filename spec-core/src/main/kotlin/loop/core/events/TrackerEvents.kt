@@ -212,9 +212,10 @@ object Comments {
 
 /**
  * op-01: the comment channel read a comment addressed to Loop after the wait's anchor and acted on nothing: its author,
- * [Tracker.BY], is outside `approvers`, it was edited before Loop read it, or `loop answer`'s function refused it. Once
- * per comment id, at most 20 per wait. Never the text. Since op-04 a reply read for a mid run approval request names
- * the [Comments.REQUEST], and [REMARK] is a reply that decides no request.
+ * [Tracker.BY], is outside `approvers`, it was edited before Loop read it, or the function of `loop answer`, and since
+ * op-03 of `loop approve` or `loop send-back`, refused it. Once per comment id, at most 20 per wait. Never the text.
+ * Since op-04 a reply read for a mid run approval request names the [Comments.REQUEST], and [REMARK] is a reply that
+ * decides no request.
  */
 object CommentIgnored : KeyedEvent("comment_ignored", Comments.COMMENT_ID, Tracker.BY, Tracker.REASON, Comments.REQUEST) {
     override val sample = mapOf(Comments.COMMENT_ID to "2310000002", Tracker.BY to "mallory", Tracker.REASON to "not_approver")
@@ -231,11 +232,14 @@ object CommentIgnored : KeyedEvent("comment_ignored", Comments.COMMENT_ID, Track
     /** The [Tracker.REASON] of an answer over the length limit. */
     const val TOO_LONG = "too_long"
 
-    /** The [Tracker.REASON] of an answer to a wait that no longer takes one. */
+    /** The [Tracker.REASON] of an answer to a wait that no longer takes one, or an approval or a send back (op-03). */
     const val NOT_WAITING = "not_waiting"
 
     /** The [Tracker.REASON] of a reply that is neither the exact approval nor a denial of a request (op-04). */
     const val REMARK = "remark"
+
+    /** The [Tracker.REASON] of an approval of a result whose issue a human moved since it waited (op-03, bl-252). */
+    const val MOVED = "moved"
 
     override fun humanSentence(
         data: Map<String, String>,

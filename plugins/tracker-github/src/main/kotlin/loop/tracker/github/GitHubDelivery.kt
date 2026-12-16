@@ -2,6 +2,7 @@ package loop.tracker.github
 
 import loop.api.ActionsJobs
 import loop.api.ActionsRuns
+import loop.api.CommentThread
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
 import loop.api.MergeMethod
@@ -9,6 +10,7 @@ import loop.api.Mergeability
 import loop.api.PullRequest
 import loop.api.PullRequestReviews
 import loop.api.ReviewComment
+import loop.api.ThreadComment
 import loop.api.TrackerError
 import java.net.URI
 import java.nio.file.Path
@@ -154,6 +156,21 @@ class GitHubDelivery(
     /** Reads through [GitHubPullRequests.pull] (m5-29). */
     override suspend fun pullRequest(number: Long): Result<PullRequest> =
         github("Cannot read pull request #$number on $repository") { pullRequests.pull(number) }
+
+    /**
+     * The conversation of the pull request at [url] (op-03), through [GitHubPullRequests.conversation], null when [url]
+     * is not a pull request of [repository].
+     */
+    override fun pullRequestThread(url: String): CommentThread? {
+        val number = pullRequests.numberOf(url) ?: return null
+        return object : CommentThread {
+            override suspend fun comments(): Result<List<ThreadComment>> =
+                github("Cannot read the conversation of pull request #$number on $repository") { pullRequests.conversation(number) }
+
+            override suspend fun tokenOwner(): Result<String> =
+                github("Cannot read the owner of the token of $repository") { pullRequests.tokenOwner() }
+        }
+    }
 
     /** The result of [call], a GitHub failure as a [DeliveryError] whose message starts with [context]. */
     private suspend fun <T> github(

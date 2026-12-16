@@ -1,0 +1,88 @@
+package loop.tracker.github
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import loop.api.LoopMarker
+import loop.api.ThreadComment
+import loop.api.TrackerError
+import java.net.URI
+import kotlin.time.Instant
+
+/**
+ * The comment threads of GitHub issues and pull requests as the comment channel reads them (op-01, op-03): the
+ * conversation of a pull request is the comment thread of the issue of the same number, so both read alike.
+ */
+internal object GitHubComments {
+    /** The most pages of one thread read, as for the issues. */
+    const val MAX_PAGES: Int = 100
+
+    /** The page size of a thread read. */
+    const val PAGE_SIZE: Int = 100
+
+    private const val GHOST = "ghost"
+
+    /**
+     * Every comment of the thread at [first], oldest first, page by page through [client] on [apiUrl]. A comment with no
+     * id or no readable `created_at` fails the read, since the comment channel could not place it; a missing `updated_at`
+     * is its creation time. One [posted] holds, or that carries [LoopMarker], is [ThreadComment.byLoop].
+     */
+    suspend fun read(
+        client: GitHubClient,
+        first: URI,
+        apiUrl: URI,
+        posted: (String) -> Boolean,
+    ): List<ThreadComment> {
+        var url: URI? = first
+        val seenPages = mutableSetOf<String>()
+        val comments = mutableListOf<ThreadComment>()
+        while (url != null) {
+            if (seenPages.size == MAX_PAGES) throw TrackerError.Pagination("more than $MAX_PAGES pages of comments")
+            if (!seenPages.add(url.toString())) throw TrackerError.Pagination("the next page link repeats $url")
+            val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for comments")
+            val items = GitHubClient.parse(response.body, url) as? JsonArray ?: throw TrackerError.Malformed(url.toString())
+            items.forEachIndexed { index, element ->
+                comments += comment(element, posted) ?: throw TrackerError.Malformed("$url, comment $index")
+            }
+            url = GitHubClient.nextPage(response, url, apiUrl)
+        }
+        return comments.distinctBy { it.id }
+    }
+
+    /** One comment of a thread, null when it has no id or no readable `created_at`. */
+    private fun comment(
+        element: JsonElement,
+        posted: (String) -> Boolean,
+    ): ThreadComment? {
+        val item = element as? JsonObject ?: return null
+        val id = item.commentId() ?: return null
+        val created = item.string("created_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+        val updated = item.string("updated_at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: created
+        val login = (item["user"] as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() } ?: GHOST
+        val text = item.string("body").orEmpty()
+        return ThreadComment(id, login, created, updated, text, byLoop = posted(id) || LoopMarker.carries(text))
+    }
+
+    /** The login of the token's account, `GET /user` on [apiUrl]. */
+    suspend fun owner(
+        client: GitHubClient,
+        apiUrl: URI,
+    ): String {
+        val url = URI("${apiUrl.toString().trimEnd('/')}/user")
+        val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for the user")
+        return (GitHubClient.parse(response.body, url) as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw TrackerError.Malformed(url.toString())
+    }
+
+    /** A comment's numeric `id` as text, null when it is missing or not a positive whole number. */
+    fun JsonObject.commentId(): String? =
+        (this["id"] as? JsonPrimitive)
+            ?.takeIf { !it.isString }
+            ?.longOrNull
+            ?.takeIf { it > 0 }
+            ?.toString()
+
+    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+}

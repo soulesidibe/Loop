@@ -10,12 +10,14 @@ import loop.api.ActionsJobs
 import loop.api.ActionsRun
 import loop.api.ActionsRuns
 import loop.api.ActionsStep
+import loop.api.LoopMarker
 import loop.api.Mergeability
 import loop.api.PullRequest
 import loop.api.PullRequestReview
 import loop.api.PullRequestReviews
 import loop.api.PullRequestState
 import loop.api.ReviewComment
+import loop.api.ThreadComment
 import loop.api.TrackerError
 import java.net.URI
 import java.net.URLEncoder
@@ -198,6 +200,40 @@ class GitHubPullRequests(
         if (item.string("state") !in KNOWN_STATES) throw TrackerError.Malformed(url.toString())
         return read(item, created = false) ?: throw TrackerError.Malformed(url.toString())
     }
+
+    /**
+     * The number of the pull request at the web [url] (op-03), `https://<host>/<owner>/<repo>/pull/<number>`, null when
+     * [url] is not a pull request of [owner]/[repo]. The host is not compared: GitHub Enterprise serves pull requests on
+     * another host than its API.
+     */
+    fun numberOf(url: String): Long? {
+        val path = runCatching { URI(url.trim()).path }.getOrNull() ?: return null
+        val parts = path.trim('/').split('/')
+        if (parts.size != PULL_PATH_PARTS || parts[2] != "pull") return null
+        if (!parts[0].equals(owner, ignoreCase = true) || !parts[1].equals(repo, ignoreCase = true)) return null
+        return parts[3].toLongOrNull()?.takeIf { it > 0 && parts[3].all(Char::isDigit) }
+    }
+
+    /**
+     * The conversation of pull request [number] (op-03), the comments of the issue of the same number, oldest first,
+     * never its review comments or reviews; see [GitHubComments.read]. Loop posts nothing there, so only [LoopMarker]
+     * marks a comment as Loop's.
+     */
+    suspend fun conversation(number: Long): List<ThreadComment> =
+        GitHubComments.read(
+            client,
+            URI("${client.apiUrl}/repos/$owner/$repo/issues/$number/comments?per_page=${GitHubComments.PAGE_SIZE}"),
+            client.apiUrl,
+        ) { false }
+
+    /** The login of the token's account (op-03), the default approver, asked once and kept. */
+    suspend fun tokenOwner(): String {
+        tokenLogin?.let { return it }
+        return GitHubComments.owner(client, client.apiUrl).also { tokenLogin = it }
+    }
+
+    @Volatile
+    private var tokenLogin: String? = null
 
     /** The ref of [base] on the API, refused before any request when [base] is no branch name Loop reads. */
     private fun baseRefUrl(): URI {
@@ -516,6 +552,9 @@ class GitHubPullRequests(
 
         /** The `state` values of a pull request on GitHub, a merged one is `closed` with `merged_at`. */
         private val KNOWN_STATES = setOf("open", "closed")
+
+        /** The parts of a pull request path: owner, repository, `pull`, number. */
+        private const val PULL_PATH_PARTS = 4
 
         /** The `ref` of the [side] (`head` or `base`) of a pull request. */
         private fun JsonObject.ref(side: String): String? = (this[side] as? JsonObject)?.string("ref")

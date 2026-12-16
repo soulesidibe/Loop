@@ -6,13 +6,10 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
-import loop.api.HumanTouch
 import loop.api.Issue
-import loop.core.events.ApprovalGiven
-import loop.core.events.Delivery
-import loop.core.events.HumanTouched
 import loop.core.kinds.KindLookup
 import loop.core.kinds.PinnedKind
+import loop.core.waiting.Approvals
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
 import loop.core.workflow.WorkflowFile
@@ -107,34 +104,38 @@ class ApproveCommand(
             }
             val by = approver()
             val now = Clock.System.now()
-            // Null when the running Loop ended the wait in between, for example after a human moved the issue.
+            var unrecorded: Throwable? = null
+            // op-03: the core of an approval, which the comment channel goes through too. It refuses a wait the running Loop
+            // ended or another approval decided in between, for example after a human moved the issue.
+            val given =
+                runBlocking {
+                    Approvals.give(waits, current, by, now, found?.state, to = { mergeTo ?: it.to.orEmpty() }) { wait, definition, data ->
+                        if (unrecorded != null) return@give
+                        val event =
+                            definition.event(
+                                ts = now,
+                                projectId = projectId,
+                                data = data,
+                                issueId = wait.issueId,
+                                issueIdentifier = wait.identifier,
+                                attemptId = wait.attemptId,
+                            )
+                        unrecorded = store.record(event).exceptionOrNull()
+                    }
+                }.getOrElse { fail("cannot write the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
             val approved =
-                runBlocking { waits.approve(current.issueId, by, now) }
-                    .getOrElse { fail("cannot write the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
-                    ?.let { checkApproval(identifier, it, found) }
-                    ?: fail("$identifier is not waiting for approval. Nothing changed", EXIT_NOT_WAITING)
+                when (given) {
+                    is Approvals.Given.Approved -> given.wait
+                    is Approvals.Given.Refused ->
+                        if (given.refusal.kind == Approvals.Refusal.Kind.APPROVED) {
+                            echo("$identifier is already approved, ${outcome(current.to.orEmpty(), mergeTo)}. Nothing changed.")
+                            return
+                        } else {
+                            fail("$identifier ${given.refusal.reason}. Nothing changed", EXIT_NOT_WAITING)
+                        }
+                }
             val to = mergeTo ?: approved.to.orEmpty()
-            val event =
-                ApprovalGiven.event(
-                    ts = now,
-                    projectId = projectId,
-                    data = mapOf(Delivery.BY to by, Delivery.TO to to),
-                    issueId = approved.issueId,
-                    issueIdentifier = approved.identifier,
-                    attemptId = approved.attemptId,
-                )
-            // An approval is a human touch, counted by the next ledger row of the issue (m2-19).
-            val touch =
-                HumanTouched.event(
-                    ts = now,
-                    projectId = projectId,
-                    data = mapOf(HumanTouched.TOUCH to HumanTouch.APPROVE),
-                    issueId = approved.issueId,
-                    issueIdentifier = approved.identifier,
-                    attemptId = approved.attemptId,
-                )
-            val recorded = runBlocking { store.record(event).mapCatching { store.record(touch).getOrThrow() } }
-            recorded.exceptionOrNull()?.let { error ->
+            unrecorded?.let { error ->
                 echo(redact("loop approve: the approval was not recorded in the store at $storeFile: ${error.sentence()}."), err = true)
             }
             val since = approved.since.toString().take(SECONDS_PREFIX) + "Z"
