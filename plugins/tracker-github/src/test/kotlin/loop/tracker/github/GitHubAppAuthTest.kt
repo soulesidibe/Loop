@@ -1,0 +1,125 @@
+package loop.tracker.github
+
+import kotlinx.coroutines.test.runTest
+import loop.api.TrackerError
+import java.net.URI
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
+
+class GitHubAppAuthTest {
+    private val github = FakeGitHub()
+    private val clock = TestClock(Instant.parse("2026-12-16T10:00:00Z"))
+    private val seen = mutableListOf<String>()
+    private val installationUrl = "${FakeGitHub.API}/repos/${FakeGitHub.REPO}/installation"
+    private val mintUrl = "${FakeGitHub.API}/app/installations/42/access_tokens"
+
+    private fun auth() =
+        GitHubAppAuth(
+            clientId = "Iv23liExample",
+            key = GitHubAppKey.parse(TestAppKeys.pkcs1Pem)!!,
+            apiUrl = URI(FakeGitHub.API),
+            owner = FakeGitHub.REPO.substringBefore('/'),
+            repo = FakeGitHub.REPO.substringAfter('/'),
+            transport = github,
+            clock = clock,
+            onToken = { seen += it },
+        )
+
+    private fun minted(
+        token: String,
+        expiresAt: String,
+    ) = FakeGitHub.response(201, """{"token":"$token","expires_at":"$expiresAt"}""")
+
+    @Test
+    fun `op-07 the first token looks up the installation, then gets a token with the App's own signed token`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on("POST", mintUrl, minted("ghs_first", "2026-12-16T11:00:00Z"))
+
+            assertEquals("ghs_first", auth().token())
+
+            assertEquals(listOf("GET $installationUrl", "POST $mintUrl"), github.requests.map { "${it.method} ${it.url}" })
+            val authorization = github.requests.map { it.headers.getValue("Authorization") }
+            assertTrue(authorization.all { it.startsWith("Bearer ey") && it.count { c -> c == '.' } == 2 })
+            assertEquals(listOf("ghs_first"), seen)
+        }
+
+    @Test
+    fun `op-07 the token is kept until 5 minutes before it ends, then a new one is got from the kept installation`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on("POST", mintUrl, minted("ghs_first", "2026-12-16T11:00:00Z"), minted("ghs_second", "2026-12-16T12:00:00Z"))
+            val auth = auth()
+
+            assertEquals("ghs_first", auth.token())
+            clock.advance(54.minutes)
+            assertEquals("ghs_first", auth.token())
+            clock.advance(1.minutes)
+            assertEquals("ghs_second", auth.token())
+
+            assertEquals(1, github.requests.count { it.url == installationUrl })
+            assertEquals(2, github.requests.count { it.url == mintUrl })
+            assertEquals(listOf("ghs_first", "ghs_second"), seen)
+        }
+
+    @Test
+    fun `op-07 an App not installed on the repository fails naming the App and the repository`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(404, """{"message":"Not Found"}"""))
+
+            val error = assertFailsWith<TrackerError.Status> { auth().token() }
+
+            assertEquals(404, error.status)
+            assertEquals(
+                "The tracker answered 404: the GitHub App Iv23liExample is not installed on ${FakeGitHub.REPO}, install it on that repository",
+                error.message,
+            )
+        }
+
+    @Test
+    fun `op-07 a token refused with 404 looks the installation up again next time`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on("POST", mintUrl, FakeGitHub.response(404, """{"message":"Not Found"}"""), minted("ghs_after", "2026-12-16T11:00:00Z"))
+            val auth = auth()
+
+            assertFailsWith<TrackerError.Status> { auth.token() }
+            assertEquals("ghs_after", auth.token())
+
+            assertEquals(2, github.requests.count { it.url == installationUrl })
+        }
+
+    @Test
+    fun `op-07 an unreachable GitHub is unavailable, and a token with no end date is malformed`() =
+        runTest {
+            github.unreachable = true
+            assertFailsWith<TrackerError.Unavailable> { auth().token() }
+
+            github.unreachable = false
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on("POST", mintUrl, FakeGitHub.response(201, """{"token":"ghs_x"}"""))
+            assertFailsWith<TrackerError.Malformed> { auth().token() }
+            assertTrue(seen.isEmpty())
+        }
+
+    @Test
+    fun `op-07 the bot login is the App's slug with bot, read once`() =
+        runTest {
+            github.on("${FakeGitHub.API}/app", FakeGitHub.response(200, """{"id":7,"slug":"example-loop"}"""))
+            val auth = auth()
+
+            assertEquals("example-loop[bot]", auth.botLogin())
+            assertEquals("example-loop[bot]", auth.botLogin())
+
+            assertEquals(1, github.requests.size)
+        }
+
+    @Test
+    fun `op-07 its text names the App and the repository, never a key or token`() {
+        assertEquals("GitHubAppAuth(clientId=Iv23liExample, repo=${FakeGitHub.REPO})", auth().toString())
+    }
+}

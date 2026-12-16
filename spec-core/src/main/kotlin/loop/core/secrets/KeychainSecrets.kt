@@ -543,9 +543,10 @@ class KeychainSecrets(
 
         /**
          * The longest value [store] takes, in bytes. `security -i` reads at most 4095 bytes per line and runs the rest as
-         * another command, so the value and the whole line ([MAX_LINE_BYTES]) stay well under that.
+         * another command, so the value and the whole line ([MAX_LINE_BYTES]) stay well under that. op-07: room for the
+         * private key of a GitHub App on one line, about 1,600 bytes for GitHub's 2048 bit keys.
          */
-        const val MAX_VALUE_BYTES: Int = 1024
+        const val MAX_VALUE_BYTES: Int = 1800
 
         /** The longest `security -i` line [store] sends, in bytes, its service and file path included. */
         const val MAX_LINE_BYTES: Int = 2048

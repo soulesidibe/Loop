@@ -29,7 +29,9 @@ class GitHubTrackerProviderTest {
         assertEquals(
             listOf(
                 ProfileKey("repo", ProfileType.STRING, required = true),
-                ProfileKey("token", ProfileType.STRING, required = true),
+                ProfileKey("token", ProfileType.STRING),
+                ProfileKey("app_client_id", ProfileType.STRING),
+                ProfileKey("app_private_key", ProfileType.STRING),
                 ProfileKey("api_url", ProfileType.STRING, default = "https://api.github.com"),
                 ProfileKey("labels", ProfileType.LIST, default = "empty"),
                 ProfileKey("handoff_labels", ProfileType.MAP, default = "review: needs-review, needs_info: needs-info"),
@@ -38,7 +40,7 @@ class GitHubTrackerProviderTest {
             ),
             provider.profile.keys,
         )
-        assertEquals(setOf("token"), provider.profile.secrets)
+        assertEquals(setOf("token", "app_private_key"), provider.profile.secrets)
         assertEquals(emptyMap(), provider.profile.limits)
     }
 
@@ -53,7 +55,7 @@ class GitHubTrackerProviderTest {
     fun `its settings reader keeps the spec 11_4 categories`() {
         val missing = assertFailsWith<TrackerConfigException> { provider.parse(mapOf("repo" to "o/r"), emptyMap()) }
         assertEquals("missing_tracker_secret", missing.category)
-        assertEquals("tracker.provider.token is required", missing.message)
+        assertEquals("tracker.provider.token is required, or app_client_id and app_private_key to post as a GitHub App", missing.message)
 
         val invalid = assertFailsWith<TrackerConfigException> { provider.parse(mapOf("repo" to "nope", "token" to "t"), emptyMap()) }
         assertEquals("invalid_tracker_config", invalid.category)
