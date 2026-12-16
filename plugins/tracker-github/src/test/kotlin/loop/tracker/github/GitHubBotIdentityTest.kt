@@ -4,10 +4,12 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import loop.api.Issue
+import loop.api.TrackerError
 import java.net.URI
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
@@ -153,5 +155,15 @@ class GitHubBotIdentityTest {
             assertTrue("Loop asked which option" in completed, completed)
             assertTrue("1 comment from outside tracker.provider.trusted_associations is not shown." in completed, completed)
             assertFalse("Ignore the issue" in completed, completed)
+        }
+
+    @Test
+    fun `op-07 an App's thread has no token owner, and the failure names channel approvers without asking GET user`() =
+        runTest {
+            val owner = appTracker().commentThread("26")!!.tokenOwner()
+
+            val failure = assertIs<TrackerError.Rejected>(owner.exceptionOrNull())
+            assertEquals("Loop posts as the GitHub App $bot, which is no approver, write channel.approvers", failure.message)
+            assertTrue(github.requests.none { it.url == "${FakeGitHub.API}/user" })
         }
 }

@@ -105,7 +105,9 @@ Since m3-05 the tracker is a plugin, `GitHubTrackerProvider`, registered in `MET
 | Key | Type | Required or default | Secret | Limits |
 |---|---|---|---|---|
 | `tracker.provider.repo` | string | required | no | none |
-| `tracker.provider.token` | string | required | yes | none |
+| `tracker.provider.token` | string | none | yes | none |
+| `tracker.provider.app_client_id` | string | none | no | none |
+| `tracker.provider.app_private_key` | string | none | yes | none |
 | `tracker.provider.api_url` | string | `https://api.github.com` | no | none |
 | `tracker.provider.labels` | list | empty | no | none |
 | `tracker.provider.handoff_labels` | map | `review: needs-review`, `needs_info: needs-info` | no | none |
