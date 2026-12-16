@@ -48,14 +48,30 @@ Save this script as `~/.claude/loop-status-line.sh` and make it executable (`chm
 # Prints the last Loop status line at once, and refreshes it in the background when it is older than 30 seconds.
 WORKFLOW=/Users/me/projects/app/WORKFLOW.md
 LOOP=loop
-cache="${TMPDIR:-/tmp}/loop-status-line.txt"
 cat > /dev/null # Claude Code sends the session as JSON on stdin; the line does not use it.
-# perl exits 0 when the cache is missing or older than 30 seconds, then the line is refreshed.
-if perl -e 'exit(-f $ARGV[0] && time - (stat _)[9] <= 30 ? 1 : 0)' "$cache"; then
-  touch "$cache"
-  ( "$LOOP" status --line "$WORKFLOW" > "$cache.new" 2> /dev/null && mv "$cache.new" "$cache" ) &
+# One cache per workflow, named by a short hash of its path, so two projects never share a line.
+cache="${TMPDIR:-/tmp}/loop-status-line-$(printf '%s' "$WORKFLOW" | shasum | cut -c1-12).txt"
+# older FILE SECONDS exits 0 when FILE is missing or was last changed more than SECONDS ago.
+older() { perl -e 'exit(-f $ARGV[0] && time - (stat _)[9] <= $ARGV[1] ? 1 : 0)' "$1" "$2"; }
+# The try file marks the last refresh started, so at most one starts every 30 seconds. Only a refresh that succeeds
+# replaces the line, through a temporary file of this process, so the line's age is when Loop last answered.
+if older "$cache" 30 && older "$cache.try" 30; then
+  touch "$cache.try"
+  (
+    if "$LOOP" status --line "$WORKFLOW" > "$cache.new.$$"; then
+      mv -f "$cache.new.$$" "$cache"
+    else
+      rm -f "$cache.new.$$"
+    fi
+  ) < /dev/null > /dev/null 2>&1 &
 fi
-cat "$cache"
+# The background refresh holds none of the script's output, so Claude Code reads the line without waiting for it.
+if [ -f "$cache" ]; then
+  line=$(cat "$cache")
+  # A line no refresh replaced for 2 minutes says so, so a refresh that keeps failing shows.
+  if older "$cache" 120; then line="$line (stale)"; fi
+  printf '%s\n' "$line"
+fi
 ```
 
 Then point the status line of Claude Code at it, in `~/.claude/settings.json` for every session or in a project's `.claude/settings.json`:
@@ -69,7 +85,7 @@ Then point the status line of Claude Code at it, in `~/.claude/settings.json` fo
 }
 ```
 
-The first time, the line is empty until the first run ends. To check the script, run it by hand twice, a few seconds apart.
+The first time, the line is empty until the first refresh ends. To check the script, run it by hand twice, a few seconds apart. When the line ends with `(stale)`, the refreshes of the last 2 minutes failed: run `loop status --line` with the script's `WORKFLOW` by hand to see why.
 
 When you want the line with no cache, the command can be `loop status --line /Users/me/projects/app/WORKFLOW.md` itself: it is right at each update, and takes the time measured above.
 
@@ -78,11 +94,13 @@ When you want the line with no cache, the command can be `loop status --line /Us
 When Loop runs on another machine, run the line there through `ssh`, with the launcher's full path, since a non-interactive SSH session may not read the shell profile that puts `~/.local/bin` on the `PATH`. In the script above:
 
 ```sh
-LOOP_REMOTE="ssh -n -o BatchMode=yes loop-mac /Users/me/.local/bin/loop"
-# and in place of the "$LOOP" status --line line:
-( $LOOP_REMOTE status --line "$WORKFLOW" > "$cache.new" 2> /dev/null && mv "$cache.new" "$cache" ) &
+REMOTE_LOOP=/Users/me/.local/bin/loop
+# ssh joins its words into one command line that the remote shell splits again, so each path is quoted for that shell.
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# and in place of the "$LOOP" status --line "$WORKFLOW" command:
+    if ssh -n -o BatchMode=yes loop-mac "$(quote "$REMOTE_LOOP") status --line $(quote "$WORKFLOW")" > "$cache.new.$$"; then
 ```
 
-`WORKFLOW` is then the path on that machine. `-n` keeps `ssh` off the script's stdin, and `BatchMode=yes` makes it fail instead of asking for a password, so use a key that logs in without a prompt, as for [`loop operator mcp` over SSH](operator-mcp.md#over-ssh). The line reads the store of the Loop home of the SSH session, `~/.loop` unless `LOOP_HOME` is set there; when `loop run` uses another one, set it on the command: `ssh -n loop-mac env LOOP_HOME=/Users/me/loop-home /Users/me/.local/bin/loop status --line ...`.
+`WORKFLOW` is then the path on that machine, and a path with spaces or quotes reaches it as one word. `-n` keeps `ssh` off the script's stdin, and `BatchMode=yes` makes it fail instead of asking for a password, so use a key that logs in without a prompt, as for [`loop operator mcp` over SSH](operator-mcp.md#over-ssh). The cache stays on your machine, named by the remote path. The line reads the store of the Loop home of the SSH session, `~/.loop` unless `LOOP_HOME` is set there; when `loop run` uses another one, set it on the command: `"env LOOP_HOME=$(quote /Users/me/loop-home) $(quote "$REMOTE_LOOP") status --line $(quote "$WORKFLOW")"`.
 
 Check the connection first with `ssh -n loop-mac /Users/me/.local/bin/loop status --line /Users/me/projects/app/WORKFLOW.md`.
