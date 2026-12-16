@@ -47,7 +47,8 @@ internal class StartupChecks(
             ) {
                 // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
                 // m5-17: and, in clone mode, a project folder that is no usable repository.
-                trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: Holdouts.problem(it, holdoutDir)
+                trackerProblem(it, trackers) ?: tokenProblem(it, host.rawEnv) ?: approversProblem(it)
+                    ?: Holdouts.problem(it, holdoutDir)
                     ?: deliveryProblem(it, host.rawEnv) ?: exporterProblem(it, host)
                     ?: WorkspaceClones.projectProblem(it, host.rawEnv)
             }

@@ -22,6 +22,7 @@ import loop.core.secrets.KeychainSecrets
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackerRegistry
 import loop.core.verify.Holdouts
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.PullRequestConfig
@@ -591,6 +592,21 @@ fun tokenProblem(
     val token = ownPullRequestToken(pullRequest, workflow, env) ?: return null
     val prefix = "kinds.code.delivery.pull_request"
     return GitHubTokenShape.problem("$prefix.token", token, pullRequest.allowClassicToken, "$prefix.${GitHubTokenShape.ALLOW_KEY}")
+}
+
+/**
+ * op-07: the approvers check of the preflight. A github tracker that posts as a GitHub App needs `channel.approvers`
+ * written: their default, the owner of the tracker token, would be the App's bot, which has no user to approve. A
+ * sentence naming both settings, or null when no tracker posts as an App or the approvers are written.
+ */
+fun approversProblem(workflow: WorkflowFile): String? {
+    if (workflow.config.channel.approvers != null) return null
+    val index = workflow.trackers.all.indexOfFirst { (it.settings as? GitHubTrackerSettings)?.app != null }
+    if (index < 0) return null
+    val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
+    return "channel.${ChannelConfig.APPROVERS} is required when $section.${GitHubTrackerSettings.APP_CLIENT_ID} is set: Loop " +
+        "posts as the GitHub App, so the default approver, the token's owner, would be the App itself. " +
+        "List there the GitHub logins whose comments count"
 }
 
 /**

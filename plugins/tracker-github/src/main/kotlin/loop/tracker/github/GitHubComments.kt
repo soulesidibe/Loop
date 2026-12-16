@@ -69,11 +69,18 @@ internal object GitHubComments {
         return ThreadComment(id, login, created, updated, text, byLoop = posted(id) || LoopMarker.carries(text) || byBot)
     }
 
-    /** The login of the token's account, `GET /user` on [apiUrl]. */
+    /**
+     * The login of the token's account, `GET /user` on [apiUrl]. A GitHub App has no account to approve with, and GitHub
+     * refuses `GET /user` to its token, so for one this fails with [TrackerError.Rejected] naming `channel.approvers`
+     * before any request (op-07).
+     */
     suspend fun owner(
         client: GitHubClient,
         apiUrl: URI,
     ): String {
+        client.botLogin()?.let { bot ->
+            throw TrackerError.Rejected("Loop posts as the GitHub App $bot, which is no approver, write channel.approvers")
+        }
         val url = URI("${apiUrl.toString().trimEnd('/')}/user")
         val response = client.send("GET", url, absent = emptySet()) ?: error("no status is absent for the user")
         return (GitHubClient.parse(response.body, url) as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() }
