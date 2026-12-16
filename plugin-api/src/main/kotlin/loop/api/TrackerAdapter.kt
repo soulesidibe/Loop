@@ -162,11 +162,17 @@ public object LoopMarker {
     /** The marker, as it ends a comment. */
     public const val TEXT: String = "<!-- loop:posted -->"
 
-    /** [text] ending with the marker, once. */
+    /**
+     * [text] ending with the marker as its own last line (op-11): appended unless [text] already ends with it, so a text
+     * that only quotes the marker gets it too.
+     */
     public fun mark(text: String): String = if (carries(text)) text else "$text\n\n$TEXT"
 
-    /** True when [text] holds the marker anywhere. */
-    public fun carries(text: String): Boolean = text.contains(TEXT)
+    /**
+     * True when the last line of [text] that is not blank is the marker, unquoted (op-11). A reply that quotes a comment
+     * of Loop, `> <!-- loop:posted -->`, or names the marker inside a line, is a human's.
+     */
+    public fun carries(text: String): Boolean = text.lines().lastOrNull { it.isNotBlank() }?.trim() == TEXT
 }
 
 /** Why a tracker call failed. */
