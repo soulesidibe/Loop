@@ -266,6 +266,9 @@ sealed class Wait(
         /** Who approved it, `auto` for the auto merge (m2-28). */
         val approvedBy: String? get() = data[WaitingIssue.APPROVED_BY]
 
+        /** The URL of the pull request (m2-26), null when the record holds none. */
+        val pullRequest: String? get() = data[WaitKeys.PULL_REQUEST]
+
         /** The number of the pull request as stored, empty when the record holds none, for the texts. */
         val numberText: String get() = data[WaitKeys.PULL_REQUEST_NUMBER].orEmpty()
 
