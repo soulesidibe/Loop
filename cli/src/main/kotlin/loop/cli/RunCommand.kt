@@ -464,21 +464,21 @@ class RunCommand(
         val guardSandboxes = PerWorkflow { wf: WorkflowFile -> runnerSandboxFor(wf, host) }
         // op-03: the comment reader of channel.reader runs as the guard does, read only, its sandbox the guard's.
         val readOnlyReviewer: (WorkflowFile, String) -> RiskReviewer? = { wf, model ->
-                guardReviewerFor(
-                    wf,
-                    model,
-                    host.rawEnv,
-                    agentEnvAllowedNames(wf),
-                    holdoutDir,
-                    sandbox = guardSandboxes.of(wf).getOrThrow(),
-                    denials =
-                        ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
-                            sink.record(event).onFailure { error ->
-                                log.log(LogLevel.WARN, "sandbox", LogOutcome.FAILED, context, reason = error.sentence())
-                            }
-                        },
-                )
-            }
+            guardReviewerFor(
+                wf,
+                model,
+                host.rawEnv,
+                agentEnvAllowedNames(wf),
+                holdoutDir,
+                sandbox = guardSandboxes.of(wf).getOrThrow(),
+                denials =
+                    ReviewerDenials.Record(projectId, runId, redactor, clock) { event ->
+                        sink.record(event).onFailure { error ->
+                            log.log(LogLevel.WARN, "sandbox", LogOutcome.FAILED, context, reason = error.sentence())
+                        }
+                    },
+            )
+        }
         val guards = guardModels({ guardWorkflow.get() }, readOnlyReviewer)
         // m5-27: the audits of the attempts read every event of the run, the broker's policy_denied events too.
         val audits =

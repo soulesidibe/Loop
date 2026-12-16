@@ -125,7 +125,11 @@ class GitHubApprovalChannelTest {
         name: String,
         vararg ids: Long,
     ) {
-        val items = (RecordedGitHub.recordedJson(name) as JsonArray).filter { item -> (item as JsonObject)["id"].toString() in ids.map { it.toString() } }
+        val items =
+            (RecordedGitHub.recordedJson(name) as JsonArray).filter { item ->
+                (item as JsonObject)["id"].toString() in
+                    ids.map { it.toString() }
+            }
         github.on(RecordedGitHub.commentsUrl(number), RecordedGitHub.response(200, JsonArray(items).toString()))
     }
 
@@ -188,7 +192,12 @@ class GitHubApprovalChannelTest {
             )
             // The reader saw the three remarks, the quote dropped, then the send back; never the later approval.
             assertEquals(
-                listOf("let me check tonight", "do not merge this yet", "The preview build took long on this one.", "rename the button first"),
+                listOf(
+                    "let me check tonight",
+                    "do not merge this yet",
+                    "The preview build took long on this one.",
+                    "rename the button first",
+                ),
                 asked,
             )
             assertTrue(events(ApprovalGiven).isEmpty())
@@ -231,7 +240,8 @@ class GitHubApprovalChannelTest {
             issueThread(2320000000)
             thread(31, "pull-comments-op03", 2320000020)
 
-            val wait = read(approval(pullRequest = "https://github.com/octocat/Hello-World/pull/31").anchored(anchor), withPullRequest = true)
+            val wait =
+                read(approval(pullRequest = "https://github.com/octocat/Hello-World/pull/31").anchored(anchor), withPullRequest = true)
 
             assertTrue(wait.approved)
             assertEquals("2320000020", events(ApprovalGiven).single()[Comments.COMMENT_ID])
