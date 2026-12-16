@@ -46,10 +46,14 @@ class NtfyPushExampleTest {
 
     private val pushes: MutableList<Push> = Collections.synchronizedList(mutableListOf())
 
+    /** The header names of each push, lower case, to see a header nobody asked for. */
+    private val headerNames: MutableList<Set<String>> = Collections.synchronizedList(mutableListOf())
+
     private val server =
         HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             createContext("/") { exchange ->
                 val headers = exchange.requestHeaders
+                headerNames += headers.keys.map { it.lowercase() }.toSet()
                 pushes +=
                     Push(
                         path = exchange.requestURI.path,
@@ -151,6 +155,90 @@ class NtfyPushExampleTest {
         assertNull(pushes.single().authorization)
         assertNull(pushes.single().click)
         assertEquals("Loop: bl-47 question", pushes.single().title)
+    }
+
+    @Test
+    fun `links a GitHub issue of a project with several trackers by its issue id`() {
+        val env =
+            notice +
+                mapOf("LOOP_NOTICE_ISSUE_ID" to "gh:259", "LOOP_NOTICE_IDENTIFIER" to "gh:Loop-259", "NTFY_TOKEN" to "tk_env")
+
+        val exit = push(listOf(topic, "https://github.com/o/r/issues"), env)
+
+        assertEquals(0, exit)
+        assertEquals("https://github.com/o/r/issues/259", pushes.single().click)
+    }
+
+    @Test
+    fun `never links an issue of another tracker to a GitHub issue of the same number`() {
+        val cases =
+            listOf(
+                mapOf("LOOP_NOTICE_ISSUE_ID" to "default:bl-47", "LOOP_NOTICE_IDENTIFIER" to "default:bl-47"),
+                mapOf("LOOP_NOTICE_ISSUE_ID" to "bl-47", "LOOP_NOTICE_IDENTIFIER" to "bl-47"),
+                mapOf("LOOP_NOTICE_IDENTIFIER" to "default:bl-47"),
+            )
+
+        for (case in cases) {
+            val exit = push(listOf(topic, "https://github.com/o/r/issues"), notice + case + ("NTFY_TOKEN" to "tk_env"))
+
+            assertEquals(0, exit, "$case")
+        }
+        assertEquals(listOf(null, null, null), pushes.map { it.click })
+    }
+
+    @Test
+    fun `sends a reason that starts with an at sign as text, never a file`() {
+        val secret = root.resolve("secret.txt").apply { writeText("the secret") }
+        val withCommand = notice + mapOf("LOOP_NOTICE_REASON" to "@$secret", "NTFY_TOKEN" to "tk_env")
+        val reasonOnly = withCommand - "LOOP_NOTICE_COMMAND"
+
+        assertEquals(0, push(listOf(topic), withCommand))
+        assertEquals(0, push(listOf(topic), reasonOnly))
+
+        assertEquals(listOf("@$secret\nNext: loop approve Loop-259", "@$secret"), pushes.map { it.body })
+    }
+
+    @Test
+    fun `starts the body with the next command when the reason is empty`() {
+        val env = notice + mapOf("LOOP_NOTICE_REASON" to "", "NTFY_TOKEN" to "tk_env")
+
+        val exit = push(listOf(topic), env)
+
+        assertEquals(0, exit)
+        assertEquals("Next: loop approve Loop-259", pushes.single().body)
+    }
+
+    @Test
+    fun `a token cannot add curl directives or headers`() {
+        val other = "http://127.0.0.1:${server.address.port}/other-topic"
+        val token = "tk\"\nheader = \"X-Injected: 1\"\r\nurl = \"$other\""
+
+        val exit = push(listOf(topic), notice + ("NTFY_TOKEN" to token))
+
+        assertEquals(0, exit)
+        assertEquals("/loop-topic", pushes.single().path)
+        assertFalse("x-injected" in headerNames.single())
+        assertEquals("Bearer tk\"header = \"X-Injected: 1\"url = \"$other\"", pushes.single().authorization)
+    }
+
+    @Test
+    fun `sends a token with backslashes and quotes as written`() {
+        val bin = stubSecurity("printf '%s\\n' 'a\\\"b\\\\'")
+
+        val exit = push(listOf(topic), notice, path = "$bin:/usr/bin:/bin")
+
+        assertEquals(0, exit)
+        assertEquals("Bearer a\\\"b\\\\", pushes.single().authorization)
+    }
+
+    @Test
+    fun `fails and sends nothing when the Keychain is locked or denies the item`() {
+        val bin = stubSecurity("echo 'User interaction is not allowed.' >&2; exit 36")
+
+        val exit = push(listOf(topic), notice, path = "$bin:/usr/bin:/bin")
+
+        assertNotEquals(0, exit)
+        assertEquals(emptyList(), pushes)
     }
 
     @Test
