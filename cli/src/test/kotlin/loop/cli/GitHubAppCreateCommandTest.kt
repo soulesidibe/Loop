@@ -37,7 +37,8 @@ class GitHubAppCreateCommandTest {
     @TempDir
     lateinit var root: Path
 
-    private val loopHome by lazy { root.resolve("loop-home") }
+    private var loopHomeName = "loop-home"
+    private val loopHome by lazy { root.resolve(loopHomeName) }
     private val project by lazy { root.resolve("project").createDirectories() }
     private val keychainFile by lazy { root.resolve("keychains/loop.keychain-db") }
 
@@ -143,7 +144,7 @@ class GitHubAppCreateCommandTest {
         assertEquals(1, file.readText().lines().count { it.isNotEmpty() })
         assertFalse("-----" in file.readText())
         assertContains(result.stdout, "Made the GitHub App loop-octocat, owned by octocat: https://github.com/apps/loop-octocat")
-        assertContains(result.stdout, "  export LOOP_GITHUB_APP_KEY=\"$(cat $file)\"")
+        assertContains(result.stdout, "  export LOOP_GITHUB_APP_KEY=\"$(cat \"$file\")\"")
         assertContains(result.stdout, "  app_client_id: Iv23liExample\n  app_private_key: \$LOOP_GITHUB_APP_KEY")
         assertContains(result.stdout, "  approvers: [octocat]")
         assertContains(result.stdout, "still sets tracker.provider.token. Remove it")
@@ -175,7 +176,7 @@ class GitHubAppCreateCommandTest {
             loop.tracker.github.GitHubAppKey
                 .parse(stored),
         )
-        assertFalse(Files.exists(loopHome.resolve("github-apps")))
+        assertEquals(emptyList(), Files.list(loopHome.resolve("github-apps")).use { it.toList() }, "the folder was checked, no key kept")
     }
 
     @Test
@@ -271,6 +272,38 @@ class GitHubAppCreateCommandTest {
         assertEquals(1, result.statusCode)
         assertContains(result.stderr, "cannot write the App's key to $loopHome/github-apps")
         assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `op-14 on macOS too a key folder Loop cannot write is refused before the browser opens`() {
+        workflow("    repo: octocat/widgets\n")
+        loopHome.createDirectories()
+        loopHome.resolve("github-apps").writeText("not a folder")
+
+        val result = create(osName = "Mac OS X")
+
+        assertEquals(1, result.statusCode)
+        assertContains(result.stderr, "cannot write the App's key to $loopHome/github-apps")
+        assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `op-14 the printed export line reads the key file back in a shell, with a space in LOOP_HOME`() {
+        loopHomeName = "loop home"
+        workflow("    repo: octocat/widgets\n")
+
+        val result = create()
+
+        assertEquals(0, result.statusCode, result.stderr)
+        val line =
+            result.stdout
+                .lines()
+                .single { it.trimStart().startsWith("export LOOP_GITHUB_APP_KEY=") }
+                .trim()
+        val shell = ProcessBuilder("sh", "-c", "$line && printf %s \"\$LOOP_GITHUB_APP_KEY\"").redirectErrorStream(true).start()
+        val read = shell.inputStream.bufferedReader().readText()
+        assertEquals(0, shell.waitFor(), read)
+        assertEquals(loopHome.resolve("github-apps/loop-octocat.pem").readText().trimEnd(), read)
     }
 
     @Test

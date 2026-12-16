@@ -82,6 +82,8 @@ import loop.runner.process.DenyMatcher
 import loop.runner.process.agentEnvironment
 import loop.store.GzipAttemptRecords
 import loop.tracker.github.GitHubClients
+import loop.tracker.github.GitHubTransport
+import loop.tracker.github.JdkGitHubTransport
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -216,8 +218,9 @@ class RunCommand(
         val trackersAt = AtomicReference(workflow.trackers)
         // m4-48 (bl-50): one GitHub client per API origin and token for the life of the run, shared by the trackers and
         // pull request delivery, the CI wait's polls included, so a request one of them spends holds the others. op-07: the
-        // redactor learns each installation token a GitHub App gets before it is used.
-        val gitHub = GitHubClients(onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) })
+        // redactor learns each installation token a GitHub App gets before it is used; op-14: and forgets each one the
+        // App retired, so a run of weeks does not keep one per hour.
+        val gitHub = gitHubClients(redactor)
         val tracker =
             project.trackerPoll(
                 onWarning = { warning -> log.log(LogLevel.WARN, "tracker", LogOutcome.FAILED, context, reason = warning.trimEnd('.')) },
@@ -996,9 +999,6 @@ class RunCommand(
         /** m4-25: how often `loop run` prepares and gives back the resources of its attempts. */
         const val RESOURCE_TICK_MS = 500L
         const val CONTEXT_OCCUPANCY = "context_occupancy"
-
-        /** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
-        const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
     }
 }
 
@@ -1019,4 +1019,23 @@ internal fun attemptAuditsOf(
         networkAudited = networkAudited,
         reviewedOpen = reviewedOpen,
         guards = guards,
+    )
+
+/** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
+private const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
+
+/**
+ * The GitHub clients of a run (m4-48): [redactor] learns each installation token a GitHub App gets before it is
+ * used (op-07), and forgets each one the App retired, so it holds two per App, never one per hour (op-14).
+ */
+internal fun gitHubClients(
+    redactor: SecretRedactor,
+    transport: GitHubTransport = JdkGitHubTransport(),
+    clock: Clock = Clock.System,
+): GitHubClients =
+    GitHubClients(
+        transport,
+        clock,
+        onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) },
+        onRetired = { token -> redactor.forget(mapOf(GITHUB_APP_TOKEN to token)) },
     )
