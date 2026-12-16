@@ -90,19 +90,32 @@ object TestAppKeys {
     /** The PKCS#8 encoding the JDK gives. */
     private val pkcs8: ByteArray = pair.private.encoded
 
-    /** The PKCS#1 key inside [pkcs8]: the octet string after its version and algorithm. */
-    private val pkcs1: ByteArray =
-        run {
-            var at = headerLength(pkcs8, 0)
-            at += 3
-            at += 2 + pkcs8[at + 1]
-            val octetHeader = headerLength(pkcs8, at)
-            pkcs8.copyOfRange(at + octetHeader, pkcs8.size)
-        }
+    private val pkcs1: ByteArray = pkcs1Of(pkcs8)
+
+    /** The PKCS#1 key inside the PKCS#8 [der]: the octet string after its version and algorithm. */
+    private fun pkcs1Of(der: ByteArray): ByteArray {
+        var at = headerLength(der, 0)
+        at += 3
+        at += 2 + der[at + 1]
+        val octetHeader = headerLength(der, at)
+        return der.copyOfRange(at + octetHeader, der.size)
+    }
 
     val pkcs1Pem: String = pem("RSA PRIVATE KEY", pkcs1)
 
     val pkcs8Pem: String = pem("PRIVATE KEY", pkcs8)
+
+    /** The PKCS#1 PEM of a second key pair, for a key that changed. */
+    val otherPkcs1Pem: String =
+        run {
+            val other =
+                KeyPairGenerator
+                    .getInstance("RSA")
+                    .apply { initialize(2048) }
+                    .generateKeyPair()
+                    .private.encoded
+            pem("RSA PRIVATE KEY", pkcs1Of(other))
+        }
 
     private fun headerLength(
         der: ByteArray,
