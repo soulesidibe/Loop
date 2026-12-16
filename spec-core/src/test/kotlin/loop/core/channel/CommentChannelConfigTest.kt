@@ -3,6 +3,7 @@ package loop.core.channel
 import kotlinx.coroutines.runBlocking
 import loop.core.sandbox.SandboxCheck
 import loop.core.template.TemplateEngine
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.SandboxPreflight
@@ -84,6 +85,28 @@ class CommentChannelConfigTest {
         assertIs<PreflightResult.Ok>(result, result.toString())
         assertTrue(result.workflow.config.channel.comments)
         assertEquals(listOf("alice", "Bob-2"), result.workflow.config.channel.approvers)
+    }
+
+    @Test
+    fun `op-03 channel reader names the reader's model, a small model by default`() {
+        val absent = check("channel: { kind: terminal, comments: true }", sandbox = "seatbelt")
+        val named = check("channel: { kind: terminal, comments: true, reader: \" gpt-5.4-mini \" }", sandbox = "seatbelt")
+
+        assertIs<PreflightResult.Ok>(absent, absent.toString())
+        assertEquals(ChannelConfig.DEFAULT_READER, absent.workflow.config.channel.reader)
+        assertIs<PreflightResult.Ok>(named, named.toString())
+        assertEquals("gpt-5.4-mini", named.workflow.config.channel.reader)
+    }
+
+    @Test
+    fun `op-03 a reader that is not one word fails the load naming the setting`() {
+        for (value in listOf("reader: \"\"", "reader: \"claude haiku\"")) {
+            val result = check("channel: { kind: terminal, $value }", sandbox = "seatbelt")
+
+            assertIs<PreflightResult.Failed>(result, value)
+            assertEquals("invalid_config", result.code, value)
+            assertTrue(result.message.startsWith("channel.reader must name the reader's model in one word"), result.message)
+        }
     }
 
     @Test
