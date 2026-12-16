@@ -376,6 +376,77 @@ class CommentAnswersTest {
         }
 
     @Test
+    fun `op-11 an answer loop answer gave since the read is replied to with a whole sentence, and the loop stops`() =
+        runTest {
+            val read = stored(wait())
+            waits.answer("26", "soule", "from the Mac", host).getOrThrow()
+
+            assertNull(answers.read(read, thread(comment(101, "loop: from the phone"), comment(102, "loop: and this")), approvers = null))
+
+            assertEquals(
+                "Loop did not take comment 101 by octocat as the answer: the issue is already answered, Loop dispatches it with " +
+                    "the first answer. Nothing changed. Answer with a new comment that starts with loop:",
+                posted.single(),
+            )
+            assertEquals(listOf("101"), events(CommentIgnored).map { it[Comments.COMMENT_ID] })
+        }
+
+    @Test
+    fun `op-11 a store write that fails leaves the answering comment unread, and the next tick answers with it`() =
+        runTest {
+            stored(wait())
+            store.writeFailure = IOException("the disk is full")
+
+            assertNull(answers.read(current(), thread(comment(101, "loop: use the second option")), approvers = null))
+
+            store.writeFailure = null
+            assertFalse(current().answered)
+            assertEquals(emptySet(), current().commentsRead, "the comment that answers is read only with the answer")
+            assertEquals(emptyList(), events(QuestionAnswered))
+            assertEquals(emptyList(), posted)
+
+            val after = answers.read(current(), thread(comment(101, "loop: use the second option")), approvers = null)
+
+            assertTrue(after!!.answered)
+            assertEquals("use the second option", current().answer)
+            assertEquals(setOf("101"), current().commentsRead, "read in the same write as the answer")
+            assertEquals(1, events(QuestionAnswered).size)
+        }
+
+    @Test
+    fun `op-11 a stranger flood past the cap never silences an approver's records`() =
+        runTest {
+            stored(wait())
+            val flood = (1..25).map { comment(100L + it, "loop: spam $it", author = "mallory", minutes = it) }
+            val approver = comment(130, "loop:  ", minutes = 30)
+
+            answers.read(current(), thread(*(flood + approver).toTypedArray()), approvers = listOf("octocat"))
+
+            val ignored = events(CommentIgnored)
+            assertEquals(CommentAnswers.MAX_IGNORED, ignored.count { it[Tracker.BY] == "mallory" })
+            assertEquals(listOf(CommentIgnored.EMPTY), ignored.filter { it[Tracker.BY] == "octocat" }.map { it[Tracker.REASON] })
+            assertEquals(CommentAnswers.MAX_IGNORED, current().commentsIgnored, "only strangers count toward the cap")
+            assertEquals(1, posted.size, "the approver gets a reply, no stranger does")
+        }
+
+    @Test
+    fun `op-11 a reply that cannot be posted lets the loop read on, and the next comment answers`() =
+        runTest {
+            stored(wait())
+            postFailure = IOException("The tracker answered 502")
+
+            val after =
+                answers.read(
+                    current(),
+                    thread(comment(101, "loop: first", editedAfter = 1), comment(102, "loop: second")),
+                    approvers = null,
+                )
+
+            assertTrue(after!!.answered)
+            assertEquals("second", current().answer)
+        }
+
+    @Test
     fun `op-07 the anchor of a question mentions the approvers after how to answer`() =
         runTest {
             stored(wait(anchored = false))

@@ -1,7 +1,6 @@
 package loop.core.waiting
 
 import loop.api.HumanTouch
-import loop.api.WaitingIssue
 import loop.core.events.ApprovalGiven
 import loop.core.events.Delivery
 import loop.core.events.EventDefinition
@@ -39,8 +38,13 @@ object Approvals {
             val wait: Wait.Approval,
         ) : Given
 
+        /**
+         * [lost] is true when the store refused the write (op-11): another decision won since [wait] was read, or the
+         * issue no longer waits for approval. False for a refusal [refusal] gave before any write.
+         */
         data class Refused(
             val refusal: Refusal,
+            val lost: Boolean = false,
         ) : Given
     }
 
@@ -76,7 +80,7 @@ object Approvals {
      * with the state [to] gives for the approved wait and [via] added to its data, and the `human_touch` of the approval,
      * through [record], under the attempt that asked. A wait [refusal] refuses, with the issue in [state], is refused with
      * nothing changed, checked before the write, and so is one another approval or a send back won since. A store that cannot be written is a
-     * failure.
+     * failure. [readCommentId], the comment that approved it (op-11), is read in the same store write, and only then.
      */
     suspend fun give(
         waits: Waits,
@@ -86,14 +90,16 @@ object Approvals {
         state: String?,
         to: (Wait.Approval) -> String,
         via: Map<String, String> = emptyMap(),
+        readCommentId: String? = null,
         record: suspend (Wait.Approval, EventDefinition, Map<String, String>) -> Unit,
     ): Result<Given> {
         refusal(wait, state)?.let { return Result.success(Given.Refused(it)) }
-        val written = waits.approve(wait.issueId, by, at).getOrElse { return Result.failure(it) }
-        val ours = written is Wait.Approval && written.toRecord().data[WaitingIssue.APPROVED_AT] == at.toString()
-        if (written == null) return Result.success(Given.Refused(Refusal(Refusal.Kind.NOT_WAITING, NOT_WAITING)))
-        if (!ours) return Result.success(Given.Refused(refusal(written, state) ?: Refusal(Refusal.Kind.NOT_WAITING, NOT_WAITING)))
-        val approved: Wait.Approval = written
+        val decision = waits.approve(wait.issueId, by, at, readCommentId).getOrElse { return Result.failure(it) }
+        val approved = (decision as? Waits.Decision.Written)?.wait as? Wait.Approval
+        if (approved == null) {
+            val refused = decision.wait?.let { refusal(it, state) } ?: Refusal(Refusal.Kind.NOT_WAITING, NOT_WAITING)
+            return Result.success(Given.Refused(refused, lost = true))
+        }
         record(approved, ApprovalGiven, mapOf(Delivery.BY to by, Delivery.TO to to(approved)) + via)
         // An approval is a human touch, counted by the next ledger row of the issue (m2-19).
         record(approved, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.APPROVE))

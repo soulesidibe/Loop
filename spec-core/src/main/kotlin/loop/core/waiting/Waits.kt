@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.ProjectId
+import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssues
 import kotlin.coroutines.cancellation.CancellationException
@@ -210,39 +211,84 @@ class Waits(
     }
 
     /**
+     * What a decision written through [approve], [answer] or [sendBack] did (op-11), as the store says it: never guessed
+     * from the instants written.
+     */
+    sealed interface Decision {
+        /** The wait as it is after the call, null when the issue does not wait. */
+        val wait: Wait?
+
+        /** The decision was written, the comment read with it: [wait] is the wait now. */
+        data class Written(
+            override val wait: Wait,
+        ) : Decision
+
+        /** The wait could not take it, decided already, by another process too, or waiting for something else. */
+        data class Unchanged(
+            override val wait: Wait,
+        ) : Decision
+
+        /** The issue does not wait. */
+        data object Missing : Decision {
+            override val wait: Wait? get() = null
+        }
+    }
+
+    /**
      * Marks the approval wait of [issueId] approved by [by] at [at] (m2-24), through the store's own [WaitingIssues.approve],
-     * one transaction in a store that has one, never a read then a write of its own. The wait as it is after the call,
-     * whatever its reason, null when [issueId] does not wait.
+     * one transaction in a store that has one, never a read then a write of its own, with [readCommentId], the comment
+     * that approved it, read in the same write (op-11). What the store did; [current] and memory follow it at once, so a
+     * later step of the same tick sees the decision.
      */
     suspend fun approve(
         issueId: String,
         by: String,
         at: Instant,
-    ): Result<Wait?> = guarded { store.approve(projectId, issueId, by, at) }.map { it?.let(Wait::of) }
+        readCommentId: String? = null,
+    ): Result<Decision> = decided(issueId) { store.approve(projectId, issueId, by, at, readCommentId) }
 
     /**
      * Marks the ask wait of [issueId] answered by [by] at [at] with [answer] (m4-52), through the store's own
-     * [WaitingIssues.answer], one transaction in a store that has one. The wait as it is after the call, whatever its
-     * reason, null when [issueId] does not wait.
+     * [WaitingIssues.answer], one transaction in a store that has one, with [readCommentId] read in the same write (op-11).
+     * What the store did; [current] and memory follow it at once.
      */
     suspend fun answer(
         issueId: String,
         by: String,
         answer: String,
         at: Instant,
-    ): Result<Wait?> = guarded { store.answer(projectId, issueId, by, answer, at) }.map { it?.let(Wait::of) }
+        readCommentId: String? = null,
+    ): Result<Decision> = decided(issueId) { store.answer(projectId, issueId, by, answer, at, readCommentId) }
 
     /**
      * Marks the approval wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32), through the
-     * store's own [WaitingIssues.sendBack], one transaction in a store that has one. The wait as it is after the call,
-     * whatever its reason, null when [issueId] does not wait.
+     * store's own [WaitingIssues.sendBack], one transaction in a store that has one, with [readCommentId] read in the same
+     * write (op-11). What the store did; [current] and memory follow it at once, so a sent back wait lets its issue go.
      */
     suspend fun sendBack(
         issueId: String,
         by: String,
         reason: String,
         at: Instant,
-    ): Result<Wait?> = guarded { store.sendBack(projectId, issueId, by, reason, at) }.map { it?.let(Wait::of) }
+        readCommentId: String? = null,
+    ): Result<Decision> = decided(issueId) { store.sendBack(projectId, issueId, by, reason, at, readCommentId) }
+
+    /** Runs [write], then takes the wait the store holds after it into [current] and memory, see [adopt]. */
+    private suspend fun decided(
+        issueId: String,
+        write: suspend () -> Result<WaitDecision>,
+    ): Result<Decision> =
+        guarded(write).map { outcome ->
+            val decision =
+                when (outcome) {
+                    is WaitDecision.Written -> Decision.Written(Wait.of(outcome.wait))
+                    is WaitDecision.Unchanged -> Decision.Unchanged(Wait.of(outcome.existing))
+                    WaitDecision.Missing -> Decision.Missing
+                }
+            // op-11: memory follows the store at once, so a later step of the tick, the reactions included, sees it.
+            adopt(issueId, decision.wait)
+            decision
+        }
 
     /** The number of merge checks running now, each holding an agent slot (m2-26): phase `check` work only (bl-173). */
     val checks: Int get() = checking.count { it.value }

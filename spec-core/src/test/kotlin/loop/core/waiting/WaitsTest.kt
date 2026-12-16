@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.ProjectId
 import loop.api.RunId
+import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
@@ -439,7 +440,8 @@ class WaitsTest {
                         issueId: String,
                         by: String,
                         at: Instant,
-                    ): Result<WaitingIssue?> {
+                        readCommentId: String?,
+                    ): Result<WaitDecision> {
                         calls += "approve"
                         val found = fake.records.getValue(projectId.value to issueId)
                         val approved =
@@ -448,16 +450,17 @@ class WaitsTest {
                                     found.data + mapOf(WaitingIssue.APPROVED_BY to by, WaitingIssue.APPROVED_AT to at.toString()),
                             )
                         fake.records[projectId.value to issueId] = approved
-                        return Result.success(approved)
+                        return Result.success(WaitDecision.Written(approved))
                     }
                 }
             val waits = Waits(store, project)
 
-            val approved = assertIs<Wait.Approval>(waits.approve("id-1", "soule", since).getOrThrow())
+            val approved =
+                assertIs<Wait.Approval>(assertIs<Waits.Decision.Written>(waits.approve("id-1", "soule", since).getOrThrow()).wait)
             assertTrue(approved.approved)
             assertEquals("soule", approved.approvedBy)
             assertEquals(listOf("approve"), calls)
-            assertNull(Waits(FakeWaitingIssues(), project).approve("id-9", "soule", since).getOrThrow())
+            assertEquals(Waits.Decision.Missing, Waits(FakeWaitingIssues(), project).approve("id-9", "soule", since).getOrThrow())
         }
 
     @Test
@@ -587,21 +590,25 @@ class WaitsTest {
                         by: String,
                         answer: String,
                         at: Instant,
-                    ): Result<WaitingIssue?> {
+                        readCommentId: String?,
+                    ): Result<WaitDecision> {
                         calls += "answer"
-                        return fake.answer(projectId, issueId, by, answer, at)
+                        return fake.answer(projectId, issueId, by, answer, at, readCommentId)
                     }
                 }
             val waits = Waits(store, project)
 
-            val answered = assertIs<Wait.Ask>(waits.answer("id-1", "soule", "Leave them out.", later).getOrThrow())
+            val answered =
+                assertIs<Wait.Ask>(
+                    assertIs<Waits.Decision.Written>(waits.answer("id-1", "soule", "Leave them out.", later).getOrThrow()).wait,
+                )
 
             assertTrue(answered.answered)
             assertEquals("Leave them out.", answered.answer)
             assertEquals("soule", answered.answeredBy)
             assertEquals("Question for a human (product): Archived items?", answered.question)
             assertEquals(listOf("answer"), calls)
-            assertNull(Waits(FakeWaitingIssues(), project).answer("id-9", "soule", "Yes.", later).getOrThrow())
+            assertEquals(Waits.Decision.Missing, Waits(FakeWaitingIssues(), project).answer("id-9", "soule", "Yes.", later).getOrThrow())
         }
 
     @Test
@@ -640,14 +647,18 @@ class WaitsTest {
                         by: String,
                         reason: String,
                         at: Instant,
-                    ): Result<WaitingIssue?> {
+                        readCommentId: String?,
+                    ): Result<WaitDecision> {
                         calls += "sendBack"
-                        return fake.sendBack(projectId, issueId, by, reason, at)
+                        return fake.sendBack(projectId, issueId, by, reason, at, readCommentId)
                     }
                 }
             val waits = Waits(store, project)
 
-            val sent = assertIs<Wait.Approval>(waits.sendBack("id-1", "soule", "Use Save.", later).getOrThrow())
+            val sent =
+                assertIs<Wait.Approval>(
+                    assertIs<Waits.Decision.Written>(waits.sendBack("id-1", "soule", "Use Save.", later).getOrThrow()).wait,
+                )
 
             assertTrue(sent.sentBack)
             assertFalse(sent.approved, "the send back drops the approval")
@@ -656,9 +667,9 @@ class WaitsTest {
             assertEquals("review", sent.to)
             assertEquals(listOf("sendBack"), calls)
             // A second send back and an approve leave the sent back wait as it is.
-            assertEquals(sent, waits.sendBack("id-1", "other", "Again.", later).getOrThrow())
-            assertEquals(sent, waits.approve("id-1", "other", later).getOrThrow())
-            assertNull(Waits(FakeWaitingIssues(), project).sendBack("id-9", "soule", "Yes.", later).getOrThrow())
+            assertEquals(Waits.Decision.Unchanged(sent), waits.sendBack("id-1", "other", "Again.", later).getOrThrow())
+            assertEquals(Waits.Decision.Unchanged(sent), waits.approve("id-1", "other", later).getOrThrow())
+            assertEquals(Waits.Decision.Missing, Waits(FakeWaitingIssues(), project).sendBack("id-9", "soule", "Yes.", later).getOrThrow())
         }
 
     @Test
