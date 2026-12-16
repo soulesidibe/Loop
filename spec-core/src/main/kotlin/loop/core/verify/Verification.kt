@@ -951,7 +951,8 @@ class Verification(
         val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy)
         val anchored =
             if (anchor) {
-                summary + "\n\n" + CommentApprovals.answerLines(Wait.commitOf(verifiedFingerprint), pullRequest)
+                summary + "\n\n" +
+                    CommentApprovals.answerLines(Wait.commitOf(verifiedFingerprint), pullRequest, workflow.config.channel.approvers)
             } else {
                 summary
             }

@@ -51,6 +51,8 @@ class CommentApprovals(
     private val to: (Wait.Approval) -> String,
     /** Logs one warning of the wait, such as a thread that cannot be read. */
     private val warn: (Wait.Approval, String) -> Unit = { _, _ -> },
+    /** `channel.approvers`, mentioned in the anchor so GitHub notifies them (op-07); null for the token's owner. */
+    private val approvers: List<String>? = null,
 ) {
     /**
      * Posts the anchor of [wait], which has none (op-03): [anchorText], why it waits again when it fell back, the commit
@@ -58,7 +60,7 @@ class CommentApprovals(
      * first time only, and the next tick tries again. Null when the store changed since the read, which wins.
      */
     suspend fun anchor(wait: Wait.Approval): Wait.Approval? {
-        val text = redact(anchorText(wait)).trim()
+        val text = redact(anchorText(wait, approvers)).trim()
         val posted = guarded { post(wait, text) }
         val comment = posted.getOrNull()
         if (comment != null) return wait.anchored(comment).takeIf { replace(wait, it) }
@@ -337,20 +339,27 @@ class CommentApprovals(
                 "loop: looks good, merge it. To send it back, say what to change, for example loop: rename the button first. " +
                 "Only the comments of the approvers written after this one count, and Loop replies when it reads one."
 
-        /** The commit line and how to answer, which an evidence summary that anchors a wait ends with. */
+        /**
+         * The commit line and how to answer, which an evidence summary that anchors a wait ends with, then the line that
+         * mentions [approvers] when they are written (op-07).
+         */
         fun answerLines(
             commit: String?,
             pullRequest: Boolean,
+            approvers: List<String>? = null,
         ): String {
             val how = if (pullRequest) HOW_TO_ANSWER_WITH_PULL_REQUEST else HOW_TO_ANSWER
-            return commit?.let { "This approval is for the commit $it.\n\n$how" } ?: how
+            return ApproverMentions.appended(commit?.let { "This approval is for the commit $it.\n\n$how" } ?: how, approvers)
         }
 
         /**
          * The anchor Loop posts for [wait] on a tick (op-03): why it waits again when it fell back, else that it waits,
          * then [answerLines]. Not redacted here.
          */
-        fun anchorText(wait: Wait.Approval): String {
+        fun anchorText(
+            wait: Wait.Approval,
+            approvers: List<String>? = null,
+        ): String {
             val to =
                 wait.to
                     ?.takeIf { it.isNotBlank() }
@@ -360,7 +369,7 @@ class CommentApprovals(
                 wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     "The result of ${wait.identifier} waits for approval again$to, its earlier approval is void: $it."
                 } ?: "A verified result of ${wait.identifier} waits for approval$to."
-            return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null)}"
+            return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null, approvers)}"
         }
     }
 }

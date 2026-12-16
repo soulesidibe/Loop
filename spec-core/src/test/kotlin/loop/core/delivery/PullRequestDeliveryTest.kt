@@ -63,6 +63,50 @@ class PullRequestDeliveryTest {
 
     private fun kinds() = events.map { it.first }
 
+    private val warnings = mutableListOf<String>()
+
+    private fun reviewed(approvers: List<String>?) =
+        PullRequestDelivery(executor, tracker, { it }, FixedClock(), approvers = approvers, warn = { warnings += it }) { definition, data ->
+            events += definition.name to data
+        }
+
+    @Test
+    fun `op-07 the approvers are asked to review the pull request Loop opened, right after it opened`() =
+        runTest {
+            assertIs<DeliveryOutcome.Delivered>(reviewed(listOf("alice", "bob")).deliver(facts()))
+
+            assertEquals(
+                listOf("find loop/t-1", "push $sha loop/t-1", "open loop/t-1 t-1: Title of t-1", "review 7 alice,bob"),
+                executor.calls,
+            )
+            assertEquals(listOf("branch_pushed", "pull_request_opened", "issue_commented"), kinds())
+        }
+
+    @Test
+    fun `op-07 an updated pull request and a workflow with no approvers ask for no review`() =
+        runTest {
+            executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, "abc")
+            reviewed(listOf("alice")).deliver(facts())
+            executor.found = null
+            reviewed(null).deliver(facts())
+
+            assertTrue(executor.calls.none { it.startsWith("review") }, executor.calls.toString())
+        }
+
+    @Test
+    fun `op-07 a refused review request is a warning, and the delivery goes on`() =
+        runTest {
+            executor.reviewFailure = DeliveryError.Rejected("Reviews may only be requested from collaborators")
+
+            assertIs<DeliveryOutcome.Delivered>(reviewed(listOf("mallory")).deliver(facts()))
+
+            assertEquals(listOf("branch_pushed", "pull_request_opened", "issue_commented"), kinds())
+            assertEquals(
+                listOf("cannot ask the approvers to review pull request #7: Reviews may only be requested from collaborators"),
+                warnings,
+            )
+        }
+
     private val handoff = PullRequestDelivery.Handoff(from = "in_progress", to = "review", event = mapOf("approved" to "true"))
 
     private val url7 = "https://github.com/acme/widgets/pull/7"
@@ -393,6 +437,7 @@ class PullRequestDeliveryTest {
         var pullRequestFailure: DeliveryError? = null
         var found: PullRequest? = null
         var opened = 0
+        var reviewFailure: DeliveryError? = null
 
         override suspend fun push(
             sha: String,
@@ -430,6 +475,14 @@ class PullRequestDeliveryTest {
             bodies += body
             pullRequestFailure?.let { return Result.failure(it) }
             return Result.success(PullRequest(number, "https://github.com/acme/widgets/pull/$number", created = false))
+        }
+
+        override suspend fun requestReviewers(
+            number: Long,
+            logins: List<String>,
+        ): Result<Boolean> {
+            calls += "review $number ${logins.joinToString(",")}"
+            return reviewFailure?.let { Result.failure(it) } ?: Result.success(true)
         }
     }
 }
