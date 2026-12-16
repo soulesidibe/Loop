@@ -15,9 +15,9 @@ import kotlin.time.Instant
 
 /**
  * One token's requests to the GitHub REST API, shared by [GitHubTracker] and [GitHubPullRequests] (m2-25). Every
- * request carries the token and GitHub's headers, a write its JSON body too, and is sent once, never retried here.
- * After a rate limit answer, or a success that spends the last request, no request is sent until GitHub's reset
- * time, and every request fails fast with [TrackerError.RateLimited]. Since m4-48 that [hold] is the one of the API
+ * request carries the token and GitHub's headers, a write its JSON body too, and is sent once, sent again only after
+ * a 401 to a GitHub App, with a new token (op-14). After a rate limit answer, or a success that spends the last
+ * request, no request is sent until GitHub's reset time, and every request fails fast with [TrackerError.RateLimited]. Since m4-48 that [hold] is the one of the API
  * origin and token, which [GitHubClients] shares with every other client of the run for them (bl-50). [toString] never
  * shows the token.
  */
@@ -64,7 +64,7 @@ class GitHubClient(
     }
 
     /**
-     * Sends one request, once: a write with its JSON [body] is never retried here. The response on a success, null
+     * Sends one request, once, again only after a 401 to a GitHub App (op-14). The response on a success, null
      * when the status is in [absent]. Fails with [TrackerError.Unavailable] when GitHub cannot be reached, with
      * [TrackerError.RateLimited] while requests are held and on a rate limit answer, with [TrackerError.Status] on any
      * other non success.
@@ -86,6 +86,35 @@ class GitHubClient(
         expected: Set<Int>,
         body: String? = null,
     ): GitHubResponse {
+        val first = once(method, url, expected, body)
+        // op-14: a GitHub App's token refused with a 401, revoked by a reinstall, is sent again once with a new token.
+        // GitHub did nothing with a request it refused this way, so a write is sent again too.
+        if (first.status == UNAUTHORIZED &&
+            credential.refreshable &&
+            UNAUTHORIZED !in expected
+        ) {
+            return checked(once(method, url, expected, body))
+        }
+        return checked(first)
+    }
+
+    /** The response of one exchange once its rate limit headers are read: returned when kept, else its failure. */
+    private class Sent(
+        val response: GitHubResponse,
+        val failure: TrackerError?,
+    ) {
+        val status: Int get() = response.status
+    }
+
+    private fun checked(sent: Sent): GitHubResponse = sent.failure?.let { throw it } ?: sent.response
+
+    /** One request of [exchange], its rate limit headers read: the response and what [exchange] fails with, if anything. */
+    private suspend fun once(
+        method: String,
+        url: URI,
+        expected: Set<Int>,
+        body: String?,
+    ): Sent {
         val ticket = hold.ticket()
         val token = credential.token()
         val headers = headers(token, write = body != null)
@@ -109,8 +138,8 @@ class GitHubClient(
             // bl-22: an answer with requests to spare ends the hold only when no newer hold was set since it was sent.
             if (remaining == "0" && reset != null) hold.hold(reset) else hold.clear(ticket)
         }
-        if (response.status in SUCCESS) return response
-        if (response.status in expected) return response
+        if (response.status in SUCCESS) return Sent(response, null)
+        if (response.status in expected) return Sent(response, null)
         if (limited) {
             val retryAfter =
                 response
@@ -120,9 +149,9 @@ class GitHubClient(
                     ?.let { clock.now() + it.seconds }
             val until = retryAfter ?: reset?.takeIf { remaining == "0" } ?: (clock.now() + SECONDARY_LIMIT_WAIT)
             hold.hold(until)
-            throw TrackerError.RateLimited(until)
+            return Sent(response, TrackerError.RateLimited(until))
         }
-        throw TrackerError.Status(response.status, detail(response.body))
+        return Sent(response, TrackerError.Status(response.status, detail(response.body)))
     }
 
     override fun toString(): String = "GitHubClient(apiUrl=$apiUrl)"

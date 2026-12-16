@@ -18,7 +18,9 @@ class GitHubAppAuthTest {
     private val installationUrl = "${FakeGitHub.API}/repos/${FakeGitHub.REPO}/installation"
     private val mintUrl = "${FakeGitHub.API}/app/installations/42/access_tokens"
 
-    private fun auth() =
+    private val retired = mutableListOf<String>()
+
+    private fun auth(hold: RateLimitHold = RateLimitHold(clock)) =
         GitHubAppAuth(
             clientId = "Iv23liExample",
             key = GitHubAppKey.parse(TestAppKeys.pkcs1Pem)!!,
@@ -28,6 +30,8 @@ class GitHubAppAuthTest {
             transport = github,
             clock = clock,
             onToken = { seen += it },
+            hold = hold,
+            onRetired = { retired += it },
         )
 
     private fun minted(
@@ -127,7 +131,9 @@ class GitHubAppAuthTest {
             val auth = auth()
 
             assertEquals(clock.now() + 60.seconds, assertFailsWith<TrackerError.RateLimited> { auth.token() }.retryAt)
+            clock.advance(60.seconds)
             assertEquals(Instant.fromEpochSeconds(1797415200), assertFailsWith<TrackerError.RateLimited> { auth.token() }.retryAt)
+            clock.advance(60.seconds)
             assertEquals(503, assertFailsWith<TrackerError.Status> { auth.token() }.status)
             assertEquals(403, assertFailsWith<TrackerError.Status> { auth.token() }.status)
             assertTrue(seen.isEmpty())
@@ -159,6 +165,106 @@ class GitHubAppAuthTest {
             assertEquals("example-loop[bot]", auth.botLogin())
 
             assertEquals(1, github.requests.size)
+        }
+
+    @Test
+    fun `op-14 a token is asked for the configured repository only, as JSON`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on("POST", mintUrl, minted("ghs_first", "2026-12-16T11:00:00Z"))
+
+            auth().token()
+
+            val mint = github.requests.single { it.url == mintUrl }
+            assertEquals("""{"repositories":["${FakeGitHub.REPO.substringAfter('/')}"]}""", mint.body)
+            assertEquals("application/json", mint.headers["Content-Type"])
+        }
+
+    @Test
+    fun `op-14 a rate limit answer holds the next App request, and the hold it shares, until its time`() =
+        runTest {
+            val hold = RateLimitHold(clock)
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on(
+                "POST",
+                mintUrl,
+                FakeGitHub.response(429, """{"message":"slow down"}""", "Retry-After" to "60"),
+                minted("ghs_after", "2026-12-16T12:00:00Z"),
+            )
+            val auth = auth(hold)
+
+            assertFailsWith<TrackerError.RateLimited> { auth.token() }
+            val sent = github.requests.size
+            val until = clock.now() + 60.seconds
+            assertEquals(until, assertFailsWith<TrackerError.RateLimited> { auth.token() }.retryAt)
+            assertEquals(until, assertFailsWith<TrackerError.RateLimited> { auth.botLogin() }.retryAt)
+            assertEquals(until, assertFailsWith<TrackerError.RateLimited> { hold.ticket() }.retryAt)
+            assertEquals(sent, github.requests.size, "nothing is sent while the hold lasts")
+
+            clock.advance(60.seconds)
+            assertEquals("ghs_after", auth.token())
+        }
+
+    @Test
+    fun `op-14 a limited 403 on the installation lookup holds too, a secondary limit with no time for a minute`() =
+        runTest {
+            val hold = RateLimitHold(clock)
+            github.on(
+                installationUrl,
+                FakeGitHub.response(
+                    403,
+                    """{"message":"API rate limit exceeded"}""",
+                    "X-RateLimit-Remaining" to "0",
+                    "X-RateLimit-Reset" to "1797418800",
+                ),
+            )
+            github.on("${FakeGitHub.API}/app", FakeGitHub.response(429, """{"message":"secondary rate limit"}"""))
+            val auth = auth(hold)
+
+            assertFailsWith<TrackerError.RateLimited> { auth.token() }
+            assertEquals(Instant.fromEpochSeconds(1797418800), assertFailsWith<TrackerError.RateLimited> { hold.ticket() }.retryAt)
+            assertEquals(1, github.requests.size)
+
+            val other = RateLimitHold(clock)
+            assertFailsWith<TrackerError.RateLimited> { auth(other).botLogin() }
+            assertEquals(clock.now() + 60.seconds, assertFailsWith<TrackerError.RateLimited> { other.ticket() }.retryAt)
+        }
+
+    @Test
+    fun `op-14 the identity holds a SHA-256 digest of the key, never its hash code`() {
+        val digest =
+            java.security.MessageDigest
+                .getInstance("SHA-256")
+                .digest(TestAppKeys.pair.private.encoded)
+                .joinToString("") { "%02x".format(it) }
+
+        assertEquals("${FakeGitHub.API}|Iv23liExample|$digest|${FakeGitHub.REPO}", auth().identity)
+    }
+
+    @Test
+    fun `op-14 each new token retires the one before the previous, so the host forgets expired tokens`() =
+        runTest {
+            github.on(installationUrl, FakeGitHub.response(200, """{"id":42}"""))
+            github.on(
+                "POST",
+                mintUrl,
+                minted("ghs_one", "2026-12-16T11:00:00Z"),
+                minted("ghs_two", "2026-12-16T12:00:00Z"),
+                minted("ghs_three", "2026-12-16T13:00:00Z"),
+                minted("ghs_four", "2026-12-16T14:00:00Z"),
+            )
+            val auth = auth()
+
+            auth.token()
+            clock.advance(56.minutes)
+            auth.token()
+            assertEquals(emptyList(), retired, "the previous token may still be in flight")
+            clock.advance(60.minutes)
+            auth.token()
+            assertEquals(listOf("ghs_one"), retired)
+            auth.refused("ghs_three")
+            assertEquals("ghs_four", auth.token())
+            assertEquals(listOf("ghs_one", "ghs_two"), retired)
         }
 
     @Test

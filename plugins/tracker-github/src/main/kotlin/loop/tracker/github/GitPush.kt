@@ -66,8 +66,24 @@ class GitPush(
         startProcess: (ProcessBuilder) -> Process = { it.start() },
     ) : this(projectDir, url, GitHubToken(token), env, git, timeout, startProcess)
 
-    /** Every token a git run of this push was given, so [scrub] hides each one, an App's older ones too. */
-    private val tokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /**
+     * The last [MAX_TOKENS] tokens a git run of this push was given, oldest first, so [scrub] hides each one: an App's
+     * current token and the one before it, which a run started earlier may still hold (op-14). Older ones have ended.
+     */
+    private val tokens = ArrayDeque<String>()
+
+    /** Keeps [token] as the newest of [tokens], dropping the oldest past [MAX_TOKENS]. */
+    private fun remember(token: String) {
+        synchronized(tokens) {
+            if (tokens.lastOrNull() == token) return
+            tokens.remove(token)
+            tokens.addLast(token)
+            while (tokens.size > MAX_TOKENS) tokens.removeFirst()
+        }
+    }
+
+    /** The tokens [scrub] hides now, oldest first, for tests. */
+    internal fun heldTokens(): List<String> = synchronized(tokens) { tokens.toList() }
 
     init {
         require(isPushUrl(url)) { "url must be https://<host>/<owner>/<repo>.git, http only for a loopback host, got \"$url\"" }
@@ -169,7 +185,7 @@ class GitPush(
         if (token.any { it.isWhitespace() || it.isISOControl() }) {
             throw DeliveryError.Rejected("The token holds whitespace or a control character. $nothing")
         }
-        tokens += token
+        remember(token)
         return token
     }
 
@@ -254,11 +270,17 @@ class GitPush(
                     url.toString(),
                     "+refs/heads/$base:$FETCHED_REF",
                 )
-        val outcome =
+        val fetchOnce: suspend () -> Outcome.Exited = {
             when (val result = run(args, repository.parent, isolated = true, tokenFor = "Nothing was fetched")) {
                 is Outcome.Failed -> throw DeliveryError.Unavailable("Cannot fetch $base from $url: ${result.reason}")
                 is Outcome.Exited -> result
             }
+        }
+        val outcome =
+            againOnRefusal(fetchOnce()) {
+                it.code != 0 && !MISSING_REF.containsMatchIn(it.stderr) && AUTH_FAILURE.containsMatchIn(it.stderr)
+            }
+                ?: fetchOnce()
         when {
             outcome.code == 0 -> Unit
             MISSING_REF.containsMatchIn(outcome.stderr) ->
@@ -463,11 +485,17 @@ class GitPush(
         val args =
             listOf("--git-dir=$repository") + pins() + credentialArgs(host, url.scheme) +
                 listOf("push", "--no-verify", "--porcelain", url.toString(), "$sha:refs/heads/$branch")
-        val outcome =
+        val pushOnce: suspend () -> Outcome.Exited = {
             when (val result = run(args, repository.parent, isolated = true, tokenFor = "Nothing was pushed")) {
                 is Outcome.Failed -> throw DeliveryError.Unavailable("Cannot push $branch to $url: ${result.reason}")
                 is Outcome.Exited -> result
             }
+        }
+        val outcome =
+            againOnRefusal(pushOnce()) {
+                it.code != 0 && it.stdout.lines().none { line -> line.startsWith("!\t") } && AUTH_FAILURE.containsMatchIn(it.stderr)
+            }
+                ?: pushOnce()
         val refused = outcome.stdout.lines().any { it.startsWith("!\t") }
         when {
             outcome.code == 0 && !refused -> Unit
@@ -483,6 +511,20 @@ class GitPush(
             }
             else -> throw DeliveryError.Unavailable("Cannot push $branch to $url, git exited ${outcome.code}: ${outcome.output()}")
         }
+    }
+
+    /**
+     * op-14: [first], unless GitHub refused its token, as [authFailure] tells, and the credential can give a new one:
+     * then the token is dropped and null is returned, for the caller to run git once more with a new token. So a token
+     * revoked by a reinstall of the App never rejects a delivery; a second refusal does.
+     */
+    private suspend fun againOnRefusal(
+        first: Outcome.Exited,
+        authFailure: (Outcome.Exited) -> Boolean,
+    ): Outcome.Exited? {
+        if (!credential.refreshable || !authFailure(first)) return first
+        first.token?.let { credential.refused(it) }
+        return null
     }
 
     /**
@@ -558,7 +600,8 @@ class GitPush(
     }
 
     /** [text] with every token given to git replaced, in case a remote or a helper echoes one. */
-    private fun scrub(text: String): String = tokens.filter { it.isNotEmpty() }.fold(text) { acc, token -> acc.replace(token, "<token>") }
+    private fun scrub(text: String): String =
+        heldTokens().filter { it.isNotEmpty() }.fold(text) { acc, token -> acc.replace(token, "<token>") }
 
     private sealed interface Outcome {
         data class Exited(
@@ -597,6 +640,9 @@ class GitPush(
 
     companion object {
         val DEFAULT_TIMEOUT: Duration = 5.minutes
+
+        /** How many of the last tokens given to git [scrub] hides: the current one and the one before it (op-14). */
+        private const val MAX_TOKENS = 2
 
         /** The variable that holds the token in the environment of the push and of the helpers git starts for it, nowhere else. */
         internal const val TOKEN_VARIABLE: String = "LOOP_DELIVERY_TOKEN"
