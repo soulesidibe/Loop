@@ -111,7 +111,7 @@ class PullRequestDeliveryTest {
         }
 
     @Test
-    fun `op-07 a workflow with no approvers asks for no review, on an open or an update`() =
+    fun `op-07 an updated pull request and a workflow with no approvers ask for no review`() =
         runTest {
             executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, "abc")
             reviewed(null).deliver(facts())
