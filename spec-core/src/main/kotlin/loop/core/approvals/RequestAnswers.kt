@@ -74,7 +74,8 @@ class RequestAnswers(
     /**
      * Answers the request [requestId] of [projectId], [approved] or denied, as [by], with the [reason] of a denial,
      * already redacted, when [belongs] holds for it, the issue the operator named. A failure is a store that could not
-     * be read or did not record the answer; then nothing is recorded.
+     * be read or did not record the answer; then nothing is recorded. [via] names the surface the answer came through,
+     * recorded with it: empty for a command, and since op-04 `via=comment` with the comment id for a reply on the issue.
      */
     suspend fun answer(
         projectId: ProjectId,
@@ -82,6 +83,7 @@ class RequestAnswers(
         approved: Boolean,
         by: String,
         reason: String?,
+        via: Map<String, String> = emptyMap(),
         belongs: (ApprovalRequest) -> Boolean,
     ): Result<ApprovalAnswerOutcome> {
         val said = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(ApprovalRequests.REASON_MAX)
@@ -100,8 +102,8 @@ class RequestAnswers(
                         else -> ApprovalAnswerOutcome.Answered(request.copy(answer = answer))
                     }
                 when (val decided = outcome) {
-                    is ApprovalAnswerOutcome.Answered -> answerEvents(decided.request, projectId, answer, dismissed = false)
-                    is ApprovalAnswerOutcome.Dismissed -> answerEvents(decided.request, projectId, answer, dismissed = true)
+                    is ApprovalAnswerOutcome.Answered -> answerEvents(decided.request, projectId, answer, via, dismissed = false)
+                    is ApprovalAnswerOutcome.Dismissed -> answerEvents(decided.request, projectId, answer, via, dismissed = true)
                     else -> emptyList()
                 }
             }.onFailure { return Result.failure(it) }
@@ -160,6 +162,7 @@ class RequestAnswers(
         request: ApprovalRequest,
         projectId: ProjectId,
         answer: ApprovalAnswer,
+        via: Map<String, String>,
         dismissed: Boolean,
     ): List<RecordedEvent> {
         val now = answer.at
@@ -173,6 +176,7 @@ class RequestAnswers(
                 put(ApprovalRequestAnswered.BY, answer.by)
                 answer.reason?.let { put(ApprovalRequestAnswered.REASON, it) }
                 if (dismissed) put(ApprovalRequestAnswered.DISMISSED, "true")
+                putAll(via)
             }
         val answered = ApprovalRequestAnswered.event(ts = now, projectId = projectId, data = data)
         // A dismissal changes nothing for the issue, so it is no human touch (m5-31).

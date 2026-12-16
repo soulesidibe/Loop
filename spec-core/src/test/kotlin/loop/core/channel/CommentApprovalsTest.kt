@@ -265,6 +265,28 @@ class CommentApprovalsTest {
         }
 
     @Test
+    fun `a comment another reader claims, a reply to a mid run request on the issue, is skipped, not read nor recorded`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            val claimed: suspend (ThreadComment) -> Boolean = { it.text.contains("approve 3f9a1c2e") }
+            val issue = thread(comment(101, "loop: approve 3f9a1c2e"))
+
+            approvals.read(current(), issue, null, approvers = null, state = "in_progress", claimed = claimed)
+
+            assertFalse(current().approved)
+            assertFalse("101" in current().commentsRead)
+            assertEquals(emptyList(), asked)
+            assertEquals(emptyList(), recorded)
+            assertEquals(emptyList(), posted)
+
+            val next = thread(comment(101, "loop: approve 3f9a1c2e"), comment(102, "loop: looks good, merge it"))
+            approvals.read(current(), next, null, approvers = null, state = "in_progress", claimed = claimed)
+
+            assertTrue(current().approved)
+            assertEquals(listOf("looks good, merge it"), asked)
+        }
+
+    @Test
     fun `a wait that holds a pull request is approved from its conversation`() =
         runTest {
             stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
