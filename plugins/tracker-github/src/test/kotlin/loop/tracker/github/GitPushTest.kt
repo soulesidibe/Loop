@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import loop.api.DeliveryError
+import loop.api.TrackerError
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.io.TempDir
@@ -120,6 +121,45 @@ class GitPushTest {
             assertIs<DeliveryError.Unavailable>(error)
             assertTrue("did not finish within" in error.message!!, error.message)
             assertEquals(2, process.failures.get())
+        }
+
+    @Test
+    fun `op-07 a push with a credential gives git the token it holds at that moment`() =
+        runTest {
+            var asked = 0
+            val credential = GitHubCredential { token.also { asked++ } }
+
+            val result = GitPush(workDir, url, credential, env).push(first, "loop/k1")
+
+            assertTrue(result.isSuccess, result.toString())
+            assertEquals(first, remoteRef("loop/k1"))
+            assertEquals(2, asked, "read once to check it before any git runs, once for the push itself")
+        }
+
+    @Test
+    fun `op-07 a credential GitHub refuses rejects the push, one it cannot reach makes it unavailable, nothing is sent`() =
+        runTest {
+            val refused =
+                GitPush(
+                    workDir,
+                    url,
+                    GitHubCredential { throw TrackerError.Status(404, "the GitHub App X is not installed on acme/widgets") },
+                    env,
+                ).push(first, "loop/k1")
+                    .exceptionOrNull()
+            val unreachable =
+                GitPush(workDir, url, GitHubCredential { throw TrackerError.Unavailable(java.io.IOException("Connection refused")) }, env)
+                    .push(first, "loop/k1")
+                    .exceptionOrNull()
+
+            assertIs<DeliveryError.Rejected>(refused)
+            assertEquals(
+                "The tracker answered 404: the GitHub App X is not installed on acme/widgets. Nothing was pushed",
+                refused.message,
+            )
+            assertIs<DeliveryError.Unavailable>(unreachable)
+            assertEquals("Cannot get a token: Connection refused. Nothing was pushed", unreachable.message)
+            assertTrue(gitServer.requests.isEmpty())
         }
 
     @Test

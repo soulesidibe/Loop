@@ -150,6 +150,79 @@ class DeliveryExecutorsTest {
         }
 
     @Test
+    fun `op-07 with no pull request token, delivery sends the installation token of the tracker's GitHub App`() =
+        runBlocking {
+            val pair =
+                java.security.KeyPairGenerator
+                    .getInstance("RSA")
+                    .apply { initialize(2048) }
+                    .generateKeyPair()
+            val pem =
+                "-----BEGIN PRIVATE KEY-----\n" +
+                    java.util.Base64
+                        .getMimeEncoder()
+                        .encodeToString(pair.private.encoded) +
+                    "\n-----END PRIVATE KEY-----\n"
+            val appEnv = mapOf("APP_KEY" to pem)
+            val file = Files.createDirectories(root.resolve("app")).resolve("WORKFLOW.md")
+            file.writeText(
+                """
+                |---
+                |tracker:
+                |  kind: github
+                |  provider:
+                |    repo: acme/widgets
+                |    app_client_id: Iv23liExample
+                |    app_private_key: ${'$'}APP_KEY
+                |runner:
+                |  kind: command
+                |runners:
+                |  command:
+                |    command: ./agent.sh
+                |kinds:
+                |  code:
+                |    delivery:
+                |      pull_request:
+                |        base: main
+                |    verify:
+                |      checks: []
+                |---
+                |Prompt
+                """.trimMargin(),
+            )
+            val loaded = workflowLoader(env = appEnv, home = root).load(file).getOrThrow()
+            val sent = mutableListOf<Pair<String, String?>>()
+            val transport =
+                object : GitHubTransport {
+                    override suspend fun send(
+                        method: String,
+                        url: java.net.URI,
+                        headers: Map<String, String>,
+                        body: String?,
+                    ): GitHubResponse {
+                        sent += url.path to headers["Authorization"]
+                        return when (url.path) {
+                            "/repos/acme/widgets/installation" -> GitHubResponse(200, emptyMap(), """{"id":42}""")
+                            "/app/installations/42/access_tokens" ->
+                                GitHubResponse(
+                                    201,
+                                    emptyMap(),
+                                    """{"token":"ghs_op07Delivery0123456789","expires_at":"2026-11-15T13:00:00Z"}""",
+                                )
+                            else -> GitHubResponse(200, emptyMap(), """{"total_count":0,"workflow_runs":[]}""")
+                        }
+                    }
+                }
+
+            val executor = checkNotNull(DeliveryExecutors(appEnv, transport, clock).of(loaded))
+            assertTrue(executor.actionsRuns("0123456789abcdef0123456789abcdef01234567").isSuccess)
+
+            assertEquals(listOf("/repos/acme/widgets/installation", "/app/installations/42/access_tokens"), sent.take(2).map { it.first })
+            assertTrue(sent.take(2).all { it.second.orEmpty().startsWith("Bearer ey") }, "the App's own signed token")
+            assertEquals("Bearer ghs_op07Delivery0123456789", sent.last().second)
+        }
+
+    @Test
     fun `a keychain pull request token reaches the delivery's requests, with no variable holding it`() =
         runBlocking {
             val value = "github_pat_m513DeliveryValue0123456789ab"

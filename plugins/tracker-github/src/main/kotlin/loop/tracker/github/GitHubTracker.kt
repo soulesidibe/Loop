@@ -59,7 +59,7 @@ class GitHubTracker(
     override val definedStates: List<String> = DEFINED_STATES
 
     /** The requests, their headers and the rate limit hold, shared with pull request delivery (m2-25, m4-48). */
-    private val client = clients.client(settings.apiUrl, checkNotNull(settings.token) { "op-07 step 4 wires the GitHub App" })
+    private val client = clients.client(settings.apiUrl, clients.credential(settings))
 
     private val blockers = GitHubBlockers(client, settings.owner, settings.repo)
 

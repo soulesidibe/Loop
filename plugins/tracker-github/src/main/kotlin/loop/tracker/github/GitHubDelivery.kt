@@ -50,10 +50,25 @@ class GitHubDelivery(
         transport: GitHubTransport = JdkGitHubTransport(),
         clock: Clock = Clock.System,
         clients: GitHubClients = GitHubClients(transport, clock),
+    ) : this(owner, repo, GitHubToken(token), projectDir, apiUrl, base, env, clients)
+
+    /**
+     * op-07: delivery like the one above, with the tokens of [credential], such as a GitHub App's, which changes every
+     * hour: the push and every request read the current one.
+     */
+    constructor(
+        owner: String,
+        repo: String,
+        credential: GitHubCredential,
+        projectDir: Path,
+        apiUrl: URI = GitHubTrackerSettings.DEFAULT_API_URL,
+        base: String = DEFAULT_BASE,
+        env: Map<String, String> = System.getenv(),
+        clients: GitHubClients = GitHubClients(),
     ) : this(
         repository = "$owner/$repo",
-        git = GitPush(projectDir, GitPush.pushUrl(apiUrl, owner, repo), token, env),
-        pullRequests = GitHubPullRequests(clients.client(apiUrl, token), owner, repo, base),
+        git = GitPush(projectDir, GitPush.pushUrl(apiUrl, owner, repo), credential, env),
+        pullRequests = GitHubPullRequests(clients.client(apiUrl, credential), owner, repo, base),
         base = base,
     )
 

@@ -24,21 +24,32 @@ import kotlin.time.Instant
 class GitHubClient(
     /** The API root, such as `https://api.github.com`, with no trailing `/`. */
     val apiUrl: URI,
-    token: String,
+    /** op-07: the token each request carries, read right before it is sent, so a GitHub App's hourly token is current. */
+    private val credential: GitHubCredential,
     private val transport: GitHubTransport = JdkGitHubTransport(),
     private val clock: Clock = Clock.System,
     /** The rate limit hold of this client's origin and token, its own unless [GitHubClients] shares one (m4-48). */
     private val hold: RateLimitHold = RateLimitHold(clock),
 ) {
-    private val headers =
-        mapOf(
-            "Authorization" to "Bearer $token",
-            "Accept" to "application/vnd.github+json",
-            "X-GitHub-Api-Version" to API_VERSION,
-            "User-Agent" to USER_AGENT,
-        )
+    /** A client that sends the fixed [token]. */
+    constructor(
+        apiUrl: URI,
+        token: String,
+        transport: GitHubTransport = JdkGitHubTransport(),
+        clock: Clock = Clock.System,
+        hold: RateLimitHold = RateLimitHold(clock),
+    ) : this(apiUrl, GitHubToken(token), transport, clock, hold)
 
-    private val writeHeaders = headers + ("Content-Type" to "application/json")
+    private suspend fun headers(write: Boolean): Map<String, String> {
+        val headers =
+            mapOf(
+                "Authorization" to "Bearer ${credential.token()}",
+                "Accept" to "application/vnd.github+json",
+                "X-GitHub-Api-Version" to API_VERSION,
+                "User-Agent" to USER_AGENT,
+            )
+        return if (write) headers + ("Content-Type" to "application/json") else headers
+    }
 
     /**
      * Sends one request, once: a write with its JSON [body] is never retried here. The response on a success, null
@@ -64,9 +75,10 @@ class GitHubClient(
         body: String? = null,
     ): GitHubResponse {
         val ticket = hold.ticket()
+        val headers = headers(write = body != null)
         val response =
             try {
-                transport.send(method, url, if (body == null) headers else writeHeaders, body)
+                transport.send(method, url, headers, body)
             } catch (e: IOException) {
                 throw TrackerError.Unavailable(e)
             }

@@ -214,8 +214,9 @@ class RunCommand(
         // polled on its own, a handoff removing the labels of the issue's own tracker; one a reload removed keeps its own.
         val trackersAt = AtomicReference(workflow.trackers)
         // m4-48 (bl-50): one GitHub client per API origin and token for the life of the run, shared by the trackers and
-        // pull request delivery, the CI wait's polls included, so a request one of them spends holds the others.
-        val gitHub = GitHubClients()
+        // pull request delivery, the CI wait's polls included, so a request one of them spends holds the others. op-07: the
+        // redactor learns each installation token a GitHub App gets before it is used.
+        val gitHub = GitHubClients(onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) })
         val tracker =
             project.trackerPoll(
                 onWarning = { warning -> log.log(LogLevel.WARN, "tracker", LogOutcome.FAILED, context, reason = warning.trimEnd('.')) },
@@ -988,6 +989,9 @@ class RunCommand(
         /** m4-25: how often `loop run` prepares and gives back the resources of its attempts. */
         const val RESOURCE_TICK_MS = 500L
         const val CONTEXT_OCCUPANCY = "context_occupancy"
+
+        /** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
+        const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
     }
 }
 

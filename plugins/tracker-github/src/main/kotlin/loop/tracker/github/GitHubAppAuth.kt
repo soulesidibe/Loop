@@ -30,7 +30,7 @@ class GitHubAppAuth(
     private val transport: GitHubTransport = JdkGitHubTransport(),
     private val clock: Clock = Clock.System,
     private val onToken: (String) -> Unit = {},
-) {
+) : GitHubCredential {
     private val lock = Mutex()
 
     private var installation: Long? = null
@@ -40,7 +40,7 @@ class GitHubAppAuth(
     private var slug: String? = null
 
     /** The installation token to send now, a new one when none is held or the held one ends within 5 minutes. */
-    suspend fun token(): String =
+    override suspend fun token(): String =
         lock.withLock {
             current?.let { if (clock.now() < it.expiresAt - REFRESH_BEFORE) return@withLock it.token }
             val id = installation ?: installationId().also { installation = it }
@@ -63,6 +63,9 @@ class GitHubAppAuth(
             val name = slug ?: appSlug().also { slug = it }
             "$name$BOT_SUFFIX"
         }
+
+    /** What tells two App credentials apart: the API, the App, its key and the repository, never a secret. */
+    internal val identity: String = "$apiUrl|$clientId|${key.hashCode()}|$owner/$repo"
 
     override fun toString(): String = "GitHubAppAuth(clientId=$clientId, repo=$owner/$repo)"
 
