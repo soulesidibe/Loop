@@ -50,7 +50,7 @@ internal class GitHubRealRun(
     private var lookupFailed = false
     private val title = "Loop real integration smoke test $id"
 
-    private fun client(): GitHubClient = GitHubClient(settings.apiUrl, settings.token, transport)
+    private fun client(): GitHubClient = GitHubClient(settings.apiUrl, checkNotNull(settings.token), transport)
 
     suspend fun exercise(ready: String) {
         // The setup goes straight to the API: the tracker has no way to create a label or an issue.

@@ -564,7 +564,9 @@ fun tokenProblem(
         workflow.trackers.all.withIndex().firstNotNullOfOrNull { (index, entry) ->
             val settings = entry.settings as? GitHubTrackerSettings ?: return@firstNotNullOfOrNull null
             val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
-            GitHubTokenShape.problem("$section.token", settings.token, settings.allowClassicToken, "$section.${GitHubTokenShape.ALLOW_KEY}")
+            // op-07: a tracker that posts as a GitHub App holds no token; the ones it gets are installation tokens.
+            val token = settings.token ?: return@firstNotNullOfOrNull null
+            GitHubTokenShape.problem("$section.token", token, settings.allowClassicToken, "$section.${GitHubTokenShape.ALLOW_KEY}")
         }
     if (trackers != null) return trackers
     val pullRequest =
