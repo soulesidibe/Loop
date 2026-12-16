@@ -10,10 +10,15 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.operator.OperatorView
+import loop.core.trackers.IssueIdDisplay
+import loop.core.workflow.BudgetsConfig
 import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.DriverManager
+import kotlin.system.measureTimeMillis
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,6 +26,8 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /**
  * `loop status --line` (op-06): one line for the Claude Code status line, read from the store only, end to end through
@@ -153,7 +160,229 @@ class StatusLineCommandTest {
         }
     }
 
+    /** Writes the status snapshot of the run [runId] counted [secondsAgo] seconds ago, with the line [line]. */
+    private fun writeSnapshot(
+        line: String,
+        runId: String = LoopFixture.RUN_ID,
+        secondsAgo: Int = 1,
+    ) {
+        val snapshot =
+            StatusSnapshot(
+                runId = runId,
+                ts = (Clock.System.now() - secondsAgo.seconds).toString(),
+                running = 7,
+                waiting = 0,
+                approvalRequests = 0,
+                spendUsd = 1.0,
+                budgetUsd = null,
+                line = line,
+            )
+        StatusSnapshots.write(RunFiles(fixture.loopHome, project).statusFile, snapshot)
+    }
+
+    @Test
+    fun `a fresh snapshot of the live run gives the line without opening the store`() {
+        fixture.writeWorkflow()
+        val lock = holdRunFile()
+        try {
+            writeSnapshot("Loop: 7 running, 0 waiting for you, \$1.00 today")
+
+            val result = fixture.inProcess("status", "--line", fixture.workflow.toString())
+
+            assertEquals(0, result.exitCode, result.toString())
+            assertEquals("Loop: 7 running, 0 waiting for you, \$1.00 today", result.stdout.trimEnd(), result.toString())
+            assertFalse(Files.exists(fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)), "the store was opened")
+        } finally {
+            lock.release()
+        }
+        assertFalse(Files.exists(RunFiles(fixture.loopHome, project).statusFile), "the end of the run removes the snapshot")
+    }
+
+    @Test
+    fun `a live loop run keeps its status snapshot, the line reads it, and the stop removes it`() {
+        fixture.writeWorkflow()
+        fixture.agentScript.toFile().writeText("#!/bin/sh\nsleep 60\n")
+        fixture.issue("s-run")
+        val statusFile = RunFiles(fixture.loopHome, project).statusFile
+        val running = fixture.start("run", fixture.workflow.toString())
+        try {
+            val deadline = System.nanoTime() + 90_000_000_000L
+            var last: String? = null
+            while (System.nanoTime() < deadline) {
+                last = if (Files.exists(statusFile)) Files.readString(statusFile) else null
+                if (last != null && "\"running\":1" in last) break
+                Thread.sleep(300)
+            }
+            assertTrue(last != null && "\"running\":1" in last, "no snapshot of the running attempt: $last\n${running.stdoutSoFar()}")
+            assertTrue("\"line\":\"Loop: 1 running, 0 waiting for you, \$0.00 today\"" in last, last)
+
+            val line = fixture.inProcess("status", "--line", fixture.workflow.toString())
+            assertEquals("Loop: 1 running, 0 waiting for you, \$0.00 today", line.stdout.trimEnd(), line.toString())
+
+            val stop = fixture.loop("stop", fixture.workflow.toString())
+            assertEquals(0, stop.exitCode, stop.toString())
+            assertEquals(0, running.await().exitCode)
+            assertFalse(Files.exists(statusFile), "the stop left the snapshot")
+        } finally {
+            running.process.descendants().forEach { it.destroyForcibly() }
+            running.process.destroyForcibly()
+            running.process.waitFor()
+        }
+    }
+
+    @Test
+    fun `a stale snapshot, one of another run, or one with no live run falls back to the store read only`() {
+        seed()
+        val store = "Loop: 1 running, 2 waiting for you, \$0.50 of \$2.00 today"
+        val lock = holdRunFile()
+        try {
+            writeSnapshot("Loop: stale", secondsAgo = 300)
+            assertEquals(store, fixture.inProcess("status", "--line", fixture.workflow.toString()).stdout.trimEnd())
+
+            writeSnapshot("Loop: another run", runId = "5b2f0c3d-0000-4000-8000-000000000002")
+            assertEquals(store, fixture.inProcess("status", "--line", fixture.workflow.toString()).stdout.trimEnd())
+        } finally {
+            lock.release()
+        }
+
+        // A run that crashed leaves its snapshot, but no live run reads it.
+        writeSnapshot("Loop: crashed run")
+        val result = fixture.inProcess("status", "--line", fixture.workflow.toString())
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("Loop: no run, 2 waiting for you, \$0.50 of \$2.00 today", result.stdout.trimEnd())
+    }
+
+    @Test
+    fun `the snapshot's line goes through the project's redactor`() {
+        val secret = "Lp7secretQ93xZ0vK2mN5"
+        fixture.writeWorkflow()
+        val text = fixture.workflow.toFile().readText()
+        fixture.workflow.toFile().writeText(text.replace("  kind: files\n", "  kind: files\n  provider:\n    token: \$LOOP_TEST_SECRET\n"))
+        val lock = holdRunFile()
+        try {
+            writeSnapshot("Loop: 1 running, $secret")
+
+            val result = fixture.inProcess("status", "--line", fixture.workflow.toString(), env = mapOf("LOOP_TEST_SECRET" to secret))
+
+            assertEquals(0, result.exitCode, result.toString())
+            assertEquals("Loop: 1 running, [redacted:LOOP_TEST_SECRET]", result.stdout.trimEnd(), result.toString())
+        } finally {
+            lock.release()
+        }
+    }
+
+    /**
+     * op-15: a store of 20,000 events and 600 attempts over 10 runs, most of them turns and usage of the older runs. Once
+     * the store is open, the line and the status of the read model take well under 100 ms.
+     */
+    @Test
+    fun `on a large store the line and the status of the live run read in well under 100 ms`() {
+        fixture.writeWorkflow(extra = "budgets:\n  per_day_usd: 20.0")
+        SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().close()
+        val now = Clock.System.now()
+        val runs = (1..RUNS).map { "run-$it" }
+        DriverManager.getConnection("jdbc:sqlite:${fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)}").use { c ->
+            c.autoCommit = false
+            c
+                .prepareStatement(
+                    "INSERT INTO events (ts, run_id, project_id, issue_id, issue_identifier, attempt_id, kind, data) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ).use { st ->
+                    var n = 0
+                    runs.forEachIndexed { r, run ->
+                        repeat(ATTEMPTS_PER_RUN) { a ->
+                            val issue = "t-$a"
+                            val attempt = "$run-attempt-$a"
+                            val kinds =
+                                listOf("attempt_started") + List(EVENTS_PER_ATTEMPT - 2) { if (it % 2 == 0) "turn_started" else "usage" } +
+                                    // The live run, the last, keeps its attempts of even issues running.
+                                    if (r == runs.lastIndex && a % 2 == 0) listOf("context_usage") else listOf("attempt_finished")
+                            kinds.forEach { kind ->
+                                st.setString(1, (now - (RUNS - r).hours + (n++ % 1000).seconds).toString())
+                                st.setString(2, run)
+                                st.setString(3, project.value)
+                                st.setString(4, issue)
+                                st.setString(5, issue)
+                                st.setString(6, attempt)
+                                st.setString(7, kind)
+                                st.setString(8, if (kind == "usage") """{"attempt_tokens":"100","total_cost_usd":"0.01"}""" else "{}")
+                                st.addBatch()
+                            }
+                        }
+                    }
+                    st.executeBatch()
+                }
+            c.commit()
+        }
+        SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
+            runBlocking {
+                runs.forEach { run ->
+                    repeat(ATTEMPTS_PER_RUN) { a ->
+                        store.recordAttempt(ledgerAttempt("$run-attempt-$a", "t-$a", now - 1.hours, 0.01)).getOrThrow()
+                    }
+                }
+            }
+        }
+        assertTrue(fixture.query("SELECT COUNT(*) AS n FROM events").single().getValue("n")!!.toInt() >= 20_000)
+        assertTrue(fixture.query("SELECT COUNT(*) AS n FROM attempts").single().getValue("n")!!.toInt() >= 500)
+
+        SqliteEventStore.openReadOnly(fixture.loopHome, Redactor.NONE).getOrThrow().use { store ->
+            val view =
+                OperatorView(
+                    StoreReads(store),
+                    project,
+                    IssueIdDisplay("default", listOf("default"), namespaced = false),
+                    RunId(runs.last()),
+                    BudgetsConfig(perDayUsd = 20.0),
+                    null,
+                )
+            val line = runBlocking { view.line().getOrThrow() }
+            assertTrue(line.startsWith("Loop: ${ATTEMPTS_PER_RUN / 2} running, "), line)
+
+            val lineMs = bestOf { runBlocking { view.line().getOrThrow() } }
+            val statusMs = bestOf { runBlocking { view.status().getOrThrow() } }
+
+            println("op-15 large store: line $lineMs ms, status $statusMs ms")
+            assertTrue(lineMs < 100, "line took $lineMs ms")
+            assertTrue(statusMs < 100, "status took $statusMs ms")
+        }
+    }
+
+    /** The fastest of five timed runs of [block], after two that warm the JVM up, in milliseconds. */
+    private fun bestOf(block: () -> Unit): Long {
+        repeat(2) { block() }
+        return (1..5).minOf { measureTimeMillis(block) }
+    }
+
+    private fun ledgerAttempt(
+        attemptId: String,
+        issue: String,
+        finishedAt: Instant,
+        costUsd: Double,
+    ) = LedgerAttempt(
+        projectId = project,
+        runId = RunId(LoopFixture.RUN_ID),
+        issueId = issue,
+        identifier = issue,
+        attemptId = AttemptId(attemptId),
+        setup = LedgerSetup("files", null, "command", null, "t".repeat(64), null),
+        startedAt = finishedAt - 1.hours,
+        finishedAt = finishedAt,
+        outcome = "succeeded",
+        reason = null,
+        turns = 1,
+        issueState = "review",
+        tokens = LedgerTokens(1000, 200, 0, 0),
+        costUsd = costUsd,
+        checks = null,
+        guards = null,
+        verdict = null,
+    )
+
     private companion object {
+        const val RUNS = 10
+        const val ATTEMPTS_PER_RUN = 60
+        const val EVENTS_PER_ATTEMPT = 34
         const val T1_ATTEMPT = "a1000000-0000-4000-8000-000000000000"
         const val T2_ATTEMPT = "a2000000-0000-4000-8000-000000000000"
         const val T4_ATTEMPT = "a4000000-0000-4000-8000-000000000000"

@@ -54,6 +54,7 @@ import loop.core.log.KeyValueLog
 import loop.core.log.LogContext
 import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
+import loop.core.operator.OperatorView
 import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.Orchestrator
 import loop.core.orchestrator.TickResult
@@ -720,7 +721,21 @@ class RunCommand(
                                 approvals.settleStopped(projectId)
                                 // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
                                 orchestrator.removeTerminalWorkspaces()
-                                withResourceTicks(resourceGrants, resourcesAt::get, log, context) {
+                                // op-15: the status snapshot `loop status --line` prints without opening the store.
+                                val snapshots =
+                                    StatusSnapshotWriter(
+                                        file = runFiles.statusFile,
+                                        runId = runId.value,
+                                        clock = clock,
+                                        redact = redactor::redact,
+                                        counts = {
+                                            val budgets = guardWorkflow.get().config.budgets
+                                            OperatorView(StoreReads(store), projectId, project.ids, runId, budgets, null, clock = clock)
+                                                .lineCounts()
+                                        },
+                                        onFailure = { reason -> log.log(LogLevel.WARN, "status", LogOutcome.FAILED, context, reason = reason) },
+                                    )
+                                withResourceTicks(resourceGrants, resourcesAt::get, log, context, snapshots) {
                                     if (once) {
                                         broken = printSummary(orchestrator.tick(), redactor)
                                     } else {
@@ -780,15 +795,24 @@ class RunCommand(
      * took with `request_resource` is prepared, and one it released is given back and granted to the next in its
      * queue, while its turn goes on. A tick reads the store only while the workflow declares resources. A failed tick
      * logs a warning and the next one tries again. The ticks stop when [block] returns or is canceled, and the grants
-     * close, which interrupts the provider calls still in flight.
+     * close, which interrupts the provider calls still in flight. Since op-15 the status snapshot ticks beside them, every
+     * [StatusSnapshots.TICK], and stops with them.
      */
     private suspend fun withResourceTicks(
         grants: ResourceGrants,
         resources: () -> List<ResourceDeclaration>,
         log: KeyValueLog,
         context: LogContext,
+        snapshots: StatusSnapshotWriter,
         block: suspend () -> Unit,
     ) = coroutineScope {
+        val statusTicks =
+            launch {
+                while (true) {
+                    snapshots.tick()
+                    delay(StatusSnapshots.TICK)
+                }
+            }
         val ticks =
             launch {
                 while (true) {
@@ -804,6 +828,7 @@ class RunCommand(
             block()
         } finally {
             ticks.cancel()
+            statusTicks.cancel()
             // bl-208: the provider calls the ticks started in the background stop with the run.
             grants.close()
         }
