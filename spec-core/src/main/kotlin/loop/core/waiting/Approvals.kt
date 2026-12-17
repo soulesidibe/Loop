@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.HumanTouch
+import loop.api.ReadComment
 import loop.core.events.ApprovalGiven
 import loop.core.events.Delivery
 import loop.core.events.EventDefinition
@@ -80,7 +81,7 @@ object Approvals {
      * with the state [to] gives for the approved wait and [via] added to its data, and the `human_touch` of the approval,
      * through [record], under the attempt that asked. A wait [refusal] refuses, with the issue in [state], is refused with
      * nothing changed, checked before the write, and so is one another approval or a send back won since. A store that cannot be written is a
-     * failure. [readCommentId], the comment that approved it (op-11), is read in the same store write, and only then.
+     * failure. [comment], the comment that approved it, read for [wait] (op-11), is read in the same store write, and only then.
      */
     suspend fun give(
         waits: Waits,
@@ -90,11 +91,11 @@ object Approvals {
         state: String?,
         to: (Wait.Approval) -> String,
         via: Map<String, String> = emptyMap(),
-        readCommentId: String? = null,
+        comment: ReadComment? = null,
         record: suspend (Wait.Approval, EventDefinition, Map<String, String>) -> Unit,
     ): Result<Given> {
         refusal(wait, state)?.let { return Result.success(Given.Refused(it)) }
-        val decision = waits.approve(wait.issueId, by, at, readCommentId).getOrElse { return Result.failure(it) }
+        val decision = waits.approve(wait.issueId, by, at, comment).getOrElse { return Result.failure(it) }
         val approved = (decision as? Waits.Decision.Written)?.wait as? Wait.Approval
         if (approved == null) {
             val refused = decision.wait?.let { refusal(it, state) } ?: Refusal(Refusal.Kind.NOT_WAITING, NOT_WAITING)

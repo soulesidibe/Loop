@@ -102,7 +102,10 @@ class GitHubApprovalChannelTest {
         CommentApprovals(
             waits = waits,
             clock = clock,
-            record = { _, definition, data -> recorded += definition to data },
+            record = { _, definition, data ->
+                recorded += definition to data
+                Result.success(Unit)
+            },
             post = { wait, text -> tracker.addComment(wait.issueId, IssueComment("loop", clock.now(), text)) },
             redact = { it },
             read = { wait, _, text -> reader.read(wait.identifier, wait.issueId, wait.attemptId, text).map { it.decision } },

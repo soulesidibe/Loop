@@ -78,7 +78,9 @@ import loop.core.channel.CommentApprovals
 import loop.core.channel.CommentReader
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
+import loop.core.channel.RequestClaim
 import loop.core.channel.RequestComments
+import loop.core.channel.UnsentReplies
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.CloneDelivery
 import loop.core.delivery.DeliveryFacts
@@ -782,6 +784,9 @@ class Orchestrator(
      * the notice back.
      */
     suspend fun approvalRequested(request: ApprovalRequest) {
+        // op-11: a notice that fails never cancels the anchor beside it, which may be posted and not yet recorded: the
+        // failure is thrown once the anchor is done, so no later tick posts it a second time.
+        var noticeFailure: Exception? = null
         coroutineScope {
             launch {
                 try {
@@ -792,8 +797,15 @@ class Orchestrator(
                     warnRequestChannel("cannot post approval request ${request.id} of ${request.identifier} on its issue: ${e.describe()}")
                 }
             }
-            notices.approvalRequested(request)
+            try {
+                notices.approvalRequested(request)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                noticeFailure = e
+            }
         }
+        noticeFailure?.let { throw it }
     }
 
     /**
@@ -855,6 +867,9 @@ class Orchestrator(
     private fun warnRequestChannel(reason: String) {
         log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, pollContext, reason = redactor.redact(reason).take(REASON_MAX))
     }
+
+    /** op-11: the replies of the comment channels of the waits (op-01, op-03) whose post failed, posted again on each tick. */
+    private val unsentReplies = UnsentReplies()
 
     /** op-11: the comment threads this tick read, by issue id, so each is fetched at most once per tick. */
     private val tickThreads = mutableMapOf<String, CommentThread>()
@@ -1136,6 +1151,11 @@ class Orchestrator(
         if (!readWaits()) return Dispatched(candidates = issues.size, attempts = emptyList())
         // Loop-221: the base each wait keeps, read before any wait can end this tick, so a restored wait's base is kept.
         waits.current().forEach { wait -> wait.base?.let { issueBases[wait.issueId] = it } }
+        // op-11: the comments the waits read, taken by the request channel before a decided wait can end this tick, so a
+        // comment a wait decided with is never read as a request's reply, even when its decision event was lost.
+        requestComments?.learnRead(waits.current().flatMap { it.commentsRead + it.ownComments })
+        // op-11: the replies of the waits' comment channels whose post failed, posted again.
+        unsentReplies.retry()
         val restored = if (polled.failures.isEmpty()) restoreWaiting(scope, issues) else emptyList()
         // m2-24: approvals given from another terminal, and the approval waits a human ended by moving the issue.
         val delivered = syncApprovals(issues)
@@ -5497,21 +5517,22 @@ class Orchestrator(
             CommentAnswers(
                 waits = waits,
                 clock = clock,
-                record = { ask, definition, data -> recordWaitEvent(ask, definition, data) },
+                record = { ask, definition, data -> recordedWaitEvent(ask, definition, data) },
                 post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
                 redact = redactor::redact,
                 warn = { ask, reason ->
                     log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(ask), reason = redactor.redact(reason).take(REASON_MAX))
                 },
                 approvers = channel.approvers.takeIf { thread.postsAsBot },
+                replies = unsentReplies,
             )
         if (wait.anchor == null) {
             answers.anchor(wait)
             return
         }
-        // op-04: an approval or a denial of a mid run request posted on the issue is that request's, never the answer.
-        val claimed: suspend (ThreadComment) -> Boolean = { comment ->
-            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id) == true
+        // op-04, op-11: a reply to a mid run request is that request's when open, else read as nothing, never the answer.
+        val claimed: suspend (ThreadComment) -> RequestClaim = { comment ->
+            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id) ?: RequestClaim.None
         }
         // op-11: on the tick's own coroutine, which alone touches the waits; the thread's network calls go to io.
         val answered = answers.read(wait, thread, channel.approvers, claimed)?.takeIf { it.answered } ?: return
@@ -5564,7 +5585,7 @@ class Orchestrator(
             CommentApprovals(
                 waits = waits,
                 clock = clock,
-                record = { approval, definition, data -> recordWaitEvent(approval, definition, data) },
+                record = { approval, definition, data -> recordedWaitEvent(approval, definition, data) },
                 post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
                 redact = redactor::redact,
                 // op-11: the reader is a process of its own, run on io; it touches no wait.
@@ -5578,15 +5599,16 @@ class Orchestrator(
                 to = { approval -> mergeMoveTo(workflow, approval, issue) ?: approval.to.orEmpty() },
                 warn = warn,
                 approvers = channel.approvers.takeIf { thread.postsAsBot },
+                replies = unsentReplies,
             )
         if (wait.anchor == null) {
             approvals.anchor(wait)
             return
         }
         val pullRequest = wait.pullRequest?.let { executorFor(workflow).pullRequestThread(it) }?.let { OnceThread(it, io) }
-        // op-04: an approval or a denial of a mid run request posted on the issue is that request's, never the result's.
-        val claimed: suspend (ThreadComment) -> Boolean = { comment ->
-            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id) == true
+        // op-04, op-11: a reply to a mid run request is that request's when open, else read as nothing, never a decision.
+        val claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { comment, onIssue ->
+            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id, onIssue) ?: RequestClaim.None
         }
         // op-11: on the tick's own coroutine, which alone touches the waits; the threads' network calls go to io.
         val decided = approvals.read(wait, thread, pullRequest, channel.approvers, issue.state, claimed) ?: return
@@ -6168,6 +6190,19 @@ class Orchestrator(
         definition: EventDefinition,
         data: Map<String, String>,
     ) {
+        recordedWaitEvent(wait, definition, data)
+    }
+
+    /**
+     * [recordWaitEvent], and whether the store recorded it (op-11): the comment channels of the waits check the record of
+     * a comment they ignored.
+     */
+    private suspend fun recordedWaitEvent(
+        wait: Wait,
+        definition: EventDefinition,
+        data: Map<String, String>,
+    ): Result<Unit> {
+        var failure: Throwable? = null
         val event =
             definition.event(
                 ts = clock.now(),
@@ -6178,7 +6213,15 @@ class Orchestrator(
                 attemptId = wait.attemptId,
                 data = data,
             )
-        log.guardSink(sinkName, waitContext(wait)) { sink.record(event).getOrThrow() }
+        log.guardSink(sinkName, waitContext(wait)) {
+            try {
+                sink.record(event).getOrThrow()
+            } catch (e: Exception) {
+                if (e !is CancellationException) failure = e
+                throw e
+            }
+        }
+        return failure?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
     /** The issues whose wait named a kind the workflow no longer holds, warned once each for the life of this run (m4-18). */

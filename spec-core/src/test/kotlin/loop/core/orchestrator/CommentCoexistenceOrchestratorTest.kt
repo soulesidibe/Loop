@@ -316,7 +316,7 @@ class CommentCoexistenceOrchestratorTest {
         }
 
     @Test
-    fun `op-11 a decision naming a request already answered goes to the approval wait, never into a black hole`() =
+    fun `op-11 a decision naming a request already answered never decides the approval wait, and gets one reply`() =
         runTest {
             val store = approvalWait()
             val orchestrator = orchestrator(store)
@@ -325,20 +325,25 @@ class CommentCoexistenceOrchestratorTest {
             // The request is decided before the wait reads, so only the next comment can reach the wait.
             orchestrator.tick()
             assertFalse(ApprovalLog.requests(sink.events).single().pending)
-            answer = """{"decision": "none"}"""
             read.clear()
 
             thread += comment("203", "loop: approve $REQUEST")
             advanceTimeBy(1_000)
             orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
 
-            assertTrue("203" in store.approval()!!.commentsRead, store.approval().toString())
-            assertEquals(1, read.size)
-            assertTrue(read.single().contains("approve $REQUEST"))
+            val wait = store.approval()!!
+            assertFalse(wait.approved, "the reader would have approved it")
+            assertFalse(wait.sentBack)
+            assertTrue("203" in wait.commentsRead, wait.toString())
+            assertEquals(emptyList(), read, "the reader never sees a reply written for a request")
+            assertEquals(1, repliesTo("203").size, repliesTo("203").toString())
+            assertTrue(repliesTo("203").single().contains("already answered or not open"), repliesTo("203").single())
         }
 
     @Test
-    fun `op-11 a decision naming an open request on the pull request is the approval wait's, never the request's`() =
+    fun `op-11 a decision naming an open request on the pull request never decides the approval wait, and gets one reply`() =
         runTest {
             val store = approvalWait(pullRequest = "https://github.com/o/r/pull/7")
             val orchestrator = orchestrator(store)
@@ -346,11 +351,15 @@ class CommentCoexistenceOrchestratorTest {
             pullRequestComments += comment("301", "loop: approve $REQUEST")
 
             orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
 
             assertTrue(ApprovalLog.requests(sink.events).single().pending)
-            assertTrue(store.approval()!!.approved)
-            assertTrue("301" in store.approval()!!.commentsRead)
-            assertTrue(read.single().contains("approve $REQUEST"))
+            val wait = store.approval()!!
+            assertFalse(wait.approved, "the reader would have approved it")
+            assertTrue("301" in wait.commentsRead)
+            assertEquals(emptyList(), read, "the reader never sees a reply written for a request")
+            assertEquals(1, repliesTo("301").size, repliesTo("301").toString())
         }
 
     private companion object {

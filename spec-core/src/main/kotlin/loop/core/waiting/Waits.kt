@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.ProjectId
+import loop.api.ReadComment
 import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssues
@@ -236,20 +237,20 @@ class Waits(
 
     /**
      * Marks the approval wait of [issueId] approved by [by] at [at] (m2-24), through the store's own [WaitingIssues.approve],
-     * one transaction in a store that has one, never a read then a write of its own, with [readCommentId], the comment
-     * that approved it, read in the same write (op-11). What the store did; [current] and memory follow it at once, so a
-     * later step of the same tick sees the decision.
+     * one transaction in a store that has one, never a read then a write of its own, with [comment], the comment that
+     * approved it, read in the same write and written only on the wait it was read for (op-11). What the store did;
+     * [current] and memory follow it at once, so a later step of the same tick sees the decision.
      */
     suspend fun approve(
         issueId: String,
         by: String,
         at: Instant,
-        readCommentId: String? = null,
-    ): Result<Decision> = decided(issueId) { store.approve(projectId, issueId, by, at, readCommentId) }
+        comment: ReadComment? = null,
+    ): Result<Decision> = decided(issueId) { store.approve(projectId, issueId, by, at, comment) }
 
     /**
      * Marks the ask wait of [issueId] answered by [by] at [at] with [answer] (m4-52), through the store's own
-     * [WaitingIssues.answer], one transaction in a store that has one, with [readCommentId] read in the same write (op-11).
+     * [WaitingIssues.answer], one transaction in a store that has one, with [comment] read in the same write (op-11).
      * What the store did; [current] and memory follow it at once.
      */
     suspend fun answer(
@@ -257,12 +258,12 @@ class Waits(
         by: String,
         answer: String,
         at: Instant,
-        readCommentId: String? = null,
-    ): Result<Decision> = decided(issueId) { store.answer(projectId, issueId, by, answer, at, readCommentId) }
+        comment: ReadComment? = null,
+    ): Result<Decision> = decided(issueId) { store.answer(projectId, issueId, by, answer, at, comment) }
 
     /**
      * Marks the approval wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32), through the
-     * store's own [WaitingIssues.sendBack], one transaction in a store that has one, with [readCommentId] read in the same
+     * store's own [WaitingIssues.sendBack], one transaction in a store that has one, with [comment] read in the same
      * write (op-11). What the store did; [current] and memory follow it at once, so a sent back wait lets its issue go.
      */
     suspend fun sendBack(
@@ -270,8 +271,8 @@ class Waits(
         by: String,
         reason: String,
         at: Instant,
-        readCommentId: String? = null,
-    ): Result<Decision> = decided(issueId) { store.sendBack(projectId, issueId, by, reason, at, readCommentId) }
+        comment: ReadComment? = null,
+    ): Result<Decision> = decided(issueId) { store.sendBack(projectId, issueId, by, reason, at, comment) }
 
     /** Runs [write], then takes the wait the store holds after it into [current] and memory, see [adopt]. */
     private suspend fun decided(

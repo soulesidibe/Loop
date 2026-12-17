@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.HumanTouch
+import loop.api.ReadComment
 import loop.core.events.EventDefinition
 import loop.core.events.HumanTouched
 import loop.core.events.QuestionAnswered
@@ -85,7 +86,7 @@ object Answers {
      * then records `question_answered`, with [via] added to its data, and the `human_touch` of the answer through
      * [record], under the attempt that asked. A wait that is not an ask wait, or that another answer won, is refused with
      * nothing changed. A store that cannot be written is a failure; null from [waits] means the issue does not wait.
-     * [readCommentId], the comment that gave the answer (op-11), is read in the same store write, and only then.
+     * [comment], the comment that gave the answer (op-11), is read in the same store write, and only then.
      */
     suspend fun give(
         waits: Waits,
@@ -94,12 +95,12 @@ object Answers {
         answer: String,
         at: Instant,
         via: Map<String, String> = emptyMap(),
-        readCommentId: String? = null,
+        comment: ReadComment? = null,
         record: suspend (Wait.Ask, EventDefinition, Map<String, String>) -> Unit,
     ): Result<Given> {
         check(answer)?.let { return Result.success(Given.Refused(it)) }
         val trimmed = answer.trim()
-        val decision = waits.answer(issueId, by, trimmed, at, readCommentId).getOrElse { return Result.failure(it) }
+        val decision = waits.answer(issueId, by, trimmed, at, comment).getOrElse { return Result.failure(it) }
         val wait = (decision as? Waits.Decision.Written)?.wait as? Wait.Ask
         if (wait == null) {
             val reason = decision.wait?.let { refusal(it) } ?: "is not waiting for an answer"
