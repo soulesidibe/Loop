@@ -22,6 +22,7 @@ import loop.api.WaitReason
 import loop.core.channel.CommentApprovals
 import loop.core.channel.FallbackAnchor
 import loop.core.channel.HumanNotices
+import loop.core.channel.UnrecordedAnchors
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.CiDecision
 import loop.core.delivery.CiVerdict
@@ -123,6 +124,11 @@ internal class Merges(
     private val onCiTimeout: suspend (Wait.Merge) -> Unit = {},
     /** m4-30: the notices to a human, told when a merge falls back to an approval wait; none tells nobody. */
     private val notices: HumanNotices? = null,
+    /**
+     * op-12: the anchors of fall backs posted and not yet saved, held for the run by the caller and shared with the comment
+     * channel, so a merge that falls back again after a store failure adopts the anchor it posted, never posts a second.
+     */
+    private val unrecorded: UnrecordedAnchors = UnrecordedAnchors(),
     /** m4-35: the `ci_failed` reaction, asked what a red verdict of the CI wait does; none keeps the path of m3-15. */
     private val ciFailed: CiFailedReaction? = null,
     /** m5-29: the remote part of the audit, run again just before the merge; none merges as before. */
@@ -1332,7 +1338,9 @@ internal class Merges(
      * op-12: with `channel.comments` on and an issue with a comment thread, the comment ends with how to answer and is the
      * new wait's anchor ([FallbackAnchor]): posted first, the wait saved anchored on it, and only then the human told, so
      * a reply written as soon as the notice comes counts. One that fails to post leaves the wait with no anchor, its
-     * failure recorded once, and the next tick posts the anchor again.
+     * failure recorded once, and the comment kept in the wait, so the anchor the next tick posts still says it. The
+     * anchor's key comes from the merge wait ([Wait.Merge.refused]), so a merge refused again after a store that lost the
+     * wait, or after a restart, adopts the anchor posted the first time ([unrecorded], the thread) instead of a second.
      */
     private suspend fun fallBack(
         wait: Wait.Merge,
@@ -1351,11 +1359,21 @@ internal class Merges(
             } else {
                 val approvers = channel.approvers?.takeIf { thread.postsAsBot }
                 val anchorText = redactor.redact(CommentApprovals.fallbackText(text, refused, approvers))
-                FallbackAnchor.post(refused, anchorText, { commentMerge(wait, it, commentReason, redacted = true) }) { why ->
-                    recordWaitEvent(wait, CommentAnchorFailed, mapOf(Tracker.REASON to redactor.redact(why).take(REASON_MAX)))
-                }
+                FallbackAnchor.post(
+                    refused,
+                    anchorText,
+                    thread,
+                    unrecorded,
+                    post = { commentMerge(wait, it, commentReason, redacted = true) },
+                    failed = { why ->
+                        recordWaitEvent(wait, CommentAnchorFailed, mapOf(Tracker.REASON to redactor.redact(why).take(REASON_MAX)))
+                    },
+                    keep = redactor.redact(text),
+                    io = io,
+                )
             }
-        val save: suspend (Wait.Approval) -> Unit = { storeWait(it, waitContext(wait)) }
+        // A store that fails keeps the anchor in memory: the merge falls back again with the same key and adopts it.
+        val save: suspend (Wait.Approval) -> Unit = { if (storeWait(it, waitContext(wait))) FallbackAnchor.saved(it, unrecorded) }
         if (notices == null) save(approval) else notices.waiting(approval, event, reason, save)
     }
 

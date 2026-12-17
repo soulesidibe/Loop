@@ -64,7 +64,7 @@ class CommentAnswers(
      *
      * op-12: an anchor posted before and not recorded is recorded, never posted twice: the one this process keeps in
      * [unrecorded], else the one with the wait's key found on [thread] ([AnchorAdoption]), after a restart. A [thread] that
-     * cannot be read posts nothing, and the next tick tries again.
+     * cannot be read posts nothing, warned and recorded once as a failed post is, and the next tick tries again.
      */
     suspend fun anchor(
         wait: Wait.Ask,
@@ -74,8 +74,9 @@ class CommentAnswers(
         val earlier =
             unrecorded.get(wait.issueId, key) ?: thread?.let { found ->
                 guarded { AnchorAdoption.find(found, key) }.getOrElse {
-                    warn(wait, "cannot look for the anchor of the question on the issue, Loop tries again: ${describe(it)}")
-                    return wait
+                    val reason = "cannot look for the anchor of the question on the issue, Loop tries again: ${describe(it)}"
+                    if (!wait.anchorFailed) warn(wait, reason)
+                    return failOnce(wait, reason)
                 }
             }
         if (earlier != null) return recordAnchor(wait, earlier)
@@ -83,8 +84,18 @@ class CommentAnswers(
         val posted = guarded { post(wait, text) }
         val comment = posted.getOrNull()
         if (comment != null) return recordAnchor(wait, comment)
+        return failOnce(wait, posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment")
+    }
+
+    /**
+     * Records `comment_anchor_failed` for [reason] the first time only (op-01, op-12): [wait] marked so, null when the
+     * store changed since the read. [wait] as it is when the failure was recorded before.
+     */
+    private suspend fun failOnce(
+        wait: Wait.Ask,
+        reason: String,
+    ): Wait.Ask? {
         if (wait.anchorFailed) return wait
-        val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
         val failed = wait.anchorFailure()
         if (!replace(wait, failed)) return null
         record(failed, CommentAnchorFailed, mapOf(Tracker.REASON to redact(reason).take(REASON_MAX)))

@@ -203,11 +203,21 @@ sealed class Wait(
         /** The number of times this wait fell back unapproved (op-12), 0 at its start. */
         val anchorRound: Int get() = roundOf(data)
 
-        /** See [approvalAnchorKey] (op-12). */
-        override val anchorKey: String get() = approvalAnchorKey(since, anchorRound)
+        /**
+         * See [approvalAnchorKey] (op-12): the one a refused merge wrote ([Merge.refused]), from the merge wait's start, else
+         * this wait's start and round.
+         */
+        override val anchorKey: String get() = data[WaitKeys.ANCHOR_KEY] ?: approvalAnchorKey(since, anchorRound)
 
         /** Why this wait waits again after a fall back (op-03), null at its start. */
         val anchorReason: String? get() = data[WaitKeys.ANCHOR_REASON]
+
+        /** The comment of a fall back that could not be posted (op-12), already redacted, which its anchor then says. */
+        val anchorText: String? get() = data[WaitKeys.ANCHOR_TEXT]
+
+        /** This wait keeping [text], the comment of its fall back that could not be posted, for its anchor (op-12). */
+        fun keepingAnchorText(text: String): Approval =
+            Approval(with(data = data + (WaitKeys.ANCHOR_TEXT to text.trim().take(ANCHOR_TEXT_MAX))))
 
         /** This wait anchored on [posted] (op-03), its evidence summary or the anchor of a fall back. */
         fun anchored(posted: PostedComment): Approval = Approval(with(data = anchoredData(posted)))
@@ -404,7 +414,8 @@ sealed class Wait(
          * approval go, the fingerprint stays the one this wait holds, the merged one after a passing check, so a new
          * approval replays it. The key of the earlier notice goes too (m4-30): the human is told again. So does any comment
          * channel key (op-03): the wait gets a new anchor that says [why] it waits again, so a comment written during the
-         * merge wait never approves it.
+         * merge wait never approves it. op-12: its anchor key ([WaitKeys.ANCHOR_KEY]) comes from this merge wait's start,
+         * not [since], so this merge refused again, the store having lost the first fall back, gives the same key.
          */
         fun refused(
             since: Instant,
@@ -416,7 +427,8 @@ sealed class Wait(
                     since = since,
                     data =
                         data - WaitKeys.MERGE_KEYS - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE -
-                            WaitKeys.CHANNEL_KEYS + listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }) + nextRound(data),
+                            WaitKeys.CHANNEL_KEYS + listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }) + nextRound(data) +
+                            (WaitKeys.ANCHOR_KEY to approvalAnchorKey(this.since, roundOf(data) + 1)),
                 ),
             )
 
@@ -599,6 +611,9 @@ sealed class Wait(
         }
 
         private const val SHA_MIN = 7
+
+        /** The longest fall back comment a wait keeps for its anchor (op-12), in characters. */
+        private const val ANCHOR_TEXT_MAX = 4000
 
         /**
          * The key of the anchor of the approval wait that started at [since], after [round] fall backs (op-12),

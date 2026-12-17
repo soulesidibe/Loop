@@ -70,7 +70,7 @@ class CommentApprovals(
      *
      * op-12: an anchor posted before and not recorded is recorded, never posted twice: the one this process keeps in
      * [unrecorded], else the one with the wait's key found on [thread] ([AnchorAdoption]), after a restart. A [thread] that
-     * cannot be read posts nothing, and the next tick tries again.
+     * cannot be read posts nothing, warned and recorded once as a failed post is, and the next tick tries again.
      */
     suspend fun anchor(
         wait: Wait.Approval,
@@ -80,8 +80,9 @@ class CommentApprovals(
         val earlier =
             unrecorded.get(wait.issueId, key) ?: thread?.let { found ->
                 guarded { AnchorAdoption.find(found, key) }.getOrElse {
-                    warn(wait, "cannot look for the anchor of the wait on the issue, Loop tries again: ${describe(it)}")
-                    return wait
+                    val reason = "cannot look for the anchor of the wait on the issue, Loop tries again: ${describe(it)}"
+                    if (!wait.anchorFailed) warn(wait, reason)
+                    return failOnce(wait, reason)
                 }
             }
         if (earlier != null) return recordAnchor(wait, earlier)
@@ -89,8 +90,18 @@ class CommentApprovals(
         val posted = guarded { post(wait, text) }
         val comment = posted.getOrNull()
         if (comment != null) return recordAnchor(wait, comment)
+        return failOnce(wait, posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment")
+    }
+
+    /**
+     * Records `comment_anchor_failed` for [reason] the first time only (op-03, op-12): [wait] marked so, null when the
+     * store changed since the read. [wait] as it is when the failure was recorded before.
+     */
+    private suspend fun failOnce(
+        wait: Wait.Approval,
+        reason: String,
+    ): Wait.Approval? {
         if (wait.anchorFailed) return wait
-        val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
         val failed = wait.anchorFailure()
         if (!replace(wait, failed)) return null
         record(failed, CommentAnchorFailed, mapOf(Tracker.REASON to redact(reason).take(REASON_MAX)))
@@ -482,7 +493,8 @@ class CommentApprovals(
         }
 
         /**
-         * The anchor Loop posts for [wait] on a tick (op-03): why it waits again when it fell back, else that it waits
+         * The anchor Loop posts for [wait] on a tick (op-03): the comment of its fall back when that one could not be
+         * posted (op-12), else why it waits again when it fell back, else that it waits
          * with the evidence the wait holds, its fingerprint, the checks that passed and the judgment calls left to a human
          * (op-12), since this anchor stands for an evidence summary that could not be posted, then [answerLines]. Not
          * redacted here.
@@ -497,7 +509,7 @@ class CommentApprovals(
                     ?.let { " to move to $it" }
                     .orEmpty()
             val head =
-                wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                wait.anchorText?.takeIf { it.isNotBlank() } ?: wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     "The result of ${wait.identifier} waits for approval again$to, its earlier approval is void: $it."
                 } ?: ("A verified result of ${wait.identifier} waits for approval$to." + evidence(wait))
             return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null, approvers)}"

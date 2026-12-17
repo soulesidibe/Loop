@@ -920,6 +920,30 @@ class AutoMergeOrchestratorTest {
         }
 
     @Test
+    fun `op-12 an auto merge fallback whose anchor fails to post keeps the failed conditions, and the anchor a later tick posts says them`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val anchorsPost = AnchorFirstFixture.failAnchors(tracker)
+            val run =
+                autoMerge(
+                    workflow = workflow(comments = AnchorFirstFixture.CHANNEL),
+                    prepare = { it.mergeable = Result.success(Mergeability(true, "blocked")) },
+                    tracker = tracker,
+                    comments = true,
+                )
+            val human = assertNotNull(run.human)
+
+            assertTrue(run.fellBack())
+            human.assertUnanchoredAtNotice(before = 1)
+            anchorsPost()
+            advanceTimeBy(1_000)
+            run.orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+
+            assertContains(human.anchorText(), "- ci: pull request #7 is not mergeable and green", message = "the anchor keeps the conditions")
+        }
+
+    @Test
     fun `send back 5, mergeability is read after the review, so a state that turns while it runs is seen`() =
         runTest {
             lateinit var remote: FakeRemote

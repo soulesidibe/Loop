@@ -152,11 +152,24 @@ object WaitKeys {
     const val ANCHOR_ROUND: String = "anchor_round"
 
     /**
+     * The data key of the anchor key of an approval wait a refused merge left (op-12), made from the merge wait's start
+     * and the new round, so a merge refused again after a store that lost the wait gives the same key, and Loop adopts the
+     * anchor it posted the first time instead of posting a second one.
+     */
+    const val ANCHOR_KEY: String = "anchor_key"
+
+    /**
+     * The data key of the comment of a fall back whose anchored post failed (op-12), such as the reasons a merge was
+     * refused: the anchor posted on a later tick says it, so the reasons are not lost.
+     */
+    const val ANCHOR_TEXT: String = "anchor_text"
+
+    /**
      * The keys of the comment channel of one wait (op-01, op-03). An approval wait that becomes an unapproved
      * `Waiting(approval)` again drops them all, so it gets a new anchor and no comment read for the wait before counts.
      */
     internal val CHANNEL_KEYS: Set<String> =
-        setOf(ANCHOR_ID, ANCHOR_AT, ANCHOR_FAILED, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS, ANCHOR_REASON)
+        setOf(ANCHOR_ID, ANCHOR_AT, ANCHOR_FAILED, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS, ANCHOR_REASON, ANCHOR_KEY, ANCHOR_TEXT)
 
     /** The merge check runs: fetch the base, merge it, run the checks again (m2-26). */
     const val PHASE_CHECK: String = "check"

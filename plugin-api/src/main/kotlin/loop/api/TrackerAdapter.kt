@@ -152,6 +152,12 @@ public interface CommentThread {
      * so GitHub notifies them. False by default: a comment posted with a person's token mentions no one.
      */
     public val postsAsBot: Boolean get() = false
+
+    /**
+     * The login Loop's own comments are written by (op-12): the token's owner by default, the GitHub App's own bot login
+     * when the tracker posts as one, so a lost anchor is adopted only when Loop wrote it, never when another App did.
+     */
+    public suspend fun author(): Result<String> = tokenOwner()
 }
 
 /**

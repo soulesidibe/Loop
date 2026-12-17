@@ -581,6 +581,7 @@ class Orchestrator(
             wake = { attemptEnded.trySend(Unit) },
             onCiTimeout = { pauseQueue(it) },
             notices = notices,
+            unrecorded = unrecordedAnchors,
             ciFailed = ciFailed,
             audit =
                 MergeAudit { workflow, executor, issueId, key, head, number, record ->
@@ -911,6 +912,8 @@ class Orchestrator(
             comments ?: withContext(io) { thread.comments() }.also { comments = it }
 
         override suspend fun tokenOwner(): Result<String> = owner ?: withContext(io) { thread.tokenOwner() }.also { owner = it }
+
+        override suspend fun author(): Result<String> = if (thread.postsAsBot) withContext(io) { thread.author() } else tokenOwner()
     }
 
     /**
@@ -5876,11 +5879,13 @@ class Orchestrator(
      * it, so a `loop send-back` committed since is never overwritten. False when a human decided the wait since: the
      * stored wait is kept and adopted in memory, and Loop does not [action], logged at info. True otherwise, the write
      * failed included: a failure is logged at warn and the replacement holds its issue in memory, as with [Waits.save].
+     * [settled] runs once the store answered, written or decided, not after a failure (op-12).
      */
     private suspend fun replaceWait(
         read: Wait.Approval,
         replacement: Wait,
         action: String,
+        settled: () -> Unit = {},
     ): Boolean {
         val written =
             waits.replaceApproval(read, replacement).getOrElse { error ->
@@ -5893,6 +5898,7 @@ class Orchestrator(
                 )
                 return true
             }
+        settled()
         if (!written) logDecided(read, action)
         return written
     }
@@ -6156,35 +6162,49 @@ class Orchestrator(
      * `loop approve` delivers it now. The human is told, `delivery_failed` for [reason] (m4-30). Since bl-250 only while
      * the store still holds [read] as the tick read it: a wait sent back since is kept, with its reason, and nobody is told.
      * op-12: with the comment channel on, the new wait's anchor, which says why it waits again, is posted first, see
-     * [anchorFirst].
+     * [anchorFirst], and only while the store still holds [read] approved: a wait sent back since gets no comment that
+     * says it waits again. The anchor stays in [unrecordedAnchors] until the store answered the write, so a store that
+     * failed leaves it there for the next fall back of the same key to adopt.
      */
     private suspend fun clearApproval(
         read: Wait.Approval,
         reason: String,
         kept: Wait.Approval = read,
     ) {
-        val unapproved = anchorFirst(kept.unapproved(reason))
-        notices.waitingIfSaved(unapproved, HumanEvent.DeliveryFailed, reason) { replaceWait(read, it, "clear its approval") }
+        val unapproved = anchorFirst(read, kept.unapproved(reason)) ?: return
+        notices.waitingIfSaved(unapproved, HumanEvent.DeliveryFailed, reason) { wait ->
+            replaceWait(read, wait, "clear its approval") { FallbackAnchor.saved(wait, unrecordedAnchors) }
+        }
     }
 
     /**
-     * op-12: [wait], an approval wait that falls back unapproved after a failed delivery, anchored on the comment that says
-     * why it waits again ([CommentApprovals.anchorText]) when `channel.comments` is on and its issue has a comment thread,
-     * posted before the wait is saved and the human told, so a reply written as soon as the notice comes counts. One that
-     * fails to post leaves the wait with no anchor, its failure recorded once, and the next tick posts it again. [wait]
-     * as it is with the channel off.
+     * op-12: [wait], the approval wait [read] that falls back unapproved after a failed delivery, anchored on the comment
+     * that says why it waits again ([CommentApprovals.anchorText]) when `channel.comments` is on and its issue has a
+     * comment thread, posted before the wait is saved and the human told, so a reply written as soon as the notice comes
+     * counts. Posted once per anchor key ([FallbackAnchor]): a delivery that fails again after a store that lost the wait,
+     * or after a restart, adopts the anchor posted the first time. One that fails to post leaves the wait with no anchor,
+     * its failure recorded once, and the next tick posts it again. [wait] as it is with the channel off. Null when the
+     * store holds [read] no more as it was read, approved: the stored wait is adopted, logged at info, and nothing posted.
      */
-    private suspend fun anchorFirst(wait: Wait.Approval): Wait.Approval {
+    private suspend fun anchorFirst(
+        read: Wait.Approval,
+        wait: Wait.Approval,
+    ): Wait.Approval? {
         val channel = effective.config.channel
         if (!channel.comments) return wait
         val thread = tracker.commentThread(wait.issueId) ?: return wait
+        // A store that cannot be read is no decision: replaceWait still guards the write.
+        if (!waits.stillApproved(read).getOrDefault(true)) {
+            logDecided(read, "clear its approval")
+            return null
+        }
         val text = redactor.redact(CommentApprovals.anchorText(wait, channel.approvers?.takeIf { thread.postsAsBot }))
         val post: suspend (String) -> Result<PostedComment?> = { posted ->
             withContext(io) { tracker.addComment(wait.issueId, IssueComment(LOOP_AUTHOR, clock.now(), posted)) }
         }
-        return FallbackAnchor.post(wait, text, post) { why ->
+        return FallbackAnchor.post(wait, text, OnceThread(thread, io), unrecordedAnchors, post, failed = { why ->
             recordWaitEvent(wait, CommentAnchorFailed, mapOf(Tracker.REASON to redactor.redact(why).take(REASON_MAX)))
-        }
+        })
     }
 
     /**
