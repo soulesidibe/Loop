@@ -97,7 +97,7 @@ class CommentReader(
                 }
             spent(started, answer)
             val review = answer.getOrElse { return Result.failure(it) }
-            return Result.success(Reading(ApprovalReading.decision(review.text), review))
+            return Result.success(Reading(ApprovalReading.decision(review.text, ApprovalReading.cut(own)), review))
         } finally {
             folder?.let { withContext(NonCancellable + Dispatchers.IO) { delete(it) } }
         }
