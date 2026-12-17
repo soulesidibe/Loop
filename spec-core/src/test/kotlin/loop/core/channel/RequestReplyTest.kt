@@ -10,7 +10,25 @@ class RequestReplyTest {
     fun `the whole comment loop approve id approves, in any case and with blanks around`() {
         assertEquals(RequestReply.Approve("3f9a1c2e"), RequestReply.parse("loop: approve 3f9a1c2e"))
         assertEquals(RequestReply.Approve("3F9A1C2E"), RequestReply.parse("  LOOP:   Approve   3F9A1C2E \n"))
-        assertEquals(RequestReply.Approve("3f9a1c2e"), RequestReply.parse("Loop:approve 3f9a1c2e"))
+        assertEquals(RequestReply.Approve("3f9a1c2e"), RequestReply.parse("Loop:\napprove 3f9a1c2e"))
+    }
+
+    @Test
+    fun `op-11 loop colon must end its word, so loop colon glued to a word is no reply`() {
+        assertNull(RequestReply.parse("Loop:approve 3f9a1c2e"))
+        assertNull(RequestReply.parse("loop:42 looks good"))
+        assertNull(CommentAnswers.addressed("loop:foo"))
+        assertEquals("", CommentAnswers.addressed("loop:"))
+        assertEquals("looks good", CommentAnswers.addressed("  LOOP:\tlooks good"))
+    }
+
+    @Test
+    fun `op-11 a no break space, as a phone pastes it, reads as a blank`() {
+        assertEquals(RequestReply.Approve("3f9a1c2e"), RequestReply.parse("loop: approve 3f9a1c2e"))
+        assertEquals(
+            RequestReply.Deny("3f9a1c2e", "use the mirror"),
+            RequestReply.parse("loop: deny 3f9a1c2e use the mirror"),
+        )
     }
 
     @Test

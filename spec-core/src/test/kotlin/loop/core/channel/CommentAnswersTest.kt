@@ -56,11 +56,23 @@ class CommentAnswersTest {
     /** The comments Loop posted, as GitHub would list them after: with the marker, by the token's owner. */
     private val ownThread = mutableListOf<ThreadComment>()
 
+    /** A failure each record of the channel gives, none when null (op-11). */
+    private var recordFailure: Exception? = null
+
+    /** The warnings the channel logged. */
+    private val warned = mutableListOf<String>()
+
+    /** The replies whose post failed, kept across the channels built in a test as the orchestrator keeps them (op-11). */
+    private val replies = UnsentReplies()
+
     private fun answers(approvers: List<String>? = null) =
         CommentAnswers(
             waits = waits,
             clock = clock,
-            record = { _, definition, data -> recorded += definition to data },
+            record = { _, definition, data ->
+                recorded += definition to data
+                recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+            },
             post = { _, text ->
                 postFailure?.let { Result.failure(it) } ?: run {
                     posted += text
@@ -71,6 +83,8 @@ class CommentAnswersTest {
             },
             redact = { it.replace("ghp_secret", "[REDACTED]") },
             approvers = approvers,
+            warn = { _, reason -> warned += reason },
+            replies = replies,
         )
 
     private val answers = answers()
@@ -203,7 +217,9 @@ class CommentAnswersTest {
     fun `a comment another reader claims, a reply to a mid run request on the issue, is skipped, not read nor recorded`() =
         runTest {
             stored(wait())
-            val claimed: suspend (ThreadComment) -> Boolean = { it.text.contains("approve 3f9a1c2e") }
+            val claimed: suspend (ThreadComment) -> RequestClaim = {
+                if (it.text.contains("approve 3f9a1c2e")) RequestClaim.Skip else RequestClaim.None
+            }
 
             answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e")), approvers = null, claimed = claimed)
 
@@ -215,6 +231,43 @@ class CommentAnswersTest {
             answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e"), comment(102, "loop: second")), null, claimed)
 
             assertEquals("second", current().answer)
+        }
+
+    @Test
+    fun `op-11 a reply that names a closed request is never the answer, is read and replied to once`() =
+        runTest {
+            stored(wait())
+            val claimed: suspend (ThreadComment) -> RequestClaim = {
+                if (it.text.contains("3f9a1c2e")) RequestClaim.Closed("3f9a1c2e") else RequestClaim.None
+            }
+            val issue = thread(comment(101, "loop: deny 3f9a1c2e"))
+
+            answers.read(current(), issue, approvers = null, claimed = claimed)
+            answers.read(current(), issue, approvers = null, claimed = claimed)
+
+            assertFalse(current().answered)
+            assertEquals(setOf("101"), current().commentsRead)
+            assertTrue(posted.single().contains("approval request 3f9a1c2e, which is already answered, not open"), posted.single())
+            assertTrue(posted.single().contains("never answers the question"), posted.single())
+            assertTrue(posted.single().contains("reword it without the id 3f9a1c2e"), posted.single())
+            assertEquals(listOf(CommentIgnored.NOT_WAITING), events(CommentIgnored).map { it[Tracker.REASON] })
+        }
+
+    @Test
+    fun `op-11 a stranger's reply is never asked about as a request's, and an ignored record that fails is logged`() =
+        runTest {
+            stored(wait())
+            val claims = mutableListOf<String>()
+            val claimed: suspend (ThreadComment) -> RequestClaim = {
+                claims += it.id
+                RequestClaim.Skip
+            }
+            recordFailure = IOException("disk full")
+
+            answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e", author = "mallory")), null, claimed)
+
+            assertEquals(emptyList(), claims)
+            assertTrue(warned.any { it.contains("cannot record comment 101 as ignored") }, warned.toString())
         }
 
     @Test
@@ -373,6 +426,100 @@ class CommentAnswersTest {
             assertEquals("from the Mac", current().answer)
             assertEquals(emptyList(), events(QuestionAnswered))
             assertEquals(WaitReason.Ask, current().reason)
+        }
+
+    @Test
+    fun `op-11 an answer loop answer gave since the read is replied to with a whole sentence, and the loop stops`() =
+        runTest {
+            val read = stored(wait())
+            waits.answer("26", "soule", "from the Mac", host).getOrThrow()
+
+            assertNull(answers.read(read, thread(comment(101, "loop: from the phone"), comment(102, "loop: and this")), approvers = null))
+
+            assertEquals(
+                "Loop did not take comment 101 by octocat as the answer: the issue is already answered, Loop dispatches it with " +
+                    "the first answer. Nothing changed. Answer with a new comment that starts with loop:",
+                posted.single(),
+            )
+            assertEquals(listOf("101"), events(CommentIgnored).map { it[Comments.COMMENT_ID] })
+        }
+
+    @Test
+    fun `op-11 an answer read for an earlier wait of the issue says so, and changes nothing`() =
+        runTest {
+            val read = stored(wait())
+            val newer =
+                stored(
+                    Wait
+                        .ask(project, "26", "#26", AttemptId("a2"), RunId("r1"), github + 1.hours, "in_progress", "product")
+                        .asking("Question for a human (product): Which colour?")
+                        .anchored(anchor),
+                )
+
+            assertNull(answers.read(read, thread(comment(101, "loop: use the second option")), approvers = null))
+
+            assertEquals(
+                "Loop did not take comment 101 by octocat as the answer: it was written for an earlier wait. Nothing changed. " +
+                    "Answer with a new comment that starts with loop:",
+                posted.single(),
+            )
+            assertFalse(current().answered)
+            assertEquals(newer.attemptId, current().attemptId)
+        }
+
+    @Test
+    fun `op-11 a store write that fails leaves the answering comment unread, and the next tick answers with it`() =
+        runTest {
+            stored(wait())
+            store.writeFailure = IOException("the disk is full")
+
+            assertNull(answers.read(current(), thread(comment(101, "loop: use the second option")), approvers = null))
+
+            store.writeFailure = null
+            assertFalse(current().answered)
+            assertEquals(emptySet(), current().commentsRead, "the comment that answers is read only with the answer")
+            assertEquals(emptyList(), events(QuestionAnswered))
+            assertEquals(emptyList(), posted)
+
+            val after = answers.read(current(), thread(comment(101, "loop: use the second option")), approvers = null)
+
+            assertTrue(after!!.answered)
+            assertEquals("use the second option", current().answer)
+            assertEquals(setOf("101"), current().commentsRead, "read in the same write as the answer")
+            assertEquals(1, events(QuestionAnswered).size)
+        }
+
+    @Test
+    fun `op-11 a stranger flood past the cap never silences an approver's records`() =
+        runTest {
+            stored(wait())
+            val flood = (1..25).map { comment(100L + it, "loop: spam $it", author = "mallory", minutes = it) }
+            val approver = comment(130, "loop:  ", minutes = 30)
+
+            answers.read(current(), thread(*(flood + approver).toTypedArray()), approvers = listOf("octocat"))
+
+            val ignored = events(CommentIgnored)
+            assertEquals(CommentAnswers.MAX_IGNORED, ignored.count { it[Tracker.BY] == "mallory" })
+            assertEquals(listOf(CommentIgnored.EMPTY), ignored.filter { it[Tracker.BY] == "octocat" }.map { it[Tracker.REASON] })
+            assertEquals(CommentAnswers.MAX_IGNORED, current().commentsIgnored, "only strangers count toward the cap")
+            assertEquals(1, posted.size, "the approver gets a reply, no stranger does")
+        }
+
+    @Test
+    fun `op-11 a reply that cannot be posted lets the loop read on, and the next comment answers`() =
+        runTest {
+            stored(wait())
+            postFailure = IOException("The tracker answered 502")
+
+            val after =
+                answers.read(
+                    current(),
+                    thread(comment(101, "loop: first", editedAfter = 1), comment(102, "loop: second")),
+                    approvers = null,
+                )
+
+            assertTrue(after!!.answered)
+            assertEquals("second", current().answer)
         }
 
     @Test
