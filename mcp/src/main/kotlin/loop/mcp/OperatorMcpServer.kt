@@ -34,6 +34,27 @@ interface OperatorHandler {
 }
 
 /**
+ * Answers the read tools of the machine wide operator server (op-17), `loop operator mcp --all`: `projects`, and the
+ * four tools of [OperatorHandler], each for the one project [project] names, its id or a unique prefix of it, or for
+ * every project when it is null. A timeline is always of one project.
+ */
+interface MachineOperatorHandler {
+    suspend fun projects(): ToolReply
+
+    suspend fun status(project: String?): ToolReply
+
+    suspend fun waits(project: String?): ToolReply
+
+    /** The timeline of [issue] in [project], both as the operator typed them. */
+    suspend fun timeline(
+        project: String,
+        issue: String,
+    ): ToolReply
+
+    suspend fun spendToday(project: String?): ToolReply
+}
+
+/**
  * The operator's MCP server (op-05), `loop-operator`: four read tools over the read model, `status`, `waits`,
  * `issue_timeline` and `spend_today`, each marked read only. It serves no tool that acts and none of the agent's tools
  * of [LoopMcpServer], which `loop tool mcp` serves to an attempt. Like that server it speaks newline delimited JSON-RPC
@@ -48,7 +69,20 @@ object OperatorMcpServer {
     const val ISSUE_TIMELINE = "issue_timeline"
     const val SPEND_TODAY = "spend_today"
 
+    /** The machine wide server's tool that lists every project of the Loop home (op-17). */
+    const val PROJECTS = "projects"
+
     private const val ISSUE = "issue"
+    private const val PROJECT = "project"
+
+    private const val MACHINE_NOTE =
+        " This server serves every project of the Loop home: without project the reply holds each project under projects, " +
+            "with project only that one, by its id or a unique prefix of it, as the projects tool lists them. Ids are shown " +
+            "namespaced, as default:t-1."
+
+    private const val PROJECTS_DESCRIPTION =
+        "Every project of this Loop home, each with its id, its live run and the WORKFLOW.md its run file names, null " +
+            "when no run is live. A JSON object. Read only."
 
     private const val STATUS_DESCRIPTION =
         "What Loop is doing in this project, read from its store: the live run, the running, retrying, waiting, parked " +
@@ -89,11 +123,7 @@ object OperatorMcpServer {
         version: String,
         handler: OperatorHandler,
     ): Server {
-        val server =
-            Server(
-                Implementation(name = NAME, version = version),
-                ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
-            )
+        val server = server(version)
         server.readTool(STATUS, STATUS_DESCRIPTION) { handler.status() }
         server.readTool(WAITS, WAITS_DESCRIPTION) { handler.waits() }
         server.readTool(SPEND_TODAY, SPEND_DESCRIPTION) { handler.spendToday() }
@@ -110,6 +140,59 @@ object OperatorMcpServer {
         }
         return server
     }
+
+    /** A machine wide server of [version] (op-17) whose tools [handler] answers, each for one project or every one. */
+    fun create(
+        version: String,
+        handler: MachineOperatorHandler,
+    ): Server {
+        val server = server(version)
+        val project =
+            buildJsonObject {
+                putJsonObject(PROJECT) {
+                    put("type", "string")
+                    put("description", "The project id, or a unique prefix of it, as the projects tool lists them. Every project when left out.")
+                }
+            }
+        val filter = ToolSchema(properties = project)
+        server.readTool(PROJECTS, PROJECTS_DESCRIPTION) { handler.projects() }
+        server.readTool(STATUS, STATUS_DESCRIPTION + MACHINE_NOTE, filter) { handler.status(it.string(PROJECT)) }
+        server.readTool(WAITS, WAITS_DESCRIPTION + MACHINE_NOTE, filter) { handler.waits(it.string(PROJECT)) }
+        server.readTool(SPEND_TODAY, SPEND_DESCRIPTION + MACHINE_NOTE, filter) { handler.spendToday(it.string(PROJECT)) }
+        val timeline =
+            buildJsonObject {
+                putJsonObject(PROJECT) {
+                    put("type", "string")
+                    put("description", "The project id, or a unique prefix of it, as the projects tool lists them.")
+                }
+                putJsonObject(ISSUE) {
+                    put("type", "string")
+                    put("description", "The issue id, such as default:t-1. A bare id is the default tracker's.")
+                }
+            }
+        server.readTool(
+            ISSUE_TIMELINE,
+            TIMELINE_DESCRIPTION + MACHINE_NOTE,
+            ToolSchema(properties = timeline, required = listOf(PROJECT, ISSUE)),
+        ) { arguments ->
+            val issue = arguments.string(ISSUE)
+            val named = arguments.string(PROJECT)
+            when {
+                named == null -> ToolReply("$PROJECT is required, a string, as the projects tool lists them.", isError = true)
+                issue == null -> ToolReply("$ISSUE is required, a string, such as default:t-1.", isError = true)
+                else -> handler.timeline(named, issue)
+            }
+        }
+        return server
+    }
+
+    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun server(version: String): Server =
+        Server(
+            Implementation(name = NAME, version = version),
+            ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
+        )
 
     private fun Server.readTool(
         name: String,
@@ -137,9 +220,23 @@ object OperatorMcpServer {
         output: OutputStream,
         version: String,
         handler: OperatorHandler,
+    ) = serve(input, output) { create(version, handler) }
+
+    /** Serves one session of the machine wide server (op-17), as [serve] serves the server of one project. */
+    suspend fun serve(
+        input: InputStream,
+        output: OutputStream,
+        version: String,
+        handler: MachineOperatorHandler,
+    ) = serve(input, output) { create(version, handler) }
+
+    private suspend fun serve(
+        input: InputStream,
+        output: OutputStream,
+        create: () -> Server,
     ) {
         if (System.getProperty(LOG_STARTUP_MESSAGE) == null) System.setProperty(LOG_STARTUP_MESSAGE, "false")
-        val server = create(version, handler)
+        val server = create()
         val transport = StdioServerTransport(input.asSource().buffered(), output.asSink().buffered())
         val closed = CompletableDeferred<Unit>()
         transport.onClose { closed.complete(Unit) }
