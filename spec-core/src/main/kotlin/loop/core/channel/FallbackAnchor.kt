@@ -23,8 +23,8 @@ object FallbackAnchor {
     /**
      * The anchor of [wait] on the issue of [thread]: the one [unrecorded] keeps for its key, else the one with its key
      * found on [thread], else [text], the comment of the fall back already redacted and ending with
-     * [CommentApprovals.answerLines], posted with the marker of the key through [post] and kept in [unrecorded] until the
-     * caller [saved] the wait. [wait] anchored on it. Else [wait] holding a recorded anchor failure, once [failed] was
+     * [CommentApprovals.answerLines], posted with the marker of the key through [post]. [wait] anchored on it, the anchor
+     * kept in [unrecorded] until the caller [saved] the wait. Else [wait] holding a recorded anchor failure, once [failed] was
      * told the reason, so the tick posts its anchor again and records nothing more: [keep], the comment without how to
      * answer, is then kept in the wait, so the anchor the tick posts still says it. A [thread] that cannot be read posts
      * nothing and fails so. The thread is read on [io].
@@ -47,9 +47,9 @@ object FallbackAnchor {
                     failed("cannot look for the anchor of the wait on the issue: ${describe(it)}")
                     return unposted.anchorFailure()
                 }
-        if (earlier != null) return wait.anchored(earlier)
-        val posted = guarded { post(AnchorAdoption.text(text.trim(), key)) }
+        val posted = earlier?.let { Result.success(it) } ?: guarded { post(AnchorAdoption.text(text.trim(), key)) }
         posted.getOrNull()?.let {
+            // Kept until the store holds the wait, so a save that fails again adopts it without reading the thread.
             unrecorded.keep(wait.issueId, key, it)
             return wait.anchored(it)
         }
