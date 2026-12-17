@@ -99,6 +99,16 @@ interface OperatorStore {
 }
 
 /**
+ * What `loop status` shows of the store (op-17): the runtime [snapshot], every pending mid-run request of the project,
+ * those past their deadline included, and the [waits] the snapshot was built from.
+ */
+class StatusRead(
+    val snapshot: RuntimeSnapshot,
+    val requests: List<ApprovalRequest>,
+    val waits: List<Wait>,
+)
+
+/**
  * What the one line of `loop status --line` says (op-06, op-15), each part apart, so `loop run` can keep it in its status
  * snapshot: the attempts the live run runs, null when no run is live, what waits for the operator, the mid-run requests
  * of it included, what the project spent in the last 24 hours, the live run's running attempts so far included, and
@@ -111,10 +121,13 @@ data class LineCounts(
     val usd: Double,
     val budgetUsd: Double?,
 ) {
-    /** The line, as `Loop: 1 running, 2 waiting for you, $0.25 of $2.00 today`, or `no run` when none is live. */
-    fun line(): String {
+    /**
+     * The line, as `Loop: 1 running, 2 waiting for you, $0.25 of $2.00 today`, or `no run` when none is live. [label]
+     * opens it, `Loop` for one project, `Loop, 2 projects` for the machine wide line (op-17).
+     */
+    fun line(label: String = "Loop"): String {
         val spend = "$" + cents(usd) + (budgetUsd?.let { " of $" + cents(it) } ?: "")
-        return "Loop: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today"
+        return "$label: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today"
     }
 
     private companion object {
@@ -166,13 +179,25 @@ class OperatorView(
     private val clock: Clock = Clock.System,
     private val runFileError: String? = null,
 ) {
+    /**
+     * What `loop status` prints of the store (op-17), read as [status] reads it, so both show one state: the runtime
+     * snapshot and every pending mid-run request, those past their deadline included.
+     */
+    suspend fun statusRead(): Result<StatusRead> = reading { readStatus() }
+
+    private suspend fun readStatus(): StatusRead {
+        val waits = readWaits()
+        return StatusRead(snapshot(waits), pendingRequests(), waits)
+    }
+
     /** The runtime snapshot and the counts of what waits for the operator. */
     suspend fun status(): Result<JsonObject> =
         reading {
-            val waits = readWaits()
-            val snapshot = snapshot(waits)
+            val read = readStatus()
+            val waits = read.waits
+            val snapshot = read.snapshot
             val now = clock.now()
-            val requests = pendingRequests()
+            val requests = read.requests
             val open = requests.filterNot { it.timedOut(now) }
             buildJsonObject {
                 put("project", projectId.value)
