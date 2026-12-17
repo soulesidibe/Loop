@@ -114,6 +114,15 @@ class CodexServerRequestsTest {
     }
 
     @Test
+    fun `op-14 loop github-app, loop answer and loop send-back approval requests are declined, by name or launcher path`() {
+        listOf("loop github-app create", "/opt/loop/bin/loop answer c-01 yes", "loop send-back c-01 --reason x").forEach { command ->
+            val (_, answer) = commandApproval(command, subdir = command.substringAfterLast("loop ").substringBefore(' '))
+
+            assertEquals(decision("decline"), answer, command)
+        }
+    }
+
+    @Test
     fun `m3-20 a read of the holdout folder through a command approval request is declined`() {
         val (events, answer) = commandApproval("python3 -c \"print(open('$holdout/check.sh').read())\"", holdoutDir = holdout)
 

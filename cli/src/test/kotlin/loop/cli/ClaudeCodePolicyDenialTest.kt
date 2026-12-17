@@ -195,6 +195,26 @@ class ClaudeCodePolicyDenialTest {
     }
 
     @Test
+    fun `op-14 a denied loop github-app create gives policy_denied operator`() {
+        UnixSockets.assumeConnect()
+        assertEquals(denied("operator", "loop github-app create"), policyDenied(bash("loop github-app create")))
+    }
+
+    @Test
+    fun `op-14 a denied loop answer gives policy_denied operator`() {
+        UnixSockets.assumeConnect()
+        val command = "loop answer t-1 'yes, go on'"
+        assertEquals(denied("operator", command), policyDenied(bash(command)))
+    }
+
+    @Test
+    fun `op-14 a denied loop send-back gives policy_denied operator`() {
+        UnixSockets.assumeConnect()
+        val command = "loop send-back t-1 --reason 'redo it'"
+        assertEquals(denied("operator", command), policyDenied(bash(command)))
+    }
+
+    @Test
     fun `m5-08 an entry the workflow adds under deny reaches the runner and names its denial`() {
         UnixSockets.assumeConnect()
         val deny = "deny:\n  - { id: deploy, commands: [\"make deploy\"] }\n"
