@@ -74,6 +74,7 @@ import loop.core.audit.AuditedSession
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
+import loop.core.channel.ApprovalReading
 import loop.core.channel.CommentAnswers
 import loop.core.channel.CommentApprovals
 import loop.core.channel.CommentReader
@@ -81,6 +82,7 @@ import loop.core.channel.FallbackAnchor
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
 import loop.core.channel.OnceThread
+import loop.core.channel.ReaderJobs
 import loop.core.channel.RequestClaim
 import loop.core.channel.RequestComments
 import loop.core.channel.UnrecordedAnchors
@@ -879,6 +881,18 @@ class Orchestrator(
 
     /** op-11: the replies of the comment channels of the waits (op-01, op-03) whose post failed, posted again on each tick. */
     private val unsentReplies = UnsentReplies()
+
+    /**
+     * Loop-469: the sessions of the comment reader (op-03), in the background of [runUntilCancelled], with their backoff
+     * and budget check, see [ReaderJobs].
+     */
+    private val readerJobs = ReaderJobs(clock)
+
+    /**
+     * Loop-469: the scope the comment reader's sessions run in, that of [runUntilCancelled]; null under [tick], as with
+     * `--once`, where the tick waits for the session instead, so a single tick still decides.
+     */
+    private var readerScope: CoroutineScope? = null
 
     /** op-12: the anchors of the waits (op-01, op-03) GitHub took and the store did not record, recorded again on each tick. */
     private val unrecordedAnchors = UnrecordedAnchors()
@@ -1707,19 +1721,32 @@ class Orchestrator(
      */
     suspend fun runUntilCancelled(): Unit =
         supervisorScope {
-            while (true) {
-                try {
-                    dispatch(this)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    log.log(LogLevel.ERROR, "tick", LogOutcome.FAILED, pollContext, reason = e.describe())
-                }
-                // m4-10: a drained run stops by itself.
-                if (drain.drained(drainFacts())) return@supervisorScope
-                sleepUntilNextPoll()
+            // Loop-469: the comment reader's sessions run beside the ticks, never in them.
+            readerScope = this
+            try {
+                runTicks(this)
+            } finally {
+                readerScope = null
+                // A drained run does not wait for a reader: its comment is read again after a restart.
+                readerJobs.cancelAll()
             }
         }
+
+    /** The ticks of [runUntilCancelled], in its [scope], until it is cancelled or drained. */
+    private suspend fun runTicks(scope: CoroutineScope) {
+        while (true) {
+            try {
+                dispatch(scope)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.log(LogLevel.ERROR, "tick", LogOutcome.FAILED, pollContext, reason = e.describe())
+            }
+            // m4-10: a drained run stops by itself.
+            if (drain.drained(drainFacts())) return
+            sleepUntilNextPoll()
+        }
+    }
 
     /**
      * Sleeps the polling interval, or less when a retry falls due sooner. Attempts end while
@@ -1802,12 +1829,25 @@ class Orchestrator(
     }
 
     /**
+     * Loop-469: deletes the folders of comment reader sessions (op-03) a killed process left under the workspace root,
+     * those older than a session may run ([CommentReader.sweep]), each logged. Called by the startup cleanup.
+     */
+    suspend fun sweepReaderFolders() {
+        val root = effective.workspaceRoot
+        val swept = withContext(io) { CommentReader.sweep(root, clock.now() - CommentReader.TIMEOUT) }
+        swept.forEach { folder ->
+            log.log(LogLevel.INFO, STARTUP_CLEANUP, LogOutcome.COMPLETED, pollContext, mapOf("folder" to folder.toString()))
+        }
+    }
+
+    /**
      * Startup terminal workspace cleanup (spec 8.6, m1-16): fetches the issues in the terminal states
      * and removes the workspace of each one that has a workspace, through [removeWorkspace], so
      * `before_remove` runs first. A failed fetch is logged as a warning and startup goes on (spec 11.4).
      * Called once by `loop run`, before the first tick.
      */
     suspend fun removeTerminalWorkspaces() {
+        sweepReaderFolders()
         // m4-13: each tracker with its own terminal states; one that fails is logged and the others go on.
         val read = trackers.terminal(effective.trackers)
         read.failures.forEach { (id, error) ->
@@ -5376,6 +5416,8 @@ class Orchestrator(
         // bl-175: a `loop approve` or a `loop send-back` (Loop-396) since the pause resumes the delivery queue, before this
         // tick's merge waits run.
         resumeOnDecision(approvals)
+        // Loop-469: a wait that ended or was decided since leaves no reader session behind.
+        readerJobs.retainOnly(approvals.filter { !it.approved && !it.sentBack }.mapTo(mutableSetOf()) { it.issueId })
         val standing = standings(approvals, candidates)
         val delivered = mutableSetOf<String>()
         for (wait in approvals) {
@@ -5575,22 +5617,21 @@ class Orchestrator(
         val warn = { approval: Wait.Approval, reason: String ->
             log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(approval), reason = redactor.redact(reason).take(REASON_MAX))
         }
-        // A reviewer that cannot be built, its sandbox for one, reads nothing: the comment waits for a later tick.
-        val reviewer =
-            try {
-                commentReaderFor(workflow, channel.reader)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                warn(wait, "cannot build the comment reader: ${e.describe()}")
-                null
+        // Loop-469: the reader is built only when a session starts. One that cannot be built, its sandbox for one, fails
+        // that session, which backs off as any failure does.
+        val session: suspend (Wait.Approval, String) -> Result<ApprovalReading.Decision> = { approval, text ->
+            val reviewer = commentReaderFor(workflow, channel.reader)
+            if (reviewer == null) {
+                Result.failure(IllegalStateException(NO_READER))
+            } else {
+                val reader =
+                    CommentReader(reviewer, channel.reader, workflow.workspaceRoot, clock = clock) { started, answer ->
+                        writeReaderSpend(approval, issue, workflow, channel.reader, started, answer)
+                    }
+                // op-11: the reader is a process of its own, run on io; it touches no wait.
+                withContext(io) { reader.read(approval.identifier, approval.issueId, approval.attemptId, text) }.map { it.decision }
             }
-        val reader =
-            reviewer?.let {
-                CommentReader(it, channel.reader, workflow.workspaceRoot, clock = clock) { started, answer ->
-                    writeReaderSpend(wait, issue, workflow, channel.reader, started, answer)
-                }
-            }
+        }
         val approvals =
             CommentApprovals(
                 waits = waits,
@@ -5598,12 +5639,20 @@ class Orchestrator(
                 record = { approval, definition, data -> recordedWaitEvent(approval, definition, data) },
                 post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
                 redact = redactor::redact,
-                // op-11: the reader is a process of its own, run on io; it touches no wait.
-                read = { approval, _, text ->
-                    reader
-                        ?.let { withContext(io) { it.read(approval.identifier, approval.issueId, approval.attemptId, text) } }
-                        ?.map { it.decision }
-                        ?: Result.failure(IllegalStateException(NO_READER))
+                // Loop-469: in the background of the run, one job per comment, after the spend budgets, with a backoff.
+                read = { approval, comment, text ->
+                    readerJobs.decision(
+                        ReaderJobs.Key(approval.issueId, comment.id),
+                        readerScope,
+                        budget = { ReviewerBudget(spendReading).passed(workflow, approval.issueId) },
+                    ) {
+                        try {
+                            session(approval, text)
+                        } finally {
+                            // A session done in the background wakes the run, so its decision is taken without a poll.
+                            if (readerScope != null) attemptEnded.trySend(Unit)
+                        }
+                    }
                 },
                 // op-11: under delivery.pull_request.merge the approval names on_delivered.move_to, as loop approve does.
                 to = { approval -> mergeMoveTo(workflow, approval, issue) ?: approval.to.orEmpty() },
