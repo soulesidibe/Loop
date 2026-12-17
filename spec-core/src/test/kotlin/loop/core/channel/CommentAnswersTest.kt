@@ -591,7 +591,7 @@ class CommentAnswersTest {
         }
 
     @Test
-    fun `op-12 a thread that cannot be read posts no anchor, and the next tick does`() =
+    fun `op-12 a thread that cannot be read posts no anchor, warned and recorded once, and the next tick does`() =
         runTest {
             stored(wait(anchored = false))
             val broken =
@@ -601,8 +601,11 @@ class CommentAnswersTest {
                     override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
                 }
 
-            answers().anchor(current(), broken)
+            repeat(3) { answers().anchor(current(), broken) }
             assertEquals(emptyList(), posted)
+            assertEquals(1, warned.count { it.contains("cannot look for the anchor of the question") }, warned.toString())
+            assertTrue(events(CommentAnchorFailed).single()[Tracker.REASON].orEmpty().contains("GitHub is down"))
+            assertTrue(current().anchorFailed)
 
             answers().anchor(current(), thread())
             assertEquals(1, posted.size)

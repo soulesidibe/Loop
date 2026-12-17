@@ -1,9 +1,9 @@
 package loop.core.channel
 
+import kotlinx.coroutines.withContext
 import loop.api.CommentThread
 import loop.api.PostedComment
 import loop.core.waiting.Wait
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.cancellation.CancellationException

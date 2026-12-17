@@ -27,6 +27,7 @@ import loop.api.HumanNotice
 import loop.api.IsolatedGit
 import loop.api.Issue
 import loop.api.IssueTextTrust
+import loop.api.LoopMarker
 import loop.api.MergeMethod
 import loop.api.ProjectId
 import loop.api.PullRequest
@@ -36,7 +37,6 @@ import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.TrackerError
-import loop.api.LoopMarker
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.audit.AttemptAudit
@@ -859,7 +859,12 @@ class MergeCheckOrchestratorTest {
                 )
             // The first tick pushes and starts the merge wait; from then on the store fails every write, the fall back's too.
             waiting.onAccess = {
-                if (waiting.records.values.single().reason == WaitReason.Merge) waiting.writeFailure = IOException("database is locked")
+                if (waiting.records.values
+                        .single()
+                        .reason == WaitReason.Merge
+                ) {
+                    waiting.writeFailure = IOException("database is locked")
+                }
             }
 
             repeat(3) {

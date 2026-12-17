@@ -1141,6 +1141,29 @@ class RequestCommentsTest {
         }
 
     @Test
+    fun `op-12 a thread that cannot be read posts no request anchor, warned and recorded once, and a later tick posts it`() =
+        runTest {
+            asked()
+            val broken =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.failure(IOException("GitHub is down"))
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+
+            repeat(3) { tick(broken) }
+
+            assertEquals(emptyList(), posted)
+            assertEquals(1, warnings.count { it.contains("cannot look for the comment of approval request 3f9a1c2e") }, warnings.toString())
+            val failed = events(CommentAnchorFailed.name).single()
+            assertEquals("3f9a1c2e", failed[Comments.REQUEST])
+            assertTrue(failed[Tracker.REASON].orEmpty().contains("GitHub is down"), failed.toString())
+
+            tick(thread())
+            assertEquals(1, posted.size)
+        }
+
+    @Test
     fun `op-12 a request's anchor marker written by a stranger is never adopted`() =
         runTest {
             asked()

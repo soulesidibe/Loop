@@ -19,6 +19,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /** bl-79: the waits of a project, their typed records and their transitions, against an in-memory store. */
@@ -246,9 +247,14 @@ class WaitsTest {
         assertEquals(later, refused.since)
         assertFalse(refused.approved)
         assertEquals(
-            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e") + (WaitKeys.ANCHOR_ROUND to "1"),
+            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e") + (WaitKeys.ANCHOR_ROUND to "1") +
+                // op-12: the anchor's key comes from the merge wait's start, so a merge refused again gives the same key.
+                (WaitKeys.ANCHOR_KEY to Wait.approvalAnchorKey(merge.since, 1)),
             refused.toRecord().data,
         )
+        assertEquals(merge.refused(later + 1.minutes).anchorKey, refused.anchorKey)
+        // A later fall back of the approval wait drops that key: its own start and the next round.
+        assertEquals(Wait.approvalAnchorKey(later, 2), refused.unapproved("again").anchorKey)
     }
 
     @Test
