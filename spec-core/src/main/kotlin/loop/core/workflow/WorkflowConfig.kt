@@ -99,6 +99,9 @@ data class ChannelConfig(
         /** The reader's model when `channel.reader` is absent (op-03): a small model, the comment is short. */
         const val DEFAULT_READER: String = "claude-haiku-4-5"
 
+        /** Every key `channel:` takes (op-11): any other fails the load. */
+        val KEYS: List<String> = listOf("kind", COMMENTS, APPROVERS, READER)
+
         /** A GitHub login: letters, digits and single hyphens inside, 1 to 39 characters. */
         private val LOGIN = Regex("^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 

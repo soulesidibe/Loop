@@ -6,6 +6,7 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
+import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.TrackerAdapter
 import loop.core.events.EventDefinition
@@ -111,7 +112,7 @@ class AnswerCommand(
             }
             // The answer is in the store, so it reaches the agent even when the comment cannot be posted.
             val comment = IssueComment(by, now, redact(Answers.comment(by, answer)))
-            postComment(tracker, answered.issueId, comment)?.let { error ->
+            postComment(tracker, answered.issueId, found, comment)?.let { error ->
                 echo(redact("loop answer: the answer was not commented on $name: ${error.sentence()}."), err = true)
             }
             echo("Answered $name. Loop dispatches it again with the answer on its next tick.")
@@ -146,14 +147,21 @@ class AnswerCommand(
             Answers.Refusal.Kind.NOT_WAITING -> EXIT_NOT_WAITING
         }
 
-    /** Posts [comment] on [issueId] through [tracker]. The failure, null once it is posted. */
+    /**
+     * Posts [comment] on [issueId] through [tracker], on [found], the issue as the tracker gave it, when it is that issue
+     * (op-11): a tracker that writes by a provider id of its own reads it from [Issue.nativeRef]. The failure, null once
+     * it is posted.
+     */
     private fun postComment(
         tracker: TrackerAdapter,
         issueId: String,
+        found: Issue?,
         comment: IssueComment,
     ): Throwable? =
         try {
-            runBlocking { tracker.addComment(issueId, comment) }.exceptionOrNull()
+            val issue = found?.takeIf { it.id == issueId }
+            runBlocking { if (issue != null) tracker.addComment(issue, comment) else tracker.addComment(issueId, comment) }
+                .exceptionOrNull()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -56,6 +56,13 @@ sealed class Wait(
             return PostedComment(id, at)
         }
 
+    /**
+     * The key of the anchor of this wait (op-12), which its anchor's marker carries ([loop.api.LoopMarker.anchored]), so a
+     * Loop that lost the anchor's id finds it on the thread instead of posting a second one. Null for a wait that has no
+     * anchor.
+     */
+    open val anchorKey: String? get() = null
+
     /** True once a failed anchor post was recorded (op-01). */
     val anchorFailed: Boolean get() = data[WaitKeys.ANCHOR_FAILED] != null
 
@@ -192,12 +199,28 @@ sealed class Wait(
                 with(
                     data =
                         data - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE - WaitKeys.CHANNEL_KEYS +
-                            listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }),
+                            listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }) + nextRound(data),
                 ),
             )
 
+        /** The number of times this wait fell back unapproved (op-12), 0 at its start. */
+        val anchorRound: Int get() = roundOf(data)
+
+        /**
+         * See [approvalAnchorKey] (op-12): the one a refused merge wrote ([Merge.refused]), from the merge wait's start, else
+         * this wait's start and round.
+         */
+        override val anchorKey: String get() = data[WaitKeys.ANCHOR_KEY] ?: approvalAnchorKey(since, anchorRound)
+
         /** Why this wait waits again after a fall back (op-03), null at its start. */
         val anchorReason: String? get() = data[WaitKeys.ANCHOR_REASON]
+
+        /** The comment of a fall back that could not be posted (op-12), already redacted, which its anchor then says. */
+        val anchorText: String? get() = data[WaitKeys.ANCHOR_TEXT]
+
+        /** This wait keeping [text], the comment of its fall back that could not be posted, for its anchor (op-12). */
+        fun keepingAnchorText(text: String): Approval =
+            Approval(with(data = data + (WaitKeys.ANCHOR_TEXT to text.trim().take(ANCHOR_TEXT_MAX))))
 
         /** This wait anchored on [posted] (op-03), its evidence summary or the anchor of a fall back. */
         fun anchored(posted: PostedComment): Approval = Approval(with(data = anchoredData(posted)))
@@ -394,7 +417,8 @@ sealed class Wait(
          * approval go, the fingerprint stays the one this wait holds, the merged one after a passing check, so a new
          * approval replays it. The key of the earlier notice goes too (m4-30): the human is told again. So does any comment
          * channel key (op-03): the wait gets a new anchor that says [why] it waits again, so a comment written during the
-         * merge wait never approves it.
+         * merge wait never approves it. op-12: its anchor key ([WaitKeys.ANCHOR_KEY]) comes from this merge wait's start,
+         * not [since], so this merge refused again, the store having lost the first fall back, gives the same key.
          */
         fun refused(
             since: Instant,
@@ -406,7 +430,8 @@ sealed class Wait(
                     since = since,
                     data =
                         data - WaitKeys.MERGE_KEYS - WaitingIssue.APPROVED_BY - WaitingIssue.APPROVED_AT - WaitKeys.HUMAN_NOTICE -
-                            WaitKeys.CHANNEL_KEYS + listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }),
+                            WaitKeys.CHANNEL_KEYS + listOfNotNull(why?.let { WaitKeys.ANCHOR_REASON to it }) + nextRound(data) +
+                            (WaitKeys.ANCHOR_KEY to approvalAnchorKey(this.since, roundOf(data) + 1)),
                 ),
             )
 
@@ -449,6 +474,9 @@ sealed class Wait(
 
         /** True once `loop answer` answered it (m4-52). */
         val answered: Boolean get() = data[WaitingIssue.ANSWERED_AT] != null
+
+        /** `q.<start in ms>` (op-12): one question per wait. */
+        override val anchorKey: String get() = "q.${since.toEpochMilliseconds()}"
 
         /** This wait anchored on [posted] (op-01), the comment Loop posted for the question. */
         fun anchored(posted: PostedComment): Ask = Ask(with(data = anchoredData(posted)))
@@ -589,6 +617,24 @@ sealed class Wait(
         }
 
         private const val SHA_MIN = 7
+
+        /** The longest fall back comment a wait keeps for its anchor (op-12), in characters. */
+        private const val ANCHOR_TEXT_MAX = 4000
+
+        /**
+         * The key of the anchor of the approval wait that started at [since], after [round] fall backs (op-12),
+         * `a.<start in ms>.<round>`: the start tells two waits of an issue apart, the round two fall backs of one wait,
+         * which may keep its start.
+         */
+        fun approvalAnchorKey(
+            since: Instant,
+            round: Int = 0,
+        ): String = "a.${since.toEpochMilliseconds()}.$round"
+
+        private fun roundOf(data: Map<String, String>): Int = data[WaitKeys.ANCHOR_ROUND]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+
+        /** The round of the anchor after one more fall back (op-12). */
+        private fun nextRound(data: Map<String, String>): Pair<String, String> = WaitKeys.ANCHOR_ROUND to (roundOf(data) + 1).toString()
 
         private fun checkLines(data: Map<String, String>): List<String> =
             data[WaitKeys.CHECKS]

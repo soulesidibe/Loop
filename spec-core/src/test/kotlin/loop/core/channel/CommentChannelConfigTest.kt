@@ -142,4 +142,23 @@ class CommentChannelConfigTest {
         // Off, the same workflow is accepted unsandboxed.
         assertIs<PreflightResult.Ok>(check("channel: { kind: terminal, comments: false }"))
     }
+
+    @Test
+    fun `op-11 channel kind defaults to terminal when left out`() {
+        val result = check("channel: { comments: true, approvers: [alice] }", sandbox = "seatbelt")
+
+        assertIs<PreflightResult.Ok>(result, result.toString())
+        assertEquals(ChannelConfig.TERMINAL, result.workflow.config.channel.kind)
+        assertTrue(result.workflow.config.channel.comments)
+        assertEquals(listOf("alice"), result.workflow.config.channel.approvers)
+    }
+
+    @Test
+    fun `op-11 an unknown key under channel fails the load with invalid_config naming it`() {
+        val result = check("channel: { kind: terminal, comments: true, approver: [alice] }", sandbox = "seatbelt")
+
+        assertIs<PreflightResult.Failed>(result, result.toString())
+        assertEquals("invalid_config", result.code)
+        assertEquals("channel.approver is not a setting of channel, use one of kind, comments, approvers, reader", result.message)
+    }
 }
