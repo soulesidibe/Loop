@@ -636,7 +636,9 @@ class CommentApprovalsTest {
                 assertNull(approvals.read(read, thread(comment(101, text)), null, approvers = null, state = "in_progress"))
 
                 assertTrue(
-                    posted.single().startsWith("Loop did not act on comment 101 by octocat: it was written for an earlier wait. Nothing changed."),
+                    posted.single().startsWith(
+                        "Loop did not act on comment 101 by octocat: it was written for an earlier wait. Nothing changed.",
+                    ),
                     posted.single(),
                 )
                 assertFalse(current().approved, text)
