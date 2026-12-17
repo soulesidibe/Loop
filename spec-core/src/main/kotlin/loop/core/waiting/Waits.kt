@@ -1,10 +1,19 @@
 package loop.core.waiting
 
 import loop.api.ProjectId
+import loop.api.ReadComment
+import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssues
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Instant
+
+/**
+ * The refusal of a decision the store did not write because the comment that made it was read for an earlier wait of
+ * the issue (op-11): the store holds a newer wait, open to a decision, which the comment was not written for. A whole
+ * clause, its subject the comment.
+ */
+const val EARLIER_WAIT: String = "it was written for an earlier wait"
 
 /**
  * The waits of one project (m2-04, m2-24, m2-26, m4-31): the `Waiting(verify | approval | merge | ask)` records in the [store]
@@ -21,6 +30,11 @@ import kotlin.time.Instant
 class Waits(
     private val store: WaitingIssues,
     private val projectId: ProjectId,
+    /**
+     * Told of each wait this object's memory lets go of or replaces (op-11), the store's new read included, so the
+     * comments it read are known after it ended, even when its decision event was not recorded.
+     */
+    private val left: (Wait) -> Unit = {},
 ) {
     /** What each issue waits for in this process, by issue id. */
     private val held = mutableMapOf<String, WaitReason>()
@@ -54,6 +68,7 @@ class Waits(
      */
     suspend fun read(): Result<List<Wait>> {
         val read = guarded { store.waitingIssues(projectId) }.map { records -> records.map(Wait::of) }
+        if (read.isSuccess) stored.values.forEach(left)
         stored = LinkedHashMap()
         read.getOrNull()?.forEach { wait ->
             stored[wait.issueId] = wait
@@ -103,7 +118,7 @@ class Waits(
      */
     suspend fun save(wait: Wait): Result<Unit> {
         val written = guarded { store.startWaiting(wait.toRecord()) }
-        if (written.isSuccess) stored[wait.issueId] = wait
+        if (written.isSuccess) keep(wait.issueId, wait)
         hold(wait)
         return written
     }
@@ -111,7 +126,7 @@ class Waits(
     /** Removes the wait of [wait]'s issue from the store, then lets the issue go, removed or not. The removal's failure. */
     suspend fun end(wait: Wait): Result<Unit> {
         val ended = guarded { store.endWaiting(projectId, wait.issueId) }
-        if (ended.isSuccess) stored -= wait.issueId
+        if (ended.isSuccess) drop(wait.issueId)
         held -= wait.issueId
         return ended
     }
@@ -127,17 +142,17 @@ class Waits(
         guarded { store.endUndecidedApproval(projectId, wait.issueId) }.map { record ->
             val found = record?.let(Wait::of)
             if (found is Wait.Approval && (found.approved || found.sentBack)) {
-                stored[wait.issueId] = found
+                keep(wait.issueId, found)
                 hold(found)
                 return@map false
             }
             if (found == null || found is Wait.Approval) {
-                stored -= wait.issueId
+                drop(wait.issueId)
                 held -= wait.issueId
                 return@map true
             }
             // Another reason now, such as a merge wait: it is not this wait any more, so it is kept.
-            stored[wait.issueId] = found
+            keep(wait.issueId, found)
             hold(found)
             false
         }
@@ -195,54 +210,112 @@ class Waits(
             false
         }
 
+    /** Puts [wait] in [current] for [issueId], telling [left] of the wait it replaces. */
+    private fun keep(
+        issueId: String,
+        wait: Wait,
+    ) {
+        stored.put(issueId, wait)?.takeIf { it != wait }?.let(left)
+    }
+
+    /** Takes the wait of [issueId] out of [current], telling [left] of it. */
+    private fun drop(issueId: String) {
+        stored.remove(issueId)?.let(left)
+    }
+
     /** Takes [found], the wait the store holds for [issueId] now, null for none, into [current] and memory. */
     private fun adopt(
         issueId: String,
         found: Wait?,
     ) {
         if (found == null) {
-            stored -= issueId
+            drop(issueId)
             held -= issueId
             return
         }
-        stored[issueId] = found
+        keep(issueId, found)
         hold(found)
     }
 
     /**
+     * What a decision written through [approve], [answer] or [sendBack] did (op-11), as the store says it: never guessed
+     * from the instants written.
+     */
+    sealed interface Decision {
+        /** The wait as it is after the call, null when the issue does not wait. */
+        val wait: Wait?
+
+        /** The decision was written, the comment read with it: [wait] is the wait now. */
+        data class Written(
+            override val wait: Wait,
+        ) : Decision
+
+        /** The wait could not take it, decided already, by another process too, or waiting for something else. */
+        data class Unchanged(
+            override val wait: Wait,
+        ) : Decision
+
+        /** The issue does not wait. */
+        data object Missing : Decision {
+            override val wait: Wait? get() = null
+        }
+    }
+
+    /**
      * Marks the approval wait of [issueId] approved by [by] at [at] (m2-24), through the store's own [WaitingIssues.approve],
-     * one transaction in a store that has one, never a read then a write of its own. The wait as it is after the call,
-     * whatever its reason, null when [issueId] does not wait.
+     * one transaction in a store that has one, never a read then a write of its own, with [comment], the comment that
+     * approved it, read in the same write and written only on the wait it was read for (op-11). What the store did;
+     * [current] and memory follow it at once, so a later step of the same tick sees the decision.
      */
     suspend fun approve(
         issueId: String,
         by: String,
         at: Instant,
-    ): Result<Wait?> = guarded { store.approve(projectId, issueId, by, at) }.map { it?.let(Wait::of) }
+        comment: ReadComment? = null,
+    ): Result<Decision> = decided(issueId) { store.approve(projectId, issueId, by, at, comment) }
 
     /**
      * Marks the ask wait of [issueId] answered by [by] at [at] with [answer] (m4-52), through the store's own
-     * [WaitingIssues.answer], one transaction in a store that has one. The wait as it is after the call, whatever its
-     * reason, null when [issueId] does not wait.
+     * [WaitingIssues.answer], one transaction in a store that has one, with [comment] read in the same write (op-11).
+     * What the store did; [current] and memory follow it at once.
      */
     suspend fun answer(
         issueId: String,
         by: String,
         answer: String,
         at: Instant,
-    ): Result<Wait?> = guarded { store.answer(projectId, issueId, by, answer, at) }.map { it?.let(Wait::of) }
+        comment: ReadComment? = null,
+    ): Result<Decision> = decided(issueId) { store.answer(projectId, issueId, by, answer, at, comment) }
 
     /**
      * Marks the approval wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32), through the
-     * store's own [WaitingIssues.sendBack], one transaction in a store that has one. The wait as it is after the call,
-     * whatever its reason, null when [issueId] does not wait.
+     * store's own [WaitingIssues.sendBack], one transaction in a store that has one, with [comment] read in the same
+     * write (op-11). What the store did; [current] and memory follow it at once, so a sent back wait lets its issue go.
      */
     suspend fun sendBack(
         issueId: String,
         by: String,
         reason: String,
         at: Instant,
-    ): Result<Wait?> = guarded { store.sendBack(projectId, issueId, by, reason, at) }.map { it?.let(Wait::of) }
+        comment: ReadComment? = null,
+    ): Result<Decision> = decided(issueId) { store.sendBack(projectId, issueId, by, reason, at, comment) }
+
+    /** Runs [write], then takes the wait the store holds after it into [current] and memory, see [adopt]. */
+    private suspend fun decided(
+        issueId: String,
+        write: suspend () -> Result<WaitDecision>,
+    ): Result<Decision> =
+        guarded(write).map { outcome ->
+            val decision =
+                when (outcome) {
+                    is WaitDecision.Written -> Decision.Written(Wait.of(outcome.wait))
+                    is WaitDecision.Unchanged -> Decision.Unchanged(Wait.of(outcome.existing))
+                    WaitDecision.Missing -> Decision.Missing
+                }
+            // op-11: memory follows the store at once, so a later step of the tick, the reactions included, sees it.
+            adopt(issueId, decision.wait)
+            decision
+        }
 
     /** The number of merge checks running now, each holding an agent slot (m2-26): phase `check` work only (bl-173). */
     val checks: Int get() = checking.count { it.value }

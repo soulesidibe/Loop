@@ -153,19 +153,15 @@ class CommentChannelOrchestratorTest {
             val runner = runner()
             val orchestrator = orchestrator(runner, store)
 
+            // op-11: the answer is in memory once the store took it, so the same tick dispatches the issue with it.
             orchestrator.tick()
-            assertEquals("Leave them out.", store.ask().answer)
-            assertEquals("octocat", store.ask().answeredBy)
             assertTrue(
                 tracker.comments
-                    .single()
+                    .first()
                     .second.text
                     .contains("comment 101"),
                 tracker.comments.toString(),
             )
-
-            advanceTimeBy(1_000)
-            orchestrator.tick()
 
             assertEquals(
                 listOf(
@@ -230,6 +226,13 @@ class CommentChannelOrchestratorTest {
             advanceTimeBy(1_000)
             orchestrator.tick()
 
-            assertEquals("Leave them out.", store.ask().answer)
+            assertEquals(1, runner.turnInputs.size, "the answer dispatched the issue on the tick that read it")
+            assertTrue(
+                runner.turnInputs
+                    .single()
+                    .second
+                    .endsWith("Answer from octocat: Leave them out."),
+                runner.turnInputs.toString(),
+            )
         }
 }
