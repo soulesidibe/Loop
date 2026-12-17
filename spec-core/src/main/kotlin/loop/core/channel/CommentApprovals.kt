@@ -59,23 +59,62 @@ class CommentApprovals(
     private val approvers: List<String>? = null,
     /** The replies whose post failed, posted again on the next ticks (op-11), held for the run by the caller. */
     private val replies: UnsentReplies = UnsentReplies(),
+    /** The anchors posted and not recorded (op-12), recorded again on the next ticks, held for the run by the caller. */
+    private val unrecorded: UnrecordedAnchors = UnrecordedAnchors(),
 ) {
     /**
-     * Posts the anchor of [wait], which has none (op-03): [anchorText], why it waits again when it fell back, the commit
-     * and how to answer. The wait anchored on it once posted. A failed post is recorded as `comment_anchor_failed` the
-     * first time only, and the next tick tries again. Null when the store changed since the read, which wins.
+     * Posts the anchor of [wait], which has none (op-03): [anchorText], why it waits again when it fell back, else the
+     * evidence the wait holds (op-12), the commit and how to answer, its marker holding the wait's key (op-12). The wait
+     * anchored on it once posted. A failed post is recorded as `comment_anchor_failed` the first time only, and the next
+     * tick tries again. Null when the store changed since the read, which wins.
+     *
+     * op-12: an anchor posted before and not recorded is recorded, never posted twice: the one this process keeps in
+     * [unrecorded], else the one with the wait's key found on [thread] ([AnchorAdoption]), after a restart. A [thread] that
+     * cannot be read posts nothing, and the next tick tries again.
      */
-    suspend fun anchor(wait: Wait.Approval): Wait.Approval? {
-        val text = redact(anchorText(wait, approvers)).trim()
+    suspend fun anchor(
+        wait: Wait.Approval,
+        thread: CommentThread? = null,
+    ): Wait.Approval? {
+        val key = wait.anchorKey
+        val earlier =
+            unrecorded.get(wait.issueId, key) ?: thread?.let { found ->
+                guarded { AnchorAdoption.find(found, key) }.getOrElse {
+                    warn(wait, "cannot look for the anchor of the wait on the issue, Loop tries again: ${describe(it)}")
+                    return wait
+                }
+            }
+        if (earlier != null) return recordAnchor(wait, earlier)
+        val text = AnchorAdoption.text(redact(anchorText(wait, approvers)).trim(), key)
         val posted = guarded { post(wait, text) }
         val comment = posted.getOrNull()
-        if (comment != null) return wait.anchored(comment).takeIf { replace(wait, it) }
+        if (comment != null) return recordAnchor(wait, comment)
         if (wait.anchorFailed) return wait
         val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
         val failed = wait.anchorFailure()
         if (!replace(wait, failed)) return null
         record(failed, CommentAnchorFailed, mapOf(Tracker.REASON to redact(reason).take(REASON_MAX)))
         return failed
+    }
+
+    /**
+     * Anchors [wait] on [comment] in the store (op-12). A store that fails keeps [comment] in [unrecorded], so the next
+     * tick records it again; a store that changed since the read wins, and the anchor is forgotten. The wait after, null
+     * when it was not written.
+     */
+    private suspend fun recordAnchor(
+        wait: Wait.Approval,
+        comment: PostedComment,
+    ): Wait.Approval? {
+        val anchored = wait.anchored(comment)
+        val written =
+            waits.replaceApproval(wait, anchored).getOrElse {
+                unrecorded.keep(wait.issueId, wait.anchorKey, comment)
+                warn(wait, "cannot write the anchor of the wait to the store, Loop records it again: ${describe(it)}")
+                return null
+            }
+        unrecorded.drop(wait.issueId, wait.anchorKey)
+        return anchored.takeIf { written }
     }
 
     /**
@@ -443,8 +482,10 @@ class CommentApprovals(
         }
 
         /**
-         * The anchor Loop posts for [wait] on a tick (op-03): why it waits again when it fell back, else that it waits,
-         * then [answerLines]. Not redacted here.
+         * The anchor Loop posts for [wait] on a tick (op-03): why it waits again when it fell back, else that it waits
+         * with the evidence the wait holds, its fingerprint, the checks that passed and the judgment calls left to a human
+         * (op-12), since this anchor stands for an evidence summary that could not be posted, then [answerLines]. Not
+         * redacted here.
          */
         fun anchorText(
             wait: Wait.Approval,
@@ -458,8 +499,32 @@ class CommentApprovals(
             val head =
                 wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     "The result of ${wait.identifier} waits for approval again$to, its earlier approval is void: $it."
-                } ?: "A verified result of ${wait.identifier} waits for approval$to."
+                } ?: ("A verified result of ${wait.identifier} waits for approval$to." + evidence(wait))
             return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null, approvers)}"
+        }
+
+        /**
+         * The comment that says why [wait] waits again after a fall back, [text] such as the reason a merge was refused,
+         * ending with [answerLines], so it is the anchor of the wait (op-12): posted before the wait is saved and the human
+         * told, so a reply written as soon as the notice comes is read. Not redacted here.
+         */
+        fun fallbackText(
+            text: String,
+            wait: Wait.Approval,
+            approvers: List<String>? = null,
+        ): String = "${text.trim()}\n\n${answerLines(wait.commit, wait.pullRequest != null, approvers)}"
+
+        /** The evidence lines of [wait] (op-12), each after a blank line, empty when it holds no check. */
+        private fun evidence(wait: Wait.Approval): String {
+            val checks = wait.checks
+            if (checks.isEmpty()) return ""
+            return buildString {
+                append("\n\n")
+                wait.fingerprint?.let { appendLine("Fingerprint: $it") }
+                appendLine("Checks:")
+                checks.forEach { appendLine(it) }
+                append("Judgment calls left to a human: ${wait.judgmentCalls}")
+            }
         }
     }
 }

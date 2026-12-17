@@ -303,7 +303,8 @@ class RequestComments(
         requests.filter { it.id in unrecorded }.forEach { anchorOne(it, now) }
         // A guard still judging the request has not sent it to the human yet (m5-43), unless the human was told already.
         val open = requests.filter { it.pending && (!it.guardChecking || it.id in told) && now < it.deadline + STALE_AFTER }
-        open.filter { it.id !in anchors && threadOf(it.issueId) != null }.forEach { anchorOne(it, now) }
+        // op-12: a request asked before this tick may have an anchor a stopped Loop posted, found on its thread.
+        open.filter { it.id !in anchors }.forEach { request -> threadOf(request.issueId)?.let { anchorOne(request, now, it) } }
         open.filter { it.id in anchors }.groupBy { it.issueId }.forEach { (issueId, pending) ->
             val thread = threadOf(issueId) ?: return@forEach
             val ofIssue = requests.filter { it.issueId == issueId && it.id in anchors }
@@ -360,11 +361,14 @@ class RequestComments(
 
     /**
      * Posts the anchor of [request], or records again the one posted before, see the class. Only one caller at a time
-     * anchors a request, marked in [anchoring], and no lock is held while it posts.
+     * anchors a request, marked in [anchoring], and no lock is held while it posts. op-12: with [thread], the request's
+     * issue as this tick read it, an anchor that carries the request's key ([anchorKey]) is adopted, not posted again: one
+     * GitHub took and the store lost, a stop in between. A [thread] that cannot be read posts nothing this tick.
      */
     private suspend fun anchorOne(
         request: ApprovalRequest,
         now: Instant,
+        thread: CommentThread? = null,
     ) {
         if (request.id in anchors) return
         val again = unrecorded[request.id]
@@ -374,7 +378,18 @@ class RequestComments(
             if (request.id in anchors) return
             // Posted before and not recorded: record it again, never post a second anchor.
             unrecorded[request.id]?.let { return recordAnchor(request, it) }
-            val posted = guarded { post(request, redact(anchorText(request, approvers(request.issueId))).trim()) }
+            // op-12: posted by a Loop that stopped before the store took it, found on the thread by the request's key.
+            val key = anchorKey(request)
+            val found =
+                thread?.let { guarded { AnchorAdoption.find(it, key) } }?.getOrElse {
+                    return warn(
+                        "cannot look for the comment of approval request ${request.id} of ${request.identifier} on its issue, " +
+                            "Loop tries again: ${describe(it)}",
+                    )
+                }
+            if (found != null) return withContext(NonCancellable) { recordAnchor(request, found) }
+            val text = AnchorAdoption.text(redact(anchorText(request, approvers(request.issueId))).trim(), key)
+            val posted = guarded { post(request, text) }
             val comment = posted.getOrNull()
             // op-11: a posted anchor is recorded even when the caller is cancelled now, so no tick posts it a second time.
             if (comment != null) return withContext(NonCancellable) { recordAnchor(request, comment) }
@@ -711,6 +726,11 @@ class RequestComments(
                 .distinct()
                 .toList()
         }
+
+        /** The key of the anchor of [request] (op-12), `r.<id>`, which its marker carries, any other character a `_`. */
+        fun anchorKey(request: ApprovalRequest): String = "r.${request.id.replace(NOT_KEY, "_")}"
+
+        private val NOT_KEY = Regex("[^A-Za-z0-9._:-]")
 
         /** How long past its deadline a request nobody dismissed is still read: a reply then is a dismissal. */
         val STALE_AFTER: Duration = 6.hours
