@@ -711,7 +711,7 @@ class CommentApprovalsTest {
             assertEquals(emptyList(), asked)
             assertEquals(setOf("101", "102"), current().commentsRead)
             assertEquals(2, posted.size, posted.toString())
-            posted.forEach { assertTrue(it.contains("approval request 3f9a1c2e, which is already answered or not open"), it) }
+            posted.forEach { assertTrue(it.contains("approval request 3f9a1c2e, which is already answered, not open"), it) }
             assertEquals(listOf(CommentIgnored.NOT_WAITING, CommentIgnored.NOT_WAITING), events(CommentIgnored).map { it[Tracker.REASON] })
         }
 

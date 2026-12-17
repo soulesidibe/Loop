@@ -16,12 +16,14 @@ sealed interface RequestClaim {
     data object Skip : RequestClaim
 
     /**
-     * An approval or a denial that names the request [id] of the issue, which no longer reads it here: answered,
-     * dismissed, stale, not anchored, or written on the pull request. Or one that names [id], of the shape of a request
-     * id, which is no request of the issue, or a near miss of either form that names a request of the issue in any state.
-     * The wait reads it as nothing and replies once.
+     * A comment addressed to Loop that names the request [id], [named] true: an exact approval or denial of a request of
+     * the issue which no longer reads it here (answered, dismissed, stale, not anchored, or written on the pull request),
+     * or any comment, whatever its first word, holding a word equal to the id of a request of the project in any state.
+     * Or, [named] false, an exact approval or denial naming [id], of the shape of a request id, which is no request of the
+     * project: a mistyped id, or a date or a build number. The wait reads it as nothing and replies once.
      */
     data class Closed(
         val id: String,
+        val named: Boolean = true,
     ) : RequestClaim
 }

@@ -115,7 +115,7 @@ class CommentAnswers(
                 RequestClaim.None -> Unit
                 RequestClaim.Skip -> continue
                 is RequestClaim.Closed -> {
-                    val reply = refusedReply(comment, requestReason(claim.id, "answers the question"))
+                    val reply = refusedReply(comment, requestReason(claim, "answers the question"))
                     current = ignore(current, comment, CommentIgnored.NOT_WAITING, reply) ?: return null
                     continue
                 }
@@ -313,16 +313,24 @@ class CommentAnswers(
         }
 
         /**
-         * Why a wait does not take a reply to the request [id] that a [RequestClaim.Closed] names (op-11), a clause for a
-         * refusal reply: such a reply never [does] what a wait's comment does.
+         * Why a wait does not take a comment that [claim] names a request in (op-11), a clause for a refusal reply: such a
+         * comment never [does] what a wait's comment does. When its id names no request, a date or a build number of 8
+         * characters, it tells to reword the comment without it, or [alone], when given, so the same text is not refused
+         * again.
          */
         internal fun requestReason(
-            id: String,
+            claim: RequestClaim.Closed,
             does: String,
+            alone: String? = null,
         ): String =
-            "it names approval request $id, which is already answered or not open to a reply here, " +
-                "or no request of this issue, " +
-                "and a reply to a request never $does"
+            if (claim.named) {
+                "it names approval request ${claim.id}, which is already answered, not open to a reply here, " +
+                    "or a request of another issue, and a reply to a request never $does"
+            } else {
+                "it reads as a reply to approval request ${claim.id}, and no request has that id, " +
+                    "and a reply to a request never $does. Reword it without the bare 8 character number ${claim.id}" +
+                    alone?.let { ", or $it" }.orEmpty()
+            }
 
         /**
          * The clause of a refusal reply for [reason], a predicate of [subject] such as `is already answered`, or

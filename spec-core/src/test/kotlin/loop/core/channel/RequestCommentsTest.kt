@@ -635,7 +635,11 @@ class RequestCommentsTest {
             assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3F9A1C2E"))
             assertEquals(RequestClaim.Skip, channel().claims(project, "26", "loop: deny 3f9a1c2e not now"))
             assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "27", "loop: approve 3f9a1c2e"), "another issue's")
-            assertEquals(RequestClaim.Closed("99999999"), comments.claims(project, "26", "loop: approve 99999999"), "mistyped")
+            assertEquals(
+                RequestClaim.Closed("99999999", named = false),
+                comments.claims(project, "26", "loop: approve 99999999"),
+                "mistyped",
+            )
             assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e please"), "near miss")
             assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: use the mirror"))
         }
@@ -675,8 +679,42 @@ class RequestCommentsTest {
             comments.anchor(asked())
             asked("cccc3333", issue = "27")
 
-            assertEquals(RequestClaim.Closed("3f9a1c2f"), comments.claims(project, "26", "loop: approve 3f9a1c2f"), "mistyped")
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2f", named = false),
+                comments.claims(project, "26", "loop: approve 3f9a1c2f"),
+                "mistyped",
+            )
             assertEquals(RequestClaim.Closed("cccc3333"), comments.claims(project, "26", "loop: deny cccc3333 no"), "another issue's")
+        }
+
+    @Test
+    fun `op-11 a comment naming a request of the project in any state is closed whatever its first word`() =
+        runTest {
+            comments.anchor(asked())
+            comments.anchor(asked("bbbb2222"))
+            RequestAnswers(transaction, clock).answer(project, "bbbb2222", true, "soule", null) { true }
+            asked("cccc3333", issue = "27")
+            val forms =
+                listOf(
+                    "loop: approved %s",
+                    "loop: yes approve %s",
+                    "loop: I approve %s",
+                    "loop: please approve %s",
+                    "loop: ok %s",
+                    "loop: lgtm %s",
+                    "loop: allow %s",
+                    "loop: fine by me for %s",
+                    "loop: denied %s too risky",
+                    "loop: approve %s.",
+                )
+
+            for (form in forms) {
+                for (id in listOf("3f9a1c2e", "bbbb2222", "cccc3333")) {
+                    val text = form.format(id)
+                    assertEquals(RequestClaim.Closed(id), comments.claims(project, "26", text), text)
+                }
+            }
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: looks good, fixed in deadbeef"))
         }
 
     @Test
@@ -696,7 +734,7 @@ class RequestCommentsTest {
             val once = reads.size
             assertEquals(RequestClaim.None, comments.claims(project, "26", commit, commentId = "2006"))
             assertEquals(once, reads.size)
-            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: looks good 3f9a1c2e"), "not an approval or a denial")
+            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: looks good 3f9a1c2e"), "names a request")
         }
 
     @Test
