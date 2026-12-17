@@ -31,6 +31,45 @@ class ShowCommandTest {
     private val fixture by lazy { LoopFixture(root) }
 
     @Test
+    fun `op-17 on a fresh LOOP_HOME it finds no attempt and creates neither the Loop home nor the store`() {
+        val attemptId = "a1000000-0000-4000-8000-000000000000"
+
+        val result = fixture.inProcess("show", attemptId, "--events")
+
+        assertEquals(2, result.exitCode, result.toString())
+        assertEquals(
+            "loop show: no attempt \"$attemptId\" in project ${fixture.projectId()}, no runs yet, there is no store at ${fixture.storeFile}.",
+            result.stderr.trimEnd(),
+            result.toString(),
+        )
+        assertFalse(fixture.storeFile.exists(), "loop show created the store")
+        assertFalse(fixture.loopHome.exists(), "loop show created the Loop home")
+    }
+
+    @Test
+    fun `op-17 it reads an existing store read only and leaves the store file as it was`() {
+        val attemptId = "a1000000-0000-4000-8000-000000000000"
+        val started = fixture.attemptStarted(attemptId, "default:t-1").copy(issueIdentifier = "t-1")
+        fixture.seed(started, started.copy(kind = "attempt_finished", data = mapOf("outcome" to "succeeded", "turns" to "1")))
+        val modified =
+            java.nio.file.Files
+                .getLastModifiedTime(fixture.storeFile)
+        val rows = fixture.query("SELECT * FROM events")
+
+        val result = fixture.inProcess("show", attemptId, "--events")
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(2, result.stdout.lines().count { it.isNotBlank() }, result.stdout)
+        assertEquals(rows, fixture.query("SELECT * FROM events"))
+        assertEquals(
+            modified,
+            java.nio.file.Files
+                .getLastModifiedTime(fixture.storeFile),
+            "loop show wrote to the store file",
+        )
+    }
+
+    @Test
     fun `--events prints every recorded event of a finished attempt in recording order`() {
         fixture.issue("t-1")
         val run = fixture.loop("run", fixture.workflow.toString(), "--once")

@@ -268,6 +268,25 @@ class WorkspaceGitTest {
     }
 
     @Test
+    fun `op-17 past the cap of files counted as text, binary files are kept as not counted`() {
+        val (_, base) = forked()
+        val count = WorkspaceGit.TEXT_COUNTS_MAX + 2
+        repeat(count) { i ->
+            repo.resolve("bin-%03d.dat".format(i)).toFile().writeBytes(byteArrayOf(0, 1, '\n'.code.toByte(), 2))
+        }
+        git("add", "--all")
+        git("commit", "-q", "-m", "binaries")
+        val head = git("rev-parse", "HEAD")
+
+        val binaries = workspaceGit.diffStat(repo, base, head).filter { it.path.startsWith("bin-") }
+
+        assertEquals(count, binaries.size)
+        assertEquals(WorkspaceGit.TEXT_COUNTS_MAX, binaries.count { it.counted })
+        assertTrue(binaries.filter { it.counted }.all { it.added == 2 && it.deleted == 0 }, binaries.toString())
+        assertEquals(2, binaries.count { !it.counted && it.added == 0 && it.deleted == 0 })
+    }
+
+    @Test
     fun `bl-96 a gitlink move counts even when the shared config ignores submodules (finding 23 of bl-76)`() {
         val (_, base) = forked()
         git("config", "diff.ignoreSubmodules", "all")
