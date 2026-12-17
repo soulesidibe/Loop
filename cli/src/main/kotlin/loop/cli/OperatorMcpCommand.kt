@@ -3,8 +3,9 @@ package loop.cli
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
+import com.github.ajalt.clikt.core.UsageError
 import com.github.ajalt.clikt.core.subcommands
-import com.github.ajalt.clikt.parameters.options.default
+import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -15,15 +16,16 @@ import loop.api.ParkedIssue
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
+import loop.api.SecretRedactor
 import loop.api.WaitingIssue
-import loop.core.machine.MachineConfig
-import loop.core.machine.MachineLimits
+import loop.core.operator.MachineView
 import loop.core.operator.OperatorStore
 import loop.core.operator.OperatorView
 import loop.core.operator.SequencedEvent
 import loop.core.operator.redacted
 import loop.core.trackers.IssueIdDisplay
 import loop.core.workflow.WorkflowFile
+import loop.mcp.MachineOperatorHandler
 import loop.mcp.OperatorHandler
 import loop.mcp.OperatorMcpServer
 import loop.mcp.ToolReply
@@ -89,7 +91,11 @@ class OperatorCommand(
 class OperatorMcpCommand(
     private val host: Host,
 ) : GuardedCommand("mcp", host) {
-    private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md").default("WORKFLOW.md")
+    private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md")
+    private val all by option(
+        "--all",
+        help = "Serve every project under LOOP_HOME, reading no workflow: each tool takes an optional project",
+    ).flag()
 
     override fun help(context: Context): String = "Serve the operator's read only view of Loop over MCP on stdio"
 
@@ -106,7 +112,11 @@ class OperatorMcpCommand(
     override fun body(scope: RedactorScope) {
         // Before anything is read: an agent must never reach the operator's view, whatever path reached this command.
         if (insideAttempt(host.rawEnv)) fail(OperatorCommand.REFUSED, OperatorCommand.EXIT_IN_ATTEMPT)
-        val project = host.openProject(workflowPath, Access.READ, scope)
+        if (all) {
+            if (workflowPath != null) throw UsageError("--all takes no --workflow, it serves every project under LOOP_HOME")
+            return serveMachine(scope)
+        }
+        val project = host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.READ, scope)
         val projectId = project.projectId
         val files = RunFiles(host.loopHome, projectId)
         val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
@@ -142,7 +152,7 @@ class OperatorMcpCommand(
                                 Triple(
                                     workflows.current(),
                                     if (needs == Needs.NOTHING) RunRead(null, false, null) else runRead(files),
-                                    if (needs == Needs.RUN_OR_UNKNOWN_AND_MACHINE) machineLimits() else null to null,
+                                    if (needs == Needs.RUN_OR_UNKNOWN_AND_MACHINE) readMachineLimits(host.loopHome) else null to null,
                                 )
                             }
                         if (needs == Needs.RUN && run.error != null) {
@@ -196,22 +206,87 @@ class OperatorMcpCommand(
         }
 
     /**
-     * The machine's limits, null without a machine config, and why the config did not read when it did not: the limits
-     * are then the defaults, as in `loop status`, and the reply of `spend_today` says so. It never throws: a failure to
-     * even look for the config is reported the same way, naming the machine config.
+     * `loop operator mcp --all` (op-17): the machine wide server, every project under `LOOP_HOME` from one MCP entry,
+     * over [MachineView]. It reads no `WORKFLOW.md`, so it needs no project and knows no project's budgets: spend is held
+     * against the machine's day budgets. Each call reads the projects and their run files again, so a project that
+     * started since shows. Every string of a reply goes through the redactor of the Keychain values this host reads.
      */
-    private fun machineLimits(): Pair<MachineLimits?, String?> {
-        val file = MachineConfig.file(host.loopHome)
-        val unread = { error: Throwable -> MachineLimits() to "cannot read $file: ${error.sentence()}, the default limits are used" }
-        return try {
-            if (!Files.exists(file)) return null to null
-            MachineConfig.read(host.loopHome).fold(onSuccess = { (it ?: MachineLimits()) to null }, onFailure = unread)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            unread(e)
+    private fun serveMachine(scope: RedactorScope) {
+        val store = machineReadOnlyStore(host.loopHome).getOrElse { fail(it.sentence(), EXIT_STORE) }
+        val redactor = SecretRedactor().also { it.learn(keychainSecrets(host.keychain)) }
+        scope.redactor = redactor
+        val redact: (String) -> String = { redactor.redact(it) }
+        store.use {
+            val handler =
+                object : MachineOperatorHandler {
+                    override suspend fun projects() = machine { ToolReply(redacted(projectList(), redactor).toString()) }
+
+                    override suspend fun status(project: String?) = read(project, { status() }) { status() }
+
+                    override suspend fun waits(project: String?) = read(project, { waits() }) { waits() }
+
+                    override suspend fun spendToday(project: String?) = read(project, { spendToday() }) { spendToday() }
+
+                    override suspend fun timeline(
+                        project: String,
+                        issue: String,
+                    ) = read(project, { error("a timeline is of one project") }) { machine -> timeline(machine.issueId(issue)) }
+
+                    /** The machine view of the moment, its projects and their run files read again, and the machine limits. */
+                    private suspend fun <T> machine(answer: suspend MachineView.() -> T): T {
+                        val view =
+                            withContext(Dispatchers.IO) {
+                                val (limits, error) = readMachineLimits(host.loopHome)
+                                machineProjects(host.loopHome, store).map { projects ->
+                                    MachineView(StoreReads(store), projects, limits, error?.let(redact), Redactor { redact(it) })
+                                }
+                            }
+                        return view.fold(
+                            onSuccess = { it.answer() },
+                            onFailure = { throw StoreUnreadable(it) },
+                        )
+                    }
+
+                    /** One read of every project with [every], or of the one [project] names with [one]. */
+                    private suspend fun read(
+                        project: String?,
+                        every: suspend MachineView.() -> Result<JsonObject>,
+                        one: suspend OperatorView.(MachineView) -> Result<JsonObject>,
+                    ): ToolReply =
+                        try {
+                            machine {
+                                val read =
+                                    if (project == null) {
+                                        every()
+                                    } else {
+                                        val found =
+                                            this.project(project).getOrElse {
+                                                return@machine ToolReply(redact("${it.message}."), isError = true)
+                                            }
+                                        view(found).one(this)
+                                    }
+                                read.fold(
+                                    onSuccess = { ToolReply(redacted(it, redactor).toString()) },
+                                    onFailure = { throw StoreUnreadable(it) },
+                                )
+                            }
+                        } catch (e: StoreUnreadable) {
+                            ToolReply(
+                                redact(
+                                    "cannot read the store at ${host.loopHome.resolve(SqliteEventStore.FILE_NAME)}: ${e.cause.sentence()}.",
+                                ),
+                                isError = true,
+                            )
+                        }
+                }
+            runBlocking { OperatorMcpServer.serve(System.`in`, System.out, host.loopVersion, handler) }
         }
     }
+
+    /** A store read of the machine wide server that failed, its [cause] the store's failure. */
+    private class StoreUnreadable(
+        override val cause: Throwable,
+    ) : Exception(cause)
 
     /**
      * The project's `WORKFLOW.md` as last loaded (op-10): read again when its modification time changed since the last
@@ -265,6 +340,7 @@ class OperatorMcpCommand(
 
     private companion object {
         const val EXIT_STORE = 3
+        const val DEFAULT_WORKFLOW = "WORKFLOW.md"
     }
 }
 

@@ -235,7 +235,17 @@ class OperatorMcpServerTest {
                 listOf("issue_timeline", "projects", "spend_today", "status", "waits"),
                 tools.map { it.getValue("name").jsonPrimitive.content }.sorted(),
             )
-            tools.forEach { assertEquals(true, it["annotations"]?.jsonObject?.get("readOnlyHint")?.jsonPrimitive?.boolean, "$it") }
+            tools.forEach {
+                assertEquals(
+                    true,
+                    it["annotations"]
+                        ?.jsonObject
+                        ?.get("readOnlyHint")
+                        ?.jsonPrimitive
+                        ?.boolean,
+                    "$it",
+                )
+            }
 
             call("projects")
             call("status")

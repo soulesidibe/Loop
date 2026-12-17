@@ -1239,7 +1239,16 @@ class OperatorViewTest {
 
             val projects = spend.getValue("projects").jsonArray.map { it.jsonObject }
             assertEquals(listOf(project.value, other.value), projects.map { it.string("project") })
-            assertEquals(listOf(0.25, 0.5), projects.map { it.getValue("spend").jsonObject.getValue("usd").jsonPrimitive.double })
+            assertEquals(
+                listOf(0.25, 0.5),
+                projects.map {
+                    it
+                        .getValue("spend")
+                        .jsonObject
+                        .getValue("usd")
+                        .jsonPrimitive.double
+                },
+            )
             val machine = spend.getValue("machine").jsonObject
             assertEquals(0.75, machine.getValue("usd").jsonPrimitive.double)
             assertEquals(5.0, machine.getValue("budget_usd").jsonPrimitive.double)

@@ -611,7 +611,11 @@ class Verification(
         val base =
             pinnedSha ?: host.projectCommit(
                 workflow,
-                kind?.config?.delivery?.pullRequest?.base ?: kind?.config?.guards?.base ?: GuardsConfig.DEFAULT_BASE,
+                kind
+                    ?.config
+                    ?.delivery
+                    ?.pullRequest
+                    ?.base ?: kind?.config?.guards?.base ?: GuardsConfig.DEFAULT_BASE,
             ) ?: return null
         val entries =
             try {

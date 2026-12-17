@@ -12,19 +12,17 @@ import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.ResourceLockRows
 import loop.api.RunId
-import loop.core.approvals.ApprovalLog
+import loop.api.SecretRedactor
 import loop.core.approvals.ApprovalRequest
 import loop.core.events.PrintableText
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.operator.AttemptRef
+import loop.core.operator.MachineView
 import loop.core.operator.OperatorView
 import loop.core.operator.RuntimeSnapshot
-import loop.core.operator.SNAPSHOT_KINDS
-import loop.core.operator.runtimeSnapshot
 import loop.core.sandbox.SandboxConfig
 import loop.core.trackers.IssueIdDisplay
-import loop.core.waiting.Waits
 import loop.core.workflow.DeferredSecret
 import loop.core.workflow.SandboxPreflight
 import loop.store.SqliteEventStore
@@ -73,11 +71,16 @@ class StatusCommand(
         "--line",
         help = "Print one short line, for a status line: running, waiting for you and spend today, reading the store only",
     ).flag()
+    private val all by option(
+        "--all",
+        help = "With --line, one line over every project under LOOP_HOME, reading no workflow",
+    ).flag()
 
     override fun help(context: Context): String = "Print what the project's run is doing: running, retrying, waiting and parked issues"
 
     override fun body(scope: RedactorScope) {
-        if (line) return statusLine(scope)
+        if (line) return if (all) machineLine() else statusLine(scope)
+        if (all) throw UsageError("--all is only taken with --line")
         if (liveRuns) return liveRunsCheck()
         // m1-26: only the messages go through the project's redactor; the store is read only and keeps Redactor.NONE.
         val project = host.openProject(workflowPath ?: DEFAULT_WORKFLOW, Access.READ, scope)
@@ -97,7 +100,9 @@ class StatusCommand(
                 RunFiles.Peek.Nothing, is RunFiles.Peek.Gone -> null
             }
         val storeFile = project.storeFile
-        val store = project.store().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        // op-17: a reader creates no Loop home and no store, so before any run there is nothing to read.
+        if (!Files.isRegularFile(storeFile)) return noRunsYet(project, live?.runId)
+        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
         var machine = emptyList<String>()
         var resources = emptyList<String>()
         var approvals = emptyList<String>()
@@ -113,23 +118,22 @@ class StatusCommand(
                             )
                         }
                     resources = resourceLines(workflow.config.resources, locks, projectId, project.ids)
-                    val requests =
-                        store
-                            .eventsOfKinds(projectId, ApprovalLog.KINDS)
-                            .getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
-                    approvals = approvalLines(ApprovalLog.pending(requests.map { it.event }), project.ids, Clock.System.now())
-                    val events = store.eventsOfKinds(projectId, SNAPSHOT_KINDS)
-                    val parked = store.list(projectId)
-                    val waiting = Waits(store, projectId).read()
+                    // op-17: the snapshot and the pending requests are the operator's read model's, as `loop operator mcp` reads them.
                     // m4-10: `loop drain` names the live run in its marker until the run notices it.
                     val drainAsked = live?.let { files.drainRequested(it.runId) } ?: false
-                    runtimeSnapshot(
-                        events.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }.map { it.event },
-                        live?.let { RunId(it.runId) },
-                        parked.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) },
-                        waiting.getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) },
-                        drainAsked,
-                    )
+                    val view =
+                        OperatorView(
+                            StoreReads(store),
+                            projectId,
+                            project.ids,
+                            live?.let { RunId(it.runId) },
+                            workflow.config.budgets,
+                            null,
+                            drainAsked,
+                        )
+                    val read = view.statusRead().getOrElse { fail("cannot read the store at $storeFile: ${it.sentence()}", EXIT_STORE) }
+                    approvals = approvalLines(read.requests, project.ids, Clock.System.now())
+                    read.snapshot
                 }
             }
         echo("Project ${projectId.value}   ${workflow.path}")
@@ -183,6 +187,22 @@ class StatusCommand(
     }
 
     /**
+     * `loop status` before any run (op-17): the project, its sandbox and its rules, then one line saying no run recorded
+     * anything yet. Nothing is created: no Loop home and no store.
+     */
+    private fun noRunsYet(
+        project: OpenedProject,
+        liveRun: String?,
+    ) {
+        echo("Project ${project.projectId.value}   ${project.workflow.path}")
+        echo(liveRun?.let { "Run ${id(it)}" } ?: "No run in progress.")
+        echo(sandboxLine(project.workflow.config.sandbox))
+        rulesetLines(project).forEach { echo(redact(it)) }
+        echo("")
+        echo(redact("No runs yet, there is no store at ${project.storeFile}."))
+    }
+
+    /**
      * `loop status --line` (op-06): the one line of [OperatorView.line] for the Claude Code status line, as `Loop: 1
      * running, 2 waiting for you, $0.25 of $2.00 today`. It reads the store read only, like `loop operator mcp`: a
      * missing store, or one of an older schema, fails with exit 3 and is not created. It reads no tracker and no machine
@@ -211,6 +231,30 @@ class StatusCommand(
                 runBlocking { view.line() }
             }
         echo(redact(read.getOrElse { fail("cannot read the store at ${project.storeFile}: ${it.sentence()}", EXIT_STORE) }))
+    }
+
+    /**
+     * `loop status --line --all` (op-17): one line over every project under `LOOP_HOME`, [MachineView.line], as `Loop, 2
+     * projects: 1 running, 2 waiting for you, $0.25 of $2.00 today`, the spend held against the machine's day budget. It
+     * reads no `WORKFLOW.md` and opens the store read only: a missing store fails with exit 3, as `--line` does.
+     */
+    private fun machineLine() {
+        if (liveRuns || fullIds || workflowPath != null) {
+            throw UsageError("--line --all takes no workflow, no --live-runs and no --full-ids, it reads every project under LOOP_HOME")
+        }
+        val redactor = SecretRedactor().also { it.learn(keychainSecrets(host.keychain)) }
+        val store = machineReadOnlyStore(host.loopHome).getOrElse { fail(redactor.redact(it.sentence()), EXIT_STORE) }
+        val read =
+            store.use {
+                runBlocking {
+                    val (limits, error) = readMachineLimits(host.loopHome)
+                    machineProjects(host.loopHome, store).mapCatching { projects ->
+                        MachineView(StoreReads(store), projects, limits, error, redactor).line().getOrThrow()
+                    }
+                }
+            }
+        val file = host.loopHome.resolve(SqliteEventStore.FILE_NAME)
+        echo(redactor.redact(read.getOrElse { fail(redactor.redact("cannot read the store at $file: ${it.sentence()}"), EXIT_STORE) }))
     }
 
     private fun runCatchingIo(peek: () -> RunFiles.Peek): RunFiles.Peek =
