@@ -695,9 +695,11 @@ class Orchestrator(
     /**
      * The waits of the project (m2-04, m2-24, m2-26, bl-79): a waiting issue is never dispatched and its retries never
      * fire, whatever its tracker state. The store is read once per tick. A merge check holds an agent slot like an
-     * attempt, and at most one runs per project, so two issues never invalidate each other's check.
+     * attempt, and at most one runs per project, so two issues never invalidate each other's check. A wait that ends or
+     * is replaced hands the comments it read to the request channel (op-11), so a comment a wait decided with in the tick
+     * it ended is never read as a request's reply, even when its decision event was lost.
      */
-    private val waits = Waits(waiting, projectId)
+    private val waits = Waits(waiting, projectId) { wait -> requestComments?.learnRead(wait.commentsRead + wait.ownComments) }
 
     /**
      * bl-188: every verification build and merge check build passes here first, an attempt's, a merge check's and a

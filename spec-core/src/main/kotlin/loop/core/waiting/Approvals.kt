@@ -98,7 +98,9 @@ object Approvals {
         val decision = waits.approve(wait.issueId, by, at, comment).getOrElse { return Result.failure(it) }
         val approved = (decision as? Waits.Decision.Written)?.wait as? Wait.Approval
         if (approved == null) {
-            val refused = decision.wait?.let { refusal(it, state) } ?: Refusal(Refusal.Kind.NOT_WAITING, NOT_WAITING)
+            val refused =
+                decision.wait?.let { refusal(it, state) ?: Refusal(Refusal.Kind.NOT_WAITING, EARLIER_WAIT) }
+                    ?: Refusal(Refusal.Kind.NOT_WAITING, NOT_WAITING)
             return Result.success(Given.Refused(refused, lost = true))
         }
         record(approved, ApprovalGiven, mapOf(Delivery.BY to by, Delivery.TO to to(approved)) + via)

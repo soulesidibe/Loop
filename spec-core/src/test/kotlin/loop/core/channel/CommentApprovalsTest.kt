@@ -109,12 +109,15 @@ class CommentApprovalsTest {
 
     private val approvals = approvals()
 
-    private fun approval(pullRequest: String? = null): Wait.Approval =
+    private fun approval(
+        pullRequest: String? = null,
+        attempt: String = "a1",
+    ): Wait.Approval =
         Wait.approval(
             project,
             "27",
             "#27",
-            AttemptId("a1"),
+            AttemptId(attempt),
             RunId("r1"),
             github,
             to = "review",
@@ -620,6 +623,26 @@ class CommentApprovalsTest {
                 posted.single(),
             )
             assertEquals("Use Save.", current().sentBackReason)
+        }
+
+    @Test
+    fun `op-11 an approval or a send back read for an earlier wait of the issue says so, and changes nothing`() =
+        runTest {
+            for (text in listOf("loop: looks good, merge it", "loop: rename the button first")) {
+                posted.clear()
+                val read = stored(approval().anchored(anchor))
+                stored(approval(attempt = "a2").anchored(anchor))
+
+                assertNull(approvals.read(read, thread(comment(101, text)), null, approvers = null, state = "in_progress"))
+
+                assertTrue(
+                    posted.single().startsWith("Loop did not act on comment 101 by octocat: it was written for an earlier wait. Nothing changed."),
+                    posted.single(),
+                )
+                assertFalse(current().approved, text)
+                assertFalse(current().sentBack, text)
+                assertEquals(AttemptId("a2"), current().attemptId)
+            }
         }
 
     @Test

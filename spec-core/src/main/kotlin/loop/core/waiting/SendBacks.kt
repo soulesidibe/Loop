@@ -134,7 +134,7 @@ object SendBacks {
         val decision = waits.sendBack(issueId, by, trimmed, at, comment).getOrElse { return Result.failure(it) }
         val sent = (decision as? Waits.Decision.Written)?.wait as? Wait.Approval
         if (sent == null) {
-            val refused = decision.wait?.let { refusal(it) } ?: Refusal(Kind.NotWaiting, NOT_WAITING)
+            val refused = decision.wait?.let { refusal(it) ?: Refusal(Kind.NotWaiting, EARLIER_WAIT) } ?: Refusal(Kind.NotWaiting, NOT_WAITING)
             return Result.success(Given.Refused(refused, lost = true))
         }
         record(sent, SentBack, mapOf(Delivery.BY to by, Delivery.REASON to sent.sentBackReason.orEmpty()) + via)

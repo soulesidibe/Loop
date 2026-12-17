@@ -35,10 +35,21 @@ class UnsentReplies(
         warn: (String) -> Unit,
     ): Result<PostedComment?> = send(Unsent(text, post, warn))
 
-    /** Posts each reply that failed before, in order, one try more each. */
+    /**
+     * Posts each reply that failed before, in order, one try more each. Taken off the queue one at a time (op-11), so a
+     * cancel keeps the replies not tried yet; the one whose post a cancel stopped is put back too.
+     */
     suspend fun retry() {
-        val due = generateSequence { queue.poll() }.toList()
-        due.forEach { send(it) }
+        repeat(queue.size) {
+            val reply = queue.poll() ?: return
+            try {
+                send(reply)
+            } catch (e: CancellationException) {
+                reply.tries--
+                queue += reply
+                throw e
+            }
+        }
     }
 
     private suspend fun send(reply: Unsent): Result<PostedComment?> {
