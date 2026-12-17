@@ -1,10 +1,13 @@
 package loop.core.orchestrator
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.CommentThread
+import loop.api.EventSink
+import loop.api.RecordedEvent
 import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.Redactor
@@ -27,12 +30,14 @@ import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
+import loop.core.workspace.HookName
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -63,7 +68,10 @@ class RequestCommentsOrchestratorTest {
         tracker.posts = { PostedComment((next++).toString(), github) }
     }
 
-    private fun workflow(comments: Boolean): WorkflowFile =
+    private fun workflow(
+        comments: Boolean,
+        hooks: HooksConfig = HooksConfig(),
+    ): WorkflowFile =
         WorkflowFile(
             path = root.resolve("WORKFLOW.md"),
             trackerKind = "files",
@@ -79,18 +87,24 @@ class RequestCommentsOrchestratorTest {
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1, maxRetryBackoffMs = 1000),
                     channel = ChannelConfig(comments = comments),
+                    hooks = hooks,
                 ),
         )
 
-    private fun TestScope.orchestrator(comments: Boolean = true): Orchestrator {
+    private fun TestScope.orchestrator(
+        comments: Boolean = true,
+        hooks: HooksConfig = HooksConfig(),
+        recordTo: EventSink = sink,
+        out: (String) -> Unit = {},
+    ): Orchestrator {
         val clock = SchedulerClock(testScheduler)
-        val workflow = workflow(comments)
+        val workflow = workflow(comments, hooks)
         return Orchestrator(
             workflow = workflow,
             tracker = tracker,
             runner = FakeRunner(),
-            sink = sink,
-            log = KeyValueLog(out = {}, clock = clock, redactor = Redactor.NONE),
+            sink = recordTo,
+            log = KeyValueLog(out = out, clock = clock, redactor = Redactor.NONE),
             clock = clock,
             workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(), FakeHookRunner()),
             newId = { "a1" },
@@ -181,5 +195,35 @@ class RequestCommentsOrchestratorTest {
 
             assertEquals(emptyList(), tracker.comments)
             assertTrue(ApprovalLog.requests(sink.events).single().pending)
+        }
+
+    @Test
+    fun `op-11 a notice that fails while the anchor is being recorded leaves one anchor, recorded, and no second post`() =
+        runTest {
+            // The anchor's record waits until the notice has failed, as a slow store would.
+            val noticeFailed = CompletableDeferred<Unit>()
+            val slow =
+                object : EventSink {
+                    override suspend fun record(event: RecordedEvent): Result<Unit> {
+                        if (event.kind == ApprovalRequestAnchored.name) noticeFailed.await()
+                        return sink.record(event)
+                    }
+                }
+            // The notice fails once its hook ran, the anchor posted by then and not recorded: a log that cannot be written.
+            val breaking: (String) -> Unit = { line ->
+                if (HookName.ON_HUMAN_NEEDED.id in line && tracker.comments.isNotEmpty()) {
+                    noticeFailed.complete(Unit)
+                    throw IllegalStateException("the log cannot be written")
+                }
+            }
+            val orchestrator = orchestrator(hooks = HooksConfig(onHumanNeeded = "exit 3"), recordTo = slow, out = breaking)
+            val request = asked(SchedulerClock(testScheduler).now())
+
+            assertFailsWith<IllegalStateException> { orchestrator.approvalRequested(request) }
+
+            assertEquals(1, tracker.comments.size, tracker.comments.toString())
+            assertEquals("200", sink.events.single { it.kind == ApprovalRequestAnchored.name }.data[Comments.COMMENT_ID])
+            orchestrator.tick()
+            assertEquals(1, tracker.comments.size, "never posted a second time")
         }
 }
