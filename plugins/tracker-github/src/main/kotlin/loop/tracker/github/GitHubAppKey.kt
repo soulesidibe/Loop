@@ -3,6 +3,7 @@ package loop.tracker.github
 import java.io.ByteArrayOutputStream
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.InvalidKeySpecException
@@ -45,6 +46,14 @@ class GitHubAppKey private constructor(
     override fun equals(other: Any?): Boolean = other is GitHubAppKey && other.key.encoded.contentEquals(key.encoded)
 
     override fun hashCode(): Int = key.encoded.contentHashCode()
+
+    /** op-14: the SHA-256 of the key's encoded bytes, in hex, what tells two keys apart where a 32 bit hash could not. */
+    internal val digest: String by lazy {
+        MessageDigest
+            .getInstance("SHA-256")
+            .digest(key.encoded)
+            .joinToString("") { "%02x".format(it) }
+    }
 
     override fun toString(): String = "GitHubAppKey(RSA)"
 

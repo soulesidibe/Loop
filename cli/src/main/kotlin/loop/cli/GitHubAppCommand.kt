@@ -127,7 +127,8 @@ class GitHubAppCreateCommand(
             name?.trim()?.also { written -> GitHubAppManifest.nameProblem(written)?.let { fail(it) } }
                 ?: (madeIn ?: owner)?.let(GitHubAppManifest::defaultName)
         val keychain = keychainReady()
-        if (!keychain) keyFolderReady()
+        // op-14: on macOS too, since a key the keychain file does not take after all goes to a file.
+        keyFolderReady()
         val callback =
             try {
                 ManifestCallback.open(port)
@@ -339,7 +340,7 @@ class GitHubAppCreateCommand(
                 }
                 is Stored.InFile -> {
                     echo("Saved its private key to ${stored.file}, which only you can read. Give it to Loop with:")
-                    echo("  export $KEY_VARIABLE=\"$(cat ${stored.file})\"")
+                    echo("  export $KEY_VARIABLE=\"$(cat ${doubleQuoted(stored.file.toString())})\"")
                     "$$KEY_VARIABLE"
                 }
             }
@@ -413,6 +414,14 @@ class GitHubAppCreateCommand(
     }
 
     companion object {
+        /**
+         * op-14: [text] in double quotes for a POSIX shell, its `\`, `"`, `$` and backquote escaped, so a key file path with
+         * a space reads as one word inside the printed `$(cat ...)`.
+         */
+        internal fun doubleQuoted(text: String): String = "\"" + text.replace(SHELL_SPECIAL) { "\\" + it.value } + "\""
+
+        private val SHELL_SPECIAL = Regex("""[\\"$`]""")
+
         /** How long Loop waits for GitHub to send the browser back. GitHub's code works for an hour. */
         val DEFAULT_TIMEOUT: Duration = 10.minutes
 

@@ -79,7 +79,11 @@ class MachineLimitsCommandTest {
                 fail("the four agents never ended\n$lines\n${runs.joinToString("\n") { it.stdoutSoFar() }}")
             }
             assertEquals(1, peak(lines), "at most one agent at a time on the machine: $lines")
-            assertEquals(setOf("a-1", "a-2", "b-1", "b-2"), lines.filter { it.startsWith("end ") }.map { it.removePrefix("end ") }.toSet())
+            assertEquals(
+                setOf("a-1", "a-2", "b-1", "b-2"),
+                lines.filter { it.startsWith("end ") }.map { it.removePrefix("end ") }.toSet(),
+                "every issue ends once: $lines\n${runs.joinToString("\n") { it.stderrSoFar() }}",
+            )
             // Every slot is deleted at its attempt end.
             val slotsDeadline = System.nanoTime() + WAIT_NANOS
             while (System.nanoTime() < slotsDeadline && first.query("SELECT holder FROM machine_slots").isNotEmpty()) Thread.sleep(POLL_MS)
