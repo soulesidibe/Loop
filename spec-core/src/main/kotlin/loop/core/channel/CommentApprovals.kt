@@ -225,7 +225,7 @@ class CommentApprovals(
                 given.wait
             }
             is Approvals.Given.Refused ->
-                refused(wait, comment, reasonOf(given.refusal.kind), "the result ${given.refusal.reason}", given.lost)
+                refused(wait, comment, reasonOf(given.refusal.kind), CommentAnswers.clause("the result", given.refusal.reason), given.lost)
         }
     }
 
@@ -273,7 +273,7 @@ class CommentApprovals(
                 val said =
                     when (given.refusal.kind) {
                         SendBacks.Kind.Empty, SendBacks.Kind.TooLong -> given.refusal.message
-                        else -> "the result ${given.refusal.message}"
+                        else -> CommentAnswers.clause("the result", given.refusal.message)
                     }
                 if (!given.lost) return ignore(wait, comment, kind, refusedReply(comment, said))
                 refused(wait, comment, kind, said, lost = true)

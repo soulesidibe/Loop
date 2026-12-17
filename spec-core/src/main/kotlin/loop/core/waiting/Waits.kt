@@ -9,6 +9,13 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Instant
 
 /**
+ * The refusal of a decision the store did not write because the comment that made it was read for an earlier wait of
+ * the issue (op-11): the store holds a newer wait, open to a decision, which the comment was not written for. A whole
+ * clause, its subject the comment.
+ */
+const val EARLIER_WAIT: String = "it was written for an earlier wait"
+
+/**
  * The waits of one project (m2-04, m2-24, m2-26, m4-31): the `Waiting(verify | approval | merge | ask)` records in the [store]
  * and their transitions, with the copy in memory that decides for this process. Built per project from the store,
  * so the orchestrator, `loop approve`, `loop answer`, `loop send-back` and `loop status` share it (ADR 0001); it does not do the work a wait waits
@@ -23,6 +30,11 @@ import kotlin.time.Instant
 class Waits(
     private val store: WaitingIssues,
     private val projectId: ProjectId,
+    /**
+     * Told of each wait this object's memory lets go of or replaces (op-11), the store's new read included, so the
+     * comments it read are known after it ended, even when its decision event was not recorded.
+     */
+    private val left: (Wait) -> Unit = {},
 ) {
     /** What each issue waits for in this process, by issue id. */
     private val held = mutableMapOf<String, WaitReason>()
@@ -56,6 +68,7 @@ class Waits(
      */
     suspend fun read(): Result<List<Wait>> {
         val read = guarded { store.waitingIssues(projectId) }.map { records -> records.map(Wait::of) }
+        if (read.isSuccess) stored.values.forEach(left)
         stored = LinkedHashMap()
         read.getOrNull()?.forEach { wait ->
             stored[wait.issueId] = wait
@@ -105,7 +118,7 @@ class Waits(
      */
     suspend fun save(wait: Wait): Result<Unit> {
         val written = guarded { store.startWaiting(wait.toRecord()) }
-        if (written.isSuccess) stored[wait.issueId] = wait
+        if (written.isSuccess) keep(wait.issueId, wait)
         hold(wait)
         return written
     }
@@ -113,7 +126,7 @@ class Waits(
     /** Removes the wait of [wait]'s issue from the store, then lets the issue go, removed or not. The removal's failure. */
     suspend fun end(wait: Wait): Result<Unit> {
         val ended = guarded { store.endWaiting(projectId, wait.issueId) }
-        if (ended.isSuccess) stored -= wait.issueId
+        if (ended.isSuccess) drop(wait.issueId)
         held -= wait.issueId
         return ended
     }
@@ -129,17 +142,17 @@ class Waits(
         guarded { store.endUndecidedApproval(projectId, wait.issueId) }.map { record ->
             val found = record?.let(Wait::of)
             if (found is Wait.Approval && (found.approved || found.sentBack)) {
-                stored[wait.issueId] = found
+                keep(wait.issueId, found)
                 hold(found)
                 return@map false
             }
             if (found == null || found is Wait.Approval) {
-                stored -= wait.issueId
+                drop(wait.issueId)
                 held -= wait.issueId
                 return@map true
             }
             // Another reason now, such as a merge wait: it is not this wait any more, so it is kept.
-            stored[wait.issueId] = found
+            keep(wait.issueId, found)
             hold(found)
             false
         }
@@ -197,17 +210,30 @@ class Waits(
             false
         }
 
+    /** Puts [wait] in [current] for [issueId], telling [left] of the wait it replaces. */
+    private fun keep(
+        issueId: String,
+        wait: Wait,
+    ) {
+        stored.put(issueId, wait)?.takeIf { it != wait }?.let(left)
+    }
+
+    /** Takes the wait of [issueId] out of [current], telling [left] of it. */
+    private fun drop(issueId: String) {
+        stored.remove(issueId)?.let(left)
+    }
+
     /** Takes [found], the wait the store holds for [issueId] now, null for none, into [current] and memory. */
     private fun adopt(
         issueId: String,
         found: Wait?,
     ) {
         if (found == null) {
-            stored -= issueId
+            drop(issueId)
             held -= issueId
             return
         }
-        stored[issueId] = found
+        keep(issueId, found)
         hold(found)
     }
 

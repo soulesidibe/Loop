@@ -675,6 +675,22 @@ class WaitsTest {
         }
 
     @Test
+    fun `op-11 a wait that ends in the tick its comment decided it hands the comments it read on, before any next read`() =
+        runTest {
+            val store = FakeWaitingIssues()
+            val learned = mutableListOf<Set<String>>()
+            val waits = Waits(store, project) { learned += it.commentsRead }
+            waits.save(Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, "review", "fp", state = "todo"))
+            learned.clear()
+
+            waits.approve("id-1", "soule", later, ReadComment("101", since, AttemptId("a1"))).getOrThrow()
+            waits.end(waits.current().single()).getOrThrow()
+
+            assertEquals(setOf("101"), learned.last(), learned.toString())
+            assertEquals(emptyList(), waits.current())
+        }
+
+    @Test
     fun `op-11 a decision the store refuses leaves memory as the store holds it, the comment unread`() =
         runTest {
             val store = FakeWaitingIssues()

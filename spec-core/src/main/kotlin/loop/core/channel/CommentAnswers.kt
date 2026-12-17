@@ -11,6 +11,7 @@ import loop.core.events.Comments
 import loop.core.events.EventDefinition
 import loop.core.events.Tracker
 import loop.core.waiting.Answers
+import loop.core.waiting.EARLIER_WAIT
 import loop.core.waiting.Asks
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
@@ -172,7 +173,7 @@ class CommentAnswers(
                 // The store holds another wait now, a loop answer committed since for one: recorded, replied, and the loop
                 // stops, since the wait reads no more comments.
                 recordIgnored(wait, comment, reasonOf(given.refusal))
-                reply(wait, refusedReply(comment, "the issue ${given.refusal.reason}"))
+                reply(wait, refusedReply(comment, clause("the issue", given.refusal.reason)))
                 null
             }
         }
@@ -322,6 +323,15 @@ class CommentAnswers(
             "it names approval request $id, which is already answered or not open to a reply here, " +
                 "or no request of this issue, " +
                 "and a reply to a request never $does"
+
+        /**
+         * The clause of a refusal reply for [reason], a predicate of [subject] such as `is already answered`, or
+         * [EARLIER_WAIT], a clause of its own (op-11).
+         */
+        internal fun clause(
+            subject: String,
+            reason: String,
+        ): String = if (reason == EARLIER_WAIT) reason else "$subject $reason"
 
         /** True when [login] is one of [approvers], compared case insensitively as GitHub does. */
         fun isApprover(

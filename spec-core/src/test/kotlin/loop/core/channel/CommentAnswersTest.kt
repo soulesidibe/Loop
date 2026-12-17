@@ -444,6 +444,29 @@ class CommentAnswersTest {
         }
 
     @Test
+    fun `op-11 an answer read for an earlier wait of the issue says so, and changes nothing`() =
+        runTest {
+            val read = stored(wait())
+            val newer =
+                stored(
+                    Wait
+                        .ask(project, "26", "#26", AttemptId("a2"), RunId("r1"), github + 1.hours, "in_progress", "product")
+                        .asking("Question for a human (product): Which colour?")
+                        .anchored(anchor),
+                )
+
+            assertNull(answers.read(read, thread(comment(101, "loop: use the second option")), approvers = null))
+
+            assertEquals(
+                "Loop did not take comment 101 by octocat as the answer: it was written for an earlier wait. Nothing changed. " +
+                    "Answer with a new comment that starts with loop:",
+                posted.single(),
+            )
+            assertFalse(current().answered)
+            assertEquals(newer.attemptId, current().attemptId)
+        }
+
+    @Test
     fun `op-11 a store write that fails leaves the answering comment unread, and the next tick answers with it`() =
         runTest {
             stored(wait())

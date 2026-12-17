@@ -103,7 +103,7 @@ object Answers {
         val decision = waits.answer(issueId, by, trimmed, at, comment).getOrElse { return Result.failure(it) }
         val wait = (decision as? Waits.Decision.Written)?.wait as? Wait.Ask
         if (wait == null) {
-            val reason = decision.wait?.let { refusal(it) } ?: "is not waiting for an answer"
+            val reason = decision.wait?.let { refusal(it) ?: EARLIER_WAIT } ?: "is not waiting for an answer"
             return Result.success(Given.Refused(Refusal(Refusal.Kind.NOT_WAITING, reason), lost = true))
         }
         record(wait, QuestionAnswered, mapOf(Tracker.BY to by, Tracker.CHARS to trimmed.length.toString()) + via)
