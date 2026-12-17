@@ -274,6 +274,9 @@ class GitHubTracker(
             override suspend fun tokenOwner(): Result<String> = catching { owner() }
 
             override val postsAsBot: Boolean = settings.app != null
+
+            override suspend fun author(): Result<String> =
+                if (settings.app == null) tokenOwner() else catching { client.botLogin() ?: owner() }
         }
     }
 

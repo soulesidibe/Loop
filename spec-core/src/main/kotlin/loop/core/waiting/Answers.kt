@@ -1,7 +1,7 @@
 package loop.core.waiting
 
 import loop.api.HumanTouch
-import loop.api.WaitingIssue
+import loop.api.ReadComment
 import loop.core.events.EventDefinition
 import loop.core.events.HumanTouched
 import loop.core.events.QuestionAnswered
@@ -59,8 +59,13 @@ object Answers {
             val wait: Wait.Ask,
         ) : Given
 
+        /**
+         * [lost] is true when the store refused the write (op-11): the wait was answered since it was read, by another
+         * process too, or the issue waits for something else or for nothing. False for an answer [check] refused.
+         */
         data class Refused(
             val refusal: Refusal,
+            val lost: Boolean = false,
         ) : Given
     }
 
@@ -81,6 +86,7 @@ object Answers {
      * then records `question_answered`, with [via] added to its data, and the `human_touch` of the answer through
      * [record], under the attempt that asked. A wait that is not an ask wait, or that another answer won, is refused with
      * nothing changed. A store that cannot be written is a failure; null from [waits] means the issue does not wait.
+     * [comment], the comment that gave the answer (op-11), is read in the same store write, and only then.
      */
     suspend fun give(
         waits: Waits,
@@ -89,17 +95,17 @@ object Answers {
         answer: String,
         at: Instant,
         via: Map<String, String> = emptyMap(),
+        comment: ReadComment? = null,
         record: suspend (Wait.Ask, EventDefinition, Map<String, String>) -> Unit,
     ): Result<Given> {
         check(answer)?.let { return Result.success(Given.Refused(it)) }
         val trimmed = answer.trim()
-        val written = waits.answer(issueId, by, trimmed, at).getOrElse { return Result.failure(it) }
-        val ours = written is Wait.Ask && written.toRecord().data[WaitingIssue.ANSWERED_AT] == at.toString()
-        if (written == null || !ours) {
-            val reason = written?.let { refusal(it) } ?: "is not waiting for an answer"
-            return Result.success(Given.Refused(Refusal(Refusal.Kind.NOT_WAITING, reason)))
+        val decision = waits.answer(issueId, by, trimmed, at, comment).getOrElse { return Result.failure(it) }
+        val wait = (decision as? Waits.Decision.Written)?.wait as? Wait.Ask
+        if (wait == null) {
+            val reason = decision.wait?.let { refusal(it) ?: EARLIER_WAIT } ?: "is not waiting for an answer"
+            return Result.success(Given.Refused(Refusal(Refusal.Kind.NOT_WAITING, reason), lost = true))
         }
-        val wait: Wait.Ask = written
         record(wait, QuestionAnswered, mapOf(Tracker.BY to by, Tracker.CHARS to trimmed.length.toString()) + via)
         // An answer is a human touch, counted by the next ledger row of the issue (m2-19).
         record(wait, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.ANSWER))

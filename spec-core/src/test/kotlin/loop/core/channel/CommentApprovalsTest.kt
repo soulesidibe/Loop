@@ -21,6 +21,7 @@ import loop.core.events.Tracker
 import loop.core.orchestrator.FakeWaitingIssues
 import loop.core.verify.DiffEntry
 import loop.core.waiting.DiffScale
+import loop.core.waiting.SendBacks
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
 import java.io.IOException
@@ -72,11 +73,23 @@ class CommentApprovalsTest {
     /** The comments Loop posted, as GitHub would list them after: with the marker, by the token's owner. */
     private val ownThread = mutableListOf<ThreadComment>()
 
+    /** A failure each record of the channel gives, none when null (op-11). */
+    private var recordFailure: Exception? = null
+
+    /** The warnings the channel logged. */
+    private val warned = mutableListOf<String>()
+
+    /** The replies whose post failed, kept across the channels built in a test as the orchestrator keeps them (op-11). */
+    private val replies = UnsentReplies()
+
     private fun approvals(approvers: List<String>? = null) =
         CommentApprovals(
             waits = waits,
             clock = clock,
-            record = { _, definition, data -> recorded += definition to data },
+            record = { _, definition, data ->
+                recorded += definition to data
+                recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+            },
             post = { _, text ->
                 postFailure?.let { Result.failure(it) } ?: run {
                     posted += text
@@ -92,6 +105,8 @@ class CommentApprovalsTest {
             },
             to = { it.to.orEmpty() },
             approvers = approvers,
+            warn = { _, reason -> warned += reason },
+            replies = replies,
         )
 
     private val approvals = approvals()
@@ -99,12 +114,13 @@ class CommentApprovalsTest {
     private fun approval(
         pullRequest: String? = null,
         diff: DiffScale? = null,
+        attempt: String = "a1",
     ): Wait.Approval =
         Wait.approval(
             project,
             "27",
             "#27",
-            AttemptId("a1"),
+            AttemptId(attempt),
             RunId("r1"),
             github,
             to = "review",
@@ -277,7 +293,9 @@ class CommentApprovalsTest {
     fun `a comment another reader claims, a reply to a mid run request on the issue, is skipped, not read nor recorded`() =
         runTest {
             stored(approval().anchored(anchor))
-            val claimed: suspend (ThreadComment) -> Boolean = { it.text.contains("approve 3f9a1c2e") }
+            val claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { comment, _ ->
+                if (comment.text.contains("approve 3f9a1c2e")) RequestClaim.Skip else RequestClaim.None
+            }
             val issue = thread(comment(101, "loop: approve 3f9a1c2e"))
 
             approvals.read(current(), issue, null, approvers = null, state = "in_progress", claimed = claimed)
@@ -389,7 +407,13 @@ class CommentApprovalsTest {
             assertEquals(3, asked.size)
             assertEquals(3, posted.size)
             assertTrue(posted.all { it.contains("as a remark and did nothing") }, posted.toString())
-            assertTrue(recorded.isEmpty())
+            // op-11: each remark is recorded, so the channel of the mid run requests never reads it once the wait ends.
+            assertEquals(listOf("108", "109", "110"), recorded.map { it.second[Comments.COMMENT_ID] })
+            assertTrue(
+                recorded.all { it.first == CommentIgnored && it.second[Tracker.REASON] == CommentIgnored.REMARK },
+                recorded.toString(),
+            )
+            assertEquals(0, wait.commentsIgnored, "a remark does not count toward the cap of strangers")
         }
 
     @Test
@@ -549,7 +573,7 @@ class CommentApprovalsTest {
             approvals(listOf("alice", "bob")).anchor(current())
 
             assertTrue(
-                posted.single().endsWith(
+                posted.single().withoutMarker().endsWith(
                     "or on its pull request with a comment that starts with loop:, for example " +
                         "loop: looks good, merge it. To send it back, say what to change, for example loop: rename the button first. " +
                         "Only the comments of the approvers written after this one count, and Loop replies when it reads one.\n\n" +
@@ -557,6 +581,206 @@ class CommentApprovalsTest {
                 ),
                 posted.single(),
             )
+        }
+
+    @Test
+    fun `op-11 a store write that fails leaves the approving comment unread, and the next tick approves with it`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            store.writeFailure = IOException("the disk is full")
+
+            assertNull(read(thread(comment(101, "loop: looks good, merge it"))))
+
+            store.writeFailure = null
+            assertFalse(current().approved)
+            assertEquals(emptySet(), current().commentsRead, "the comment that approves is read only with the approval")
+            assertEquals(emptyList(), events(ApprovalGiven))
+
+            read(thread(comment(101, "loop: looks good, merge it")))
+
+            assertTrue(current().approved)
+            assertEquals(setOf("101"), current().commentsRead, "read in the same write as the approval")
+            assertEquals(1, events(ApprovalGiven).size)
+        }
+
+    @Test
+    fun `op-11 a send back the store refuses since the read stops the loop with a whole sentence`() =
+        runTest {
+            val read = stored(approval().anchored(anchor))
+            waits.sendBack("27", "soule", "Use Save.", host).getOrThrow()
+
+            val after =
+                approvals.read(
+                    read,
+                    thread(comment(101, "loop: rename the button first"), comment(102, "loop: looks good, merge it")),
+                    null,
+                    approvers = null,
+                    state = "in_progress",
+                )
+
+            assertNull(after)
+            assertEquals(listOf("rename the button first"), asked)
+            assertTrue(
+                posted.single().startsWith(
+                    "Loop did not act on comment 101 by octocat: the result is already sent back, Loop dispatches it with the first reason.",
+                ),
+                posted.single(),
+            )
+            assertEquals("Use Save.", current().sentBackReason)
+        }
+
+    @Test
+    fun `op-11 an approval or a send back read for an earlier wait of the issue says so, and changes nothing`() =
+        runTest {
+            for (text in listOf("loop: looks good, merge it", "loop: rename the button first")) {
+                posted.clear()
+                val read = stored(approval().anchored(anchor))
+                stored(approval(attempt = "a2").anchored(anchor))
+
+                assertNull(approvals.read(read, thread(comment(101, text)), null, approvers = null, state = "in_progress"))
+
+                assertTrue(
+                    posted.single().startsWith(
+                        "Loop did not act on comment 101 by octocat: it was written for an earlier wait. Nothing changed.",
+                    ),
+                    posted.single(),
+                )
+                assertFalse(current().approved, text)
+                assertFalse(current().sentBack, text)
+                assertEquals(AttemptId("a2"), current().attemptId)
+            }
+        }
+
+    @Test
+    fun `op-11 a reason over the cap is refused, read once, and the next comment still decides`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            val long = "x".repeat(SendBacks.MAX_CHARS + 1)
+            answers[long] = ApprovalReading.Decision.SendBack
+
+            read(thread(comment(101, "loop: $long"), comment(102, "loop: looks good, merge it")))
+
+            assertTrue(current().approved)
+            assertFalse(current().sentBack)
+            assertEquals(setOf("101", "102"), current().commentsRead)
+            assertTrue(
+                posted.first().startsWith(
+                    "Loop did not act on comment 101 by octocat: the reason is ${SendBacks.MAX_CHARS + 1} characters, over the limit of " +
+                        "${SendBacks.MAX_CHARS}. Nothing changed.",
+                ),
+                posted.first(),
+            )
+            assertEquals(listOf(CommentIgnored.TOO_LONG), events(CommentIgnored).map { it[Tracker.REASON] })
+        }
+
+    @Test
+    fun `op-11 a pull request comment is asked about as one off the issue, which no open request claims`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+            val claims = mutableListOf<Pair<String, Boolean>>()
+            val claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { comment, onIssue ->
+                claims += comment.id to onIssue
+                if (onIssue) RequestClaim.Skip else RequestClaim.None
+            }
+
+            approvals.read(
+                current(),
+                thread(comment(101, "loop: approve 3f9a1c2e")),
+                thread(comment(102, "loop: looks good, merge it"), own = false),
+                approvers = null,
+                state = "in_progress",
+                claimed = claimed,
+            )
+
+            assertEquals(listOf("101" to true, "102" to false), claims)
+            assertTrue(current().approved)
+            assertEquals(setOf("102"), current().commentsRead)
+        }
+
+    @Test
+    fun `op-11 a reply that names a closed request is never shown to the reader, is read and replied to once`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+            val claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { comment, _ ->
+                if (comment.text.contains("3f9a1c2e")) RequestClaim.Closed("3f9a1c2e") else RequestClaim.None
+            }
+            val issue = thread(comment(101, "loop: approve 3f9a1c2e"))
+            val pullRequest = thread(comment(102, "loop: deny 3f9a1c2e too risky"), own = false)
+
+            approvals.read(current(), issue, pullRequest, approvers = null, state = "in_progress", claimed = claimed)
+            approvals.read(current(), issue, pullRequest, approvers = null, state = "in_progress", claimed = claimed)
+
+            assertFalse(current().approved)
+            assertFalse(current().sentBack)
+            assertEquals(emptyList(), asked)
+            assertEquals(setOf("101", "102"), current().commentsRead)
+            assertEquals(2, posted.size, posted.toString())
+            posted.forEach { assertTrue(it.contains("approval request 3f9a1c2e, which is already answered, not open"), it) }
+            assertEquals(listOf(CommentIgnored.NOT_WAITING, CommentIgnored.NOT_WAITING), events(CommentIgnored).map { it[Tracker.REASON] })
+        }
+
+    @Test
+    fun `op-11 a stranger's reply is never asked about as a request's, the approver check runs first`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            val claims = mutableListOf<String>()
+            val claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { comment, _ ->
+                claims += comment.id
+                RequestClaim.Skip
+            }
+            val flood = (1..25).map { comment(100L + it, "loop: approve 3f9a1c2e", author = "mallory", minutes = it) }
+
+            approvals.read(current(), thread(*flood.toTypedArray()), null, approvers = null, state = "in_progress", claimed = claimed)
+            approvals.read(current(), thread(*flood.toTypedArray()), null, approvers = null, state = "in_progress", claimed = claimed)
+
+            assertEquals(emptyList(), claims)
+        }
+
+    @Test
+    fun `op-11 an ignored comment whose record fails is logged`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            recordFailure = IOException("disk full")
+
+            read(thread(comment(101, "loop: approve", editedAfter = 1)))
+
+            assertTrue(warned.any { it.contains("cannot record comment 101 as ignored") && it.contains("disk full") }, warned.toString())
+            assertEquals(1, posted.size)
+        }
+
+    @Test
+    fun `op-11 a reply whose post fails is posted again on the next ticks, three tries in all`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            postFailure = IOException("GitHub is down")
+
+            read(thread(comment(101, "loop: approve", editedAfter = 1)))
+            assertEquals(1, replies.size)
+            replies.retry()
+            assertEquals(1, replies.size)
+            replies.retry()
+            assertEquals(0, replies.size)
+            assertTrue(warned.any { it.contains("given up after 3 tries") }, warned.toString())
+
+            stored(approval().anchored(anchor))
+            read(thread(comment(102, "loop: approve", editedAfter = 1)))
+            postFailure = null
+            replies.retry()
+            assertEquals(0, replies.size)
+            assertTrue(posted.single().contains("comment 102"), posted.toString())
+        }
+
+    @Test
+    fun `op-11 a stranger flood past the cap never silences an approver's records`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            val flood = (1..25).map { comment(100L + it, "loop: spam $it", author = "mallory", minutes = it) }
+
+            read(thread(*(flood + comment(130, "loop: let me check tonight", minutes = 30)).toTypedArray()))
+
+            val ignored = events(CommentIgnored)
+            assertEquals(CommentAnswers.MAX_IGNORED, ignored.count { it[Tracker.BY] == "mallory" })
+            assertEquals(listOf(CommentIgnored.REMARK), ignored.filter { it[Tracker.BY] == "octocat" }.map { it[Tracker.REASON] })
         }
 
     @Test
@@ -587,7 +811,7 @@ class CommentApprovalsTest {
                 text,
             )
             assertFalse(text.contains("ghp_secret"), text)
-            assertTrue(text.endsWith(CommentApprovals.HOW_TO_ANSWER_WITH_PULL_REQUEST), text)
+            assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER_WITH_PULL_REQUEST), text)
         }
 
     @Test
@@ -601,7 +825,7 @@ class CommentApprovalsTest {
             val text = posted.single()
             assertTrue(text.contains("Diff: 2 files changed, 1 line added, 0 lines removed, 1 file not counted.\n\n"), text)
             assertFalse(text.contains("Pull request:"), text)
-            assertTrue(text.endsWith(CommentApprovals.HOW_TO_ANSWER), text)
+            assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER), text)
         }
 
     @Test
@@ -626,4 +850,135 @@ class CommentApprovalsTest {
         assertNull(DiffScale.parse("1,-1,0,0"))
         assertNull(DiffScale.of(emptyList()))
     }
+
+    @Test
+    fun `op-12 an approval anchor posted again after a failed summary holds the wait's checks and judgment calls`() =
+        runTest {
+            val wait =
+                Wait.approval(
+                    project,
+                    "27",
+                    "#27",
+                    AttemptId("a1"),
+                    RunId("r1"),
+                    github,
+                    to = "review",
+                    fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
+                    checks = "- ./gradlew test passed\n- ./gradlew ktlintCheck passed",
+                    judgmentCalls = 2,
+                    state = "in_progress",
+                )
+            stored(wait)
+
+            approvals.anchor(current(), thread())
+
+            val text = posted.single()
+            assertTrue("- ./gradlew test passed\n- ./gradlew ktlintCheck passed" in text, text)
+            assertTrue("Judgment calls left to a human: 2" in text, text)
+            assertTrue("Fingerprint: git:0123456789abcdef0123456789abcdef01234567:clean" in text, text)
+            assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER), text)
+            assertEquals(current().anchorKey, LoopMarker.anchorOf(text))
+        }
+
+    @Test
+    fun `op-12 an approval anchor GitHub took and the store lost is adopted after a restart, never posted twice`() =
+        runTest {
+            stored(approval())
+            store.writeFailure = IOException("database is locked")
+
+            assertNull(approvals().anchor(current(), thread()))
+            assertEquals(1, posted.size)
+            assertNull(current().anchor)
+
+            // A restart: a new channel keeps nothing in memory, the store works again.
+            store.writeFailure = null
+            approvals().anchor(current(), thread())
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+        }
+
+    @Test
+    fun `op-12 a thread that cannot be read posts no approval anchor, warned and recorded once, and a later tick posts it`() =
+        runTest {
+            stored(approval())
+            val broken =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.failure(IOException("GitHub is down"))
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+
+            repeat(3) { approvals.anchor(current(), broken) }
+
+            assertEquals(emptyList(), posted)
+            assertEquals(1, warned.count { it.contains("cannot look for the anchor of the wait") }, warned.toString())
+            assertTrue(events(CommentAnchorFailed).single()[Tracker.REASON].orEmpty().contains("GitHub is down"))
+            assertTrue(current().anchorFailed)
+
+            approvals.anchor(current(), thread())
+            assertEquals(1, posted.size)
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+        }
+
+    @Test
+    fun `op-12 under a GitHub App only an anchor of the App's own bot login is adopted, never another App's`() =
+        runTest {
+            stored(approval())
+            val key = current().anchorKey
+            val other = comment(150, "Hello\n\n${LoopMarker.anchored(key)}", author = "other-app[bot]")
+            val ours = comment(151, "Hello\n\n${LoopMarker.anchored(key)}", author = "loop-app[bot]")
+
+            fun app(vararg comments: ThreadComment) =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.success(comments.toList())
+
+                    override suspend fun tokenOwner(): Result<String> = Result.failure(IOException("an installation token has no user"))
+
+                    override val postsAsBot: Boolean = true
+
+                    override suspend fun author(): Result<String> = Result.success("loop-app[bot]")
+                }
+
+            approvals.anchor(current(), app(other))
+            assertEquals(1, posted.size, "another App's marker is not Loop's anchor")
+
+            stored(approval())
+            approvals.anchor(current(), app(other, ours))
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("151", ours.createdAt), current().anchor)
+        }
+
+    @Test
+    fun `op-12 an approval reply whose post fails transiently is posted again on the next tick`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            postFailure = IOException("The tracker answered 502")
+
+            read(thread(comment(101, "loop: approve", editedAfter = 1)))
+            assertEquals(1, replies.size)
+
+            postFailure = null
+            replies.retry()
+
+            assertEquals(0, replies.size)
+            assertTrue(posted.single().contains("comment 101"), posted.toString())
+        }
+
+    @Test
+    fun `op-12 the anchor of an earlier fall back of the wait is never adopted for the next one`() =
+        runTest {
+            stored(approval())
+            approvals.anchor(current(), thread())
+            val first = current()
+            // A refused merge sends the wait back unapproved: a new round, so a new anchor.
+            stored(first.unapproved("the merge was refused"))
+            assertEquals(null, current().anchor)
+            assertTrue(current().anchorKey != first.anchorKey, current().anchorKey)
+
+            approvals.anchor(current(), thread())
+
+            assertEquals(2, posted.size, posted.toString())
+            assertEquals(PostedComment("1001", github + 1.hours), current().anchor)
+        }
 }

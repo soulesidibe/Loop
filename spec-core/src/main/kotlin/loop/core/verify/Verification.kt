@@ -11,6 +11,7 @@ import loop.api.PostedComment
 import loop.api.WaitReason
 import loop.core.audit.AttemptAudit
 import loop.core.audit.AuditReport
+import loop.core.channel.AnchorAdoption
 import loop.core.channel.CommentApprovals
 import loop.core.delivery.AttachDelivery
 import loop.core.delivery.AutoMerge
@@ -62,6 +63,7 @@ import loop.core.workflow.acceptanceCommandsUntrusted
 import loop.core.workspace.LinkedWorkspace
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Instant
 import loop.core.events.JudgmentCalls as JudgmentCallsEvent
 
 /**
@@ -846,8 +848,19 @@ class Verification(
         // op-17: the scale of the result, shown in the anchor so an operator on a phone sees it at once.
         val diff = if (channel) diffScale() else null
         val facts = CommentApprovals.facts(pullRequest, diff)
-        val anchor = postSummary(current, to, notes, policy, anchor = channel, pullRequest = pullRequest != null, facts = facts)
-        startApprovalWait(to, from, approvedBy = null, pullRequest = pullRequest, anchor = anchor.takeIf { channel }, diff = diff)
+        // op-12: the wait's start is known before the summary, whose marker carries the key of the wait's anchor.
+        val since = clock.now()
+        val key = Wait.approvalAnchorKey(since).takeIf { channel }
+        val anchor = postSummary(current, to, notes, policy, anchor = key, pullRequest = pullRequest != null, facts = facts)
+        startApprovalWait(
+            to,
+            from,
+            approvedBy = null,
+            pullRequest = pullRequest,
+            anchor = anchor.takeIf { channel },
+            since = since,
+            diff = diff,
+        )
         postedDeliverables -= deliverableKey()
         record(
             ApprovalRequested,
@@ -934,7 +947,9 @@ class Verification(
      * number of judgment calls, so a delivery after a restart builds the full body, and, when [approvedBy] is set,
      * the approval of the `auto` policy, so the next tick delivers it, with the [pullRequest] URL already commented.
      * It stores [from], the state the issue was just read in, so a human move to another state rejects it (bl-252).
-     * With the comment channel on (op-03) it is anchored on [anchor], its evidence summary, once the tracker gave its id.
+     * With the comment channel on (op-03) it is anchored on [anchor], its evidence summary, once the tracker gave its id,
+     * and since op-12 it holds the check lines and the judgment calls too, so an anchor posted again on a later tick shows
+     * them. It starts at [since].
      */
     private suspend fun startApprovalWait(
         to: String,
@@ -942,6 +957,7 @@ class Verification(
         approvedBy: String?,
         pullRequest: String? = null,
         anchor: PostedComment? = null,
+        since: Instant = clock.now(),
         diff: DiffScale? = null,
     ) {
         // The check lines, redacted, and the number of judgment calls of the last [verify], for the body (m2-25).
@@ -950,7 +966,8 @@ class Verification(
                 ?.config
                 ?.delivery
                 ?.pullRequest != null
-        val checks = if (pullRequestDelivery) redactor.redact(EvidenceSummary.lines(passed.toList()).joinToString("\n")) else null
+        val keepEvidence = pullRequestDelivery || workflow.config.channel.comments
+        val checks = if (keepEvidence) redactor.redact(EvidenceSummary.lines(passed.toList()).joinToString("\n")) else null
         val wait =
             Wait.approval(
                 projectId = projectId,
@@ -958,11 +975,11 @@ class Verification(
                 identifier = identifier,
                 attemptId = attemptId,
                 runId = runId,
-                since = clock.now(),
+                since = since,
                 to = to,
                 fingerprint = verifiedFingerprint,
                 checks = checks,
-                judgmentCalls = judgmentCallCount.takeIf { pullRequestDelivery },
+                judgmentCalls = judgmentCallCount.takeIf { keepEvidence },
                 approvedBy = approvedBy,
                 approvedAt = approvedBy?.let { clock.now() },
                 pullRequest = pullRequest,
@@ -983,23 +1000,23 @@ class Verification(
 
     /**
      * Posts the evidence summary of the last [verify] on [issue], redacted; a failure is logged at warn. With [anchor],
-     * the comment channel is on (op-03): the summary ends with the commit the wait is for and how to answer, on the issue
-     * or also on its [pullRequest], after the [facts] of the result when there are any (op-17). The comment the tracker
-     * posted, null when it failed or gave none.
+     * the key of the wait's anchor, the comment channel is on (op-03): the summary ends with the commit the wait is for and
+     * how to answer, on the issue or also on its [pullRequest], after the [facts] of the result when there are any
+     * (op-17), and its marker carries the key (op-12). The comment the tracker posted, null when it failed or gave none.
      */
     private suspend fun postSummary(
         issue: Issue,
         to: String,
         notes: List<String> = emptyList(),
         policy: String = DeliveryPolicy.Human.wire,
-        anchor: Boolean = false,
+        anchor: String? = null,
         pullRequest: Boolean = false,
         facts: String? = null,
     ): PostedComment? {
         val attempt = attemptId?.value ?: return null
         val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy)
         val anchored =
-            if (anchor) {
+            if (anchor != null) {
                 summary + "\n\n" +
                     CommentApprovals.answerLines(
                         Wait.commitOf(verifiedFingerprint),
@@ -1012,7 +1029,7 @@ class Verification(
             } else {
                 summary
             }
-        val text = redactor.redact(anchored).trim()
+        val text = redactor.redact(anchored).trim().let { shown -> anchor?.let { AnchorAdoption.text(shown, it) } ?: shown }
         val comment = IssueComment(LOOP_AUTHOR, clock.now(), text)
         val posted =
             try {

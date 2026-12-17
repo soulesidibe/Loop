@@ -6,6 +6,7 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
+import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.TrackerAdapter
 import loop.core.waiting.SendBacks
@@ -43,7 +44,9 @@ class SendBackCommand(
                 EXIT_IN_ATTEMPT,
             )
         }
-        val reason = text.trim().ifEmpty { fail("the reason is empty. Nothing changed", EXIT_EMPTY) }
+        // op-11: the reason goes into the next prompt, so its size is capped like an answer's.
+        SendBacks.check(text)?.let { fail("${it.message}. Nothing changed", exitOf(it)) }
+        val reason = text.trim()
         val project = host.openProject(workflowPath, Access.WRITE, scope)
         val ids = project.ids
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
@@ -120,21 +123,28 @@ class SendBackCommand(
             }
             // The reason is in the store, so it reaches the agent even when the comment cannot be posted.
             val comment = IssueComment(by, now, redact(SendBacks.comment(by, reason)))
-            postComment(tracker, sent.issueId, comment)?.let { error ->
+            postComment(tracker, sent.issueId, found, comment)?.let { error ->
                 echo(redact("loop send-back: the reason was not commented on $name: ${error.sentence()}."), err = true)
             }
             echo("Sent back $name. Loop dispatches it again with the reason on its next tick.")
         }
     }
 
-    /** Posts [comment] on [issueId] through [tracker]. The failure, null once it is posted. */
+    /**
+     * Posts [comment] on [issueId] through [tracker], on [found], the issue as the tracker gave it, when it is that issue
+     * (op-11): a tracker that writes by a provider id of its own reads it from [Issue.nativeRef]. The failure, null once
+     * it is posted.
+     */
     private fun postComment(
         tracker: TrackerAdapter,
         issueId: String,
+        found: Issue?,
         comment: IssueComment,
     ): Throwable? =
         try {
-            runBlocking { tracker.addComment(issueId, comment) }.exceptionOrNull()
+            val issue = found?.takeIf { it.id == issueId }
+            runBlocking { if (issue != null) tracker.addComment(issue, comment) else tracker.addComment(issueId, comment) }
+                .exceptionOrNull()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -163,6 +173,7 @@ class SendBackCommand(
             SendBacks.Kind.Merge -> EXIT_MERGE
             SendBacks.Kind.Ask -> EXIT_ASK
             SendBacks.Kind.Empty -> EXIT_EMPTY
+            SendBacks.Kind.TooLong -> EXIT_TOO_LONG
         }
 
     private fun fail(
@@ -183,5 +194,6 @@ class SendBackCommand(
         const val EXIT_EMPTY = 6
         const val EXIT_MERGE = 7
         const val EXIT_ASK = 8
+        const val EXIT_TOO_LONG = 9
     }
 }

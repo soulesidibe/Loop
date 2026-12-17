@@ -3,11 +3,15 @@ package loop.core.waiting
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.ProjectId
+import loop.api.ReadComment
 import loop.api.RunId
+import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
 import loop.core.orchestrator.FakeWaitingIssues
+import loop.core.orchestrator.issue
+import loop.core.reactions.Reactions
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,6 +19,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /** bl-79: the waits of a project, their typed records and their transitions, against an in-memory store. */
@@ -242,9 +247,14 @@ class WaitsTest {
         assertEquals(later, refused.since)
         assertFalse(refused.approved)
         assertEquals(
-            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e"),
+            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e") + (WaitKeys.ANCHOR_ROUND to "1") +
+                // op-12: the anchor's key comes from the merge wait's start, so a merge refused again gives the same key.
+                (WaitKeys.ANCHOR_KEY to Wait.approvalAnchorKey(merge.since, 1)),
             refused.toRecord().data,
         )
+        assertEquals(merge.refused(later + 1.minutes).anchorKey, refused.anchorKey)
+        // A later fall back of the approval wait drops that key: its own start and the next round.
+        assertEquals(Wait.approvalAnchorKey(later, 2), refused.unapproved("again").anchorKey)
     }
 
     @Test
@@ -261,7 +271,13 @@ class WaitsTest {
     fun `an approval wait keeps a commented pull request and loses its approval`() {
         val approval = assertIs<Wait.Approval>(Wait.of(record(WaitReason.Approval, approvalData - "pull_request")))
         assertEquals(approvalData, approval.commented("https://github.com/acme/widgets/pull/7").toRecord().data)
-        assertEquals(approvalData - "approved_by" - "approved_at" - "pull_request", approval.unapproved().toRecord().data)
+        // op-12: each fall back is a new round, so its anchor has a key of its own.
+        assertEquals(
+            approvalData - "approved_by" - "approved_at" - "pull_request" + (WaitKeys.ANCHOR_ROUND to "1"),
+            approval.unapproved().toRecord().data,
+        )
+        val again = approval.unapproved().unapproved()
+        assertEquals("2", again.toRecord().data[WaitKeys.ANCHOR_ROUND])
         assertFalse(approval.unapproved().approved)
     }
 
@@ -439,7 +455,8 @@ class WaitsTest {
                         issueId: String,
                         by: String,
                         at: Instant,
-                    ): Result<WaitingIssue?> {
+                        comment: ReadComment?,
+                    ): Result<WaitDecision> {
                         calls += "approve"
                         val found = fake.records.getValue(projectId.value to issueId)
                         val approved =
@@ -448,16 +465,17 @@ class WaitsTest {
                                     found.data + mapOf(WaitingIssue.APPROVED_BY to by, WaitingIssue.APPROVED_AT to at.toString()),
                             )
                         fake.records[projectId.value to issueId] = approved
-                        return Result.success(approved)
+                        return Result.success(WaitDecision.Written(approved))
                     }
                 }
             val waits = Waits(store, project)
 
-            val approved = assertIs<Wait.Approval>(waits.approve("id-1", "soule", since).getOrThrow())
+            val approved =
+                assertIs<Wait.Approval>(assertIs<Waits.Decision.Written>(waits.approve("id-1", "soule", since).getOrThrow()).wait)
             assertTrue(approved.approved)
             assertEquals("soule", approved.approvedBy)
             assertEquals(listOf("approve"), calls)
-            assertNull(Waits(FakeWaitingIssues(), project).approve("id-9", "soule", since).getOrThrow())
+            assertEquals(Waits.Decision.Missing, Waits(FakeWaitingIssues(), project).approve("id-9", "soule", since).getOrThrow())
         }
 
     @Test
@@ -587,21 +605,25 @@ class WaitsTest {
                         by: String,
                         answer: String,
                         at: Instant,
-                    ): Result<WaitingIssue?> {
+                        comment: ReadComment?,
+                    ): Result<WaitDecision> {
                         calls += "answer"
-                        return fake.answer(projectId, issueId, by, answer, at)
+                        return fake.answer(projectId, issueId, by, answer, at, comment)
                     }
                 }
             val waits = Waits(store, project)
 
-            val answered = assertIs<Wait.Ask>(waits.answer("id-1", "soule", "Leave them out.", later).getOrThrow())
+            val answered =
+                assertIs<Wait.Ask>(
+                    assertIs<Waits.Decision.Written>(waits.answer("id-1", "soule", "Leave them out.", later).getOrThrow()).wait,
+                )
 
             assertTrue(answered.answered)
             assertEquals("Leave them out.", answered.answer)
             assertEquals("soule", answered.answeredBy)
             assertEquals("Question for a human (product): Archived items?", answered.question)
             assertEquals(listOf("answer"), calls)
-            assertNull(Waits(FakeWaitingIssues(), project).answer("id-9", "soule", "Yes.", later).getOrThrow())
+            assertEquals(Waits.Decision.Missing, Waits(FakeWaitingIssues(), project).answer("id-9", "soule", "Yes.", later).getOrThrow())
         }
 
     @Test
@@ -628,6 +650,78 @@ class WaitsTest {
         }
 
     @Test
+    fun `op-11 a decision a comment wrote is in memory at once, so the reactions of the same tick see the wait decided`() =
+        runTest {
+            val store = FakeWaitingIssues()
+            val waits = Waits(store, project)
+            val approval =
+                Wait.approval(
+                    project,
+                    "id-1",
+                    "t-1",
+                    AttemptId("a1"),
+                    RunId("r1"),
+                    since,
+                    to = "review",
+                    fingerprint = "fp",
+                    state = "todo",
+                    pullRequest = "https://github.com/o/r/pull/7",
+                )
+            val ask = Wait.ask(project, "id-2", "t-2", AttemptId("a2"), RunId("r2"), since, state = "todo", questionKind = "human")
+            waits.save(approval)
+            waits.save(ask)
+
+            waits.sendBack("id-1", "soule", "Use Save.", later, ReadComment("101", since, AttemptId("a1"))).getOrThrow()
+            waits.answer("id-2", "soule", "Yes.", later, ReadComment("102", since, AttemptId("a2"))).getOrThrow()
+
+            // What the tick gives the reactions, with no read of the store in between.
+            val seen = waits.current(WaitReason.Approval).single() as Wait.Approval
+            assertTrue(seen.sentBack)
+            assertEquals(setOf("101"), seen.commentsRead)
+            assertFalse(waits.isBusy("id-1"), "a sent back wait lets its issue go on the same tick")
+            val active = listOf(issue("1"))
+            assertEquals(1, Reactions.watched(listOf(approval), active, emptySet()).size, "watched before the decision")
+            assertEquals(emptyList(), Reactions.watched(waits.current(WaitReason.Approval).map { it as Wait.Approval }, active, emptySet()))
+            assertEquals("Yes.", (waits.current(WaitReason.Ask).single() as Wait.Ask).answer)
+            assertFalse(waits.isBusy("id-2"))
+        }
+
+    @Test
+    fun `op-11 a wait that ends in the tick its comment decided it hands the comments it read on, before any next read`() =
+        runTest {
+            val store = FakeWaitingIssues()
+            val learned = mutableListOf<Set<String>>()
+            val waits = Waits(store, project) { learned += it.commentsRead }
+            waits.save(Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, "review", "fp", state = "todo"))
+            learned.clear()
+
+            waits.approve("id-1", "soule", later, ReadComment("101", since, AttemptId("a1"))).getOrThrow()
+            waits.end(waits.current().single()).getOrThrow()
+
+            assertEquals(setOf("101"), learned.last(), learned.toString())
+            assertEquals(emptyList(), waits.current())
+        }
+
+    @Test
+    fun `op-11 a decision the store refuses leaves memory as the store holds it, the comment unread`() =
+        runTest {
+            val store = FakeWaitingIssues()
+            val waits = Waits(store, project)
+            waits.save(
+                Wait.approval(project, "id-1", "t-1", AttemptId("a1"), RunId("r1"), since, "review", "fp", state = "todo"),
+            )
+            store.writeFailure = IOException("disk full")
+
+            assertTrue(waits.approve("id-1", "soule", later, ReadComment("101", since, AttemptId("a1"))).isFailure)
+
+            store.writeFailure = null
+            val kept = waits.current().single() as Wait.Approval
+            assertFalse(kept.approved)
+            assertEquals(emptySet(), kept.commentsRead)
+            assertEquals(emptySet(), (Wait.of(store.records.values.single()) as Wait.Approval).commentsRead)
+        }
+
+    @Test
     fun `m4-32 a send back goes through the store's own sendBack, drops the approval and holds who and why`() =
         runTest {
             val calls = mutableListOf<String>()
@@ -640,14 +734,18 @@ class WaitsTest {
                         by: String,
                         reason: String,
                         at: Instant,
-                    ): Result<WaitingIssue?> {
+                        comment: ReadComment?,
+                    ): Result<WaitDecision> {
                         calls += "sendBack"
-                        return fake.sendBack(projectId, issueId, by, reason, at)
+                        return fake.sendBack(projectId, issueId, by, reason, at, comment)
                     }
                 }
             val waits = Waits(store, project)
 
-            val sent = assertIs<Wait.Approval>(waits.sendBack("id-1", "soule", "Use Save.", later).getOrThrow())
+            val sent =
+                assertIs<Wait.Approval>(
+                    assertIs<Waits.Decision.Written>(waits.sendBack("id-1", "soule", "Use Save.", later).getOrThrow()).wait,
+                )
 
             assertTrue(sent.sentBack)
             assertFalse(sent.approved, "the send back drops the approval")
@@ -656,9 +754,9 @@ class WaitsTest {
             assertEquals("review", sent.to)
             assertEquals(listOf("sendBack"), calls)
             // A second send back and an approve leave the sent back wait as it is.
-            assertEquals(sent, waits.sendBack("id-1", "other", "Again.", later).getOrThrow())
-            assertEquals(sent, waits.approve("id-1", "other", later).getOrThrow())
-            assertNull(Waits(FakeWaitingIssues(), project).sendBack("id-9", "soule", "Yes.", later).getOrThrow())
+            assertEquals(Waits.Decision.Unchanged(sent), waits.sendBack("id-1", "other", "Again.", later).getOrThrow())
+            assertEquals(Waits.Decision.Unchanged(sent), waits.approve("id-1", "other", later).getOrThrow())
+            assertEquals(Waits.Decision.Missing, Waits(FakeWaitingIssues(), project).sendBack("id-9", "soule", "Yes.", later).getOrThrow())
         }
 
     @Test

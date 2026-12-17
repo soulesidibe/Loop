@@ -68,7 +68,10 @@ class GitHubCommentChannelTest {
         CommentAnswers(
             waits = waits,
             clock = clock,
-            record = { _, definition, data -> recorded += definition to data },
+            record = { _, definition, data ->
+                recorded += definition to data
+                Result.success(Unit)
+            },
             post = { wait, text -> tracker.addComment(wait.issueId, IssueComment("loop", clock.now(), text)) },
             redact = { it },
         )

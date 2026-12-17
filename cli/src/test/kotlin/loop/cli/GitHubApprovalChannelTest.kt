@@ -102,7 +102,10 @@ class GitHubApprovalChannelTest {
         CommentApprovals(
             waits = waits,
             clock = clock,
-            record = { _, definition, data -> recorded += definition to data },
+            record = { _, definition, data ->
+                recorded += definition to data
+                Result.success(Unit)
+            },
             post = { wait, text -> tracker.addComment(wait.issueId, IssueComment("loop", clock.now(), text)) },
             redact = { it },
             read = { wait, _, text -> reader.read(wait.identifier, wait.issueId, wait.attemptId, text).map { it.decision } },
@@ -201,9 +204,15 @@ class GitHubApprovalChannelTest {
                 asked,
             )
             assertTrue(events(ApprovalGiven).isEmpty())
-            // The stranger and the edited comment, once each; before the anchor, no prefix and Loop's own, nothing.
+            // The stranger, the edited comment and each remark (op-11), once each; before the anchor, no prefix and Loop's own, nothing.
             assertEquals(
-                listOf("2320000002" to CommentIgnored.NOT_APPROVER, "2320000003" to CommentIgnored.EDITED),
+                listOf(
+                    "2320000002" to CommentIgnored.NOT_APPROVER,
+                    "2320000003" to CommentIgnored.EDITED,
+                    "2320000005" to CommentIgnored.REMARK,
+                    "2320000006" to CommentIgnored.REMARK,
+                    "2320000007" to CommentIgnored.REMARK,
+                ),
                 events(CommentIgnored).map { it[Comments.COMMENT_ID] to it[Tracker.REASON] },
             )
             // One reply to the edited comment, one to each remark, one to the send back, none to the stranger.
@@ -296,7 +305,8 @@ class GitHubApprovalChannelTest {
             read()
 
             assertEquals(listOf("let me check tonight"), asked)
-            assertEquals(2, events(CommentIgnored).size)
+            // The stranger, the edited comment and the remark (op-11).
+            assertEquals(3, events(CommentIgnored).size)
             assertEquals(2, replies.size)
         }
 

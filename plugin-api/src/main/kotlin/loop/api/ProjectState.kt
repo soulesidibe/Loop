@@ -175,27 +175,44 @@ public interface WaitingIssues {
      * Marks the [WaitReason.Approval] wait of [issueId] approved by [by] at [at] (m2-24), in its data under
      * [WaitingIssue.APPROVED_BY] and [WaitingIssue.APPROVED_AT]. A wait already approved, a wait sent back (m4-32), or a
      * wait for another reason, is left as it is. The record as it is after the call, null when [issueId] does not wait.
-     * This default reads then writes; a store that can do it in one transaction overrides it.
+     * It goes through the version that takes the id of a comment read, with none.
      */
     public suspend fun approve(
         projectId: ProjectId,
         issueId: String,
         by: String,
         at: Instant,
-    ): Result<WaitingIssue?> =
-        waitingIssues(projectId).mapCatching { records ->
-            val found = records.firstOrNull { it.issueId == issueId } ?: return@mapCatching null
-            if (found.reason != WaitReason.Approval || found.approved || found.sentBack) return@mapCatching found
-            val approved = found.copy(data = found.data + mapOf(WaitingIssue.APPROVED_BY to by, WaitingIssue.APPROVED_AT to at.toString()))
-            startWaiting(approved).getOrThrow()
-            approved
+    ): Result<WaitingIssue?> = approve(projectId, issueId, by, at, comment = null).map { it.record }
+
+    /**
+     * Approves the wait of [issueId] as the other version does, and in the same write adds the id of [comment], when given,
+     * to the comments the comment channel read for the wait ([WaitingIssue.COMMENTS_READ]) (op-11): the comment that
+     * decided the wait is read exactly when the decision is written. A [comment] decides only the wait it was read for,
+     * same `since` and attempt id ([WaitingIssue.holdsWaitOf]); any other wait of the issue is kept as it is. What the
+     * call did, [WaitDecision]. This default reads then writes; a store that can do it in one transaction overrides it.
+     */
+    public suspend fun approve(
+        projectId: ProjectId,
+        issueId: String,
+        by: String,
+        at: Instant,
+        comment: ReadComment?,
+    ): Result<WaitDecision> =
+        decide(
+            projectId,
+            issueId,
+            { it.reason == WaitReason.Approval && !it.approved && !it.sentBack && it.holdsWaitOf(comment) },
+        ) { found ->
+            found
+                .copy(data = found.data + mapOf(WaitingIssue.APPROVED_BY to by, WaitingIssue.APPROVED_AT to at.toString()))
+                .withCommentRead(comment?.id)
         }
 
     /**
      * Marks the [WaitReason.Ask] wait of [issueId] answered by [by] at [at] with [answer] (m4-52), in its data under
      * [WaitingIssue.ANSWER], [WaitingIssue.ANSWERED_BY] and [WaitingIssue.ANSWERED_AT]. A wait already answered, or a
      * wait for another reason, is left as it is. The record as it is after the call, null when [issueId] does not wait.
-     * This default reads then writes; a store that can do it in one transaction overrides it.
+     * It goes through the version that takes the id of a comment read, with none.
      */
     public suspend fun answer(
         projectId: ProjectId,
@@ -203,13 +220,25 @@ public interface WaitingIssues {
         by: String,
         answer: String,
         at: Instant,
-    ): Result<WaitingIssue?> =
-        waitingIssues(projectId).mapCatching { records ->
-            val found = records.firstOrNull { it.issueId == issueId } ?: return@mapCatching null
-            if (found.reason != WaitReason.Ask || found.data[WaitingIssue.ANSWERED_AT] != null) return@mapCatching found
-            val answered = found.copy(data = found.data + WaitingIssue.answerData(by, answer, at))
-            startWaiting(answered).getOrThrow()
-            answered
+    ): Result<WaitingIssue?> = answer(projectId, issueId, by, answer, at, comment = null).map { it.record }
+
+    /**
+     * Answers the wait of [issueId] as the other version does, and in the same write adds the id of [comment], when given, to
+     * the comments read for the wait (op-11). What the call did, [WaitDecision]. This default reads then writes; a store
+     * that can do it in one transaction overrides it.
+     */
+    public suspend fun answer(
+        projectId: ProjectId,
+        issueId: String,
+        by: String,
+        answer: String,
+        at: Instant,
+        comment: ReadComment?,
+    ): Result<WaitDecision> =
+        decide(projectId, issueId, {
+            it.reason == WaitReason.Ask && it.data[WaitingIssue.ANSWERED_AT] == null && it.holdsWaitOf(comment)
+        }) { found ->
+            found.copy(data = found.data + WaitingIssue.answerData(by, answer, at)).withCommentRead(comment?.id)
         }
 
     /**
@@ -235,8 +264,8 @@ public interface WaitingIssues {
      * Marks the [WaitReason.Approval] wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32):
      * its approval keys go, so it is never delivered, and its data holds [WaitingIssue.SENT_BACK_REASON],
      * [WaitingIssue.SENT_BACK_BY] and [WaitingIssue.SENT_BACK_AT]. A wait already sent back, or a wait for another reason,
-     * is left as it is. The record as it is after the call, null when [issueId] does not wait. This default reads then
-     * writes; a store that can do it in one transaction overrides it.
+     * is left as it is. The record as it is after the call, null when [issueId] does not wait. It goes through the
+     * version that takes the id of a comment read, with none.
      */
     public suspend fun sendBack(
         projectId: ProjectId,
@@ -244,13 +273,41 @@ public interface WaitingIssues {
         by: String,
         reason: String,
         at: Instant,
-    ): Result<WaitingIssue?> =
+    ): Result<WaitingIssue?> = sendBack(projectId, issueId, by, reason, at, comment = null).map { it.record }
+
+    /**
+     * Sends the wait of [issueId] back as the other version does, and in the same write adds the id of [comment], when given,
+     * to the comments read for the wait (op-11). What the call did, [WaitDecision]. This default reads then writes; a
+     * store that can do it in one transaction overrides it.
+     */
+    public suspend fun sendBack(
+        projectId: ProjectId,
+        issueId: String,
+        by: String,
+        reason: String,
+        at: Instant,
+        comment: ReadComment?,
+    ): Result<WaitDecision> =
+        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack && it.holdsWaitOf(comment) }) { found ->
+            found.sentBack(by, reason, at).withCommentRead(comment?.id)
+        }
+
+    /**
+     * The read then write of the defaults of [approve], [answer] and [sendBack]: the record of [issueId] [decided] when
+     * [open] holds for it, else kept.
+     */
+    private suspend fun decide(
+        projectId: ProjectId,
+        issueId: String,
+        open: (WaitingIssue) -> Boolean,
+        decided: (WaitingIssue) -> WaitingIssue,
+    ): Result<WaitDecision> =
         waitingIssues(projectId).mapCatching { records ->
-            val found = records.firstOrNull { it.issueId == issueId } ?: return@mapCatching null
-            if (found.reason != WaitReason.Approval || found.sentBack) return@mapCatching found
-            val sent = found.sentBack(by, reason, at)
-            startWaiting(sent).getOrThrow()
-            sent
+            val found = records.firstOrNull { it.issueId == issueId } ?: return@mapCatching WaitDecision.Missing
+            if (!open(found)) return@mapCatching WaitDecision.Unchanged(found)
+            val written = decided(found)
+            startWaiting(written).getOrThrow()
+            WaitDecision.Written(written)
         }
 
     public companion object {
@@ -266,6 +323,46 @@ public interface WaitingIssues {
                     issueId: String,
                 ): Result<Unit> = Result.success(Unit)
             }
+    }
+}
+
+/**
+ * The comment [id] a comment channel decides a wait with (op-11), and the wait it read it for, by its [since] and
+ * [attemptId]: [WaitingIssues.approve], [WaitingIssues.answer] and [WaitingIssues.sendBack] write the decision only while
+ * the store holds that wait, and read the comment in the same write.
+ */
+public data class ReadComment(
+    public val id: String,
+    public val since: Instant,
+    public val attemptId: AttemptId?,
+)
+
+/**
+ * What a decision written to a wait did (op-11), [WaitingIssues.approve], [WaitingIssues.answer] or
+ * [WaitingIssues.sendBack]: so a caller tells its own write from one another process made since, never by comparing
+ * instants.
+ */
+public sealed interface WaitDecision {
+    /** The record the store holds after the call, null when the issue does not wait. */
+    public val record: WaitingIssue?
+
+    /** The decision was written: [wait] is the record now, the comment read included when one was given. */
+    public data class Written(
+        public val wait: WaitingIssue,
+    ) : WaitDecision {
+        override val record: WaitingIssue get() = wait
+    }
+
+    /** The wait could not take the decision, decided already or waiting for something else: [existing] is kept as it is. */
+    public data class Unchanged(
+        public val existing: WaitingIssue,
+    ) : WaitDecision {
+        override val record: WaitingIssue get() = existing
+    }
+
+    /** The issue does not wait: nothing was written. */
+    public data object Missing : WaitDecision {
+        override val record: WaitingIssue? get() = null
     }
 }
 
@@ -326,6 +423,29 @@ public data class WaitingIssue(
             data[ANSWERED_AT] == null &&
             read.data[ANSWERED_AT] == null
 
+    /**
+     * True when this record is the wait [comment] was read for (op-11): the same `since` and attempt id, so a comment
+     * read for one wait never decides a later wait of the same issue. True when [comment] is null, a decision of a
+     * command.
+     */
+    public fun holdsWaitOf(comment: ReadComment?): Boolean = comment == null || (since == comment.since && attemptId == comment.attemptId)
+
+    /**
+     * This record with the comment [id] added to the comments the comment channel read for the wait,
+     * [COMMENTS_READ], comma separated (op-11); as it is when [id] is null.
+     */
+    public fun withCommentRead(id: String?): WaitingIssue {
+        if (id == null) return this
+        val read =
+            data[COMMENTS_READ]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+        if (id in read) return this
+        return copy(data = data + (COMMENTS_READ to (read + id).joinToString(",")))
+    }
+
     /** This record sent back by [by] at [at] with [reason] (m4-32): its approval dropped, the send back keys added. */
     public fun sentBack(
         by: String,
@@ -334,6 +454,9 @@ public data class WaitingIssue(
     ): WaitingIssue = copy(data = data - APPROVED_BY - APPROVED_AT + sendBackData(by, reason, at))
 
     public companion object {
+        /** The data key of the ids of the comments the comment channel read for the wait, comma separated (op-01, op-11). */
+        public const val COMMENTS_READ: String = "comments_read"
+
         /** The data key of who approved an approval wait. */
         public const val APPROVED_BY: String = "approved_by"
 
