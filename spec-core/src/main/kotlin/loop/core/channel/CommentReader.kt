@@ -10,6 +10,7 @@ import loop.api.RiskReview
 import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.security.SecureRandom
 import kotlin.coroutines.cancellation.CancellationException
@@ -114,6 +115,33 @@ class CommentReader(
 
         /** The name of a reader's folder starts with it. */
         const val FOLDER_PREFIX = "comment-reader-"
+
+        /**
+         * Loop-469: deletes the reader folders a process left under [root], such as after a kill, which its `finally`
+         * never ran for: those named with [FOLDER_PREFIX], last changed before [before]. A newer one may still be a
+         * session's, and is kept. The folders deleted; one that cannot be read or deleted is skipped.
+         */
+        @OptIn(ExperimentalPathApi::class)
+        fun sweep(
+            root: Path,
+            before: Instant,
+        ): List<Path> {
+            if (!Files.isDirectory(root)) return emptyList()
+            val stale =
+                runCatching {
+                    Files.list(root).use { entries ->
+                        entries
+                            .filter { it.fileName.toString().startsWith(FOLDER_PREFIX) }
+                            .filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+                            .filter { folder ->
+                                runCatching {
+                                    Files.getLastModifiedTime(folder, LinkOption.NOFOLLOW_LINKS).toMillis() < before.toEpochMilliseconds()
+                                }.getOrDefault(false)
+                            }.toList()
+                    }
+                }.getOrDefault(emptyList())
+            return stale.filter { runCatching { it.deleteRecursively() }.isSuccess }
+        }
 
         private const val FENCE_BYTES = 12
 
