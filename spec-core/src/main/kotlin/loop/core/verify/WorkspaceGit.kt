@@ -220,7 +220,8 @@ class WorkspaceGit(
      * No external diff or text conversion runs, and no attribute can hide lines (send back 2 of PR #75): a file
      * numstat prints as `-`, a binary one or one a `-diff` or `binary` line in a committed `.gitattributes`, the shared
      * `info/attributes` or a `core.attributesFile` marks, is counted from its patch as text instead. One whose patch
-     * cannot be read either is kept as not [DiffEntry.counted]. A git failure is an [IOException].
+     * cannot be read either is kept as not [DiffEntry.counted], and so is each past the first [TEXT_COUNTS_MAX] counted
+     * this way (op-17). A git failure is an [IOException].
      */
     fun diffStat(
         root: Path,
@@ -229,6 +230,8 @@ class WorkspaceGit(
     ): List<DiffEntry> {
         val outcome = run(root, *NO_ATTRIBUTES, "diff", "--numstat", "-z", *DIFF_AS_TEXT, "$base...$head", "--")
         if (outcome.code != 0) throw IOException("git diff exited with code ${outcome.code}: ${outcome.firstLine()}")
+        // op-17: one git per file counted as text, so past TEXT_COUNTS_MAX of them the rest are kept as not counted.
+        var textCounted = 0
         return outcome.stdout
             .split('\u0000')
             .filter { it.isNotEmpty() }
@@ -241,8 +244,8 @@ class WorkspaceGit(
                 if (added != null && deleted != null) {
                     DiffEntry(path, added, deleted)
                 } else {
-                    textCounts(root, base, head, path)?.let { (plus, minus) -> DiffEntry(path, plus, minus) }
-                        ?: DiffEntry(path, 0, 0, counted = false)
+                    val counts = if (textCounted++ < TEXT_COUNTS_MAX) textCounts(root, base, head, path) else null
+                    counts?.let { (plus, minus) -> DiffEntry(path, plus, minus) } ?: DiffEntry(path, 0, 0, counted = false)
                 }
             }
     }
@@ -250,7 +253,8 @@ class WorkspaceGit(
     /**
      * The lines added and deleted in the patch of the one file [path], diffed as text whatever its attributes say; null
      * when git fails or prints no patch for it, so a path that matches nothing is never counted as 0 lines (bl-96).
-     * Every line after the first hunk header that starts with `+` or `-` is a change.
+     * Every line after the first hunk header that starts with `+` or `-` is a change. The patch is read as it streams,
+     * a few bytes of each line kept, so a very large file is counted in constant memory (op-17).
      */
     private fun textCounts(
         root: Path,
@@ -258,18 +262,68 @@ class WorkspaceGit(
         head: String,
         path: String,
     ): Pair<Int, Int>? {
-        val outcome = run(root, *NO_ATTRIBUTES, "--literal-pathspecs", "diff", "--no-color", *DIFF_AS_TEXT, "$base...$head", "--", path)
-        if (outcome.code != 0 || !outcome.stdout.startsWith("diff --git ")) return null
-        val hunks = outcome.stdout.lineSequence().dropWhile { !it.startsWith("@@") }
+        val args = listOf(*NO_ATTRIBUTES, "--literal-pathspecs", "diff", "--no-color", *DIFF_AS_TEXT, "$base...$head", "--", path)
+        val counter = PatchLineCounter()
+        val code =
+            stream(root, args) { input ->
+                val buffer = ByteArray(READ_CHARS)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    for (i in 0 until read) counter.accept(buffer[i])
+                }
+                counter.end()
+            }
+        if (code != 0 || !counter.isPatch) return null
+        return counter.added to counter.deleted
+    }
+
+    /** Counts the lines of one file's patch byte by byte (op-17), keeping only the start of the line it is in. */
+    private class PatchLineCounter {
         var added = 0
         var deleted = 0
-        hunks.forEach { line ->
-            when {
-                line.startsWith("+") -> added++
-                line.startsWith("-") -> deleted++
+
+        /** True when the first line starts with `diff --git `, as a patch git printed does. */
+        var isPatch = false
+        private var lines = 0
+        private var inHunks = false
+        private val start = ByteArray(PATCH_HEADER.size)
+        private var length = 0
+
+        fun accept(byte: Byte) {
+            if (byte == NEWLINE) {
+                line()
+            } else if (length < start.size) {
+                start[length++] = byte
             }
         }
-        return added to deleted
+
+        /** The end of the patch: a last line with no newline is counted too. */
+        fun end() {
+            if (length > 0) line()
+        }
+
+        private fun line() {
+            if (lines++ == 0) {
+                isPatch = length == PATCH_HEADER.size && start.contentEquals(PATCH_HEADER)
+            } else if (!inHunks) {
+                inHunks = length >= 2 && start[0] == AT && start[1] == AT
+            } else if (length > 0) {
+                when (start[0]) {
+                    PLUS -> added++
+                    MINUS -> deleted++
+                }
+            }
+            length = 0
+        }
+
+        private companion object {
+            val PATCH_HEADER = "diff --git ".toByteArray(Charsets.US_ASCII)
+            const val NEWLINE = '\n'.code.toByte()
+            const val AT = '@'.code.toByte()
+            const val PLUS = '+'.code.toByte()
+            const val MINUS = '-'.code.toByte()
+        }
     }
 
     /**
@@ -786,6 +840,9 @@ class WorkspaceGit(
 
         /** The most of an unexpected git line an error shows. */
         private const val LINE_MAX: Int = 200
+
+        /** The most files of one diff counted from their patch as text (op-17), each one git; the rest are not counted. */
+        const val TEXT_COUNTS_MAX: Int = 200
 
         /**
          * Loop's settings on the command line of every workspace git command: no hook of any config runs, no

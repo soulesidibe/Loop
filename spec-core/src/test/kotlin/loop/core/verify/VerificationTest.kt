@@ -2,12 +2,14 @@ package loop.core.verify
 
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
+import loop.api.CommentThread
 import loop.api.FrozenAcceptanceCommands
 import loop.api.FrozenCommands
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.api.ThreadComment
 import loop.core.delivery.PullRequestDelivery
 import loop.core.events.CheckFinished
 import loop.core.events.CheckStarted
@@ -23,6 +25,7 @@ import loop.core.orchestrator.FixedClock
 import loop.core.orchestrator.issue
 import loop.core.waiting.Wait
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
@@ -32,6 +35,7 @@ import loop.core.workflow.LiveTrackers
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
+import java.io.IOException
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
@@ -61,14 +65,17 @@ class VerificationTest {
         override val loopHome: Path,
     ) : VerificationHost {
         val approvalWaits = mutableListOf<Pair<Wait.Approval, String>>()
+        val logLines = mutableListOf<String>()
+        var fingerprint = "git:abc123"
+        var diffStatError: Exception? = null
 
         override val projectId = ProjectId("p")
         override val runId = RunId("r-1")
-        override val log = KeyValueLog(out = {}, clock = FixedClock(), redactor = Redactor.NONE)
+        override val log = KeyValueLog(out = { logLines += it }, clock = FixedClock(), redactor = Redactor.NONE)
         override val clock = FixedClock()
         override val redactor = SecretRedactor()
         override val io = kotlin.coroutines.EmptyCoroutineContext
-        override val fingerprinter = Fingerprinter { Result.success("git:abc123") }
+        override val fingerprinter = Fingerprinter { Result.success(fingerprint) }
         override val evidence = EvidenceWriter.NONE
         override val frozenCommands = FrozenAcceptanceCommands.NONE
         override val model: String? = null
@@ -91,6 +98,17 @@ class VerificationTest {
             record: suspend (EventDefinition, Map<String, String>) -> Unit,
         ): PullRequestDelivery = error("no pull request delivery in this test")
 
+        override suspend fun projectCommit(
+            workflow: WorkflowFile,
+            ref: String,
+        ): String = "b".repeat(40)
+
+        override suspend fun diffStat(
+            workspace: Path,
+            base: String,
+            head: String,
+        ): List<DiffEntry>? = diffStatError?.let { throw it }
+
         override fun awaitsApproval(issueId: String): Boolean = approvalWaits.any { it.first.issueId == issueId }
 
         override suspend fun startApprovalWait(
@@ -103,36 +121,45 @@ class VerificationTest {
 
     private val host = FakeHost(tracker, root.resolve("home"))
 
-    private fun workflow(kind: KindConfig) =
-        WorkflowFile(
-            config = WorkflowConfig(agent = AgentConfig(maxTurns = 1), kinds = KindsConfig(linkedMapOf(KindsConfig.CODE to kind))),
-            path = root.resolve("WORKFLOW.md"),
-            trackerKind = "files",
-            trackerDir = root.resolve(".loop/issues"),
-            activeStates = listOf("todo"),
-            terminalStates = listOf("done"),
-            requiredLabels = listOf("ready-for-agent"),
-            workspaceRoot = root.resolve("workspaces"),
-            runner = commandRunner("./agent.sh"),
-            pollingIntervalMs = 1_000,
-            promptTemplate = "Work on {{ issue.identifier }}",
-        )
+    private fun workflow(
+        kind: KindConfig,
+        channel: ChannelConfig = ChannelConfig(),
+    ) = WorkflowFile(
+        config =
+            WorkflowConfig(
+                agent = AgentConfig(maxTurns = 1),
+                kinds = KindsConfig(linkedMapOf(KindsConfig.CODE to kind)),
+                channel = channel,
+            ),
+        path = root.resolve("WORKFLOW.md"),
+        trackerKind = "files",
+        trackerDir = root.resolve(".loop/issues"),
+        activeStates = listOf("todo"),
+        terminalStates = listOf("done"),
+        requiredLabels = listOf("ready-for-agent"),
+        workspaceRoot = root.resolve("workspaces"),
+        runner = commandRunner("./agent.sh"),
+        pollingIntervalMs = 1_000,
+        promptTemplate = "Work on {{ issue.identifier }}",
+    )
 
-    private fun verification(kind: KindConfig) =
-        Verification(
-            todo.id,
-            todo.identifier,
-            todo.description,
-            AttemptId("a-1"),
-            workflow(kind),
-            IssueKind(KindsConfig.CODE, kind),
-            root,
-            passing,
-            { definition, data -> recorded += definition.name to data },
-            { LogContext() },
-            blockedReason = null,
-            host = host,
-        )
+    private fun verification(
+        kind: KindConfig,
+        channel: ChannelConfig = ChannelConfig(),
+    ) = Verification(
+        todo.id,
+        todo.identifier,
+        todo.description,
+        AttemptId("a-1"),
+        workflow(kind, channel),
+        IssueKind(KindsConfig.CODE, kind),
+        root,
+        passing,
+        { definition, data -> recorded += definition.name to data },
+        { LogContext() },
+        blockedReason = null,
+        host = host,
+    )
 
     private fun names() = recorded.map { it.first }
 
@@ -170,6 +197,33 @@ class VerificationTest {
             assertEquals("a verified result waits for approval to move to review", reason)
             assertTrue(tracker.moves.isEmpty())
         }
+
+    @Test
+    fun `op-17 a diff scale git cannot count is logged at warn, and the approval wait starts without it`() =
+        runTest {
+            host.fingerprint = "git:${"a".repeat(40)}:${WorkspaceFingerprint.EMPTY_HASH}:${WorkspaceFingerprint.EMPTY_HASH}"
+            host.diffStatError = IOException("git diff exited with code 128: fatal: bad object")
+            tracker.thread = ChannelThread
+            val kind = KindConfig(listOf(CheckConfig.Command("true")), delivery = DeliveryConfig(DeliveryPolicy.Human))
+            val verification = verification(kind, ChannelConfig(comments = true))
+
+            assertTrue(verification.verify())
+            assertNull(verification.deliver("review"))
+
+            val (wait, _) = host.approvalWaits.single()
+            assertNull(wait.diff)
+            val warned = host.logLines.filter { "event=diff_scale" in it }
+            assertEquals(1, warned.size, host.logLines.joinToString("\n"))
+            assertTrue("level=warn" in warned.single(), warned.single())
+            assertTrue("fatal: bad object" in warned.single(), warned.single())
+        }
+
+    /** A comment thread with nothing in it, so the comment channel is on for the issue. */
+    private object ChannelThread : CommentThread {
+        override suspend fun comments(): Result<List<ThreadComment>> = Result.success(emptyList())
+
+        override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+    }
 
     @Test
     fun `a kind with no check is unverified with its reason`() =

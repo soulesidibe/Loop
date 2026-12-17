@@ -165,7 +165,7 @@ class OpenedProject internal constructor(
      */
     fun readOnlyStore(): Result<SqliteEventStore> =
         SqliteEventStore
-            .openReadOnly(loopHome, Redactor.NONE, issueIdForms(workflow.trackerId))
+            .openReadOnly(loopHome, Redactor.NONE, issueIdForms(workflow.trackerId), running = { anyRunLive(loopHome) })
             .fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { Result.failure(IllegalStateException("cannot open the store at $storeFile: ${it.sentence()}", it)) },
