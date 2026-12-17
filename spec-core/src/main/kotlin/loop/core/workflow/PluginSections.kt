@@ -51,7 +51,10 @@ internal fun checkPluginProfile(
     return report.unknownKeys.map { "$it is not a key of $plugin, Loop ignores it" }
 }
 
-/** bl-70: what an unset secret reads as while a load with deferred secrets checks the rest of its section. */
-internal const val DEFERRED_SECRET = "loop-deferred-secret"
+/**
+ * bl-70: what an unset secret reads as while a load with deferred secrets checks the rest of its section, the value
+ * plugins know as [PluginProfile.DEFERRED_SECRET] (Loop-493).
+ */
+internal const val DEFERRED_SECRET = PluginProfile.DEFERRED_SECRET
 
 private val SECRET_REF = Regex("""^\$([A-Za-z_][A-Za-z0-9_]*)$""")
