@@ -270,7 +270,8 @@ class WaitsTest {
             approvalData - "approved_by" - "approved_at" - "pull_request" + (WaitKeys.ANCHOR_ROUND to "1"),
             approval.unapproved().toRecord().data,
         )
-        assertEquals("2", approval.unapproved().unapproved().toRecord().data[WaitKeys.ANCHOR_ROUND])
+        val again = approval.unapproved().unapproved()
+        assertEquals("2", again.toRecord().data[WaitKeys.ANCHOR_ROUND])
         assertFalse(approval.unapproved().approved)
     }
 
