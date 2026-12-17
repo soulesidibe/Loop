@@ -420,6 +420,12 @@ class CommentCoexistenceOrchestratorTest {
                 "loop: allow %s",
                 "loop: fine by me for %s",
                 "loop: denied %s too risky",
+                "loop: deny request %s",
+                "loop: deny the %s request",
+                "loop: deny host %s, not needed",
+                "loop: deny it %s",
+                "loop: deny no %s",
+                "loop: approve request %s",
             )
         return forms.flatMap { form -> listOf(REQUEST, ENDED).map { form.format(it) } } + "loop: approve $OTHER."
     }
@@ -486,11 +492,19 @@ class CommentCoexistenceOrchestratorTest {
 
             val wait = store.ask()
             assertEquals(null, wait.answer, "no comment naming a request is taken as the answer")
+            assertEquals(emptyList(), sink.answered(), "no comment naming a request is taken as the answer")
             assertEquals(emptyList(), read)
             assertTrue(ApprovalLog.requests(sink.events).first { it.id == REQUEST }.pending, "no comment decides the request")
             for ((id, text) in texts) {
                 assertTrue(id in wait.commentsRead, "$text: ${wait.commentsRead}")
-                assertEquals(1, repliesTo(id).size, "$text: ${repliesTo(id)}")
+                val reply = repliesTo(id).single()
+                assertTrue("reword it without the id" in reply, reply)
+                if (REQUEST in text) {
+                    assertTrue("which is open" in reply, reply)
+                    assertTrue("reply on the issue with exactly `loop: approve $REQUEST` or `loop: deny $REQUEST <reason>`" in reply, reply)
+                } else {
+                    assertTrue("already answered, not open" in reply, reply)
+                }
             }
         }
 
@@ -521,8 +535,27 @@ class CommentCoexistenceOrchestratorTest {
             assertFalse(store.approval()!!.approved)
             assertEquals(emptyList(), read)
             val reply = repliesTo("701").single()
-            assertTrue("without the bare 8 character number 20261217" in reply, reply)
+            assertTrue("without the bare number 20261217" in reply, reply)
             assertTrue("write `loop: approve` alone to approve the result" in reply, reply)
+        }
+
+    @Test
+    fun `op-11 an exact approval whose id is a request id one character short or long never reaches the approval reader`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            requests(orchestrator)
+            thread += comment("801", "loop: approve ${REQUEST.dropLast(1)}")
+            thread += comment("802", "loop: approve ${REQUEST}1")
+
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertFalse(store.approval()!!.approved, "the reader would have approved it")
+            assertEquals(emptyList(), read)
+            assertTrue(repliesTo("801").single().contains("without the bare number ${REQUEST.dropLast(1)}"), repliesTo("801").single())
+            assertEquals(1, repliesTo("802").size)
         }
 
     private companion object {

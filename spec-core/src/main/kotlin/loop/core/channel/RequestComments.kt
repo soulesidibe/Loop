@@ -176,15 +176,18 @@ class RequestComments(
      *   [STALE_AFTER], anchored on it or with its anchor being posted or recorded, which this channel decides, or a
      *   comment this channel already took for a request, its answer or one it recorded as ignored, whatever its request is
      *   now. Also a store that cannot be read, so an open request's reply never reaches the wait: the next tick asks again.
-     * - [RequestClaim.Closed]: an exact approval or denial that names any other request of the issue, answered,
-     *   dismissed, stale, not anchored, older than the read window, or one written on the pull request, or that names an
-     *   id of the shape of a request id which is no request of the issue, mistyped or another issue's. Also any other
-     *   comment addressed to Loop, whatever its first word, holding a word ([named]) equal to the id of a request of the
-     *   project in any state: `loop: approved <id>`, `loop: lgtm <id>`, `loop: approve <id>.`. It never decides the
-     *   wait: the wait reads it as no answer and replies once, so it is not lost either.
+     * - [RequestClaim.Closed]: any other comment addressed to Loop holding a word ([named]) equal to the id of a request
+     *   of the project in any state, whatever [RequestReply.parse] makes of it and wherever the word stands:
+     *   `loop: approved <id>`, `loop: deny request <id>`, `loop: deny it <id>`, `loop: approve <id>.`, or an exact reply
+     *   to a request answered, dismissed, stale, not anchored, of another issue, or written on the pull request. Also an
+     *   exact approval or denial whose id names no request but looks like one ([looksLikeId]): a mistyped id, a date or a
+     *   build number. It never decides the wait: the wait reads it as no answer and replies once, so it is not lost either.
      * - [RequestClaim.None]: any other comment, the wait's to read, `loop: looks good, fixed in deadbeef` included when no
      *   request has the id deadbeef. Only a word of the shape of a request id ([isRequestId]) is looked up, so
      *   `loop: approve it` costs no read of the store, and a comment whose words name no request is looked up once.
+     *
+     * The words are looked up first, whatever the parse, so a future change of [RequestReply] cannot hand a comment
+     * naming a request to a wait. The exact id rules come after.
      */
     suspend fun claims(
         projectId: ProjectId,
@@ -195,15 +198,16 @@ class RequestComments(
     ): RequestClaim {
         if (commentId != null && commentId in taken) return RequestClaim.Skip
         if (commentId != null && commentId in unnamed) return RequestClaim.None
-        val reply = RequestReply.parse(text) ?: return RequestClaim.None
-        val exact = reply !is RequestReply.Remark
-        val ids =
-            when (reply) {
-                is RequestReply.Approve -> listOf(reply.id).filter(::isRequestId)
-                is RequestReply.Deny -> listOf(reply.id).filter(::isRequestId)
-                RequestReply.Remark -> named(text)
+        // Every word of a request id's shape, whatever the parse: `loop: deny request <id>` parses as a denial of "request".
+        val ids = named(text)
+        val exactId =
+            when (val reply = RequestReply.parse(text)) {
+                is RequestReply.Approve -> reply.id
+                is RequestReply.Deny -> reply.id
+                else -> null
             }
-        if (ids.isEmpty()) return RequestClaim.None
+        val loose = exactId?.takeIf(::looksLikeId)
+        if (ids.isEmpty()) return if (loose != null) RequestClaim.Closed(loose, named = false) else RequestClaim.None
         val now = clock.now()
         // The store as it is now: a request answered since the last tick, from a terminal too, is closed.
         val events =
@@ -214,16 +218,20 @@ class RequestComments(
         learn(events)
         if (commentId != null && commentId in taken) return RequestClaim.Skip
         val requests = requestsOf(events)
+        // The exact reply's own request first, so a reason naming another request does not hide it.
         val request =
-            requests.firstOrNull { it.issueId == issueId && names(ids, it) }
+            requests.firstOrNull { exactId != null && it.id.equals(exactId, ignoreCase = true) }
+                ?: requests.firstOrNull { it.issueId == issueId && names(ids, it) }
                 ?: requests.firstOrNull { names(ids, it) }
-                ?: return older(projectId, ids, exact, commentId)
-        if (!exact || request.issueId != issueId) return RequestClaim.Closed(request.id)
-        val live = request.pending && now < request.deadline + STALE_AFTER
+                ?: return older(projectId, ids, loose, commentId)
+        val live = request.issueId == issueId && request.pending && now < request.deadline + STALE_AFTER
+        // Open to the pointer of the reply only in time: past its deadline a reply dismisses the request, decides nothing.
+        val closed = RequestClaim.Closed(request.id, open = live && now < request.deadline)
+        if (exactId == null || !request.id.equals(exactId, ignoreCase = true) || !live || !onIssue) return closed
         val anchored = anchorIssues[request.id] == issueId
         // op-11: an anchor posted and not recorded yet is the request's all the same: its reply is read once it is.
         val inFlight = request.id in anchoring || request.id in unrecorded
-        return if (onIssue && live && (anchored || inFlight)) RequestClaim.Skip else RequestClaim.Closed(request.id)
+        return if (anchored || inFlight) RequestClaim.Skip else closed
     }
 
     private fun names(
@@ -233,15 +241,15 @@ class RequestComments(
 
     /**
      * What a comment naming one of [ids], no request of the project in the read window, is: the whole store is read for
-     * it, only for such a comment, so a reply to a request long answered never decides a wait either. An [exact] approval
-     * or denial that names no request of the project at all, a mistyped id or a date, is closed too, [RequestClaim.Closed]
-     * with named false. Any other comment that names none is the wait's, and its [commentId] is kept so the store is not
-     * read for it again.
+     * it, only for such a comment, so a reply to a request long answered never decides a wait either. An exact approval
+     * or denial whose id, [loose], names no request of the project at all, a mistyped id or a date, is closed too,
+     * [RequestClaim.Closed] with named false. Any other comment that names none is the wait's, and its [commentId] is kept
+     * so the store is not read for it again.
      */
     private suspend fun older(
         projectId: ProjectId,
         ids: List<String>,
-        exact: Boolean,
+        loose: String?,
         commentId: String?,
     ): RequestClaim {
         val events =
@@ -252,7 +260,7 @@ class RequestComments(
         val request = ApprovalLog.requests(events).firstOrNull { names(ids, it) }
         return when {
             request != null -> RequestClaim.Closed(request.id)
-            exact -> RequestClaim.Closed(ids.first(), named = false)
+            loose != null -> RequestClaim.Closed(loose, named = false)
             else -> {
                 if (commentId != null) seen(unnamed, commentId, clock.now())
                 RequestClaim.None
@@ -678,6 +686,15 @@ class RequestComments(
 
         /** True when [token] has the shape of a request id, 8 hex characters ([ApprovalRequests.randomId]). */
         fun isRequestId(token: String): Boolean = REQUEST_ID.matches(token)
+
+        private val NEAR_ID = Regex("[0-9a-fA-F]{6,10}")
+
+        /**
+         * True when [token], the id of an exact approval or denial, may be a request id mistyped (op-11): 6 to 10 hex
+         * characters, a digit among them, so `loop: approve 3f9a1c2` is never read by a wait as the approval of its result,
+         * and `loop: approve facade` still is. 8 hex characters always are.
+         */
+        fun looksLikeId(token: String): Boolean = isRequestId(token) || (NEAR_ID.matches(token) && token.any(Char::isDigit))
 
         /**
          * The words of the shape of a request id in [text], a comment addressed to Loop, whatever its first word (op-11):

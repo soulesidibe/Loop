@@ -640,7 +640,11 @@ class RequestCommentsTest {
                 comments.claims(project, "26", "loop: approve 99999999"),
                 "mistyped",
             )
-            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e please"), "near miss")
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2e", open = true),
+                comments.claims(project, "26", "loop: approve 3f9a1c2e please"),
+                "near miss",
+            )
             assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: use the mirror"))
         }
 
@@ -663,14 +667,17 @@ class RequestCommentsTest {
                 )
 
             for (text in nearMisses) {
-                assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", text), text)
+                assertEquals(RequestClaim.Closed("3f9a1c2e", open = true), comments.claims(project, "26", text), text)
                 assertEquals(
                     RequestClaim.Closed("bbbb2222"),
                     comments.claims(project, "26", text.replace("3f9a1c2e", "bbbb2222", ignoreCase = true)),
                     text,
                 )
             }
-            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false))
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2e", open = true),
+                comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false),
+            )
         }
 
     @Test
@@ -706,15 +713,72 @@ class RequestCommentsTest {
                     "loop: fine by me for %s",
                     "loop: denied %s too risky",
                     "loop: approve %s.",
+                    "loop: deny request %s",
+                    "loop: deny the %s request",
+                    "loop: deny host %s, not needed",
+                    "loop: deny it %s",
+                    "loop: deny no %s",
+                    "loop: approve request %s",
+                    "loop: approve it %s",
                 )
 
             for (form in forms) {
                 for (id in listOf("3f9a1c2e", "bbbb2222", "cccc3333")) {
                     val text = form.format(id)
-                    assertEquals(RequestClaim.Closed(id), comments.claims(project, "26", text), text)
+                    assertEquals(RequestClaim.Closed(id, open = id == "3f9a1c2e"), comments.claims(project, "26", text), text)
                 }
             }
             assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: looks good, fixed in deadbeef"))
+        }
+
+    /**
+     * op-11: every form a human may write around a request id, whatever [RequestReply.parse] makes of it. None may be the
+     * wait's to read: only the exact reply to the open request anchored on the issue is the channel's, any other is closed.
+     */
+    @Test
+    fun `op-11 no form of a comment naming a request is ever the wait's, however it parses`() =
+        runTest {
+            comments.anchor(asked())
+            comments.anchor(asked("bbbb2222"))
+            RequestAnswers(transaction, clock).answer(project, "bbbb2222", true, "soule", null) { true }
+            asked("cccc3333", issue = "27")
+            val verbs = listOf("approve", "deny", "approved", "denied", "ok", "yes", "")
+            val before = listOf("", "request ", "the ", "it ", "no ", "host ", "`", "id: ")
+            val after = listOf("", ".", "`", " request", ", not needed", " thanks", "\n\n-- \nSoule", "\n\n> Approval request x")
+
+            for (verb in verbs) {
+                for (lead in before) {
+                    for (tail in after) {
+                        for (id in listOf("3f9a1c2e", "3F9A1C2E", "bbbb2222", "cccc3333")) {
+                            val text = "loop: $verb $lead$id$tail"
+                            val exact = RequestReply.parse(text).let { it is RequestReply.Approve || it is RequestReply.Deny }
+                            val expected =
+                                when {
+                                    !id.equals("3f9a1c2e", ignoreCase = true) -> RequestClaim.Closed(id)
+                                    exact && lead.isEmpty() -> RequestClaim.Skip
+                                    else -> RequestClaim.Closed("3f9a1c2e", open = true)
+                                }
+                            assertEquals(expected, comments.claims(project, "26", text), text)
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `op-11 an exact reply whose id holds a digit and has 6 to 10 hex characters but names no request is closed`() =
+        runTest {
+            comments.anchor(asked())
+            val before = reads.size
+
+            for (id in listOf("3f9a1c2", "3f9a1c2e1", "3f9a1c", "3f9a1c2e10")) {
+                assertEquals(RequestClaim.Closed(id, named = false), comments.claims(project, "26", "loop: approve $id"), id)
+                assertEquals(RequestClaim.Closed(id, named = false), comments.claims(project, "26", "loop: deny $id no"), id)
+            }
+            for (text in listOf("loop: approve facade", "loop: approve 3f9a1", "loop: approve 3f9a1c2e101", "loop: deny 12345g7 no")) {
+                assertEquals(RequestClaim.None, comments.claims(project, "26", text), text)
+            }
+            assertEquals(before, reads.size, "no word of 8 hex characters, no read of the store")
         }
 
     @Test
@@ -734,7 +798,11 @@ class RequestCommentsTest {
             val once = reads.size
             assertEquals(RequestClaim.None, comments.claims(project, "26", commit, commentId = "2006"))
             assertEquals(once, reads.size)
-            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: looks good 3f9a1c2e"), "names a request")
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2e", open = true),
+                comments.claims(project, "26", "loop: looks good 3f9a1c2e"),
+                "names a request",
+            )
         }
 
     @Test
@@ -858,8 +926,11 @@ class RequestCommentsTest {
             comments.anchor(asked())
             asked("bbbb2222")
 
-            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false))
-            assertEquals(RequestClaim.Closed("bbbb2222"), comments.claims(project, "26", "loop: approve bbbb2222"))
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2e", open = true),
+                comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false),
+            )
+            assertEquals(RequestClaim.Closed("bbbb2222", open = true), comments.claims(project, "26", "loop: approve bbbb2222"))
         }
 
     @Test
