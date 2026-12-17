@@ -67,8 +67,9 @@ class OperatorMcpCommandTest {
     private fun session(
         vararg requests: String,
         env: Map<String, String?> = emptyMap(),
+        args: List<String> = listOf("--workflow", fixture.workflow.toString()),
     ): Pair<Map<Int, JsonObject>, LoopResult> {
-        val run = fixture.start("operator", "mcp", "--workflow", fixture.workflow.toString(), cwd = root, env = env)
+        val run = fixture.start("operator", "mcp", *args.toTypedArray(), cwd = root, env = env)
         val stdin = run.process.outputStream.bufferedWriter()
         (listOf(initialize, initialized) + requests).forEach { stdin.write(it + "\n") }
         stdin.flush()
@@ -280,6 +281,142 @@ class OperatorMcpCommandTest {
         assertEquals("2.0", spend.getValue("budget_usd").jsonPrimitive.content)
 
         assertEquals(before, dump(), "loop operator mcp wrote to the store")
+    }
+
+    @Test
+    fun `op-17 --all serves every project under LOOP_HOME, summed or one by one, and the store is unchanged`() {
+        // A project quiet for 30 days with a wait still open counts, with its wait; one with nothing waiting does not.
+        OtherProject.seedStale(fixture)
+        seed()
+        OtherProject.seed(fixture)
+        val before = dump()
+        val ours = OtherProject.holdRunFile(fixture, project, LoopFixture.RUN_ID)
+        val other = OtherProject.holdRunFile(fixture)
+        val (replies, run) =
+            try {
+                session(
+                    """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
+                    call(3, "projects"),
+                    call(4, "status"),
+                    call(5, "spend_today"),
+                    call(6, "waits", """{"project":"other"}"""),
+                    call(7, "issue_timeline", """{"project":"other","issue":"o-1"}"""),
+                    call(8, "status", """{"project":"nope"}"""),
+                    call(9, "waits", """{"project":"stale"}"""),
+                    call(10, "status", """{"project":"gone"}"""),
+                    args = listOf("--all"),
+                )
+            } finally {
+                other.release()
+                ours.release()
+            }
+
+        assertEquals(0, run.exitCode, run.toString())
+        assertEquals(
+            setOf("projects", "status", "waits", "issue_timeline", "spend_today"),
+            replies
+                .getValue(2)
+                .getValue("tools")
+                .jsonArray
+                .map {
+                    it.jsonObject
+                        .getValue("name")
+                        .jsonPrimitive.content
+                }.toSet(),
+        )
+
+        val projects =
+            replies
+                .getValue(3)
+                .answer()
+                .getValue("projects")
+                .jsonArray
+                .map { it.jsonObject }
+        assertEquals(
+            listOf(OtherProject.ID.value, OtherProject.STALE.value, project.value).sorted(),
+            projects.map { it.getValue("project").jsonPrimitive.content },
+        )
+
+        // t-4 and o-1 run; t-2, the request of t-4, o-2 and s-2 wait for you.
+        val status = replies.getValue(4).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(2, status.getValue("running").jsonPrimitive.int)
+        assertEquals(4, status.getValue("waiting_for_you").jsonPrimitive.int)
+        assertEquals(3, status.getValue("projects").jsonArray.size)
+
+        // 50 cents in this project and 25 in the other, both counted by the machine.
+        val spend = replies.getValue(5).answer()
+        val byProject =
+            spend.getValue("projects").jsonArray.associate {
+                it.jsonObject
+                    .getValue("project")
+                    .jsonPrimitive.content to
+                    it.jsonObject
+                        .getValue("spend")
+                        .jsonObject
+                        .getValue("usd")
+                        .jsonPrimitive.content
+            }
+        assertEquals(mapOf(project.value to "0.5", OtherProject.ID.value to "0.25", OtherProject.STALE.value to "0.0"), byProject)
+        assertEquals(
+            "0.75",
+            spend
+                .getValue("machine")
+                .jsonObject
+                .getValue("usd")
+                .jsonPrimitive.content,
+        )
+
+        val waits = replies.getValue(6).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(listOf("default:o-2"), waits.issues("waits"))
+
+        val timeline = replies.getValue(7).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(
+            OtherProject.O1_ATTEMPT,
+            timeline
+                .getValue("attempts")
+                .jsonArray
+                .single()
+                .jsonObject
+                .getValue("attempt_id")
+                .jsonPrimitive.content,
+        )
+
+        assertTrue(replies.getValue(8).isError(), replies.toString())
+        val staleWaits = replies.getValue(9).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(listOf("default:s-2"), staleWaits.issues("waits"))
+        assertTrue(replies.getValue(10).isError(), "a project with nothing waiting and no recent event is not counted")
+        assertEquals(before, dump(), "loop operator mcp --all wrote to the store")
+    }
+
+    @Test
+    fun `op-17 --all on a Loop home with no store starts with no project and creates nothing`() {
+        val store = fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)
+        assertTrue(!Files.exists(store), "no store yet")
+
+        val (replies, run) = session(call(2, "projects"), call(3, "status"), call(4, "spend_today"), args = listOf("--all"))
+
+        assertEquals(0, run.exitCode, run.toString())
+        val projects = replies.getValue(2).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(0, projects.getValue("projects").jsonArray.size)
+        assertEquals(
+            "the active projects: each with a live run, an event in the last 7 days, or something waiting, an open wait or a parked issue",
+            projects.getValue("counted").jsonPrimitive.content,
+        )
+        val status = replies.getValue(3).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(0, status.getValue("running").jsonPrimitive.int)
+        assertEquals(0, status.getValue("waiting_for_you").jsonPrimitive.int)
+        assertTrue(!replies.getValue(4).isError(), replies.toString())
+        assertTrue(!Files.exists(store), "the store was created")
+    }
+
+    @Test
+    fun `op-17 --all takes no --workflow`() {
+        fixture.writeWorkflow()
+
+        val result = fixture.inProcess("operator", "mcp", "--all", "--workflow", fixture.workflow.toString())
+
+        assertEquals(2, result.exitCode, result.toString())
+        assertTrue("--all" in result.stderr, result.toString())
     }
 
     @Test

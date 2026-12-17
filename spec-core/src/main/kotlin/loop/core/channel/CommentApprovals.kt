@@ -11,6 +11,7 @@ import loop.core.events.Comments
 import loop.core.events.EventDefinition
 import loop.core.events.Tracker
 import loop.core.waiting.Approvals
+import loop.core.waiting.DiffScale
 import loop.core.waiting.SendBacks
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
@@ -485,24 +486,39 @@ class CommentApprovals(
                 "Only the comments of the approvers written after this one count, and Loop replies when it reads one."
 
         /**
-         * The commit line and how to answer, which an evidence summary that anchors a wait ends with, then the line that
-         * mentions [approvers] when they are written (op-07).
+         * The [facts] of the result when there are any (op-17), the commit line and how to answer, which an evidence
+         * summary that anchors a wait ends with, then the line that mentions [approvers] when they are written (op-07).
          */
         fun answerLines(
             commit: String?,
             pullRequest: Boolean,
             approvers: List<String>? = null,
+            facts: String? = null,
         ): String {
             val how = if (pullRequest) HOW_TO_ANSWER_WITH_PULL_REQUEST else HOW_TO_ANSWER
-            return ApproverMentions.appended(commit?.let { "This approval is for the commit $it.\n\n$how" } ?: how, approvers)
+            val lines = listOfNotNull(facts, commit?.let { "This approval is for the commit $it." }, how).joinToString("\n\n")
+            return ApproverMentions.appended(lines, approvers)
         }
+
+        /**
+         * What an operator approving from a phone sees of the result at once (op-17): the [pullRequest] link when the
+         * wait holds one, and the [diff] scale Loop counted with git. Null when there is neither. Not redacted here.
+         */
+        fun facts(
+            pullRequest: String?,
+            diff: DiffScale?,
+        ): String? =
+            listOfNotNull(
+                pullRequest?.trim()?.takeIf { it.isNotEmpty() }?.let { "Pull request: $it" },
+                diff?.let { "Diff: ${it.sentence()}" },
+            ).joinToString("\n").ifEmpty { null }
 
         /**
          * The anchor Loop posts for [wait] on a tick (op-03): the comment of its fall back when that one could not be
          * posted (op-12), else why it waits again when it fell back, else that it waits
          * with the evidence the wait holds, its fingerprint, the checks that passed and the judgment calls left to a human
-         * (op-12), since this anchor stands for an evidence summary that could not be posted, then [answerLines]. Not
-         * redacted here.
+         * (op-12), since this anchor stands for an evidence summary that could not be posted, then [answerLines] with the
+         * [facts] of the wait (op-17). Not redacted here.
          */
         fun anchorText(
             wait: Wait.Approval,
@@ -517,7 +533,7 @@ class CommentApprovals(
                 wait.anchorText?.takeIf { it.isNotBlank() } ?: wait.anchorReason?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     "The result of ${wait.identifier} waits for approval again$to, its earlier approval is void: $it."
                 } ?: ("A verified result of ${wait.identifier} waits for approval$to." + evidence(wait))
-            return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null, approvers)}"
+            return "$head\n\n${answerLines(wait.commit, wait.pullRequest != null, approvers, facts(wait.pullRequest, wait.diff))}"
         }
 
         /**

@@ -1167,4 +1167,100 @@ class OperatorViewTest {
             assertEquals(0, timeline.getValue("attempts").jsonArray.size)
             assertEquals(emptySet(), asked.acrossRuns)
         }
+
+    @Test
+    fun `op-17 the status read of loop status gives the snapshot and the pending requests, the waits read once`() =
+        runTest {
+            val read = view().statusRead().getOrThrow()
+
+            assertEquals(listOf("t-1"), read.snapshot.running.map { it.issueId })
+            assertEquals(listOf("t-2", "t-3"), read.snapshot.waiting.map { it.issueId })
+            assertEquals(listOf("t-4"), read.snapshot.parked.map { it.issueId })
+            assertEquals(listOf("3f9a1c2e"), read.requests.map { it.id })
+            assertEquals(1, waitReads, "the waits are read once")
+        }
+
+    /** The other project: o-2 runs in its own live run, o-3 waits for approval, and o-1 spent 50 cents 3 hours ago. */
+    private val otherRun = RunId("other-run")
+
+    private val machineStore =
+        storeOf(
+            events +
+                event("attempt_started", "o-2", "b-2", 15).copy(projectId = other, runId = otherRun),
+            waits +
+                Wait.approval(other, "o-3", "o-3", AttemptId("b-3"), otherRun, now - 10.minutes, "review", "e".repeat(40)).toRecord(),
+        )
+
+    private fun machineView(
+        liveRuns: Map<ProjectId, RunId?> = mapOf(project to live, other to otherRun),
+        machine: MachineLimits? = MachineLimits(perDayUsd = 5.0),
+    ) = MachineView(
+        machineStore,
+        liveRuns.map { (id, run) -> MachineProject(id, run) },
+        machine,
+        clock = clock,
+    )
+
+    @Test
+    fun `op-17 the machine wide line sums what runs, what waits for you and the spend of every project, against the machine budget`() =
+        runTest {
+            val line = machineView().line().getOrThrow()
+
+            // t-1 and o-2 run; the approval, the question and the request of the project and the approval of the other wait for you;
+            // t-2 spent 25 cents and o-1 50 cents in the last 24 hours, t-5 is older.
+            assertEquals("Loop, 2 active projects: 2 running, 4 waiting for you, \$0.75 of \$5.00 today", line)
+        }
+
+    @Test
+    fun `op-17 the machine wide line says no run when no project runs, and gives no budget without a machine one`() =
+        runTest {
+            val line = machineView(mapOf(project to null, other to null), machine = null).line().getOrThrow()
+
+            assertEquals("Loop, 2 active projects: no run, 4 waiting for you, \$0.75 today", line)
+        }
+
+    @Test
+    fun `op-17 the machine wide status gives each project's status and the totals`() =
+        runTest {
+            val status = machineView().status().getOrThrow()
+
+            val projects = status.getValue("projects").jsonArray.map { it.jsonObject }
+            assertEquals(listOf(project.value, other.value), projects.map { it.string("project") })
+            assertEquals(listOf("live-run", "other-run"), projects.map { it.string("run") })
+            assertEquals(listOf(3, 1), projects.map { it.getValue("waiting_for_you").jsonPrimitive.int })
+            assertEquals(2, status.getValue("running").jsonPrimitive.int)
+            assertEquals(4, status.getValue("waiting_for_you").jsonPrimitive.int)
+        }
+
+    @Test
+    fun `op-17 the machine wide spend gives each project's spend and the machine's against its budget`() =
+        runTest {
+            val spend = machineView().spendToday().getOrThrow()
+
+            val projects = spend.getValue("projects").jsonArray.map { it.jsonObject }
+            assertEquals(listOf(project.value, other.value), projects.map { it.string("project") })
+            assertEquals(
+                listOf(0.25, 0.5),
+                projects.map {
+                    it
+                        .getValue("spend")
+                        .jsonObject
+                        .getValue("usd")
+                        .jsonPrimitive.double
+                },
+            )
+            val machine = spend.getValue("machine").jsonObject
+            assertEquals(0.75, machine.getValue("usd").jsonPrimitive.double)
+            assertEquals(5.0, machine.getValue("budget_usd").jsonPrimitive.double)
+        }
+
+    @Test
+    fun `op-17 a project of the machine is found by its id or a unique prefix of it`() {
+        val view = machineView()
+
+        assertEquals(other, view.project(other.value).getOrThrow().id)
+        assertEquals(project, view.project("aaaa").getOrThrow().id)
+        assertTrue(view.project("cccc").isFailure)
+        assertTrue(view.project("").isFailure)
+    }
 }

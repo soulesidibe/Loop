@@ -6,7 +6,9 @@ import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.api.SecretRedactor
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.DriverManager
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -76,6 +78,47 @@ class TraceCommandTest {
 
         assertEquals(0, result.exitCode, result.toString())
         assertContains(result.stdout, "No attempt recorded for this issue in project ${fixture.projectId()}.")
+    }
+
+    @Test
+    fun `op-17 on a fresh LOOP_HOME it says no runs yet and creates neither the Loop home nor the store`() {
+        fixture.issue("t-1")
+
+        val result = fixture.inProcess("trace", "t-1", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("No runs yet, there is no store at ${fixture.storeFile}.", result.stdout.trimEnd(), result.toString())
+        assertFalse(Files.exists(fixture.storeFile), "loop trace created the store")
+        assertFalse(Files.exists(fixture.loopHome), "loop trace created the Loop home")
+    }
+
+    @Test
+    fun `op-17 on a store file no run gave a schema, with no live run, it says no runs yet`() {
+        fixture.issue("t-1")
+        Files.createDirectories(fixture.loopHome)
+        DriverManager.getConnection("jdbc:sqlite:${fixture.storeFile}").use { c ->
+            c.createStatement().use { it.execute("CREATE TABLE other (a TEXT)") }
+        }
+
+        val result = fixture.inProcess("trace", "t-1", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("No runs yet, there is no store at ${fixture.storeFile}.", result.stdout.trimEnd(), result.toString())
+    }
+
+    @Test
+    fun `op-17 it reads an existing store read only and leaves the store file as it was`() {
+        fixture.issue("t-1")
+        seedAttemptOf("default:t-1")
+        val modified = Files.getLastModifiedTime(fixture.storeFile)
+        val rows = fixture.query("SELECT * FROM events")
+
+        val result = fixture.inProcess("trace", "t-1", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertTrue(result.stdout.lines().any { it.startsWith("Attempt 1 ") }, result.stdout)
+        assertEquals(rows, fixture.query("SELECT * FROM events"))
+        assertEquals(modified, Files.getLastModifiedTime(fixture.storeFile), "loop trace wrote to the store file")
     }
 
     @Test

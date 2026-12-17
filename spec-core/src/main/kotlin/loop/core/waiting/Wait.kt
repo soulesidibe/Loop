@@ -156,6 +156,9 @@ sealed class Wait(
         /** The URL of the pull request an earlier delivery already commented on the issue (m2-25). */
         val pullRequest: String? get() = data[WaitKeys.PULL_REQUEST]
 
+        /** The scale of the verified result (op-17), null when git could not count it or the wait is older. */
+        val diff: DiffScale? get() = DiffScale.parse(data[WaitKeys.DIFF])
+
         /** Who approved it, `auto` for the auto policy, null before `loop approve`. */
         val approvedBy: String? get() = data[WaitingIssue.APPROVED_BY]
 
@@ -545,7 +548,8 @@ sealed class Wait(
          * [approvedAt] approve it at once, for the auto policy; [pullRequest] is the URL already commented. [kind] is
          * the kind the issue was dispatched under (m4-18), null in Symphony mode. [state] is the state the issue is in
          * as the wait starts (bl-252), null only for a record shaped like an older build's. [base] is the issue's base
-         * branch (Loop-221), null without pull request delivery.
+         * branch (Loop-221), null without pull request delivery. [diff] is the scale of the result (op-17), null when git
+         * could not count it.
          */
         fun approval(
             projectId: ProjectId,
@@ -564,6 +568,7 @@ sealed class Wait(
             kind: String? = null,
             state: String? = null,
             base: String? = null,
+            diff: DiffScale? = null,
         ): Approval {
             val data =
                 mapOf(WaitKeys.TO to to, WaitKeys.FINGERPRINT to fingerprint) +
@@ -576,6 +581,7 @@ sealed class Wait(
                         kind?.let { WaitKeys.KIND to it },
                         state?.let { WaitKeys.STATE to it },
                         base?.let { WaitKeys.BASE to it },
+                        diff?.let { WaitKeys.DIFF to it.wire() },
                     )
             return Approval(WaitingIssue(projectId, issueId, identifier, WaitReason.Approval, attemptId, runId, since, data))
         }
