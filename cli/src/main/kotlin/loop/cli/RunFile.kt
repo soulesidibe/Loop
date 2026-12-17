@@ -73,6 +73,9 @@ internal class RunFiles(
     val stopMarker: Path = dir.resolve("${projectId.value}.stop")
     val drainMarker: Path = dir.resolve("${projectId.value}.drain")
 
+    /** The status snapshot the live run keeps for `loop status --line` (op-15), removed with the run file. */
+    val statusFile: Path = dir.resolve("${projectId.value}$STATUS_FILE_SUFFIX")
+
     /** True while a `loop stop` asked this run to stop. */
     fun stopRequested(): Boolean = Files.exists(stopMarker)
 
@@ -185,7 +188,7 @@ internal class RunFiles(
     /**
      * Looks at the run file without disturbing a live run: when its own `tryLock` succeeds no
      * process holds the file (the OS drops the lock of a crashed run), so the file is stale and
-     * is removed with any stop or drain marker. With [removeStale] false (r1-04, `loop status --live-runs`)
+     * is removed with any stop or drain marker and status snapshot. With [removeStale] false (r1-04, `loop status --live-runs`)
      * a stale file and its markers stay in place, so the look changes nothing.
      */
     fun probe(removeStale: Boolean = true): Probe {
@@ -203,6 +206,7 @@ internal class RunFiles(
                     Files.deleteIfExists(runFile)
                     Files.deleteIfExists(stopMarker)
                     Files.deleteIfExists(drainMarker)
+                    Files.deleteIfExists(statusFile)
                 }
                 return Probe.Stale(record.getOrNull())
             }
@@ -267,7 +271,7 @@ internal class RunFiles(
 
         /**
          * The run files of every project under [loopHome], one per `runs/<projectId>.json`, in name
-         * order (m1-12). Stop markers and other files are skipped; no `runs/` folder means none.
+         * order (m1-12). Stop markers, status snapshots (op-15) and other files are skipped; no `runs/` folder means none.
          */
         fun all(loopHome: Path): List<RunFiles> {
             val dir = dirOf(loopHome)
@@ -275,7 +279,7 @@ internal class RunFiles(
             return Files.list(dir).use { paths ->
                 paths
                     .map { it.fileName.toString() }
-                    .filter { it.endsWith(RUN_FILE_SUFFIX) && it.length > RUN_FILE_SUFFIX.length }
+                    .filter { it.endsWith(RUN_FILE_SUFFIX) && !it.endsWith(STATUS_FILE_SUFFIX) && it.length > RUN_FILE_SUFFIX.length }
                     .sorted()
                     .map { RunFiles(loopHome, ProjectId(it.removeSuffix(RUN_FILE_SUFFIX))) }
                     .toList()
@@ -283,6 +287,9 @@ internal class RunFiles(
         }
 
         private const val RUN_FILE_SUFFIX = ".json"
+
+        /** The status snapshot of a run (op-15), which ends like a run file but is none. */
+        private const val STATUS_FILE_SUFFIX = ".status.json"
         private const val RUNS_DIR = "runs"
         private const val ACQUIRE_TRIES = 3
         private const val EMPTY_RETRY_MS = 100L
@@ -309,7 +316,7 @@ internal const val INTERNAL_ERROR = "internal_error"
 /** Why a run ended by itself: it drained after `loop drain` (m4-10). */
 internal const val DRAINED = "drained"
 
-/** The run file held by the live run; [release] deletes it and the stop and drain markers, then drops the lock. */
+/** The run file held by the live run; [release] deletes it, the stop and drain markers and the status snapshot, then drops the lock. */
 internal class RunLock(
     private val files: RunFiles,
     private val channel: FileChannel,
@@ -323,6 +330,7 @@ internal class RunLock(
             Files.deleteIfExists(files.runFile)
             Files.deleteIfExists(files.stopMarker)
             Files.deleteIfExists(files.drainMarker)
+            Files.deleteIfExists(files.statusFile)
         } finally {
             // Closing the channel releases the lock.
             channel.close()

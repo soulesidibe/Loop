@@ -216,8 +216,9 @@ class SqliteResourceLocksTest {
                     conn.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getInt(1) } }
                 }
             // m4-25: version 9 since the lock row keeps its prepare error, its answer and its release request; m4-26:
-            // version 10 since the dirty marks and the groups of check requests.
-            assertEquals(10, version)
+            // version 10 since the dirty marks and the groups of check requests; op-15: version 11 since the indexes of
+            // the operator's reads.
+            assertEquals(11, version)
         }
 
     @Test
