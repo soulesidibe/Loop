@@ -34,6 +34,8 @@ That's all you do on GitHub. Loop keeps the App's private key for you:
 - **On macOS** it goes in Loop's keychain file, as `github-app-<name>`.
 - **On Linux** it goes in a file only you can read, `~/.loop/github-apps/<name>.pem`. Loop prints the line that gives it to Loop.
 
+GitHub shows the key once, so before the browser opens Loop checks that it can write `~/.loop/github-apps`, on macOS too: a key the keychain file does not take goes there.
+
 The App can only do what Loop needs on the repositories you install it on:
 
 | Permission | Access | Why |
@@ -75,7 +77,7 @@ channel:
 On Linux, `app_private_key: $LOOP_GITHUB_APP_KEY`, and set the variable before `loop run`, as Loop printed:
 
 ```sh
-export LOOP_GITHUB_APP_KEY="$(cat ~/.loop/github-apps/loop-octocat.pem)"
+export LOOP_GITHUB_APP_KEY="$(cat "/home/me/.loop/github-apps/loop-octocat.pem")"
 ```
 
 Then start `loop run` as usual. Once it runs, you can delete the old token on GitHub, unless something else uses it.
@@ -83,9 +85,9 @@ Then start `loop run` as usual. Once it runs, you can delete the old token on Gi
 ## What changes
 
 - **Comments and pull requests** show the App, `loop-octocat[bot]`, not you.
-- **Notifications.** A comment that waits for you, such as a question or an approval, ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. Each pull request Loop opens asks the approvers for a review.
+- **Notifications.** A comment that waits for you, such as a question or an approval, ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. Each pull request Loop opens asks the approvers for a review, and so does each new commit Loop pushes to it, after a send back for example.
 - **Answers.** Loop never reads the App's own comments as an answer, so it can't answer itself. With `channel.comments: true`, your comments count when your login is in `channel.approvers`.
-- **Tokens.** Loop gets a new token from GitHub every hour by itself. You never handle one.
+- **Tokens.** Loop gets a new token from GitHub every hour by itself, valid for the workflow's repository only, even when the App is installed on others. You never handle one. When GitHub refuses a token, after a reinstall of the App for example, Loop gets a new one and tries once more, and `loop log` says so.
 
 ## When something goes wrong
 

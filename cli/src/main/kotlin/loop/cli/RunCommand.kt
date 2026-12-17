@@ -83,6 +83,8 @@ import loop.runner.process.DenyMatcher
 import loop.runner.process.agentEnvironment
 import loop.store.GzipAttemptRecords
 import loop.tracker.github.GitHubClients
+import loop.tracker.github.GitHubTransport
+import loop.tracker.github.JdkGitHubTransport
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -217,8 +219,15 @@ class RunCommand(
         val trackersAt = AtomicReference(workflow.trackers)
         // m4-48 (bl-50): one GitHub client per API origin and token for the life of the run, shared by the trackers and
         // pull request delivery, the CI wait's polls included, so a request one of them spends holds the others. op-07: the
-        // redactor learns each installation token a GitHub App gets before it is used.
-        val gitHub = GitHubClients(onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) })
+        // redactor learns each installation token a GitHub App gets before it is used; op-14: and forgets each one once
+        // it ended, so a run of weeks does not keep one per hour, and both logs, the one `loop log` prints included, show
+        // each call sent again with a new token after GitHub refused one. The human log is built further down.
+        val humanNotes = AtomicReference<HumanLog?>(null)
+        val gitHub =
+            gitHubClients(redactor) { line ->
+                log.log(LogLevel.WARN, GITHUB_APP_TOKEN_EVENT, LogOutcome.ROTATED, context, reason = line)
+                humanNotes.get()?.note(line)
+            }
         val tracker =
             project.trackerPoll(
                 onWarning = { warning -> log.log(LogLevel.WARN, "tracker", LogOutcome.FAILED, context, reason = warning.trimEnd('.')) },
@@ -308,6 +317,7 @@ class RunCommand(
                 )
             }
         val humanLog = HumanLog(humanLogFile, clock, redactor, base = workflow.path.parent, names = project.ids::name)
+        humanNotes.set(humanLog)
         // m4-09, bl-156: an idle sleep assertion held while an attempt, a verification or a merge check runs.
         val keepAwake = KeepAwake(host.awakeLauncher, log, context)
         // m2-19: the ledger line of each turn, in a file of its own like the human log; a failed write warns once.
@@ -1023,9 +1033,6 @@ class RunCommand(
         /** m4-25: how often `loop run` prepares and gives back the resources of its attempts. */
         const val RESOURCE_TICK_MS = 500L
         const val CONTEXT_OCCUPANCY = "context_occupancy"
-
-        /** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
-        const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
     }
 }
 
@@ -1046,4 +1053,29 @@ internal fun attemptAuditsOf(
         networkAudited = networkAudited,
         reviewedOpen = reviewedOpen,
         guards = guards,
+    )
+
+/** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
+private const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
+
+/** op-14: the log event of a call sent again with a new installation token after GitHub refused one. */
+private const val GITHUB_APP_TOKEN_EVENT = "github_app_token"
+
+/**
+ * The GitHub clients of a run (m4-48): [redactor] learns each installation token a GitHub App gets before it is
+ * used (op-07), and forgets each one once it ended, so it holds only the live ones, never one per hour (op-14).
+ * [onRetry] gets one line each time a call is sent again with a new token after GitHub refused one (op-14).
+ */
+internal fun gitHubClients(
+    redactor: SecretRedactor,
+    transport: GitHubTransport = JdkGitHubTransport(),
+    clock: Clock = Clock.System,
+    onRetry: (String) -> Unit = {},
+): GitHubClients =
+    GitHubClients(
+        transport,
+        clock,
+        onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) },
+        onRetired = { token -> redactor.forget(mapOf(GITHUB_APP_TOKEN to token)) },
+        onRetry = onRetry,
     )

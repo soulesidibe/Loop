@@ -83,12 +83,51 @@ class PullRequestDeliveryTest {
         }
 
     @Test
+    fun `op-14 an open pull request Loop updates after a send back asks the approvers to review it again`() =
+        runTest {
+            executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, "abc")
+
+            assertIs<DeliveryOutcome.Delivered>(reviewed(listOf("alice")).deliver(facts()))
+
+            assertEquals(
+                listOf("find loop/t-1", "push $sha loop/t-1", "update 4 t-1: Title of t-1", "review 4 alice"),
+                executor.calls,
+            )
+            assertEquals(listOf("branch_pushed", "pull_request_updated", "issue_commented"), kinds())
+        }
+
+    @Test
+    fun `op-14 an open pull request whose head the push did not move asks for no review again`() =
+        runTest {
+            executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, sha.uppercase())
+
+            assertIs<DeliveryOutcome.Delivered>(reviewed(listOf("alice")).deliver(facts()))
+
+            assertEquals(listOf("find loop/t-1", "push $sha loop/t-1", "update 4 t-1: Title of t-1"), executor.calls)
+            assertEquals(listOf("branch_pushed", "pull_request_updated", "issue_commented"), kinds())
+        }
+
+    @Test
+    fun `op-14 a refused review request on an update is a warning, and the delivery goes on`() =
+        runTest {
+            executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, "abc")
+            executor.reviewFailure = DeliveryError.Rejected("Reviews may only be requested from collaborators")
+
+            assertIs<DeliveryOutcome.Delivered>(reviewed(listOf("mallory")).deliver(facts()))
+
+            assertEquals(
+                listOf("cannot ask the approvers to review pull request #4: Reviews may only be requested from collaborators"),
+                warnings,
+            )
+        }
+
+    @Test
     fun `op-07 an updated pull request and a workflow with no approvers ask for no review`() =
         runTest {
             executor.found = PullRequest(4, "https://github.com/acme/widgets/pull/4", false, PullRequestState.Open, "abc")
-            reviewed(listOf("alice")).deliver(facts())
-            executor.found = null
             reviewed(null).deliver(facts())
+            executor.found = null
+            reviewed(emptyList()).deliver(facts())
 
             assertTrue(executor.calls.none { it.startsWith("review") }, executor.calls.toString())
         }

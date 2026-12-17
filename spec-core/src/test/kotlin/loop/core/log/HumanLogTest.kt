@@ -55,6 +55,21 @@ class HumanLogTest {
     }
 
     @Test
+    fun `op-14 a note is one run level line, redacted`() {
+        val redactor = SecretRedactor(patterns = emptyList()).apply { learn(mapOf("GITHUB_APP_TOKEN" to "ghs_noteSecret0123456789")) }
+        val log = humanLog(redactor)
+
+        log.note("GitHub refused the installation token ghs_noteSecret0123456789, the request GET /x is sent again\nwith a new token")
+
+        assertEquals(
+            listOf(
+                "17:02:11  GitHub refused the installation token [redacted:GITHUB_APP_TOKEN], the request GET /x is sent again with a new token",
+            ),
+            lines,
+        )
+    }
+
+    @Test
     fun `a submitted result, its checks and the verified move read as sentences`() {
         val log = humanLog()
 
