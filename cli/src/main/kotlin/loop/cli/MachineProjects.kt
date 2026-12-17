@@ -6,6 +6,7 @@ import loop.api.RunId
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
 import loop.core.operator.MachineProject
+import loop.core.operator.MachineView
 import loop.core.trackers.TrackersConfig
 import loop.store.SqliteEventStore
 import java.io.IOException
@@ -13,6 +14,8 @@ import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 /**
  * Opens the machine store under [loopHome] as a reader that can never write (op-17), for the machine wide views, which
@@ -22,7 +25,7 @@ import kotlin.coroutines.cancellation.CancellationException
 internal fun machineReadOnlyStore(loopHome: Path): Result<SqliteEventStore> {
     val file = loopHome.resolve(SqliteEventStore.FILE_NAME)
     return SqliteEventStore
-        .openReadOnly(loopHome, Redactor.NONE, issueIdForms(TrackersConfig.DEFAULT_ID))
+        .openReadOnly(loopHome, Redactor.NONE, issueIdForms(TrackersConfig.DEFAULT_ID), running = { anyRunLive(loopHome) })
         .fold(
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(IllegalStateException("cannot open the store at $file: ${it.sentence()}", it)) },
@@ -30,15 +33,19 @@ internal fun machineReadOnlyStore(loopHome: Path): Result<SqliteEventStore> {
 }
 
 /**
- * Every project of the Loop home [loopHome] (op-17), in id order: each project the [store] holds a row of, and each
- * whose run file is under `runs/`, so a run that recorded nothing yet is counted too. Each with the run its run file
- * names as live, the `WORKFLOW.md` of that run, whether a drain was asked of it, and why its run file could not be read.
+ * The active projects of the Loop home [loopHome] (op-17), in id order, as [MachineView.COUNTED] says: each whose run
+ * file under `runs/` names a live run, or cannot be read, so a run that recorded nothing yet is counted too, and each
+ * with an event in the [store] in the last [MachineView.ACTIVE_WINDOW]. A project long gone, such as an old worktree,
+ * is left out with its old waits. Without a store yet, [store] is null and only live runs count. Each with the run its
+ * run file names as live, the `WORKFLOW.md` of that run, whether a drain was asked of it, and why its run file could
+ * not be read.
  */
 internal suspend fun machineProjects(
     loopHome: Path,
-    store: SqliteEventStore,
+    store: SqliteEventStore?,
+    now: Instant = Clock.System.now(),
 ): Result<List<MachineProject>> {
-    val stored = store.projectIds().getOrElse { return Result.failure(it) }
+    val recent = store?.projectIdsActiveSince(now - MachineView.ACTIVE_WINDOW)?.getOrElse { return Result.failure(it) }.orEmpty()
     val withRunFiles =
         try {
             RunFiles.all(loopHome).map {
@@ -53,8 +60,9 @@ internal suspend fun machineProjects(
         } catch (e: UncheckedIOException) {
             emptyList()
         }
-    val ids = (stored + withRunFiles).distinct().sortedBy { it.value }
-    return Result.success(ids.map { machineProject(loopHome, it) })
+    val live = withRunFiles.map { machineProject(loopHome, it) }.filter { it.liveRun != null || it.runFileError != null }
+    val ids = (recent + live.map { it.id }).distinct().sortedBy { it.value }
+    return Result.success(ids.map { id -> live.firstOrNull { it.id == id } ?: machineProject(loopHome, id) })
 }
 
 /** The project [id] of [loopHome] as its run file shows it now (op-17). */

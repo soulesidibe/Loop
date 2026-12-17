@@ -8,6 +8,7 @@ import loop.api.SecretRedactor
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.DriverManager
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -89,6 +90,20 @@ class TraceCommandTest {
         assertEquals("No runs yet, there is no store at ${fixture.storeFile}.", result.stdout.trimEnd(), result.toString())
         assertFalse(Files.exists(fixture.storeFile), "loop trace created the store")
         assertFalse(Files.exists(fixture.loopHome), "loop trace created the Loop home")
+    }
+
+    @Test
+    fun `op-17 on a store file no run gave a schema, with no live run, it says no runs yet`() {
+        fixture.issue("t-1")
+        Files.createDirectories(fixture.loopHome)
+        DriverManager.getConnection("jdbc:sqlite:${fixture.storeFile}").use { c ->
+            c.createStatement().use { it.execute("CREATE TABLE other (a TEXT)") }
+        }
+
+        val result = fixture.inProcess("trace", "t-1", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("No runs yet, there is no store at ${fixture.storeFile}.", result.stdout.trimEnd(), result.toString())
     }
 
     @Test

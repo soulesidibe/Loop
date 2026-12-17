@@ -162,6 +162,9 @@ class StatusLineCommandTest {
 
     @Test
     fun `op-17 --all sums what runs, what waits for you and the spend of every project under LOOP_HOME, reading no workflow`() {
+        // A project with neither a live run nor an event in the last 7 days is not counted, nor is its old wait.
+        // Recorded first, as Loop records events in time order.
+        OtherProject.seedStale(fixture)
         seed()
         OtherProject.seed(fixture)
         val before = dump()
@@ -172,7 +175,7 @@ class StatusLineCommandTest {
 
             assertEquals(0, result.exitCode, result.toString())
             // t-4 and o-1 run; t-2, the request of t-4 and o-2 wait for you; 50 and 25 cents were spent.
-            assertEquals("Loop, 2 projects: 2 running, 3 waiting for you, \$0.75 today", result.stdout.trimEnd(), result.toString())
+            assertEquals("Loop, 2 active projects: 2 running, 3 waiting for you, \$0.75 today", result.stdout.trimEnd(), result.toString())
         } finally {
             other.release()
             ours.release()
@@ -185,7 +188,7 @@ class StatusLineCommandTest {
             .toFile()
             .writeText("machine:\n  per_day_usd: 5\n")
         val idle = fixture.inProcess("status", "--line", "--all")
-        assertEquals("Loop, 2 projects: no run, 3 waiting for you, \$0.75 of \$5.00 today", idle.stdout.trimEnd(), idle.toString())
+        assertEquals("Loop, 2 active projects: no run, 3 waiting for you, \$0.75 of \$5.00 today", idle.stdout.trimEnd(), idle.toString())
     }
 
     @Test

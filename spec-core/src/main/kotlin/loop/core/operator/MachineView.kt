@@ -17,6 +17,8 @@ import loop.core.trackers.NamespacedId
 import loop.core.trackers.TrackersConfig
 import loop.core.workflow.BudgetsConfig
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 
 /**
  * A project of the machine wide view (op-17): its [id], the run its run file names as live, null when none is, the
@@ -78,13 +80,13 @@ class MachineView(
         val matches = if (text.isEmpty()) emptyList() else projects.filter { it.id.value.startsWith(text) }
         return when (matches.size) {
             1 -> Result.success(matches.single())
-            0 -> Result.failure(IllegalArgumentException("no project \"$typed\" under this Loop home, ${known()}"))
+            0 -> Result.failure(IllegalArgumentException("no active project \"$typed\" under this Loop home, ${known()}"))
             else -> Result.failure(IllegalArgumentException("\"$typed\" matches ${matches.size} projects, give more of the id"))
         }
     }
 
     private fun known(): String =
-        if (projects.isEmpty()) "which holds none yet" else "its projects are ${projects.joinToString(", ") { it.id.value }}"
+        if (projects.isEmpty()) "which has none" else "its active projects are ${projects.joinToString(", ") { it.id.value }}"
 
     /** The store id of the issue [typed] in the machine wide view: a bare id is the `default` tracker's. */
     fun issueId(typed: String): String = NamespacedId.read(typed.trim(), TrackersConfig.DEFAULT_ID).value
@@ -105,6 +107,7 @@ class MachineView(
                     },
                 ),
             )
+            put("counted", COUNTED)
         }
 
     /** The parts of [line] (op-17): each project's [OperatorView.lineCounts] summed, against the machine's day budget. */
@@ -122,9 +125,10 @@ class MachineView(
         }
 
     /**
-     * The machine wide line of `loop status --line --all`, as `Loop, 2 projects: 1 running, 3 waiting for you, $0.75 of
-     * $5.00 today`: the attempts every live run runs, what waits for the operator in every project, and what every
-     * project spent in the last 24 hours, against the machine's `per_day_usd` when it sets one.
+     * The machine wide line of `loop status --line --all`, as `Loop, 2 active projects: 1 running, 3 waiting for you,
+     * $0.75 of $5.00 today`: the attempts every live run runs, what waits for the operator in every project, and what
+     * every project spent in the last 24 hours, against the machine's `per_day_usd` when it sets one. The projects are
+     * those the caller gave, the active ones of [ACTIVE_WINDOW].
      */
     suspend fun line(): Result<String> = lineCounts().map { it.line("Loop, ${plural(projects.size)}") }
 
@@ -190,13 +194,23 @@ class MachineView(
             }
         }
 
-    private companion object {
+    companion object {
+        /**
+         * How far back an event makes a project active (op-17). The machine wide views count only the active projects,
+         * each with a live run or with an event in this window, so a project long gone, such as a removed worktree, is
+         * not counted and neither are its old waits.
+         */
+        val ACTIVE_WINDOW: Duration = 7.days
+
+        /** Which projects the machine wide views count, as `projects` says it. */
+        const val COUNTED = "the active projects: each with a live run, or with an event in the last 7 days"
+
         /** No project has this id: the view that reads only the machine's spend reads no project's rows. */
-        const val MACHINE = "machine"
+        private const val MACHINE = "machine"
 
         /** Ids shown namespaced, a bare id read as the default tracker's: no `WORKFLOW.md` says otherwise. */
-        val IDS = IssueIdDisplay(TrackersConfig.DEFAULT_ID, listOf(TrackersConfig.DEFAULT_ID), namespaced = true)
+        private val IDS = IssueIdDisplay(TrackersConfig.DEFAULT_ID, listOf(TrackersConfig.DEFAULT_ID), namespaced = true)
 
-        fun plural(count: Int): String = if (count == 1) "1 project" else "$count projects"
+        private fun plural(count: Int): String = if (count == 1) "1 active project" else "$count active projects"
     }
 }

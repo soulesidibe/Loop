@@ -965,12 +965,7 @@ class Orchestrator(
                 workspace: Path,
                 base: String,
                 head: String,
-            ): List<DiffEntry>? =
-                try {
-                    withContext(io) { scopedGit.diffStat(workspace, base, head) }
-                } catch (e: IOException) {
-                    null
-                }
+            ): List<DiffEntry> = withContext(io) { scopedGit.diffStat(workspace, base, head) }
 
             override suspend fun writeCloneBase(
                 workflow: WorkflowFile,
