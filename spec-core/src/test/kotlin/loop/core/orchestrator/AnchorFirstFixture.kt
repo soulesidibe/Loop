@@ -60,8 +60,7 @@ internal class AnchorFirstFixture(
     init {
         tracker.thread =
             object : CommentThread {
-                override suspend fun comments(): Result<List<ThreadComment>> =
-                    Result.success((ours + replies).sortedBy { it.id.toLong() })
+                override suspend fun comments(): Result<List<ThreadComment>> = Result.success((ours + replies).sortedBy { it.id.toLong() })
 
                 override suspend fun tokenOwner(): Result<String> = Result.success(OWNER)
             }
@@ -121,10 +120,18 @@ internal class AnchorFirstFixture(
 
     /** The text of the anchor the store holds now, Loop's last comment, with the marker of the wait's key. */
     fun anchorText(): String {
-        val wait = assertNotNull(waiting.records.values.singleOrNull()?.let { Wait.of(it) as? Wait.Approval })
+        val wait =
+            assertNotNull(
+                waiting.records.values
+                    .singleOrNull()
+                    ?.let { Wait.of(it) as? Wait.Approval },
+            )
         val anchor = assertNotNull(wait.anchor, "the wait is anchored")
         assertEquals(posted.last(), anchor.id)
-        val text = tracker.comments.last().second.text
+        val text =
+            tracker.comments
+                .last()
+                .second.text
         assertEquals(wait.anchorKey, LoopMarker.anchorOf(text), text)
         return text
     }
@@ -150,6 +157,7 @@ internal class AnchorFirstFixture(
             }
             return { tracker.commentFailureFor = { null } }
         }
+
         val AT: Instant = Instant.parse("2026-12-15T10:00:00Z")
         val CHANNEL = ChannelConfig(comments = true, reader = READER)
         private val TOKENS = LedgerTokens(input = 900, output = 12, cacheRead = 0, cacheCreation = 0)
