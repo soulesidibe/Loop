@@ -33,4 +33,20 @@ class LoopMarkerTest {
         assertTrue(LoopMarker.carries("Hello\n\n${LoopMarker.TEXT}"))
         assertTrue(LoopMarker.carries("Hello\r\n\r\n  ${LoopMarker.TEXT}  \r\n\n"))
     }
+
+    @Test
+    fun `an anchor's marker carries its key, counts as the marker, and is not marked twice`() {
+        val text = "Approval request 0a1b2c3d\n\n${LoopMarker.anchored("r.0a1b2c3d")}"
+        assertTrue(LoopMarker.carries(text))
+        assertEquals("r.0a1b2c3d", LoopMarker.anchorOf(text))
+        assertEquals(text, LoopMarker.mark(text))
+        assertEquals(null, LoopMarker.anchorOf(LoopMarker.mark("Hello")))
+    }
+
+    @Test
+    fun `an anchor's marker quoted or with a key that is not one is not Loop's`() {
+        assertFalse(LoopMarker.carries("loop: approve\n\n> ${LoopMarker.anchored("q.1")}"))
+        assertFalse(LoopMarker.carries("Hello\n\n<!-- loop:posted anchor=a b -->"))
+        assertEquals(null, LoopMarker.anchorOf("Hello\n\n<!-- loop:posted anchor= -->"))
+    }
 }

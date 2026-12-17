@@ -145,6 +145,13 @@ object WaitKeys {
     const val ANCHOR_REASON: String = "anchor_reason"
 
     /**
+     * The data key of the number of times an approval wait fell back unapproved (op-12), absent at its start: with the
+     * wait's start it makes the key of its anchor ([Wait.anchorKey]), so the anchor of each fall back has a key of its own.
+     * Kept by the merge wait and every fall back, never dropped with [CHANNEL_KEYS].
+     */
+    const val ANCHOR_ROUND: String = "anchor_round"
+
+    /**
      * The keys of the comment channel of one wait (op-01, op-03). An approval wait that becomes an unapproved
      * `Waiting(approval)` again drops them all, so it gets a new anchor and no comment read for the wait before counts.
      */

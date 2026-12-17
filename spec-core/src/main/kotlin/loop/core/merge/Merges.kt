@@ -11,6 +11,7 @@ import loop.api.HumanTouch
 import loop.api.Issue
 import loop.api.IssueComment
 import loop.api.MergeMethod
+import loop.api.PostedComment
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.PullRequestState
@@ -18,6 +19,8 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.TrackerAdapter
 import loop.api.WaitReason
+import loop.core.channel.CommentApprovals
+import loop.core.channel.FallbackAnchor
 import loop.core.channel.HumanNotices
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.CiDecision
@@ -32,6 +35,7 @@ import loop.core.events.BranchPushFailed
 import loop.core.events.BranchPushed
 import loop.core.events.CiFinished
 import loop.core.events.CiWaiting
+import loop.core.events.CommentAnchorFailed
 import loop.core.events.Delivery
 import loop.core.events.DeliveryFailed
 import loop.core.events.EarlyCheckFailed
@@ -1291,8 +1295,7 @@ internal class Merges(
         val (text, commentReason) =
             comment?.invoke(redacted)
                 ?: (MergeCheck.failedComment(wait.numberText, step, redacted) to MergeCheck.COMMENT_REASON)
-        commentMerge(wait, text, commentReason)
-        fallBack(wait, HumanEvent.DeliveryFailed, "$step: $redacted")
+        fallBack(wait, HumanEvent.DeliveryFailed, "$step: $redacted", text, commentReason)
         ciPolls.remove(wait.issueId)
         return null
     }
@@ -1316,50 +1319,72 @@ internal class Merges(
         recordWaitEvent(wait, AutoMergeFallback, data)
         log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, waitContext(wait), reason = "no auto merge, ${outcome.reason}")
         val number = wait.numberText
-        commentMerge(
-            wait,
-            AutoMerge.fallbackComment(number, outcome.failures, outcome.risk, outcome.riskSkipped, outcome.stopped),
-            AutoMerge.COMMENT_REASON,
-        )
-        fallBack(wait, HumanEvent.ApprovalWaiting, "no auto merge, ${outcome.reason}")
+        val text = AutoMerge.fallbackComment(number, outcome.failures, outcome.risk, outcome.riskSkipped, outcome.stopped)
+        fallBack(wait, HumanEvent.ApprovalWaiting, "no auto merge, ${outcome.reason}", text, AutoMerge.COMMENT_REASON)
         return null
     }
 
     /**
      * Writes [wait] back as the unapproved `Waiting(approval)` a refused or fallen back merge leaves, and tells the human
-     * about [event] for [reason] (m4-30): the wait drops the key of its earlier notice, so this one is sent.
+     * about [event] for [reason] (m4-30): the wait drops the key of its earlier notice, so this one is sent. [text] is the
+     * comment that says why, recorded with [commentReason].
+     *
+     * op-12: with `channel.comments` on and an issue with a comment thread, the comment ends with how to answer and is the
+     * new wait's anchor ([FallbackAnchor]): posted first, the wait saved anchored on it, and only then the human told, so
+     * a reply written as soon as the notice comes counts. One that fails to post leaves the wait with no anchor, its
+     * failure recorded once, and the next tick posts the anchor again.
      */
     private suspend fun fallBack(
         wait: Wait.Merge,
         event: HumanEvent,
         reason: String,
+        text: String,
+        commentReason: String,
     ) {
-        val approval = wait.refused(clock.now(), reason)
+        val refused = wait.refused(clock.now(), reason)
+        val channel = workflow().config.channel
+        val thread = tracker.commentThread(wait.issueId)?.takeIf { channel.comments }
+        val approval =
+            if (thread == null) {
+                commentMerge(wait, text, commentReason)
+                refused
+            } else {
+                val approvers = channel.approvers?.takeIf { thread.postsAsBot }
+                val anchorText = redactor.redact(CommentApprovals.fallbackText(text, refused, approvers))
+                FallbackAnchor.post(refused, anchorText, { commentMerge(wait, it, commentReason, redacted = true) }) { why ->
+                    recordWaitEvent(wait, CommentAnchorFailed, mapOf(Tracker.REASON to redactor.redact(why).take(REASON_MAX)))
+                }
+            }
         val save: suspend (Wait.Approval) -> Unit = { storeWait(it, waitContext(wait)) }
         if (notices == null) save(approval) else notices.waiting(approval, event, reason, save)
     }
 
-    /** Comments [text], redacted, on the issue of [wait] as `loop`, recorded with [reason]; a failure is logged at warn. */
+    /**
+     * Comments [text], redacted unless it is already [redacted], on the issue of [wait] as `loop`, recorded with [reason];
+     * a failure is logged at warn. What the tracker gave.
+     */
     private suspend fun commentMerge(
         wait: Wait,
         text: String,
         reason: String = MergeCheck.COMMENT_REASON,
-    ) {
-        val redacted = redactor.redact(text)
-        val failure =
+        redacted: Boolean = false,
+    ): Result<PostedComment?> {
+        val shown = if (redacted) text else redactor.redact(text)
+        val posted =
             try {
-                withContext(io) { tracker.addComment(wait.issueId, IssueComment(LOOP_AUTHOR, clock.now(), redacted)) }.exceptionOrNull()
+                withContext(io) { tracker.addComment(wait.issueId, IssueComment(LOOP_AUTHOR, clock.now(), shown)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                e
+                Result.failure(e)
             }
+        val failure = posted.exceptionOrNull()
         if (failure == null) {
             recordWaitEvent(
                 wait,
                 IssueCommented,
                 mapOf(
-                    Tracker.CHARS to redacted.length.toString(),
+                    Tracker.CHARS to shown.length.toString(),
                     Tracker.BY to Tracker.BY_HOST,
                     Tracker.REASON to reason,
                 ),
@@ -1373,6 +1398,7 @@ internal class Merges(
                 reason = redactor.redact("cannot comment: ${failure.describe()}").take(REASON_MAX),
             )
         }
+        return posted
     }
 
     /** Ends the wait of [wait]'s issue, in the store and in memory, drops what memory holds of it and wakes the poll sleep. */
