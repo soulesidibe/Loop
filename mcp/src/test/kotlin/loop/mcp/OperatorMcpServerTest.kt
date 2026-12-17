@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedReader
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.channels.Channels
 import java.nio.channels.Pipe
 import java.util.Collections
@@ -35,7 +37,7 @@ class OperatorMcpServerTest {
         }
 
     private class Client(
-        handler: OperatorHandler,
+        serve: suspend (InputStream, OutputStream) -> Unit,
     ) {
         private val input = Pipe.open()
         private val output = Pipe.open()
@@ -47,7 +49,7 @@ class OperatorMcpServerTest {
             Thread {
                 val serverOut = Channels.newOutputStream(output.sink())
                 try {
-                    runBlocking { OperatorMcpServer.serve(Channels.newInputStream(input.source()), serverOut, "test", handler) }
+                    runBlocking { serve(Channels.newInputStream(input.source()), serverOut) }
                 } finally {
                     serverOut.close()
                 }
@@ -95,8 +97,11 @@ class OperatorMcpServerTest {
         }
     }
 
-    private fun withClient(block: suspend Client.() -> Unit) {
-        val client = Client(handler)
+    private fun withClient(
+        serve: suspend (InputStream, OutputStream) -> Unit = { input, output -> OperatorMcpServer.serve(input, output, "test", handler) },
+        block: suspend Client.() -> Unit,
+    ) {
+        val client = Client(serve)
         try {
             runBlocking { client.block() }
         } finally {
@@ -193,5 +198,75 @@ class OperatorMcpServerTest {
             val reply = request("tools/call", """{"name":"submit_result","arguments":{}}""")
             val refused = reply["error"] != null || reply["result"]?.jsonObject?.isError() == true
             assertTrue(refused, "$reply")
+        }
+
+    /** op-17: the machine wide handler, which records the project each call names. */
+    private val machine =
+        object : MachineOperatorHandler {
+            override suspend fun projects() = ToolReply("""{"projects":[]}""").also { calls += "projects" }
+
+            override suspend fun status(project: String?) = ToolReply("{}").also { calls += "status $project" }
+
+            override suspend fun waits(project: String?) = ToolReply("{}").also { calls += "waits $project" }
+
+            override suspend fun timeline(
+                project: String,
+                issue: String,
+            ) = ToolReply("{}").also { calls += "timeline $project $issue" }
+
+            override suspend fun spendToday(project: String?) = ToolReply("{}").also { calls += "spend_today $project" }
+        }
+
+    private fun withMachine(block: suspend Client.() -> Unit) =
+        withClient({ input, output -> OperatorMcpServer.serve(input, output, "test", machine) }, block)
+
+    @Test
+    fun `op-17 the machine wide server lists projects beside the four read tools, each read only, and passes the project`() =
+        withMachine {
+            initialize()
+            val tools =
+                request("tools/list", "{}")
+                    .getValue("result")
+                    .jsonObject
+                    .getValue("tools")
+                    .jsonArray
+                    .map { it.jsonObject }
+            assertEquals(
+                listOf("issue_timeline", "projects", "spend_today", "status", "waits"),
+                tools.map { it.getValue("name").jsonPrimitive.content }.sorted(),
+            )
+            tools.forEach {
+                assertEquals(
+                    true,
+                    it["annotations"]
+                        ?.jsonObject
+                        ?.get("readOnlyHint")
+                        ?.jsonPrimitive
+                        ?.boolean,
+                    "$it",
+                )
+            }
+
+            call("projects")
+            call("status")
+            call("status", """{"project":"aaaa"}""")
+            call("waits", """{"project":"bbbb"}""")
+            call("spend_today")
+            call("issue_timeline", """{"project":"aaaa","issue":"t-1"}""")
+            assertEquals(
+                listOf("projects", "status null", "status aaaa", "waits bbbb", "spend_today null", "timeline aaaa t-1"),
+                calls.toList(),
+            )
+        }
+
+    @Test
+    fun `op-17 a machine wide timeline without its project is a tool error that reaches no handler`() =
+        withMachine {
+            initialize()
+
+            val reply = call("issue_timeline", """{"issue":"t-1"}""")
+            assertTrue(reply.isError(), "$reply")
+            assertEquals("project is required, a string, as the projects tool lists them.", reply.text())
+            assertEquals(emptyList(), calls.toList())
         }
 }
