@@ -17,6 +17,9 @@ import loop.core.waiting.Wait
 import loop.core.waiting.Waits
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
 
 /**
  * op-01, the comment channel for a question: an approver answers a `Waiting(ask)` with a comment on its GitHub issue.
@@ -96,7 +99,7 @@ class CommentAnswers(
                 },
             )
         val comments =
-            guarded { thread.comments() }.getOrElse {
+            guarded { thread.comments(since(anchor)) }.getOrElse {
                 warn(wait, "cannot read the issue comments: ${describe(it)}")
                 return null
             }
@@ -284,6 +287,15 @@ class CommentAnswers(
 
         /** The most `comment_ignored` records of strangers of one wait (op-11: an approver's are not counted). */
         const val MAX_IGNORED: Int = 20
+
+        /** op-16: how long before an anchor a thread is read from, so a clock a little apart never hides a reply. */
+        val SINCE_MARGIN: Duration = 1.minutes
+
+        /**
+         * op-16: the time a thread is read from for [anchor], a minute before it: GitHub then gives only the comments
+         * updated since, and every comment created after the anchor is among them.
+         */
+        fun since(anchor: PostedComment): Instant = anchor.at - SINCE_MARGIN
 
         private const val REASON_MAX = 500
 

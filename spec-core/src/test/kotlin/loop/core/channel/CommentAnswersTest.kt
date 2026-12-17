@@ -123,7 +123,25 @@ class CommentAnswersTest {
         object : CommentThread {
             override suspend fun comments(): Result<List<ThreadComment>> = Result.success(comments.toList() + ownThread)
 
+            override suspend fun comments(since: Instant?): Result<List<ThreadComment>> {
+                sinces += since
+                return comments()
+            }
+
             override suspend fun tokenOwner(): Result<String> = Result.success(owner)
+        }
+
+    /** The `since` each read of a thread asked with (op-16). */
+    private val sinces = mutableListOf<Instant?>()
+
+    @Test
+    fun `op-16 the thread is read since a minute before the anchor`() =
+        runTest {
+            stored(wait())
+
+            answers.read(current(), thread(), approvers = null)
+
+            assertEquals(listOf<Instant?>(github - kotlin.time.Duration.parse("1m")), sinces)
         }
 
     private fun events(definition: EventDefinition) = recorded.filter { it.first == definition }.map { it.second }

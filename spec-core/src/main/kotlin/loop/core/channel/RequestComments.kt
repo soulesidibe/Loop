@@ -439,8 +439,10 @@ class RequestComments(
                     return warn("cannot read the tracker token's owner, the default approver, for ${first.identifier}: ${describe(it)}")
                 },
             )
+        // op-16: a reply follows the anchor of the request it decides, so the thread is read from the earliest anchor on.
+        val since = ofIssue.mapNotNull { anchors[it.id] }.minByOrNull { it.at }?.let(CommentAnswers::since)
         val comments =
-            guarded { thread.comments() }.getOrElse {
+            guarded { thread.comments(since) }.getOrElse {
                 return warn("cannot read the issue comments of ${first.identifier}: ${describe(it)}")
             }
         val anchorIds = ofIssue.mapNotNull { anchors[it.id]?.id }.toSet()
