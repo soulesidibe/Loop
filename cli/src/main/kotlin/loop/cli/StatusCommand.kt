@@ -26,6 +26,7 @@ import loop.core.trackers.IssueIdDisplay
 import loop.core.workflow.DeferredSecret
 import loop.core.workflow.SandboxPreflight
 import loop.store.SqliteEventStore
+import loop.store.StoreError
 import loop.tracker.github.BranchRules
 import loop.tracker.github.GitHubClients
 import loop.tracker.github.GitHubRulesets
@@ -101,8 +102,12 @@ class StatusCommand(
             }
         val storeFile = project.storeFile
         // op-17: a reader creates no Loop home and no store, so before any run there is nothing to read.
-        if (!Files.isRegularFile(storeFile)) return noRunsYet(project, live?.runId)
-        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        // A store with no schema and no live run is one no run created yet.
+        val store =
+            project.readOnlyStore().getOrElse {
+                if (it.cause is StoreError.NotCreated) return noRunsYet(project, live?.runId)
+                fail(it.sentence(), EXIT_STORE)
+            }
         var machine = emptyList<String>()
         var resources = emptyList<String>()
         var approvals = emptyList<String>()

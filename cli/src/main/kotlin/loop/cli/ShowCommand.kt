@@ -29,8 +29,8 @@ import loop.core.trackers.IssueIdDisplay
 import loop.core.verify.EvidenceFiles
 import loop.store.AttemptRecordLine
 import loop.store.GzipAttemptRecords
+import loop.store.StoreError
 import loop.store.StoredEvent
-import java.nio.file.Files
 
 /**
  * `loop show <attempt> --prompt | --events | --cost | --evidence [--check <n>]`: one attempt of the project
@@ -62,10 +62,11 @@ class ShowCommand(
         val projectId = project.projectId
         val storeFile = project.storeFile
         // op-17: a reader creates no Loop home and no store, so before any run there is no attempt to show.
-        if (!Files.isRegularFile(storeFile)) {
-            fail("no attempt \"$attempt\" in project ${projectId.value}, no runs yet, there is no store at $storeFile", EXIT_ATTEMPT)
-        }
-        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        val store =
+            project.readOnlyStore().getOrElse {
+                if (it.cause !is StoreError.NotCreated) fail(it.sentence(), EXIT_STORE)
+                fail("no attempt \"$attempt\" in project ${projectId.value}, no runs yet, there is no store at $storeFile", EXIT_ATTEMPT)
+            }
         val (attemptId, events) =
             store.use {
                 val attemptId = resolveAttempt(store, projectId, attempt, storeFile, ::fail)

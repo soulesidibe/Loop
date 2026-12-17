@@ -25,8 +25,10 @@ import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.sql.DriverManager
 import java.util.Collections
 import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
@@ -670,6 +672,27 @@ class StatusCommandTest {
         )
         assertFalse(fixture.storeFile.exists(), "loop status created the store")
         assertFalse(fixture.loopHome.exists(), "loop status created the Loop home")
+    }
+
+    @Test
+    fun `op-17 status on a store file no run gave a schema, with no live run, says no runs yet and changes nothing`() {
+        Files.createDirectories(fixture.loopHome)
+        DriverManager.getConnection("jdbc:sqlite:${fixture.storeFile}").use { c ->
+            c.createStatement().use { it.execute("CREATE TABLE other (a TEXT)") }
+        }
+
+        val result = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "No runs yet, there is no store at ${fixture.storeFile}.",
+            result.stdout
+                .trimEnd()
+                .lines()
+                .last(),
+            result.toString(),
+        )
+        assertEquals(listOf("other"), fixture.query("SELECT name FROM sqlite_master").map { it.getValue("name") })
     }
 
     @Test

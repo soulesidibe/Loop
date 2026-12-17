@@ -1208,7 +1208,7 @@ class OperatorViewTest {
 
             // t-1 and o-2 run; the approval, the question and the request of the project and the approval of the other wait for you;
             // t-2 spent 25 cents and o-1 50 cents in the last 24 hours, t-5 is older.
-            assertEquals("Loop, 2 projects: 2 running, 4 waiting for you, \$0.75 of \$5.00 today", line)
+            assertEquals("Loop, 2 active projects: 2 running, 4 waiting for you, \$0.75 of \$5.00 today", line)
         }
 
     @Test
@@ -1216,7 +1216,7 @@ class OperatorViewTest {
         runTest {
             val line = machineView(mapOf(project to null, other to null), machine = null).line().getOrThrow()
 
-            assertEquals("Loop, 2 projects: no run, 4 waiting for you, \$0.75 today", line)
+            assertEquals("Loop, 2 active projects: no run, 4 waiting for you, \$0.75 today", line)
         }
 
     @Test

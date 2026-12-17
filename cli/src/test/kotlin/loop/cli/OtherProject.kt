@@ -11,8 +11,11 @@ import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.store.SqliteEventStore
+import java.nio.file.Files
+import kotlin.io.path.writeText
 import kotlin.test.fail
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 
 /**
@@ -67,6 +70,36 @@ internal object OtherProject {
                     ).getOrThrow()
             }
         }
+    }
+
+    /** A project long gone, such as an old worktree: its last event is 30 days old and its wait for approval stayed. */
+    val STALE = ProjectId("stale-project-0001")
+
+    /** Seeds [STALE] and leaves a stopped run file of it under `runs/`, as a run that crashed long ago. */
+    fun seedStale(fixture: LoopFixture) {
+        val then = Clock.System.now() - 30.days
+        SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
+            runBlocking {
+                store.record(fixture.attemptStarted(O1_ATTEMPT, "s-1", RUN_ID).copy(projectId = STALE, ts = then)).getOrThrow()
+                store
+                    .startWaiting(
+                        WaitingIssue(
+                            projectId = STALE,
+                            issueId = "s-2",
+                            identifier = "s-2",
+                            reason = WaitReason.Approval,
+                            attemptId = AttemptId(O2_ATTEMPT),
+                            runId = RunId(RUN_ID),
+                            since = then,
+                        ),
+                    ).getOrThrow()
+            }
+        }
+        val runFile = RunFiles(fixture.loopHome, STALE).runFile
+        Files.createDirectories(runFile.parent)
+        // This process with a start instant it does not have, so the run file names a run that is gone.
+        val pid = ProcessHandle.current().pid()
+        runFile.writeText("""{"pid":$pid,"started_at":"2000-01-01T00:00:00Z","run_id":"$RUN_ID","workflow":"${fixture.workflow}"}""")
     }
 
     /** Holds the run file of the project [id] for the run [runId], so the views see that run live. */

@@ -48,7 +48,6 @@ import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteConnection
 import org.sqlite.SQLiteLimits
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
@@ -58,6 +57,8 @@ import java.sql.SQLException
 import java.sql.Statement
 import java.sql.Types
 import java.time.format.DateTimeParseException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
 /**
@@ -914,6 +915,26 @@ class SqliteEventStore private constructor(
             }
         }
 
+    /**
+     * Every project with an event at or after [since] (op-17), in id order, for the machine wide views, which count only
+     * the projects of the moment. Events are appended in time order, so they are read newest first and the read stops at
+     * the first one before [since]: only the window is read, however old the store. It only reads.
+     */
+    suspend fun projectIdsActiveSince(since: Instant): Result<List<ProjectId>> =
+        withContext(Dispatchers.IO) {
+            sql {
+                synchronized(connection) {
+                    connection.prepareStatement(SELECT_EVENT_PROJECTS_NEWEST_FIRST).use { st ->
+                        st.executeQuery().use { rs ->
+                            val ids = sortedSetOf<String>()
+                            while (rs.next() && Instant.parse(rs.getString(2)) >= since) ids += rs.getString(1)
+                            ids.map(::ProjectId)
+                        }
+                    }
+                }
+            }
+        }
+
     /** The limit on attached databases of this store's connection (op-17): 0 for a reader, so it can attach no other file. */
     internal fun attachedLimit(): Int =
         synchronized(connection) { (connection as SQLiteConnection).database.limit(SQLiteLimits.SQLITE_LIMIT_ATTACHED.id, -1) }
@@ -1248,6 +1269,7 @@ class SqliteEventStore private constructor(
         private const val SELECT_PROJECT_IDS =
             "SELECT project_id FROM events UNION SELECT project_id FROM waiting_issues UNION SELECT project_id FROM parked_issues " +
                 "UNION SELECT project_id FROM attempts ORDER BY 1"
+        private const val SELECT_EVENT_PROJECTS_NEWEST_FIRST = "SELECT project_id, ts FROM events ORDER BY seq DESC"
         private const val RESOURCE_LOCK_COLUMNS =
             "kind, resource_id, project_id, issue_id, identifier, attempt_id, granted_at, prepared, " +
                 "prepare_error, answered, release_requested_at"
@@ -1513,20 +1535,32 @@ class SqliteEventStore private constructor(
         }
 
         /**
-         * Opens the store under [loopHome] as a reader only (op-05), for `loop operator mcp`. Unlike [open] it creates
-         * nothing, no Loop home and no database file, changes no journal mode and migrates nothing. The file is opened
-         * with `SQLITE_OPEN_READONLY` and `query_only` on, so SQLite itself refuses every write, as in [StoreQuery].
-         * Fails with [StoreError.Unavailable] when the file is missing or its schema is not the current
+         * Opens the store under [loopHome] as a reader only (op-05), for `loop operator mcp`, `loop status`, `loop trace`
+         * and `loop show`. Unlike [open] it creates nothing, no Loop home and no database file, changes no journal mode
+         * and migrates nothing. The file is opened with `SQLITE_OPEN_READONLY` and `query_only` on, so SQLite itself
+         * refuses every write, as in [StoreQuery]. Fails with [StoreError.NotCreated] when the file is missing, or holds
+         * no schema while no writer is seen, and with [StoreError.Unavailable] when its schema is not the current
          * [SCHEMA_VERSION], which only a writer such as `loop run` migrates.
+         *
+         * A writer creates or migrates the schema in one transaction, so a reader racing it reads the version before it
+         * (op-17). While a writer may be at work, the version is read again until [wait] has passed: while [running],
+         * which the caller answers from the run files, says a run is live, while the store file is still empty, or while
+         * a `-wal` or `-journal` file that was there before the reader opened stays. A live run that keeps an older
+         * schema past [wait] is a run of an older Loop.
          */
         fun openReadOnly(
             loopHome: Path,
             redactor: Redactor,
             ids: IssueIdForms = IssueIdForms.AS_STORED,
+            running: () -> Boolean = { false },
+            wait: Duration = BUSY_TIMEOUT_MS.milliseconds,
         ): Result<SqliteEventStore> =
             try {
                 val file = loopHome.resolve(FILE_NAME)
-                if (!Files.isRegularFile(file)) throw NoSuchFileException(file.toString(), null, "no store file")
+                if (!Files.isRegularFile(file)) throw StoreError.NotCreated(file)
+                // A reader may create the -wal and -shm files itself, so only those already there count as a writer's.
+                val journals = listOf("-wal", "-journal").map { file.resolveSibling("${file.fileName}$it") }.filter { Files.exists(it) }
+                val writing = { journals.any { Files.exists(it) } || runCatching { Files.size(file) == 0L }.getOrDefault(false) }
                 SqliteNativeLibrary.prepare(loopHome)
                 val config =
                     SQLiteConfig().apply {
@@ -1539,10 +1573,8 @@ class SqliteEventStore private constructor(
                     // op-17: as StoreQuery.open, a reader attaches no other database file.
                     (connection as SQLiteConnection).setLimit(SQLiteLimits.SQLITE_LIMIT_ATTACHED, 0)
                     connection.createStatement().use { it.execute("PRAGMA query_only = 1") }
-                    val version = checkedVersion(connection)
-                    check(version == SCHEMA_VERSION) {
-                        "the store schema version is $version, not $SCHEMA_VERSION, and a reader migrates nothing, run loop run once"
-                    }
+                    val (version, live) = awaitCurrent(connection, wait, running, writing)
+                    if (version != SCHEMA_VERSION) throw schemaRefusal(file, version, live)
                     Result.success(SqliteEventStore(connection, redactor, ids))
                 } catch (e: Exception) {
                     connection.close()
@@ -1551,6 +1583,45 @@ class SqliteEventStore private constructor(
             } catch (e: Exception) {
                 Result.failure(e as? StoreError ?: StoreError.Unavailable(e))
             }
+
+        /**
+         * The schema version of the store on [connection], read again every [WAL_RETRY_MS] while it is not current and
+         * [running] or [writing] says a writer may be creating or migrating it, until [wait] has passed (op-17). With
+         * whether [running] said a run is live at the last read.
+         */
+        private fun awaitCurrent(
+            connection: Connection,
+            wait: Duration,
+            running: () -> Boolean,
+            writing: () -> Boolean,
+        ): Pair<Int, Boolean> {
+            val deadline = System.nanoTime() + wait.inWholeNanoseconds
+            while (true) {
+                val version = checkedVersion(connection)
+                if (version == SCHEMA_VERSION) return version to false
+                val live = running()
+                if (!(live || writing()) || System.nanoTime() > deadline) return version to live
+                Thread.sleep(WAL_RETRY_MS)
+            }
+        }
+
+        /** Why a reader refuses the store at [file] of schema [version], [live] when a run was still live (op-17). */
+        private fun schemaRefusal(
+            file: Path,
+            version: Int,
+            live: Boolean,
+        ): StoreError {
+            val reason =
+                when {
+                    version == 0 && !live -> return StoreError.NotCreated(file)
+                    version == 0 -> "a run is still creating the store, try again in a moment"
+                    live ->
+                        "the store schema version is $version, not $SCHEMA_VERSION, and a run of an older Loop owns the store. " +
+                            "Stop that run and start it again with this build"
+                    else -> "the store schema version is $version, not $SCHEMA_VERSION, and a reader migrates nothing, run loop run once"
+                }
+            return StoreError.Unavailable(IllegalStateException(reason))
+        }
 
         /** Real path of [path], or of its nearest existing ancestor plus the rest, so symlinks compare equal. */
         private fun canonical(path: Path): Path {
@@ -1916,6 +1987,11 @@ sealed class StoreError(
         val loopHome: Path,
         val projectRoot: Path,
     ) : StoreError("Loop home $loopHome is inside the project $projectRoot")
+
+    /** No run created the store at [file] yet (op-17): the file is missing, or holds no schema and no writer is seen. */
+    class NotCreated(
+        val file: Path,
+    ) : StoreError("no run created the store at $file yet")
 
     /** The database could not be opened, read or written. */
     class Unavailable(

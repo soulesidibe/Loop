@@ -285,6 +285,9 @@ class OperatorMcpCommandTest {
 
     @Test
     fun `op-17 --all serves every project under LOOP_HOME, summed or one by one, and the store is unchanged`() {
+        // A project with neither a live run nor an event in the last 7 days is not counted, nor is its old wait.
+        // Recorded first, as Loop records events in time order.
+        OtherProject.seedStale(fixture)
         seed()
         OtherProject.seed(fixture)
         val before = dump()
@@ -379,6 +382,27 @@ class OperatorMcpCommandTest {
 
         assertTrue(replies.getValue(8).isError(), replies.toString())
         assertEquals(before, dump(), "loop operator mcp --all wrote to the store")
+    }
+
+    @Test
+    fun `op-17 --all on a Loop home with no store starts with no project and creates nothing`() {
+        val store = fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)
+        assertTrue(!Files.exists(store), "no store yet")
+
+        val (replies, run) = session(call(2, "projects"), call(3, "status"), call(4, "spend_today"), args = listOf("--all"))
+
+        assertEquals(0, run.exitCode, run.toString())
+        val projects = replies.getValue(2).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(0, projects.getValue("projects").jsonArray.size)
+        assertEquals(
+            "the active projects: each with a live run, or with an event in the last 7 days",
+            projects.getValue("counted").jsonPrimitive.content,
+        )
+        val status = replies.getValue(3).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(0, status.getValue("running").jsonPrimitive.int)
+        assertEquals(0, status.getValue("waiting_for_you").jsonPrimitive.int)
+        assertTrue(!replies.getValue(4).isError(), replies.toString())
+        assertTrue(!Files.exists(store), "the store was created")
     }
 
     @Test

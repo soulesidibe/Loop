@@ -30,8 +30,10 @@ import loop.mcp.OperatorHandler
 import loop.mcp.OperatorMcpServer
 import loop.mcp.ToolReply
 import loop.store.SqliteEventStore
+import loop.store.StoreError
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Instant
@@ -210,16 +212,26 @@ class OperatorMcpCommand(
      * over [MachineView]. It reads no `WORKFLOW.md`, so it needs no project and knows no project's budgets: spend is held
      * against the machine's day budgets. Each call reads the projects and their run files again, so a project that
      * started since shows. Every string of a reply goes through the redactor of the Keychain values this host reads.
+     *
+     * A Loop home no run created a store in yet starts the server all the same, with no project but those of live runs
+     * and every read empty: the store is opened at the first call that finds it. A store that cannot be opened for
+     * another reason, such as an older schema, fails at startup with exit 3, as without `--all`.
      */
     private fun serveMachine(scope: RedactorScope) {
-        val store = machineReadOnlyStore(host.loopHome).getOrElse { fail(it.sentence(), EXIT_STORE) }
+        val machineStore = MachineStore(host.loopHome)
+        machineStore.get().onFailure { fail(it.sentence(), EXIT_STORE) }
         val redactor = SecretRedactor().also { it.learn(keychainSecrets(host.keychain)) }
         scope.redactor = redactor
         val redact: (String) -> String = { redactor.redact(it) }
-        store.use {
+        machineStore.use {
             val handler =
                 object : MachineOperatorHandler {
-                    override suspend fun projects() = machine { ToolReply(redacted(projectList(), redactor).toString()) }
+                    override suspend fun projects() =
+                        try {
+                            machine { ToolReply(redacted(projectList(), redactor).toString()) }
+                        } catch (e: StoreUnreadable) {
+                            unreadable(e)
+                        }
 
                     override suspend fun status(project: String?) = read(project, { status() }) { status() }
 
@@ -236,9 +248,11 @@ class OperatorMcpCommand(
                     private suspend fun <T> machine(answer: suspend MachineView.() -> T): T {
                         val view =
                             withContext(Dispatchers.IO) {
+                                val store = machineStore.get().getOrElse { throw StoreUnreadable(it.cause ?: it) }
                                 val (limits, error) = readMachineLimits(host.loopHome)
                                 machineProjects(host.loopHome, store).map { projects ->
-                                    MachineView(StoreReads(store), projects, limits, error?.let(redact), Redactor { redact(it) })
+                                    val reads = store?.let(::StoreReads) ?: NoStoreReads
+                                    MachineView(reads, projects, limits, error?.let(redact), Redactor { redact(it) })
                                 }
                             }
                         return view.fold(
@@ -271,13 +285,14 @@ class OperatorMcpCommand(
                                 )
                             }
                         } catch (e: StoreUnreadable) {
-                            ToolReply(
-                                redact(
-                                    "cannot read the store at ${host.loopHome.resolve(SqliteEventStore.FILE_NAME)}: ${e.cause.sentence()}.",
-                                ),
-                                isError = true,
-                            )
+                            unreadable(e)
                         }
+
+                    private fun unreadable(e: StoreUnreadable): ToolReply =
+                        ToolReply(
+                            redact("cannot read the store at ${host.loopHome.resolve(SqliteEventStore.FILE_NAME)}: ${e.cause.sentence()}."),
+                            isError = true,
+                        )
                 }
             runBlocking { OperatorMcpServer.serve(System.`in`, System.out, host.loopVersion, handler) }
         }
@@ -287,6 +302,31 @@ class OperatorMcpCommand(
     private class StoreUnreadable(
         override val cause: Throwable,
     ) : Exception(cause)
+
+    /**
+     * The machine store of `loop operator mcp --all` (op-17), opened read only at the first call that finds it: null
+     * while no run created it, so the server starts on a Loop home with no store yet. A failure's message is the
+     * sentence `cannot open the store at <file>: <reason>`.
+     */
+    private class MachineStore(
+        private val loopHome: Path,
+    ) : AutoCloseable {
+        private var store: SqliteEventStore? = null
+
+        @Synchronized
+        fun get(): Result<SqliteEventStore?> {
+            store?.let { return Result.success(it) }
+            return machineReadOnlyStore(loopHome).fold(
+                onSuccess = { opened -> Result.success(opened.also { store = it }) },
+                onFailure = { if (it.cause is StoreError.NotCreated) Result.success(null) else Result.failure(it) },
+            )
+        }
+
+        @Synchronized
+        override fun close() {
+            store?.close()
+        }
+    }
 
     /**
      * The project's `WORKFLOW.md` as last loaded (op-10): read again when its modification time changed since the last
@@ -391,4 +431,28 @@ internal class StoreReads(
         projectId: ProjectId,
         since: Instant,
     ): Result<List<Double?>> = store.finishedCostsSince(projectId, since)
+}
+
+/** The reads of a Loop home no run created a store in yet (op-17): nothing was recorded, so every read is empty. */
+internal object NoStoreReads : OperatorStore {
+    override suspend fun eventsOfKinds(
+        projectId: ProjectId,
+        kinds: Set<String>,
+    ): Result<List<SequencedEvent>> = Result.success(emptyList())
+
+    override suspend fun eventsForIssue(
+        projectId: ProjectId,
+        issueId: String,
+    ): Result<List<SequencedEvent>> = Result.success(emptyList())
+
+    override suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>> = Result.success(emptyList())
+
+    override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = Result.success(emptyList())
+
+    override suspend fun attemptRowsSince(
+        projectId: ProjectId,
+        since: Instant,
+    ): Result<List<LedgerRow>> = Result.success(emptyList())
+
+    override suspend fun machineAttemptRowsSince(since: Instant): Result<List<LedgerRow>> = Result.success(emptyList())
 }

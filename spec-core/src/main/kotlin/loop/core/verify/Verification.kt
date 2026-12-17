@@ -298,6 +298,9 @@ class Verification(
 
     /** The base commit the last [verify] pinned, null when it pinned none (op-17 counts the diff against it). */
     private var pinnedSha: String? = null
+
+    /** True once a diff scale that git could not count was logged (op-17), so the warning shows once per attempt. */
+    private var diffScaleWarned = false
     private val passed = mutableListOf<EvidenceSummary.Check>()
 
     /** The deliverable files the last [verify] listed (m4-21), which the attach delivery posts (m4-22). */
@@ -623,6 +626,11 @@ class Verification(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!diffScaleWarned) {
+                    diffScaleWarned = true
+                    val reason = redactor.redact("cannot count the diff against $base: ${e.describe()}").take(REASON_MAX)
+                    log.log(LogLevel.WARN, DIFF_SCALE, LogOutcome.FAILED, logContext(), reason = reason)
+                }
                 null
             }
         return entries?.let(DiffScale::of)
@@ -1287,6 +1295,9 @@ class Verification(
 
         /** The log event of the frozen acceptance command lists (m2-09). */
         private const val ACCEPTANCE_COMMANDS = "acceptance_commands"
+
+        /** The log event of a diff scale git could not count for an approval anchor (op-17). */
+        private const val DIFF_SCALE = "diff_scale"
 
         /** The `unverified` reason of a list that differs from the frozen one (m2-09). */
         private const val ACCEPTANCE_COMMANDS_CHANGED_REASON = AcceptanceCriteria.CHANGED_REASON

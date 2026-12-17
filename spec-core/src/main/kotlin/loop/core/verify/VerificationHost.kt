@@ -117,8 +117,8 @@ interface VerificationHost {
 
     /**
      * op-17: each file the commit [head] of [workspace] changes against its merge base with [base], counted host side
-     * with git, for the scale the anchor of an approval wait shows; null when git cannot count it. The default counts
-     * nothing.
+     * with git, for the scale the anchor of an approval wait shows. A git failure throws, and the verification logs it
+     * and shows no scale. The default counts nothing, null.
      */
     suspend fun diffStat(
         workspace: Path,
