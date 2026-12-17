@@ -50,6 +50,43 @@ class GitHubPullRequestThreadTest {
         }
 
     @Test
+    fun `the conversation is read since a time, its ETag sent on the next poll and a 304 answered from the first read`() =
+        runTest {
+            val url = "${FakeGitHub.commentsUrl(31)}&since=2026-12-15T10:00:00Z"
+            github.on(
+                url,
+                FakeGitHub.recorded("pull-comments-op03").let { it.copy(headers = it.headers + ("etag" to listOf("\"c\""))) },
+                FakeGitHub.response(304, ""),
+            )
+            val thread = assertNotNull(delivery.pullRequestThread("https://github.com/octocat/Hello-World/pull/31"))
+            val since = Instant.parse("2026-12-15T10:00:00Z")
+
+            val read = thread.comments(since).getOrThrow()
+            val again = thread.comments(since).getOrThrow()
+
+            assertEquals(listOf("2320000020"), again.map { it.id })
+            assertEquals(read, again)
+            assertEquals(listOf(url, url), github.requests.map { it.url })
+            assertEquals(listOf(null, "\"c\""), github.requests.map { it.headers["If-None-Match"] })
+        }
+
+    @Test
+    fun `the conversation's origin is the host of the delivery's API, apart from another instance's`() {
+        val enterprise =
+            GitHubDelivery(
+                owner = "octocat",
+                repo = "Hello-World",
+                token = "ghp_op03ThreadToken0123456789abcdefghijk",
+                projectDir = tmp,
+                apiUrl = URI("https://ghe.example.com/api/v3"),
+                transport = github,
+            )
+
+        assertEquals("api.github.com", delivery.pullRequestThread("https://github.com/octocat/Hello-World/pull/31")?.origin)
+        assertEquals("ghe.example.com", enterprise.pullRequestThread("https://ghe.example.com/octocat/Hello-World/pull/31")?.origin)
+    }
+
+    @Test
     fun `the token's owner is read once and kept`() =
         runTest {
             github.on("${FakeGitHub.API}/user", FakeGitHub.recorded("user"))
