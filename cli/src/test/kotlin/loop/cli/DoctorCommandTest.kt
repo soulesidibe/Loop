@@ -541,6 +541,36 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `Loop-469 with channel comments on, a comment reader whose CLI cannot be found warns on its own line`() {
+        fixture.writeWorkflow(extra = "channel:\n  comments: true\n")
+        val empty = root.resolve("empty").createDirectories()
+
+        val result = doctor(env = mapOf("PATH" to "$empty:/usr/bin:/bin"))
+
+        val line = result.line("channel.reader")
+        assertTrue(line.startsWith("warn  channel.reader: channel.reader is claude-haiku-4-5, but "), result.output)
+        assertContains(line, "loop approve or loop send-back")
+        assertContains(line, "Fix: install its CLI as the message says")
+    }
+
+    @Test
+    fun `Loop-469 with channel comments on, a comment reader whose CLI is found passes, and with it off there is no line`() {
+        fixture.writeWorkflow(extra = "channel:\n  comments: true\n")
+        val bin = root.resolve("bin").createDirectories()
+        bin.resolve("claude").writeText("#!/bin/sh\nexit 0\n")
+        bin.resolve("claude").setPosixFilePermissions(permissions("rwxr-xr-x"))
+
+        val on = doctor(env = mapOf("PATH" to "$bin:/usr/bin:/bin"))
+
+        assertEquals("ok    channel.reader: claude-haiku-4-5 runs through claude", on.line("channel.reader"))
+
+        fixture.writeWorkflow(extra = "channel:\n  comments: false\n")
+        val off = doctor(env = mapOf("PATH" to "$bin:/usr/bin:/bin"))
+
+        assertFalse(off.stdout.contains("channel.reader"), off.output)
+    }
+
+    @Test
     fun `a workflow with warnings passes with a warn line`() {
         withGitHubTracker("\$LOOP_GH_TOKEN", more = "      color: blue\n")
 

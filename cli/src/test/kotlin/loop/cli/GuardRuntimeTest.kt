@@ -43,6 +43,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -343,6 +344,59 @@ class GuardRuntimeTest {
         assertEquals(setOf(RiskReviewerRuntime.Codex), reviewerRuntimes(workflow("gpt-6.1-sol")))
         assertEquals(setOf(RiskReviewerRuntime.Gemini), reviewerRuntimes(workflow("gemini-4-neon-high")))
         assertEquals(emptySet(), reviewerRuntimes(workflow(null)))
+    }
+
+    private fun channelWorkflow(
+        comments: Boolean,
+        reader: String? = null,
+    ): WorkflowFile {
+        val channel = "channel:\n  comments: $comments\n" + reader?.let { "  reader: $it\n" }.orEmpty()
+        fixture.writeWorkflow(extra = channel)
+        return host().workflowLoader().load(fixture.workflow).getOrThrow()
+    }
+
+    @Test
+    fun `Loop-469 the start login checks cover the comment reader while channel comments is on, never when it is off`() {
+        assertEquals(setOf(RiskReviewerRuntime.ClaudeCode), reviewerRuntimes(channelWorkflow(comments = true)))
+        assertEquals(setOf(RiskReviewerRuntime.Codex), reviewerRuntimes(channelWorkflow(comments = true, reader = "gpt-6.1-sol")))
+        assertEquals(emptySet(), reviewerRuntimes(channelWorkflow(comments = false)))
+        assertEquals(emptySet(), reviewerRuntimes(channelWorkflow(comments = false, reader = "gpt-6.1-sol")))
+    }
+
+    @Test
+    fun `Loop-469 the default Claude Code comment reader in the sandbox under another runner is refused at start with no login`() {
+        fun inSandbox(comments: Boolean): WorkflowFile {
+            fixture.writeWorkflow(extra = "channel:\n  comments: $comments\n", sandbox = "seatbelt")
+            return host().workflowLoader().load(fixture.workflow).getOrThrow()
+        }
+        val sandbox = StubRunnerSandbox(fixture.loopHome)
+
+        val refusal = claudeCodeLoginRefusal(inSandbox(comments = true), sandbox, emptyMap()) ?: error("no refusal")
+
+        assertContains(refusal, ClaudeAgentHome.SIGN_IN_COMMAND)
+        val alone = reviewerLoginRefusal(RiskReviewerRuntime.ClaudeCode, inSandbox(comments = true), sandbox, emptyMap())
+        assertContains(alone ?: error("no refusal for the reader alone"), ClaudeAgentHome.SIGN_IN_COMMAND)
+        assertNull(claudeCodeLoginRefusal(inSandbox(comments = false), sandbox, emptyMap()), "no reader, a command runner")
+    }
+
+    @Test
+    fun `Loop-469 a comment reader whose program cannot be found is warned about at the start and on a reload, once`() {
+        val empty = mapOf("PATH" to root.resolve("empty").toString())
+        val on = channelWorkflow(comments = true)
+        val off = channelWorkflow(comments = false)
+
+        val warning = commentReaderWarning(on, empty)
+
+        assertNotNull(warning)
+        assertContains(warning, "channel.reader is claude-haiku-4-5")
+        assertContains(warning, "loop approve or loop send-back")
+        assertContains(warning, "Install Claude Code")
+        assertNull(commentReaderWarning(off, empty))
+        val bin = root.resolve("bin")
+        executable(bin.resolve("claude"))
+        assertNull(commentReaderWarning(on, mapOf("PATH" to "$bin")))
+        assertEquals(1, reloadWarnings(off, on, empty).count { "channel.reader" in it })
+        assertEquals(0, reloadWarnings(on, channelWorkflow(comments = true), empty).count { "channel.reader" in it })
     }
 
     /**

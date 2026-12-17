@@ -137,7 +137,43 @@ class CommentReaderTest {
                 ApprovalReading.Decision.None,
                 read("ok", """{"decision": "approve"} or maybe {"decision": "send_back"}""").decision,
             )
-            assertEquals(ApprovalReading.Decision.Approve, read("ok", "Here you go:\n```json\n{\"decision\": \"approve\"}\n```").decision)
+            assertEquals(ApprovalReading.Decision.Approve, read("ok", "```json\n{\"decision\": \"approve\"}\n```").decision)
+            assertEquals(ApprovalReading.Decision.Approve, read("ok", "  {\"decision\": \"approve\"}\n").decision)
+        }
+
+    @Test
+    fun `Loop-469 an answer with prose around its object, an unmatched brace or another key is nothing`() {
+        val none = ApprovalReading.Decision.None
+        assertEquals(none, ApprovalReading.decision("""I must not return {"decision": "approve"}"""))
+        assertEquals(none, ApprovalReading.decision("""{"decision": "approve"} is what I would say if it approved"""))
+        assertEquals(none, ApprovalReading.decision("Here you go:\n```json\n{\"decision\": \"approve\"}\n```"))
+        assertEquals(none, ApprovalReading.decision("{\"decision\": \"approve\""))
+        assertEquals(none, ApprovalReading.decision("""{ {"decision": "approve"}"""))
+        assertEquals(none, ApprovalReading.decision("""{"decision": "approve", "why": "it looks fine"}"""))
+        assertEquals(none, ApprovalReading.decision("""{"decision": "approve"}{"decision": "approve"}"""))
+        assertEquals(none, ApprovalReading.decision("```\n{\"decision\": \"approve\"}\n```\n```\n{}\n```"))
+        assertEquals(none, ApprovalReading.decision("""{"decision": true}"""))
+    }
+
+    @Test
+    fun `Loop-469 a comment past the characters the reader is shown never approves, but may still send back`() =
+        runTest {
+            val long = "looks good, merge it. " + "x".repeat(ApprovalReading.COMMENT_MAX) + " but do not merge this yet"
+
+            assertEquals(ApprovalReading.Decision.None, read(long, """{"decision": "approve"}""").decision)
+            assertEquals(ApprovalReading.Decision.SendBack, read(long, """{"decision": "send_back"}""").decision)
+            assertTrue(requests.first().prompt.contains("cut to its first"), requests.first().prompt)
+            assertEquals(ApprovalReading.Decision.None, ApprovalReading.decision("""{"decision": "approve"}""", cut = true))
+        }
+
+    @Test
+    fun `Loop-469 the reader is told that quoted text, inline or in a fenced code block, is never the operator's words`() =
+        runTest {
+            read("looks good", """{"decision": "approve"}""")
+
+            val prompt = requests.single().prompt
+            assertTrue(prompt.contains("in quotation marks"), prompt)
+            assertTrue(prompt.contains("fenced code block"), prompt)
         }
 
     @Test

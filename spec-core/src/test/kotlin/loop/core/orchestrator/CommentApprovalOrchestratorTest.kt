@@ -1,13 +1,17 @@
 package loop.core.orchestrator
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.AttemptLedger
 import loop.api.CommentThread
 import loop.api.LedgerAttempt
+import loop.api.LedgerRow
 import loop.api.LedgerTokens
 import loop.api.PostedComment
 import loop.api.ProjectId
@@ -20,10 +24,13 @@ import loop.api.SecretRedactor
 import loop.api.ThreadComment
 import loop.core.audit.AttemptAudits
 import loop.core.channel.CommentApprovals
+import loop.core.channel.CommentReader
+import loop.core.channel.ReaderJobs
 import loop.core.log.KeyValueLog
 import loop.core.merge.RiskReviewRow
 import loop.core.waiting.Wait
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.BudgetsConfig
 import loop.core.workflow.ChannelConfig
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.RetriesConfig
@@ -33,8 +40,11 @@ import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.exists
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -66,11 +76,26 @@ class CommentApprovalOrchestratorTest {
                 rows += attempt
                 return Result.success(Unit)
             }
+
+            override suspend fun attemptRows(
+                projectId: ProjectId,
+                issueId: String,
+            ): Result<List<LedgerRow>> = Result.success((earlier + rows).filter { it.issueId == issueId }.map { LedgerRow(it, 0, 0) })
         }
+
+    /** Rows the ledger held before the run, such as an earlier attempt's spend. */
+    private val earlier = mutableListOf<LedgerAttempt>()
+
+    /** The lines the run logged. */
+    private val logged = mutableListOf<String>()
+
+    /** When set, each reader session waits for it before it answers. */
+    private var gate: CompletableDeferred<Unit>? = null
 
     private val reviewer =
         RiskReviewer { request ->
             requests += request
+            gate?.await()
             answer
         }
 
@@ -85,7 +110,7 @@ class CommentApprovalOrchestratorTest {
         tracker.posts = { PostedComment((next++).toString(), github + 1.hours) }
     }
 
-    private fun workflow(): WorkflowFile =
+    private fun workflow(budgets: BudgetsConfig = BudgetsConfig()): WorkflowFile =
         WorkflowFile(
             path = root.resolve("WORKFLOW.md"),
             trackerKind = "files",
@@ -102,19 +127,23 @@ class CommentApprovalOrchestratorTest {
                     agent = AgentConfig(maxTurns = 1, maxRetryBackoffMs = 1000),
                     retries = RetriesConfig(maxAttempts = 5),
                     channel = ChannelConfig(comments = true, reader = "claude-haiku-4-5"),
+                    budgets = budgets,
                 ),
         )
 
-    private fun TestScope.orchestrator(waiting: FakeWaitingIssues): Orchestrator {
+    private fun TestScope.orchestrator(
+        waiting: FakeWaitingIssues,
+        workflow: WorkflowFile = workflow(),
+        runner: FakeRunner = FakeRunner(),
+    ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
-        val workflow = workflow()
         return Orchestrator(
             workflow = workflow,
             tracker = tracker,
-            runner = FakeRunner(),
+            runner = runner,
             sink = FakeSink(),
-            log = KeyValueLog(out = {}, clock = clock, redactor = Redactor.NONE),
+            log = KeyValueLog(out = { logged += it }, clock = clock, redactor = Redactor.NONE),
             clock = clock,
             workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), HooksConfig(), FakeHookRunner()),
             newId = { "a${++next}" },
@@ -201,12 +230,146 @@ class CommentApprovalOrchestratorTest {
             assertTrue(tracker.comments.isEmpty())
 
             answer = Result.success(RiskReview("""{"decision": "approve"}""", TOKENS, COST))
+            // Loop-469: the next tick within the backoff starts no session.
             advanceTimeBy(1_000)
+            orchestrator.tick()
+            assertFalse(store.approval()!!.approved)
+            assertEquals(1, requests.size)
+
+            advanceTimeBy(ReaderJobs.BACKOFF.inWholeMilliseconds)
             orchestrator.tick()
 
             assertTrue(store.approval()!!.approved)
             assertEquals(listOf("failed", "succeeded"), rows.map { it.outcome })
         }
+
+    @Test
+    fun `Loop-469 a reader that keeps failing backs off, twice as long each time, then holds the comment with one warning`() =
+        runTest {
+            val store = waiting(anchored = true)
+            thread += ThreadComment("101", "octocat", github + 1.hours, github + 1.hours, "loop: looks good, merge it")
+            answer = Result.failure(IOException("rate limited"))
+            val orchestrator = orchestrator(store)
+
+            // Six hours of ticks 30 seconds apart: 720 ticks, never 720 sessions.
+            repeat(720) {
+                orchestrator.tick()
+                advanceTimeBy(30_000)
+            }
+
+            assertEquals(ReaderJobs.TRIES_MAX, requests.size)
+            assertEquals(List(ReaderJobs.TRIES_MAX) { "failed" }, rows.map { it.outcome })
+            assertFalse(store.approval()!!.approved)
+            assertTrue(store.approval()!!.commentsRead.isEmpty())
+            assertEquals(1, logged.count { "stops reading comment 101" in it }, logged.joinToString("\n"))
+            assertEquals(ReaderJobs.TRIES_MAX - 1, logged.count { "Loop tries again in" in it }, logged.joinToString("\n"))
+        }
+
+    @Test
+    fun `Loop-469 a spend budget used up starts no reader session, and says so once`() =
+        runTest {
+            val store = waiting(anchored = true)
+            thread += ThreadComment("101", "octocat", github + 1.hours, github + 1.hours, "loop: looks good, merge it")
+            earlier += spent("id-t-1", costUsd = 2.0)
+            val orchestrator = orchestrator(store, workflow(BudgetsConfig(perIssueUsd = 1.0)))
+
+            repeat(3) {
+                orchestrator.tick()
+                advanceTimeBy(30_000)
+            }
+
+            assertTrue(requests.isEmpty())
+            assertTrue(rows.isEmpty())
+            assertFalse(store.approval()!!.approved)
+            assertTrue(store.approval()!!.commentsRead.isEmpty())
+            assertEquals(1, logged.count { "spend budget" in it && "comment 101" in it }, logged.joinToString("\n"))
+        }
+
+    @Test
+    fun `Loop-469 a slow reader runs beside the run's ticks, which go on to dispatch and read again, and its decision lands after`() =
+        runTest {
+            val store = waiting(anchored = true)
+            thread += ThreadComment("101", "octocat", github + 1.hours, github + 1.hours, "loop: looks good, merge it")
+            tracker.issues += issue("t-2")
+            gate = CompletableDeferred()
+            val runner = FakeRunner()
+            val orchestrator = orchestrator(store, runner = runner)
+
+            val run = launch { orchestrator.runUntilCancelled() }
+            eventually { requests.size == 1 }
+            val readsBefore = store.reads
+            advanceTimeBy(5_000)
+            runCurrent()
+
+            // The tick did not wait for the reader: the candidate was dispatched and later ticks read the waits again.
+            assertTrue("t-2" in runner.calls.map { it.first.issue.identifier }, runner.calls.toString())
+            assertTrue(store.reads >= readsBefore + 3, "${store.reads} reads, $readsBefore before")
+            assertEquals(1, requests.size, "one session for the comment, never a second one while it runs")
+            assertFalse(store.approval()!!.approved)
+
+            gate!!.complete(Unit)
+            eventually { store.approval()?.approved == true }
+            run.cancel()
+
+            assertEquals("octocat", store.approval()?.approvedBy)
+            assertEquals(listOf("succeeded"), rows.filter { it.reason == RiskReviewRow.READER_REASON }.map { it.outcome })
+        }
+
+    @Test
+    fun `Loop-469 the startup cleanup deletes the reader folders a killed run left, never a newer one or another folder`() =
+        runTest {
+            val root = workflow().workspaceRoot
+            val stale = Files.createDirectories(root.resolve("${CommentReader.FOLDER_PREFIX}stale"))
+            Files.writeString(stale.resolve("note"), "left behind")
+            val fresh = Files.createDirectories(root.resolve("${CommentReader.FOLDER_PREFIX}fresh"))
+            val other = Files.createDirectories(root.resolve("notes"))
+            val orchestrator = orchestrator(waiting(anchored = true))
+            val now = SchedulerClock(testScheduler).now()
+            Files.setLastModifiedTime(stale, FileTime.fromMillis((now - 1.hours).toEpochMilliseconds()))
+            Files.setLastModifiedTime(fresh, FileTime.fromMillis(now.toEpochMilliseconds()))
+            Files.setLastModifiedTime(other, FileTime.fromMillis((now - 1.hours).toEpochMilliseconds()))
+
+            orchestrator.removeTerminalWorkspaces()
+
+            assertFalse(stale.exists())
+            assertTrue(fresh.exists())
+            assertTrue(other.exists())
+        }
+
+    /** Advances the run until [done], the reader's folder being made on a thread of its own. */
+    private suspend fun TestScope.eventually(done: () -> Boolean) {
+        repeat(200) {
+            if (done()) return
+            Thread.sleep(5)
+            advanceTimeBy(100)
+            runCurrent()
+        }
+        assertTrue(done(), "never happened")
+    }
+
+    private fun spent(
+        issueId: String,
+        costUsd: Double,
+    ): LedgerAttempt =
+        LedgerAttempt(
+            projectId = project,
+            runId = RunId("r0"),
+            issueId = issueId,
+            identifier = "t-1",
+            attemptId = AttemptId("a0"),
+            setup = LedgerMeter.setupOf(workflow()),
+            startedAt = github,
+            finishedAt = github,
+            outcome = "succeeded",
+            reason = null,
+            turns = 1,
+            issueState = "todo",
+            tokens = null,
+            costUsd = costUsd,
+            checks = null,
+            guards = null,
+            verdict = null,
+        )
 
     @Test
     fun `a wait with no anchor gets one that says how to answer, and reads no comment on that tick`() =

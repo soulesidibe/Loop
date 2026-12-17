@@ -188,6 +188,7 @@ class DoctorCommand(
                 )
         }
         if (draft != null) lines += runnerLines(draft)
+        if (draft != null) lines += readerLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -550,6 +551,43 @@ class DoctorCommand(
                 }
             DoctorLine(status, if (check.name.isBlank()) name else "$name ${check.name}", check.found, check.fix)
         }
+    }
+
+    /**
+     * Loop-469: the line of the comment reader, `channel.reader`, while `channel.comments` is on, as `loop run` checks
+     * it at its start: a warning when its program cannot be found ([commentReaderWarning]), a failure when it is not
+     * signed in in the agent home of the workflow's sandbox ([reviewerLoginRefusal]), `loop run` refusing to start then.
+     * No line when the channel is off.
+     */
+    private fun readerLines(workflow: WorkflowFile): List<DoctorLine> {
+        val runtime = commentReaderRuntime(workflow) ?: return emptyList()
+        val model = workflow.config.channel.reader
+        val name = "channel.reader"
+        commentReaderWarning(workflow, host.rawEnv)?.let { warning ->
+            return listOf(
+                DoctorLine(
+                    Status.WARN,
+                    name,
+                    warning,
+                    "install its CLI as the message says, or set channel.reader to a model whose CLI is installed",
+                ),
+            )
+        }
+        val sandbox =
+            runnerSandbox(workflow).getOrElse {
+                return listOf(
+                    DoctorLine(
+                        Status.FAIL,
+                        name,
+                        "cannot build the sandbox of the runner, so the sign in of the comment reader cannot be checked: ${it.sentence()}",
+                        "fix the sandbox settings of ${workflow.path} as the workflow line says",
+                    ),
+                )
+            }
+        reviewerLoginRefusal(runtime, workflow, sandbox, host.rawEnv)?.let { refusal ->
+            return listOf(DoctorLine(Status.FAIL, name, refusal, "sign the reader's CLI in as the message says"))
+        }
+        return listOf(DoctorLine(Status.OK, name, "$model runs through ${reviewerCommand(runtime, workflow)}"))
     }
 
     /**

@@ -469,6 +469,31 @@ fun codexLoginRefusal(
     if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
     val reviewer = RiskReviewerRuntime.Codex in reviewerRuntimes(workflow)
     if (workflow.runner.kind != CodexAppServerSettings.KIND && !reviewer) return null
+    return codexHomeRefusal(runnerSandbox)
+}
+
+/**
+ * Loop-469: the start refusal of the read only reviewer of [runtime] alone in the sandbox of [workflow], the check
+ * [claudeCodeLoginRefusal], [codexLoginRefusal] and [agyLoginRefusal] make beside the runner's, for `loop doctor` to say
+ * on the line of that reviewer, the comment reader for one. Null with no sandbox, or when it can start.
+ */
+fun reviewerLoginRefusal(
+    runtime: RiskReviewerRuntime,
+    workflow: WorkflowFile,
+    runnerSandbox: RunnerSandbox?,
+    hostEnv: Map<String, String>,
+    security: ((AgentHome) -> SecurityCommand)? = null,
+): String? {
+    if (workflow.config.sandbox?.takeUnless { it.none } == null || runnerSandbox == null) return null
+    return when (runtime) {
+        RiskReviewerRuntime.ClaudeCode -> agentLoginRefusal(ClaudeAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
+        RiskReviewerRuntime.Gemini -> agentLoginRefusal(AgyAgentHome.of(runnerSandbox.loopHome), runnerSandbox, hostEnv, security)
+        RiskReviewerRuntime.Codex -> codexHomeRefusal(runnerSandbox)
+    }
+}
+
+/** Why Codex cannot start in [runnerSandbox], its agent home holding a link or no login; null when it can. */
+private fun codexHomeRefusal(runnerSandbox: RunnerSandbox): String? {
     val home = CodexAgentHome.of(runnerSandbox.loopHome)
     val signIn = "run `${CodexAgentHome.SIGN_IN_COMMAND}` and sign in"
     val links = home.links()
