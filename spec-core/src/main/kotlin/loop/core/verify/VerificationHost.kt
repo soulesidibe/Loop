@@ -115,6 +115,17 @@ interface VerificationHost {
         sha: String,
     ): String? = null
 
+    /**
+     * op-17: each file the commit [head] of [workspace] changes against its merge base with [base], counted host side
+     * with git, for the scale the anchor of an approval wait shows; null when git cannot count it. The default counts
+     * nothing.
+     */
+    suspend fun diffStat(
+        workspace: Path,
+        base: String,
+        head: String,
+    ): List<DiffEntry>? = null
+
     /** The pull request delivery of [workflow] (m2-25), recording through [record]. */
     fun pullRequestDelivery(
         workflow: WorkflowFile,

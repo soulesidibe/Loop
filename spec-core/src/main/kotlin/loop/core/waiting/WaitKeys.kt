@@ -25,6 +25,12 @@ object WaitKeys {
     /** The data key of the number of judgment calls of an approval wait (m2-25). */
     const val JUDGMENT_CALLS: String = "judgment_calls"
 
+    /**
+     * The data key of the scale of the verified result of an approval wait (op-17), [DiffScale.wire], shown in its
+     * anchor. Absent when git could not count it, for a plain kind and on a wait stored before op-17.
+     */
+    const val DIFF: String = "diff"
+
     /** The data key of the URL of the pull request already commented on the issue by an earlier delivery (m2-25). */
     const val PULL_REQUEST: String = "pull_request"
 

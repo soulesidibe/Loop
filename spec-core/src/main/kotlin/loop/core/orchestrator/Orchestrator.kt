@@ -185,6 +185,7 @@ import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CheckRunner
 import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
+import loop.core.verify.DiffEntry
 import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
 import loop.core.verify.GitSandbox
@@ -956,6 +957,17 @@ class Orchestrator(
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
                     }
+                } catch (e: IOException) {
+                    null
+                }
+
+            override suspend fun diffStat(
+                workspace: Path,
+                base: String,
+                head: String,
+            ): List<DiffEntry>? =
+                try {
+                    withContext(io) { scopedGit.diffStat(workspace, base, head) }
                 } catch (e: IOException) {
                     null
                 }
