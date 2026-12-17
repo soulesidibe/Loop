@@ -49,10 +49,12 @@ import loop.core.log.LogContext
 import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
 import loop.core.trackers.NamespacedId
+import loop.core.waiting.DiffScale
 import loop.core.waiting.Wait
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
+import loop.core.workflow.GuardsConfig
 import loop.core.workflow.NO_FROZEN_LIST
 import loop.core.workflow.TokenCounters
 import loop.core.workflow.WorkflowFile
@@ -295,6 +297,12 @@ class Verification(
 
     /** The fingerprint of the last [verify] and the check runs that passed in it, for the evidence summary (m2-24). */
     private var verifiedFingerprint: String = UNKNOWN_FINGERPRINT
+
+    /** The base commit the last [verify] pinned, null when it pinned none (op-17 counts the diff against it). */
+    private var pinnedSha: String? = null
+
+    /** True once a diff scale that git could not count was logged (op-17), so the warning shows once per attempt. */
+    private var diffScaleWarned = false
     private val passed = mutableListOf<EvidenceSummary.Check>()
 
     /** The deliverable files the last [verify] listed (m4-21), which the attach delivery posts (m4-22). */
@@ -354,6 +362,7 @@ class Verification(
         verifiedFingerprint = fingerprint
         passed.clear()
         val pinned = pinnedBase()
+        pinnedSha = pinned
         // m5-27: what the visible diff_policy checks found protected, which the audit reads instead of running them again.
         val protectedPaths = mutableListOf<String>()
         var diffPolicyRan = false
@@ -596,6 +605,39 @@ class Verification(
         )
     }
 
+    /**
+     * The scale of the verified commit (op-17), for the anchor of its approval wait: counted host side against the base
+     * the last [verify] pinned, else the issue's base resolved in the project repository, never in the workspace, whose
+     * refs the agent owns. Null for a plain kind, for uncommitted work and when git cannot count it.
+     */
+    private suspend fun diffScale(): DiffScale? {
+        if (plain) return null
+        val head = WorkspaceFingerprint.committedHead(verifiedFingerprint) ?: return null
+        val base =
+            pinnedSha ?: host.projectCommit(
+                workflow,
+                kind
+                    ?.config
+                    ?.delivery
+                    ?.pullRequest
+                    ?.base ?: kind?.config?.guards?.base ?: GuardsConfig.DEFAULT_BASE,
+            ) ?: return null
+        val entries =
+            try {
+                host.diffStat(workspace, base, head)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!diffScaleWarned) {
+                    diffScaleWarned = true
+                    val reason = redactor.redact("cannot count the diff against $base: ${e.describe()}").take(REASON_MAX)
+                    log.log(LogLevel.WARN, DIFF_SCALE, LogOutcome.FAILED, logContext(), reason = reason)
+                }
+                null
+            }
+        return entries?.let(DiffScale::of)
+    }
+
     /** True when the kind declares `workspace: plain` (m4-20): no git read, a `tree:` fingerprint. */
     private val plain: Boolean get() = KindWorkspaces.isPlain(kind)
 
@@ -803,11 +845,22 @@ class Verification(
         val policy = if (deliverable != null) DeliveryPolicy.Auto.wire else DeliveryPolicy.Human.wire
         // op-03: with the comment channel on, the evidence summary is the wait's anchor, naming its commit and how to answer.
         val channel = workflow.config.channel.comments && tracker.commentThread(issueId) != null
+        // op-17: the scale of the result, shown in the anchor so an operator on a phone sees it at once.
+        val diff = if (channel) diffScale() else null
+        val facts = CommentApprovals.facts(pullRequest, diff)
         // op-12: the wait's start is known before the summary, whose marker carries the key of the wait's anchor.
         val since = clock.now()
         val key = Wait.approvalAnchorKey(since).takeIf { channel }
-        val anchor = postSummary(current, to, notes, policy, anchor = key, pullRequest = pullRequest != null)
-        startApprovalWait(to, from, approvedBy = null, pullRequest = pullRequest, anchor = anchor.takeIf { channel }, since = since)
+        val anchor = postSummary(current, to, notes, policy, anchor = key, pullRequest = pullRequest != null, facts = facts)
+        startApprovalWait(
+            to,
+            from,
+            approvedBy = null,
+            pullRequest = pullRequest,
+            anchor = anchor.takeIf { channel },
+            since = since,
+            diff = diff,
+        )
         postedDeliverables -= deliverableKey()
         record(
             ApprovalRequested,
@@ -905,6 +958,7 @@ class Verification(
         pullRequest: String? = null,
         anchor: PostedComment? = null,
         since: Instant = clock.now(),
+        diff: DiffScale? = null,
     ) {
         // The check lines, redacted, and the number of judgment calls of the last [verify], for the body (m2-25).
         val pullRequestDelivery =
@@ -938,6 +992,7 @@ class Verification(
                         ?.delivery
                         ?.pullRequest
                         ?.base,
+                diff = diff,
             )
         // m4-30: an unapproved wait tells the human once, its notice key saved with it.
         host.startApprovalWait(anchor?.let(wait::anchored) ?: wait, "a verified result waits for approval to move to $to")
@@ -946,8 +1001,8 @@ class Verification(
     /**
      * Posts the evidence summary of the last [verify] on [issue], redacted; a failure is logged at warn. With [anchor],
      * the key of the wait's anchor, the comment channel is on (op-03): the summary ends with the commit the wait is for and
-     * how to answer, on the issue or also on its [pullRequest], and its marker carries the key (op-12). The comment the
-     * tracker posted, null when it failed or gave none.
+     * how to answer, on the issue or also on its [pullRequest], after the [facts] of the result when there are any
+     * (op-17), and its marker carries the key (op-12). The comment the tracker posted, null when it failed or gave none.
      */
     private suspend fun postSummary(
         issue: Issue,
@@ -956,6 +1011,7 @@ class Verification(
         policy: String = DeliveryPolicy.Human.wire,
         anchor: String? = null,
         pullRequest: Boolean = false,
+        facts: String? = null,
     ): PostedComment? {
         val attempt = attemptId?.value ?: return null
         val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy)
@@ -968,6 +1024,7 @@ class Verification(
                         // op-07: mentioned only when the tracker posts as a GitHub App, so GitHub notifies them.
                         workflow.config.channel.approvers
                             ?.takeIf { tracker.commentThread(issue.id)?.postsAsBot == true },
+                        facts,
                     )
             } else {
                 summary
@@ -1255,6 +1312,9 @@ class Verification(
 
         /** The log event of the frozen acceptance command lists (m2-09). */
         private const val ACCEPTANCE_COMMANDS = "acceptance_commands"
+
+        /** The log event of a diff scale git could not count for an approval anchor (op-17). */
+        private const val DIFF_SCALE = "diff_scale"
 
         /** The `unverified` reason of a list that differs from the frozen one (m2-09). */
         private const val ACCEPTANCE_COMMANDS_CHANGED_REASON = AcceptanceCriteria.CHANGED_REASON

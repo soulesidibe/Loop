@@ -690,6 +690,8 @@ class PullRequestDeliveryOrchestratorTest {
                     .second.text
             assertContains(summary, "This approval is for the commit $sha.")
             assertContains(summary, CommentApprovals.HOW_TO_ANSWER)
+            // op-17: git counts no diff for this commit, a fake one, so the summary gives no scale rather than a guess.
+            assertFalse(summary.contains("Diff:"), summary)
             val wait = Wait.of(waiting.records.values.single()) as Wait.Approval
             assertEquals(PostedComment("2320000000", postedAt), wait.anchor)
             assertFalse(wait.approved)

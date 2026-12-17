@@ -19,6 +19,8 @@ import loop.core.events.HumanTouched
 import loop.core.events.SentBack
 import loop.core.events.Tracker
 import loop.core.orchestrator.FakeWaitingIssues
+import loop.core.verify.DiffEntry
+import loop.core.waiting.DiffScale
 import loop.core.waiting.SendBacks
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
@@ -112,6 +114,7 @@ class CommentApprovalsTest {
 
     private fun approval(
         pullRequest: String? = null,
+        diff: DiffScale? = null,
         attempt: String = "a1",
     ): Wait.Approval =
         Wait.approval(
@@ -125,6 +128,7 @@ class CommentApprovalsTest {
             fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
             pullRequest = pullRequest,
             state = "in_progress",
+            diff = diff,
         )
 
     private suspend fun stored(wait: Wait.Approval): Wait.Approval {
@@ -872,6 +876,63 @@ class CommentApprovalsTest {
             "This approval is for the commit abc1234.\n\n${CommentApprovals.HOW_TO_ANSWER}",
             CommentApprovals.answerLines("abc1234", false),
         )
+    }
+
+    @Test
+    fun `op-17 the anchor gives the pull request and the scale of the diff, redacted, before how to answer`() =
+        runTest {
+            stored(approval(pullRequest = "$PULL_REQUEST?t=ghp_secret", diff = DiffScale(files = 3, added = 42, removed = 7)))
+
+            approvals.anchor(current())
+
+            val text = posted.single()
+            assertTrue(
+                text.contains(
+                    "Pull request: $PULL_REQUEST?t=[REDACTED]\n" +
+                        "Diff: 3 files changed, 42 lines added, 7 lines removed.\n\n" +
+                        "This approval is for the commit 0123456789abcdef0123456789abcdef01234567.",
+                ),
+                text,
+            )
+            assertFalse(text.contains("ghp_secret"), text)
+            assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER_WITH_PULL_REQUEST), text)
+        }
+
+    @Test
+    fun `op-17 a wait that falls back keeps its scale in the new anchor`() =
+        runTest {
+            stored(approval(diff = DiffScale(files = 2, added = 1, removed = 0, uncounted = 1)))
+            waits.save(current().anchored(anchor).unapproved("the merge was refused")).getOrThrow()
+
+            approvals.anchor(current())
+
+            val text = posted.single()
+            assertTrue(text.contains("Diff: 2 files changed, 1 line added, 0 lines removed, 1 file not counted.\n\n"), text)
+            assertFalse(text.contains("Pull request:"), text)
+            assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER), text)
+        }
+
+    @Test
+    fun `op-17 the evidence summary that anchors a wait gives the scale before the commit line`() {
+        val lines = CommentApprovals.answerLines("abc1234", pullRequest = false, facts = CommentApprovals.facts(null, DiffScale(1, 10, 4)))
+
+        assertEquals(
+            "Diff: 1 file changed, 10 lines added, 4 lines removed.\n\nThis approval is for the commit abc1234.\n\n" +
+                CommentApprovals.HOW_TO_ANSWER,
+            lines,
+        )
+        assertNull(CommentApprovals.facts(null, null))
+    }
+
+    @Test
+    fun `op-17 the scale of a diff is kept in the wait as one value and read back, a bad one read as none`() {
+        val scale = DiffScale.of(listOf(DiffEntry("a.kt", 5, 2), DiffEntry("b.png", 0, 0, counted = false)))
+
+        assertEquals(DiffScale(files = 2, added = 5, removed = 2, uncounted = 1), scale)
+        assertEquals(scale, DiffScale.parse(scale?.wire()))
+        assertNull(DiffScale.parse("three"))
+        assertNull(DiffScale.parse("1,-1,0,0"))
+        assertNull(DiffScale.of(emptyList()))
     }
 
     @Test
