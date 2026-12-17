@@ -72,14 +72,21 @@ internal object OtherProject {
         }
     }
 
-    /** A project long gone, such as an old worktree: its last event is 30 days old and its wait for approval stayed. */
+    /** A project quiet for 30 days whose wait for approval of s-2 is still open: it waits for its owner, so it counts. */
     val STALE = ProjectId("stale-project-0001")
 
-    /** Seeds [STALE] and leaves a stopped run file of it under `runs/`, as a run that crashed long ago. */
+    /** A project long gone, such as an old worktree: its last event is 30 days old and nothing of it waits. */
+    val GONE = ProjectId("gone-project-0001")
+
+    /**
+     * Seeds [STALE] and [GONE], 30 days quiet, and leaves a stopped run file of each under `runs/`, as runs that crashed
+     * long ago.
+     */
     fun seedStale(fixture: LoopFixture) {
         val then = Clock.System.now() - 30.days
         SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
             runBlocking {
+                store.record(fixture.attemptStarted(O1_ATTEMPT, "g-1", RUN_ID).copy(projectId = GONE, ts = then)).getOrThrow()
                 store.record(fixture.attemptStarted(O1_ATTEMPT, "s-1", RUN_ID).copy(projectId = STALE, ts = then)).getOrThrow()
                 store
                     .startWaiting(
@@ -95,11 +102,13 @@ internal object OtherProject {
                     ).getOrThrow()
             }
         }
-        val runFile = RunFiles(fixture.loopHome, STALE).runFile
-        Files.createDirectories(runFile.parent)
-        // This process with a start instant it does not have, so the run file names a run that is gone.
-        val pid = ProcessHandle.current().pid()
-        runFile.writeText("""{"pid":$pid,"started_at":"2000-01-01T00:00:00Z","run_id":"$RUN_ID","workflow":"${fixture.workflow}"}""")
+        listOf(GONE, STALE).forEach { id ->
+            val runFile = RunFiles(fixture.loopHome, id).runFile
+            Files.createDirectories(runFile.parent)
+            // This process with a start instant it does not have, so the run file names a run that is gone.
+            val pid = ProcessHandle.current().pid()
+            runFile.writeText("""{"pid":$pid,"started_at":"2000-01-01T00:00:00Z","run_id":"$RUN_ID","workflow":"${fixture.workflow}"}""")
+        }
     }
 
     /** Holds the run file of the project [id] for the run [runId], so the views see that run live. */

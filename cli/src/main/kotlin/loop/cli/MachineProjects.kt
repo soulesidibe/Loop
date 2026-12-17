@@ -34,9 +34,10 @@ internal fun machineReadOnlyStore(loopHome: Path): Result<SqliteEventStore> {
 
 /**
  * The active projects of the Loop home [loopHome] (op-17), in id order, as [MachineView.COUNTED] says: each whose run
- * file under `runs/` names a live run, or cannot be read, so a run that recorded nothing yet is counted too, and each
- * with an event in the [store] in the last [MachineView.ACTIVE_WINDOW]. A project long gone, such as an old worktree,
- * is left out with its old waits. Without a store yet, [store] is null and only live runs count. Each with the run its
+ * file under `runs/` names a live run, or cannot be read, so a run that recorded nothing yet is counted too, each with
+ * an event in the [store] in the last [MachineView.ACTIVE_WINDOW], and each with an open wait or a parked issue however
+ * old, as it waits for its owner. A project long gone with nothing waiting, such as an old worktree, is left out.
+ * Without a store yet, [store] is null and only live runs count. Each with the run its
  * run file names as live, the `WORKFLOW.md` of that run, whether a drain was asked of it, and why its run file could
  * not be read.
  */
@@ -46,6 +47,7 @@ internal suspend fun machineProjects(
     now: Instant = Clock.System.now(),
 ): Result<List<MachineProject>> {
     val recent = store?.projectIdsActiveSince(now - MachineView.ACTIVE_WINDOW)?.getOrElse { return Result.failure(it) }.orEmpty()
+    val waiting = store?.projectIdsWaiting()?.getOrElse { return Result.failure(it) }.orEmpty()
     val withRunFiles =
         try {
             RunFiles.all(loopHome).map {
@@ -61,7 +63,7 @@ internal suspend fun machineProjects(
             emptyList()
         }
     val live = withRunFiles.map { machineProject(loopHome, it) }.filter { it.liveRun != null || it.runFileError != null }
-    val ids = (recent + live.map { it.id }).distinct().sortedBy { it.value }
+    val ids = (recent + waiting + live.map { it.id }).distinct().sortedBy { it.value }
     return Result.success(ids.map { id -> live.firstOrNull { it.id == id } ?: machineProject(loopHome, id) })
 }
 

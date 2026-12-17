@@ -1,11 +1,15 @@
 package loop.store
 
 import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
 import loop.api.ParkReason
 import loop.api.ParkedIssue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
+import loop.api.RunId
+import loop.api.WaitReason
+import loop.api.WaitingIssue
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -81,6 +85,47 @@ class SqliteQueryOnlyTest {
         }
 
     @Test
+    fun `op-17 an event recorded out of time order does not hide a project active before it`() =
+        runTest {
+            val other = ProjectId("ffffffffffffffff")
+            open().use { store ->
+                store.record(event.copy(projectId = other, ts = Instant.parse("2026-12-15T11:00:00Z"))).getOrThrow()
+                // The newest row by seq carries an older ts, as a clock set back would write it.
+                store.record(event.copy(ts = Instant.parse("2026-12-01T10:00:00Z"))).getOrThrow()
+            }
+
+            SqliteEventStore.openReadOnly(home, Redactor.NONE).getOrThrow().use { store ->
+                assertEquals(listOf(other), store.projectIdsActiveSince(Instant.parse("2026-12-15T00:00:00Z")).getOrThrow())
+            }
+        }
+
+    @Test
+    fun `op-17 the projects with something waiting are those with an open wait or park, whatever their age`() =
+        runTest {
+            val waiting = ProjectId("0000000000000000")
+            val parked = ProjectId("1111111111111111")
+            val ended = ProjectId("2222222222222222")
+            val longAgo = Instant.parse("2025-01-01T10:00:00Z")
+            open().use { store ->
+                store.record(event).getOrThrow()
+                store
+                    .startWaiting(
+                        WaitingIssue(waiting, "1", "t-1", WaitReason.Approval, AttemptId("attempt-1"), RunId("run-1"), longAgo, emptyMap()),
+                    ).getOrThrow()
+                store.park(ParkedIssue(parked, "t-1", "t-1", ParkReason.MaxAttempts, "todo", emptySet(), longAgo)).getOrThrow()
+                store
+                    .startWaiting(
+                        WaitingIssue(ended, "1", "t-1", WaitReason.Approval, AttemptId("attempt-2"), RunId("run-1"), longAgo, emptyMap()),
+                    ).getOrThrow()
+                store.endWaiting(ended, "1").getOrThrow()
+            }
+
+            SqliteEventStore.openReadOnly(home, Redactor.NONE).getOrThrow().use { store ->
+                assertEquals(listOf(waiting, parked), store.projectIdsWaiting().getOrThrow())
+            }
+        }
+
+    @Test
     fun `op-17 the projects of the store are every project with a row, each once, in id order`() =
         runTest {
             val other = ProjectId("0000000000000000")
@@ -110,9 +155,9 @@ class SqliteQueryOnlyTest {
         writer().use { migrating ->
             migrating.createStatement().use { it.execute("BEGIN IMMEDIATE") }
             migrating.createStatement().use { it.execute("PRAGMA user_version = ${SqliteEventStore.SCHEMA_VERSION}") }
-            val reader = CompletableFuture.supplyAsync { SqliteEventStore.openReadOnly(home, Redactor.NONE) }
+            val reader = CompletableFuture.supplyAsync { SqliteEventStore.openReadOnly(home, Redactor.NONE, running = { true }) }
             Thread.sleep(300)
-            assertFalse(reader.isDone, "the reader waits while the migration is not committed")
+            assertFalse(reader.isDone, "the reader waits while the migration is not committed and a run is live")
 
             migrating.createStatement().use { it.execute("COMMIT") }
 
@@ -125,10 +170,10 @@ class SqliteQueryOnlyTest {
         Files.createDirectories(home)
         val creating = writer()
         creating.createStatement().use { it.execute("BEGIN IMMEDIATE") }
-        val reader = CompletableFuture.supplyAsync { SqliteEventStore.openReadOnly(home, Redactor.NONE) }
+        val reader = CompletableFuture.supplyAsync { SqliteEventStore.openReadOnly(home, Redactor.NONE, running = { true }) }
         val opened = CompletableFuture.supplyAsync { open() }
         Thread.sleep(300)
-        assertFalse(reader.isDone, "the reader waits while the store has no schema and a writer is seen")
+        assertFalse(reader.isDone, "the reader waits while the store has no schema and a run is live")
 
         creating.createStatement().use { it.execute("ROLLBACK") }
         creating.close()
@@ -148,17 +193,45 @@ class SqliteQueryOnlyTest {
     }
 
     @Test
-    fun `op-17 a store of an older schema another connection holds is waited for, then refused as before`() {
+    fun `op-17 a store of an older schema whose journal changes is waited for, then refused as before`() {
         open().close()
         setVersion(SqliteEventStore.SCHEMA_VERSION - 1)
-        writer().use {
+        writer().use { writing ->
+            writing.createStatement().use { it.execute("CREATE TABLE other (a TEXT)") }
+            val keepWriting =
+                CompletableFuture.runAsync {
+                    repeat(40) { n ->
+                        writing.createStatement().use { it.execute("INSERT INTO other VALUES ('$n')") }
+                        Thread.sleep(20)
+                    }
+                }
             val started = System.nanoTime()
-            val failure = SqliteEventStore.openReadOnly(home, Redactor.NONE, wait = 200.milliseconds).exceptionOrNull()
+            val failure = SqliteEventStore.openReadOnly(home, Redactor.NONE, wait = 600.milliseconds).exceptionOrNull()
 
-            assertTrue(System.nanoTime() - started >= 200_000_000L, "the reader waited for a migration")
+            assertTrue(System.nanoTime() - started >= 600_000_000L, "the reader waited past its look while the journal changed")
             assertIs<StoreError.Unavailable>(failure)
             assertContains(failure.message.orEmpty(), "a reader migrates nothing, run loop run once")
+            keepWriting.get(10, TimeUnit.SECONDS)
         }
+    }
+
+    @Test
+    fun `op-17 an empty store file, a stale journal and no live run are refused at once`() {
+        open().close()
+        setVersion(SqliteEventStore.SCHEMA_VERSION - 1)
+        val file = home.resolve(SqliteEventStore.FILE_NAME)
+        Files.write(file.resolveSibling("${file.fileName}-journal"), ByteArray(0))
+        val started = System.nanoTime()
+        val older = SqliteEventStore.openReadOnly(home, Redactor.NONE, wait = 2000.milliseconds).exceptionOrNull()
+        assertTrue(System.nanoTime() - started < 1_000_000_000L, "no wait for a journal that does not change")
+        assertContains(older?.message.orEmpty(), "a reader migrates nothing, run loop run once")
+
+        Files.delete(file)
+        Files.createFile(file)
+        val again = System.nanoTime()
+        val empty = SqliteEventStore.openReadOnly(home, Redactor.NONE, wait = 2000.milliseconds).exceptionOrNull()
+        assertTrue(System.nanoTime() - again < 1_000_000_000L, "no wait for an empty store file with no live run")
+        assertIs<StoreError.NotCreated>(empty)
     }
 
     @Test

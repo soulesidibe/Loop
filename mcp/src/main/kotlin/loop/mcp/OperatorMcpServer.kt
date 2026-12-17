@@ -82,8 +82,9 @@ object OperatorMcpServer {
             "namespaced, as default:t-1."
 
     private const val PROJECTS_DESCRIPTION =
-        "Every project of this Loop home, each with its id, its live run and the WORKFLOW.md its run file names, null " +
-            "when no run is live. A JSON object. Read only."
+        "Every active project of this Loop home, each with a live run, an event in the last 7 days, or something " +
+            "waiting, an open wait or a parked issue, as counted says: each with its id, its live run and the WORKFLOW.md " +
+            "its run file names, null when no run is live. A JSON object. Read only."
 
     private const val STATUS_DESCRIPTION =
         "What Loop is doing in this project, read from its store: the live run, the running, retrying, waiting, parked " +
