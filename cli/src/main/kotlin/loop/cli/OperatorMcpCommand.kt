@@ -301,4 +301,18 @@ internal class StoreReads(
     ): Result<List<LedgerRow>> = store.attemptRowsSince(projectId, since)
 
     override suspend fun machineAttemptRowsSince(since: Instant): Result<List<LedgerRow>> = store.machineAttemptRowsSince(since)
+
+    override suspend fun eventsOfKindsInRun(
+        projectId: ProjectId,
+        runId: RunId,
+        kinds: Set<String>,
+    ): Result<List<SequencedEvent>> =
+        store.eventsOfKindsInRun(projectId, runId, kinds).map { events ->
+            events.map { SequencedEvent(it.seq, it.event) }
+        }
+
+    override suspend fun finishedCostsSince(
+        projectId: ProjectId,
+        since: Instant,
+    ): Result<List<Double?>> = store.finishedCostsSince(projectId, since)
 }

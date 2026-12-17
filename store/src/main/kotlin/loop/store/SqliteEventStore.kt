@@ -151,7 +151,8 @@ class SqliteEventStore private constructor(
 
     /**
      * Every event of [runId] in [projectId], run level events included, in recording order (m1-09,
-     * read by `loop stop`). No index covers `run_id`, so this scans the project's events.
+     * read by `loop stop`). Since op-15 the index `events_project_run_kind` finds them without a scan of the project's
+     * events.
      */
     suspend fun eventsForRun(
         projectId: ProjectId,
@@ -190,16 +191,73 @@ class SqliteEventStore private constructor(
     private fun selectKinds(
         projectId: ProjectId,
         kinds: List<String>,
-    ): List<StoredEvent> {
-        val marks = kinds.joinToString(", ") { "?" }
-        return connection.prepareStatement("$SELECT_BY_PROJECT AND kind IN ($marks) ORDER BY seq").use { st ->
+    ): List<StoredEvent> =
+        connection.prepareStatement(kindsSql(kinds.size)).use { st ->
             st.setString(1, projectId.value)
             kinds.forEachIndexed { index, kind -> st.setString(index + 2, kind) }
             st.executeQuery().use { rs ->
                 buildList { while (rs.next()) add(rs.toStoredEvent(ids)) }
             }
         }
+
+    /**
+     * Every event of the run [runId] of [projectId] whose kind is in [kinds], in recording order (op-15, read by the
+     * operator's read model for the live run's attempts), looked up by index, so the other runs' events are never read.
+     * No kinds means no events.
+     */
+    suspend fun eventsOfKindsInRun(
+        projectId: ProjectId,
+        runId: RunId,
+        kinds: Set<String>,
+    ): Result<List<StoredEvent>> {
+        if (kinds.isEmpty()) return Result.success(emptyList())
+        val ordered = kinds.toList()
+        return withContext(Dispatchers.IO) {
+            sql {
+                synchronized(connection) {
+                    connection.prepareStatement(runKindsSql(ordered.size)).use { st ->
+                        st.setString(1, projectId.value)
+                        st.setString(2, runId.value)
+                        ordered.forEachIndexed { index, kind -> st.setString(index + 3, kind) }
+                        st.executeQuery().use { rs ->
+                            buildList { while (rs.next()) add(rs.toStoredEvent(ids)) }
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    /**
+     * The cost of each attempt of [projectId] that finished after [since], null for one that reported none, in
+     * recording order (op-15, read by the status line). Only the end and the cost are read, never a whole ledger row,
+     * narrowed in SQL a second early and compared exactly on the parsed instants, like [attemptRowsSince].
+     */
+    suspend fun finishedCostsSince(
+        projectId: ProjectId,
+        since: Instant,
+    ): Result<List<Double?>> =
+        withContext(Dispatchers.IO) {
+            sql {
+                val from = Instant.fromEpochSeconds(since.epochSeconds - 1).toString()
+                val rows =
+                    synchronized(connection) {
+                        connection.prepareStatement(COSTS_SINCE).use { st ->
+                            st.setString(1, projectId.value)
+                            st.setString(2, from)
+                            st.executeQuery().use { rs ->
+                                buildList {
+                                    while (rs.next()) {
+                                        val finished = Instant.parse(rs.getString("finished_at"))
+                                        add(finished to rs.getDouble("cost_usd").takeUnless { rs.wasNull() })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                rows.filter { (finished, _) -> finished > since }.map { (_, cost) -> cost }
+            }
+        }
 
     /**
      * Every event of [projectId] whose kind is in [kinds], recorded after [since], in recording order (m4-38, read by
@@ -664,7 +722,7 @@ class SqliteEventStore private constructor(
                 val from = Instant.fromEpochSeconds(since.epochSeconds - 1).toString()
                 val rows =
                     synchronized(connection) {
-                        connection.prepareStatement(SELECT_ATTEMPTS_SINCE).use { st ->
+                        connection.prepareStatement(ATTEMPTS_SINCE).use { st ->
                             st.setString(1, projectId.value)
                             st.setString(2, from)
                             st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toLedgerRow(ids)) } }
@@ -1059,7 +1117,7 @@ class SqliteEventStore private constructor(
 
     companion object {
         const val FILE_NAME: String = "store.db"
-        const val SCHEMA_VERSION: Int = 10
+        const val SCHEMA_VERSION: Int = 11
 
         private const val COLUMNS =
             "ts, run_id, project_id, issue_id, issue_identifier, attempt_id, session_id, turn_id, kind, phase, data"
@@ -1144,9 +1202,22 @@ class SqliteEventStore private constructor(
         private const val SELECT_ATTEMPTS =
             "SELECT $ATTEMPT_COLUMNS, attempt_number, human_touches FROM attempts " +
                 "WHERE project_id = ? AND issue_id IN (?, ?) ORDER BY seq"
-        private const val SELECT_ATTEMPTS_SINCE =
+        internal const val ATTEMPTS_SINCE =
             "SELECT $ATTEMPT_COLUMNS, attempt_number, human_touches FROM attempts " +
                 "WHERE project_id = ? AND finished_at >= ? ORDER BY seq"
+
+        /** The end and the cost of each attempt of a project that finished from an instant on (op-15), read by index. */
+        internal const val COSTS_SINCE =
+            "SELECT finished_at, cost_usd FROM attempts WHERE project_id = ? AND finished_at >= ? ORDER BY seq"
+
+        /** The events of a project whose kind is one of [count] kinds, in recording order (op-15), read by index. */
+        internal fun kindsSql(count: Int): String = "$SELECT_BY_PROJECT AND kind IN (${marks(count)}) ORDER BY seq"
+
+        /** The events of one run of a project whose kind is one of [count] kinds, in recording order (op-15), read by index. */
+        internal fun runKindsSql(count: Int): String = "$SELECT_BY_PROJECT AND run_id = ? AND kind IN (${marks(count)}) ORDER BY seq"
+
+        private fun marks(count: Int): String = List(count) { "?" }.joinToString(", ")
+
         private const val SLOT_COLUMNS = "project_id, holder, run_id, pid, claimed_at"
         private const val SELECT_SLOTS = "SELECT $SLOT_COLUMNS FROM machine_slots ORDER BY claimed_at, rowid"
         private const val INSERT_SLOT = "INSERT INTO machine_slots ($SLOT_COLUMNS) VALUES (?, ?, ?, ?, ?)"
@@ -1208,6 +1279,10 @@ class SqliteEventStore private constructor(
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS events_project_issue ON events (project_id, issue_id, seq)",
                 "CREATE INDEX IF NOT EXISTS events_attempt ON events (attempt_id)",
+                // Version 11 (op-15): the events of a project by kind, and of one run by kind, for `loop status`, the
+                // operator's read model and its status line, which never scan the project's events.
+                "CREATE INDEX IF NOT EXISTS events_project_kind ON events (project_id, kind, seq)",
+                "CREATE INDEX IF NOT EXISTS events_project_run_kind ON events (project_id, run_id, kind, seq)",
                 // Version 2 (m1-07). Every statement is idempotent, so any older version upgrades by running them all.
                 """
                 CREATE TABLE IF NOT EXISTS parked_issues (
@@ -1318,6 +1393,8 @@ class SqliteEventStore private constructor(
                 )
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS attempts_project_issue ON attempts (project_id, issue_id, seq)",
+                // Version 11 (op-15): the attempts of a project that finished after an instant, for spend today.
+                "CREATE INDEX IF NOT EXISTS attempts_project_finished ON attempts (project_id, finished_at)",
                 // Version 7 (m3-16): the machine slots, one row per attempt or merge check of a live process.
                 """
                 CREATE TABLE IF NOT EXISTS machine_slots (
@@ -1395,6 +1472,8 @@ class SqliteEventStore private constructor(
             }
             return try {
                 Files.createDirectories(home)
+                // op-15: a copy of the native library kept under the Loop home spares each command its extraction.
+                SqliteNativeLibrary.prepare(home)
                 val connection = DriverManager.getConnection("jdbc:sqlite:${home.resolve(FILE_NAME)}")
                 try {
                     configure(connection)
@@ -1424,6 +1503,7 @@ class SqliteEventStore private constructor(
             try {
                 val file = loopHome.resolve(FILE_NAME)
                 if (!Files.isRegularFile(file)) throw NoSuchFileException(file.toString(), null, "no store file")
+                SqliteNativeLibrary.prepare(loopHome)
                 val config =
                     SQLiteConfig().apply {
                         setReadOnly(true)

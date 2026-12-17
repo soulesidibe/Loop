@@ -20,6 +20,7 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
 import loop.core.events.EventDefinitions
+import loop.core.events.IssueParked
 import loop.core.events.PrintableText
 import loop.core.events.RunDrained
 import loop.core.events.RunDraining
@@ -76,6 +77,51 @@ interface OperatorStore {
 
     /** The ledger rows of the attempts of every project of the machine that finished after [since]. */
     suspend fun machineAttemptRowsSince(since: Instant): Result<List<LedgerRow>>
+
+    /**
+     * Every event of the run [runId] of [projectId] whose kind is in [kinds], in recording order (op-15). The store
+     * looks them up by index; this default filters [eventsOfKinds], for a store that has no such index.
+     */
+    suspend fun eventsOfKindsInRun(
+        projectId: ProjectId,
+        runId: RunId,
+        kinds: Set<String>,
+    ): Result<List<SequencedEvent>> = eventsOfKinds(projectId, kinds).map { events -> events.filter { it.event.runId == runId } }
+
+    /**
+     * The cost of each attempt of [projectId] that finished after [since], null for one that reported none (op-15).
+     * The store reads only the end and the cost of each; this default takes them from [attemptRowsSince].
+     */
+    suspend fun finishedCostsSince(
+        projectId: ProjectId,
+        since: Instant,
+    ): Result<List<Double?>> = attemptRowsSince(projectId, since).map { rows -> rows.map { it.attempt.costUsd } }
+}
+
+/**
+ * What the one line of `loop status --line` says (op-06, op-15), each part apart, so `loop run` can keep it in its status
+ * snapshot: the attempts the live run runs, null when no run is live, what waits for the operator, the mid-run requests
+ * of it included, what the project spent in the last 24 hours, the live run's running attempts so far included, and
+ * `budgets.per_day_usd`, null when the workflow sets none.
+ */
+data class LineCounts(
+    val running: Int?,
+    val waiting: Int,
+    val requests: Int,
+    val usd: Double,
+    val budgetUsd: Double?,
+) {
+    /** The line, as `Loop: 1 running, 2 waiting for you, $0.25 of $2.00 today`, or `no run` when none is live. */
+    fun line(): String {
+        val spend = "$" + cents(usd) + (budgetUsd?.let { " of $" + cents(it) } ?: "")
+        return "Loop: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today"
+    }
+
+    private companion object {
+        /** [value] in dollars with two decimals, rounded half up, `?` for a value that is not a finite number. */
+        fun cents(value: Double): String =
+            if (value.isFinite()) BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toPlainString() else "?"
+    }
 }
 
 /**
@@ -200,11 +246,16 @@ class OperatorView(
         reading {
             val events = store.eventsForIssue(projectId, issueId).getOrThrow().sortedBy { it.seq }
             val runs = events.mapNotNull { it.event.runId }.toSet()
+            // op-15: an issue with no run recorded took part in no drain, so none is read.
             val drains =
-                store
-                    .eventsOfKinds(projectId, DRAIN_KINDS)
-                    .getOrThrow()
-                    .filter { it.event.issueId == null && it.event.runId in runs }
+                if (runs.isEmpty()) {
+                    emptyList()
+                } else {
+                    store
+                        .eventsOfKinds(projectId, DRAIN_KINDS)
+                        .getOrThrow()
+                        .filter { it.event.issueId == null && it.event.runId in runs }
+                }
             val named = events.lastOrNull { it.event.issueIdentifier != null }?.event
             val attempts =
                 events
@@ -257,30 +308,59 @@ class OperatorView(
      * The one line of `loop status --line` (op-06), for the Claude Code status line: how many attempts the live run
      * runs, how many waits and mid-run requests wait for the operator, and what the project's finished attempts spent in
      * the last 24 hours, against `budgets.per_day_usd` when it is set, as `Loop: 1 running, 2 waiting for you, $0.25 of
-     * $2.00 today`, or `no run` when none is live. It reads only what it counts: the running attempts come from the
-     * attempt starts and ends alone, the only kinds the running rows of [runtimeSnapshot] depend on, so the turns and
-     * usage of a large store are never loaded. A request denied at its deadline, or one a guard still checks, does not
-     * wait for the operator (op-10).
+     * $2.00 today`, or `no run` when none is live. The spend counts what the live run's running attempts reported so
+     * far too, as `total_usd` of [spendToday] does (op-15). A request denied at its deadline, or one a guard still
+     * checks, does not wait for the operator (op-10).
      */
-    suspend fun line(): Result<String> =
+    suspend fun line(): Result<String> = lineCounts().map { it.line() }
+
+    /**
+     * The parts of [line] apart (op-15). It reads only what it counts, each by an index of the store: the attempt
+     * starts, ends and usage of the live run alone, the only kinds its running attempts and their spend depend on, the
+     * waits, the mid-run requests, and the cost of each attempt that finished in the last 24 hours, never a whole
+     * ledger row, so an older run's events and the turns of a large store are never loaded.
+     */
+    suspend fun lineCounts(): Result<LineCounts> =
         reading {
             val waits = readWaits()
-            val running =
-                liveRun?.let { run ->
-                    runtimeSnapshot(events(LINE_KINDS), run, emptyList(), waits).running.size
-                }
+            val run = liveRun?.let { runEvents(it, LIVE_KINDS) }
+            val running = run?.let { runningOf(it, waits) }
             val now = clock.now()
-            val waiting = waits.count(::forYou) + pendingRequests().count { !it.timedOut(now) && forYou(it) }
-            val usd = store.attemptRowsSince(projectId, now - DAY).getOrThrow().sumOf { costOf(it) ?: 0.0 }
-            val spend = "$" + cents(usd) + (budgets.perDayUsd?.let { " of $" + cents(it) } ?: "")
-            "Loop: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today"
+            val requests = pendingRequests().count { !it.timedOut(now) && forYou(it) }
+            val finished =
+                store.finishedCostsSince(projectId, now - DAY).getOrThrow().sumOf { cost ->
+                    cost?.takeIf { it.isFinite() } ?: 0.0
+                }
+            val live = run?.let { liveSpendOf(it) }.orEmpty().sumOf { it.usd ?: 0.0 }
+            LineCounts(running?.size, waits.count(::forYou) + requests, requests, finished + live, budgets.perDayUsd)
         }
 
     private suspend fun events(kinds: Set<String>): List<RecordedEvent> =
         store.eventsOfKinds(projectId, kinds).getOrThrow().map { it.event }
 
-    private suspend fun snapshot(waits: List<Wait>): RuntimeSnapshot =
-        runtimeSnapshot(events(SNAPSHOT_KINDS), liveRun, store.parked(projectId).getOrThrow(), waits, drainAsked)
+    /** The events of [run] whose kind is in [kinds], in recording order, looked up by the store's index (op-15). */
+    private suspend fun runEvents(
+        run: RunId,
+        kinds: Set<String>,
+    ): List<SequencedEvent> = store.eventsOfKindsInRun(projectId, run, kinds).getOrThrow()
+
+    /**
+     * The snapshot of [runtimeSnapshot], from the kinds it reads over every run, the attempt starts that number the
+     * attempts and the parks, and every other kind of the live run only (op-15): the turns, usage and context reports
+     * of the older runs, most of a large store, are never loaded. Both reads are merged in recording order.
+     */
+    private suspend fun snapshot(waits: List<Wait>): RuntimeSnapshot {
+        val acrossRuns = store.eventsOfKinds(projectId, ACROSS_RUNS_KINDS).getOrThrow()
+        val ofRun = liveRun?.let { runEvents(it, SNAPSHOT_KINDS - ACROSS_RUNS_KINDS) }.orEmpty()
+        val events = (acrossRuns + ofRun).sortedBy { it.seq }.map { it.event }
+        return runtimeSnapshot(events, liveRun, store.parked(projectId).getOrThrow(), waits, drainAsked)
+    }
+
+    /** The running attempts of the live run, from [ofRun], its events of [LIVE_KINDS], [waits] left out as `loop status` does. */
+    private fun runningOf(
+        ofRun: List<SequencedEvent>,
+        waits: List<Wait>,
+    ): List<RunningRow> = runtimeSnapshot(ofRun.map { it.event }, liveRun, emptyList(), waits).running
 
     private suspend fun readWaits(): List<Wait> = store.waits(projectId).getOrThrow().map(Wait::of)
 
@@ -679,8 +759,13 @@ class OperatorView(
     /** The spend so far of each running attempt of the live run, none without a live run. */
     private suspend fun liveSpend(): List<LiveSpend> {
         val run = liveRun ?: return emptyList()
-        val events = events(LIVE_KINDS)
-        val running = runtimeSnapshot(events, run, emptyList(), emptyList()).running.map { it.attempt.id }
+        return liveSpendOf(runEvents(run, LIVE_KINDS))
+    }
+
+    /** The spend so far of each running attempt of the live run, from [ofRun], its events of [LIVE_KINDS]. */
+    private fun liveSpendOf(ofRun: List<SequencedEvent>): List<LiveSpend> {
+        val events = ofRun.map { it.event }
+        val running = runningOf(ofRun, emptyList()).map { it.attempt.id }
         val usage = events.filter { it.kind == Usage.name }.associateBy { it.attemptId }
         return running.map { id ->
             val latest = usage[id]?.data.orEmpty()
@@ -717,10 +802,6 @@ class OperatorView(
 
     /** The cost of [row], null when the attempt reported none or one that is not a number, NaN or infinite (op-10). */
     private fun costOf(row: LedgerRow): Double? = row.attempt.costUsd?.takeIf { it.isFinite() }
-
-    /** [value] in dollars with two decimals, rounded half up, `?` for a value that is not a finite number. */
-    private fun cents(value: Double): String =
-        if (value.isFinite()) BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toPlainString() else "?"
 
     /** [value] rounded to the millionth of a dollar, without the float noise of a sum, null when it is not finite. */
     private fun dollars(value: Double): JsonElement =
@@ -770,11 +851,14 @@ class OperatorView(
         /** The run level events `loop trace` prints for each run of the issue (m4-10). */
         val DRAIN_KINDS = setOf(RunDraining.name, RunDrained.name)
 
-        /** The kinds the status line reads for the running attempts (op-06). */
-        val LINE_KINDS = setOf(AttemptStarted.name, AttemptFinished.name)
+        /** The kinds the status line and spend today read of the live run, for its running attempts and their latest usage. */
+        val LIVE_KINDS = setOf(AttemptStarted.name, AttemptFinished.name, Usage.name)
 
-        /** The kinds spend today reads for the running attempts and their latest usage. */
-        val LIVE_KINDS = LINE_KINDS + Usage.name
+        /**
+         * The kinds the runtime snapshot reads over every run (op-15): the attempt starts, which number each issue's
+         * attempts, and the parks, which name the attempt that parked an issue. Every other kind it reads only of the live run.
+         */
+        val ACROSS_RUNS_KINDS = setOf(AttemptStarted.name, IssueParked.name)
 
         /** The window of the day budgets, the project's and the machine's. */
         val DAY = 24.hours

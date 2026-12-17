@@ -573,6 +573,9 @@ class LoopFixture(
         /** What the run printed on stdout so far, for a command that keeps running. */
         fun stdoutSoFar(): String = read(stdout)
 
+        /** What the run printed on stderr so far, its log among it. */
+        fun stderrSoFar(): String = read(stderr)
+
         /** Waits for the run to exit; kills it and fails the test after [timeoutSeconds]. */
         fun await(timeoutSeconds: Long = 60): LoopResult {
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {

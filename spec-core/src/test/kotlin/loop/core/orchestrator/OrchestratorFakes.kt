@@ -241,12 +241,19 @@ class FakeTracker(
     /** When true, [fetchIssuesByStates] returns only the issues in the states asked, like a real adapter. */
     var filterByStates: Boolean = false
 
+    /**
+     * Runs in each [fetchIssuesByStates] call after it read the issues and before it returns them, so a test changes
+     * what happens between the poll's read and its dispatch; may suspend.
+     */
+    var afterFetch: suspend () -> Unit = {}
+
     override suspend fun fetchIssuesByStates(states: List<String>): Result<List<Issue>> {
         requestedStates += states
         fetchFailure?.let { return Result.failure(it) }
-        if (!filterByStates) return Result.success(issues.toList())
         val wanted = states.map { it.trim().lowercase() }.toSet()
-        return Result.success(issues.filter { it.state.trim().lowercase() in wanted })
+        val read = if (filterByStates) issues.filter { it.state.trim().lowercase() in wanted } else issues.toList()
+        afterFetch()
+        return Result.success(read)
     }
 
     /** Runs at the start of every [fetchIssuesByIds] call; may throw or suspend. */
