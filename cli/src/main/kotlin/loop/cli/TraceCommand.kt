@@ -15,6 +15,7 @@ import loop.core.events.RunDrained
 import loop.core.events.RunDraining
 import loop.core.events.TraceText
 import loop.store.StoredEvent
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -53,7 +54,12 @@ class TraceCommand(
             }
         val projectId = project.projectId
         val storeFile = project.storeFile
-        val store = project.store().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        // op-17: a reader creates no Loop home and no store, so before any run there is nothing to read.
+        if (!Files.isRegularFile(storeFile)) {
+            echo(redact("No runs yet, there is no store at $storeFile."))
+            return
+        }
+        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
         val unreadable = { error: Throwable -> fail("cannot read the store at $storeFile: ${error.sentence()}", EXIT_STORE) }
         val events =
             store.use {

@@ -29,6 +29,7 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
 import kotlin.io.path.exists
+import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -653,7 +654,49 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `op-17 status on a fresh LOOP_HOME says no runs yet and creates neither the Loop home nor the store`() {
+        val result = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            listOf(
+                "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
+                "No run in progress.",
+                SANDBOX_NONE,
+                "",
+                "No runs yet, there is no store at ${fixture.storeFile}.",
+            ),
+            result.stdout.trimEnd().lines(),
+        )
+        assertFalse(fixture.storeFile.exists(), "loop status created the store")
+        assertFalse(fixture.loopHome.exists(), "loop status created the Loop home")
+    }
+
+    @Test
+    fun `op-17 status reads an existing store read only and leaves it as it was`() {
+        seedThreeIssues()
+        val before = dump()
+        val modified = fixture.storeFile.getLastModifiedTime()
+
+        val result = fixture.inProcess("status", fixture.workflow.toString())
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertContains(result.stdout, "parked")
+        assertEquals(before, dump(), "loop status wrote to the store")
+        assertEquals(modified, fixture.storeFile.getLastModifiedTime(), "loop status wrote to the store file")
+    }
+
+    /** Every row of every table of the store, as text, to compare before and after. */
+    private fun dump(): Map<String, List<Map<String, String?>>> =
+        fixture
+            .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .map { it.getValue("name")!! }
+            .associateWith { table -> fixture.query("SELECT * FROM \"$table\"") }
+
+    @Test
     fun `status of an empty project says nothing is running, retrying, waiting or parked`() {
+        SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().close()
+
         val result = fixture.inProcess("status", fixture.workflow.toString())
 
         assertEquals(0, result.exitCode, result.toString())
@@ -821,7 +864,7 @@ class StatusCommandTest {
                 "kinds.code.delivery.pull_request.token uses \$$PR_TOKEN_VAR, which is not set",
             rulesetLine(result),
         )
-        assertContains(result.stdout, "Nothing running, retrying, waiting or parked.")
+        assertContains(result.stdout, "No runs yet, there is no store at ${fixture.storeFile}.")
         assertEquals(emptyList(), requests.toList())
     }
 
@@ -879,7 +922,7 @@ class StatusCommandTest {
                 "the request could not be sent, the token or another header holds a character a header refuses, such as a line ending",
             rulesetLine(result),
         )
-        assertContains(result.stdout, "Nothing running, retrying, waiting or parked.")
+        assertContains(result.stdout, "No runs yet, there is no store at ${fixture.storeFile}.")
         assertFalse(PR_TOKEN in result.stdout || PR_TOKEN in result.stderr, "the token leaked\n$result")
     }
 

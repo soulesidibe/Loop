@@ -74,6 +74,7 @@ object OperatorMcpServer {
 
     private const val ISSUE = "issue"
     private const val PROJECT = "project"
+    private const val PROJECT_DESCRIPTION = "The project id, or a unique prefix of it, as the projects tool lists them."
 
     private const val MACHINE_NOTE =
         " This server serves every project of the Loop home: without project the reply holds each project under projects, " +
@@ -151,7 +152,7 @@ object OperatorMcpServer {
             buildJsonObject {
                 putJsonObject(PROJECT) {
                     put("type", "string")
-                    put("description", "The project id, or a unique prefix of it, as the projects tool lists them. Every project when left out.")
+                    put("description", "$PROJECT_DESCRIPTION Every project when left out.")
                 }
             }
         val filter = ToolSchema(properties = project)
@@ -163,7 +164,7 @@ object OperatorMcpServer {
             buildJsonObject {
                 putJsonObject(PROJECT) {
                     put("type", "string")
-                    put("description", "The project id, or a unique prefix of it, as the projects tool lists them.")
+                    put("description", PROJECT_DESCRIPTION)
                 }
                 putJsonObject(ISSUE) {
                     put("type", "string")

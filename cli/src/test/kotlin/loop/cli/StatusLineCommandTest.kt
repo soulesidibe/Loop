@@ -160,6 +160,56 @@ class StatusLineCommandTest {
         }
     }
 
+    @Test
+    fun `op-17 --all sums what runs, what waits for you and the spend of every project under LOOP_HOME, reading no workflow`() {
+        seed()
+        OtherProject.seed(fixture)
+        val before = dump()
+        val ours = holdRunFile()
+        val other = OtherProject.holdRunFile(fixture)
+        try {
+            val result = fixture.inProcess("status", "--line", "--all")
+
+            assertEquals(0, result.exitCode, result.toString())
+            // t-4 and o-1 run; t-2, the request of t-4 and o-2 wait for you; 50 and 25 cents were spent.
+            assertEquals("Loop, 2 projects: 2 running, 3 waiting for you, \$0.75 today", result.stdout.trimEnd(), result.toString())
+        } finally {
+            other.release()
+            ours.release()
+        }
+        assertEquals(before, dump(), "loop status --line --all wrote to the store")
+
+        // Without a live run in either project, nothing runs, and the machine day budget is the one the line shows.
+        fixture.loopHome
+            .resolve("config.yaml")
+            .toFile()
+            .writeText("machine:\n  per_day_usd: 5\n")
+        val idle = fixture.inProcess("status", "--line", "--all")
+        assertEquals("Loop, 2 projects: no run, 3 waiting for you, \$0.75 of \$5.00 today", idle.stdout.trimEnd(), idle.toString())
+    }
+
+    @Test
+    fun `op-17 --all on a Loop home with no store fails with exit 3 and creates nothing`() {
+        val result = fixture.inProcess("status", "--line", "--all")
+
+        assertEquals(3, result.exitCode, result.toString())
+        assertTrue(result.stderr.startsWith("loop status: cannot open the store at "), result.toString())
+        assertFalse(Files.exists(fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)), "loop status --line --all created the store")
+    }
+
+    @Test
+    fun `op-17 --all takes no workflow, and only goes with --line`() {
+        fixture.writeWorkflow()
+
+        val withWorkflow = fixture.inProcess("status", "--line", "--all", fixture.workflow.toString())
+        assertEquals(2, withWorkflow.exitCode, withWorkflow.toString())
+        assertTrue("--all" in withWorkflow.stderr, withWorkflow.toString())
+
+        val withoutLine = fixture.inProcess("status", "--all", fixture.workflow.toString())
+        assertEquals(2, withoutLine.exitCode, withoutLine.toString())
+        assertTrue("--all" in withoutLine.stderr, withoutLine.toString())
+    }
+
     /** Writes the status snapshot of the run [runId] counted [secondsAgo] seconds ago, with the line [line]. */
     private fun writeSnapshot(
         line: String,
