@@ -107,7 +107,11 @@ class GitHubCommentThreadTest {
     fun `a second poll sends the ETag, and a 304 gives the comments read before with no other request`() =
         runTest {
             val url = "${FakeGitHub.commentsUrl(26)}&since=2026-12-15T09:59:00Z"
-            val first = FakeGitHub.json(listOf(FakeGitHub.comment("octocat", "2026-12-15T10:00:00Z", "loop: yes").withId(7)), "ETag" to "W/\"a\"")
+            val first =
+                FakeGitHub.json(
+                    listOf(FakeGitHub.comment("octocat", "2026-12-15T10:00:00Z", "loop: yes").withId(7)),
+                    "ETag" to "W/\"a\"",
+                )
             github.on(url, first, FakeGitHub.response(304, "", "ETag" to "W/\"a\""))
             val thread = tracker().commentThread("26")!!
             val since = Instant.parse("2026-12-15T09:59:00Z")
@@ -197,7 +201,13 @@ class GitHubCommentThreadTest {
         runTest {
             github.on("POST", "${FakeGitHub.issueUrl(26)}/comments", FakeGitHub.recorded("create-comment-26"))
             val url = FakeGitHub.commentsUrl(26)
-            github.on(url, FakeGitHub.json(listOf(FakeGitHub.comment("octocat", "2026-12-15T10:00:00Z", "first").withId(7)), "ETag" to "\"a\""))
+            github.on(
+                url,
+                FakeGitHub.json(
+                    listOf(FakeGitHub.comment("octocat", "2026-12-15T10:00:00Z", "first").withId(7)),
+                    "ETag" to "\"a\"",
+                ),
+            )
             val tracker = tracker()
             val thread = tracker.commentThread("26")!!
 
@@ -232,7 +242,14 @@ class GitHubCommentThreadTest {
             )
 
             assertEquals(GitHubTracker.MAX_POSTED_COMMENTS, tracker.postedCount)
-            assertEquals(listOf(false, true), tracker.commentThread("26")!!.comments().getOrThrow().map { it.byLoop })
+            assertEquals(
+                listOf(false, true),
+                tracker
+                    .commentThread("26")!!
+                    .comments()
+                    .getOrThrow()
+                    .map { it.byLoop },
+            )
         }
 }
 

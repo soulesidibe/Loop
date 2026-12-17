@@ -4485,6 +4485,18 @@ Follow-up fixes for op-07, absorbing #463 and #444.
 
 Tests: the `op-14` tests of `plugins/tracker-github/src/test/kotlin/loop/tracker/github/GitHubAppAuthTest.kt`, `GitHubAppWiringTest.kt` and `GitPushTest.kt`, `spec-core/src/test/kotlin/loop/core/delivery/PullRequestDeliveryTest.kt` and `log/HumanLogTest.kt`, `plugins/runner-process/src/test/kotlin/loop/runner/process/GuardsTest.kt`, `plugins/runner-codex-app-server/src/test/kotlin/loop/runner/codex/CodexServerRequestsTest.kt`, `cli/src/test/kotlin/loop/cli/GitHubAppCreateCommandTest.kt`, `GitHubAppTokenRedactionTest.kt` and `ClaudeCodePolicyDenialTest.kt`, and `spec-core/src/test/kotlin/loop/core/sandbox/DenyListTest.kt`.
 
+### Cheaper comment polling and comments of two origins (extension, op-16)
+
+Follow-up of op-11 and op-14 for long threads, long runs and pull requests on another GitHub instance (Loop-471).
+
+- **Read since the anchor.** `CommentThread.comments(since)` reads the comments the tracker changed at or after `since`; its default reads every comment, so a tracker with no such filter keeps working. The ask, the approval and the request channels pass a minute before their anchor (`CommentAnswers.since`), the earliest anchor of the issue for the requests. `since` is a hint: a reader still compares each comment with its anchor. GitHub's `since` compares `updated_at`, and every comment created after the anchor was updated after it too. The GitHub adapter sends it in UTC, cut to the second, `&since=2026-12-15T09:59:00Z`, so a thread of more than 10,000 comments keeps working, its window under the 100 page cap.
+- **One read per tick.** The tick's read of a thread (`OnceThread`) answers a reader whose `since` is the same as or later than one already read, and reads again for an earlier one.
+- **ETags.** `GitHubComments.read` keeps each page of the last read of a thread, by the URL of its first page with `since`, with the page's `ETag`, for the last 1,000 threads (`CommentCache`). The next poll sends `If-None-Match`, and a `304 Not Modified`, which GitHub does not count against the rate limit, gives the page as read before, with no parse. A full last page is asked without its `ETag`, since GitHub's ETag covers the body alone and would not change when a new comment opens the next page. A comment Loop posts drops the cached reads of its thread, before and after the post.
+- **Two origins.** `CommentThread.origin` is the host the comment ids belong to, such as `api.github.com`, null when unknown. When a wait's pull request is on another origin than its issue, `pull_request.api_url` and `tracker.provider.api_url` naming two GitHub Enterprise instances, `CommentApprovals` gives each pull request comment the id `<id>@<host>`, so the same number on both threads is two comments, read and recorded apart. The comments are then ordered by GitHub's `created_at`, the issue's first on a tie, and a pull request comment follows the anchor when it was created after it, never by comparing ids of two databases. On one origin nothing changes.
+- **Posted ids bounded.** `GitHubTracker` keeps the ids of the last 10,000 comments it posted (`MAX_POSTED_COMMENTS`), the oldest forgotten first. An older comment of Loop still carries the marker, or the bot login of an App.
+
+Tests: the op-16 tests of `plugins/tracker-github/src/test/kotlin/loop/tracker/github/GitHubCommentThreadTest.kt` and `GitHubPullRequestThreadTest.kt`, of `spec-core/src/test/kotlin/loop/core/channel/CommentAnswersTest.kt`, `CommentApprovalsTest.kt` and `RequestCommentsTest.kt`, and `OnceThreadTest.kt`.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.
