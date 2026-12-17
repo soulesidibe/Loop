@@ -55,8 +55,8 @@ class ReaderJobs(
 
     private val entries = mutableMapOf<Key, Entry>()
 
-    /** The jobs that run now, for tests and `--once`. */
-    fun jobs(): List<Deferred<Result<ApprovalReading.Decision>>> = entries.values.mapNotNull { it.job }.filter { it.isActive }
+    /** The jobs that run now, counted against [running]. */
+    private fun jobs(): List<Deferred<Result<ApprovalReading.Decision>>> = entries.values.mapNotNull { it.job }.filter { it.isActive }
 
     /**
      * The decision on the comment [key], once a session read it. Starts the session [read] in [scope] when none runs for
