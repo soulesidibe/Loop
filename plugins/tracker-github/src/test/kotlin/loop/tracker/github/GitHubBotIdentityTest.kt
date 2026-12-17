@@ -158,6 +158,15 @@ class GitHubBotIdentityTest {
         }
 
     @Test
+    fun `op-12 an App's thread is written by the App's own bot login, so only its anchors are adopted`() =
+        runTest {
+            val author = appTracker().commentThread("26")!!.author()
+
+            assertEquals(bot, author.getOrThrow())
+            assertTrue(github.requests.none { it.url.endsWith("/user") }, "no GET user, ${github.requests.map { it.url }}")
+        }
+
+    @Test
     fun `op-07 an App's thread has no token owner, and the failure names channel approvers without asking GET user`() =
         runTest {
             val owner = appTracker().commentThread("26")!!.tokenOwner()

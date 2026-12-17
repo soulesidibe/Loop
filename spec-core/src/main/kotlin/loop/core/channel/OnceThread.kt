@@ -31,4 +31,6 @@ internal class OnceThread(
     }
 
     override suspend fun tokenOwner(): Result<String> = owner ?: withContext(io) { thread.tokenOwner() }.also { owner = it }
+
+    override suspend fun author(): Result<String> = if (thread.postsAsBot) withContext(io) { thread.author() } else tokenOwner()
 }

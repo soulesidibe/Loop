@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.LoopMarker
 import loop.api.MergeMethod
 import loop.api.ProjectId
 import loop.api.PullRequest
@@ -26,6 +27,7 @@ import loop.core.verify.Fingerprinter
 import loop.core.verify.WorkspaceFingerprint
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.DeliveryConfig
@@ -74,11 +76,15 @@ class SentBackDuringDeliveryOrchestratorTest {
             "{% if loop.verify_findings %}\nFindings: {{ loop.verify_findings }}{% endif %}"
     private val sentBackPrompt = "Work on t-1. kind=[sent_back]\nFindings: Sent back by soule: Use Save."
 
-    private fun workflow(pullRequest: PullRequestConfig?): WorkflowFile =
+    private fun workflow(
+        pullRequest: PullRequestConfig?,
+        channel: ChannelConfig = ChannelConfig(),
+    ): WorkflowFile =
         WorkflowFile(
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1),
+                    channel = channel,
                     kinds =
                         KindsConfig(
                             KindConfig(
@@ -310,6 +316,22 @@ class SentBackDuringDeliveryOrchestratorTest {
                 run.waiting.history.none { it.reason == WaitReason.Approval && !it.approved && !it.sentBack },
                 "the approval is never cleared over the send back",
             )
+            run.assertDispatchedWithReason()
+        }
+
+    @Test
+    fun `op-12 with the comment channel on, a send back committed during a failed delivery gets no comment that it waits again`() =
+        runTest {
+            val run = Run(workflow(pullRequest, AnchorFirstFixture.CHANNEL), this)
+            val human = AnchorFirstFixture(run.tracker, run.waiting)
+            run.remote.pushFailure = DeliveryError.Rejected("the push was rejected, not a fast forward")
+            run.remote.afterPush = once { run.waiting.sendBack() }
+
+            run.tick(this)
+
+            assertContains(run.kinds(), "delivery_failed")
+            assertEquals(emptyList(), human.posted, "no anchor says the result waits for approval again")
+            assertTrue(run.tracker.comments.none { LoopMarker.anchorOf(it.second.text) != null }, run.tracker.comments.toString())
             run.assertDispatchedWithReason()
         }
 
