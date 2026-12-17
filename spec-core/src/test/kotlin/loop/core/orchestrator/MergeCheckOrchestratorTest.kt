@@ -27,11 +27,13 @@ import loop.api.HumanNotice
 import loop.api.IsolatedGit
 import loop.api.Issue
 import loop.api.IssueTextTrust
+import loop.api.LoopMarker
 import loop.api.MergeMethod
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.PullRequestState
 import loop.api.Redactor
+import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.TrackerError
@@ -60,6 +62,7 @@ import loop.core.verify.WorkspaceGit
 import loop.core.waiting.Wait
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.DeliveryConfig
@@ -177,11 +180,13 @@ class MergeCheckOrchestratorTest {
         ci: CiMode = CiMode.None,
         template: String = "Work on {{ issue.identifier }}. {{ loop.verify_findings }}",
         skipPaths: List<String> = emptyList(),
+        comments: ChannelConfig = ChannelConfig(),
     ): WorkflowFile =
         WorkflowFile(
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1, maxConcurrentAgents = maxAgents),
+                    channel = comments,
                     kinds =
                         KindsConfig(
                             KindConfig(
@@ -430,6 +435,7 @@ class MergeCheckOrchestratorTest {
         clones: WorkspaceClones? = null,
         channel: HumanChannel? = null,
         audits: AttemptAudits = AttemptAudits.ofEmptyHome(),
+        commentReaderFor: (WorkflowFile, String) -> RiskReviewer? = { _, _ -> null },
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -459,6 +465,7 @@ class MergeCheckOrchestratorTest {
             frozenCommands = frozen,
             channel = channel ?: HumanChannel.NONE,
             audits = audits,
+            commentReaderFor = commentReaderFor,
         )
     }
 
@@ -750,6 +757,130 @@ class MergeCheckOrchestratorTest {
                 "the result waits for a new approval",
             )
             assertEquals(listOf(HumanEvent.DeliveryFailed), notices.sent.map { it.event })
+        }
+
+    @Test
+    fun `op-12 a refused merge posts the wait's anchor before the notice, and a reply right after it approves`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = ancestryRemote().apply { writeBaseRef = false }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val human = AnchorFirstFixture(tracker, waiting)
+            val orchestrator =
+                orchestrator(
+                    tracker,
+                    remote,
+                    waiting,
+                    FakeSink(),
+                    workflow(comments = AnchorFirstFixture.CHANNEL),
+                    channel = human,
+                    commentReaderFor = human.reader,
+                )
+
+            orchestrator.tick()
+
+            assertEquals(emptyList(), remote.merges)
+            // The comment of the pull request, then the reason of the refusal, which is the anchor, no third comment.
+            val anchor = human.assertAnchoredBeforeNotice(before = 1)
+            assertEquals(
+                HumanEvent.DeliveryFailed,
+                human.notices
+                    .single()
+                    .notice.event,
+            )
+            assertContains(
+                human.notices
+                    .single()
+                    .comments
+                    .last(),
+                "refs/loop/base/main",
+            )
+            assertEquals(2, tracker.comments.size, tracker.comments.toString())
+
+            // The operator answers as soon as the notice comes.
+            human.approve(anchor)
+            orchestrator.tick()
+
+            assertEquals(1, human.read.size)
+            assertEquals("octocat", (Wait.of(waiting.records.values.single()) as Wait.Approval).approvedBy)
+        }
+
+    @Test
+    fun `op-12 a refused merge whose anchor fails to post keeps the refusal, and the anchor a later tick posts says it`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = ancestryRemote().apply { writeBaseRef = false }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val human = AnchorFirstFixture(tracker, waiting)
+            val anchorsPost = AnchorFirstFixture.failAnchors(tracker)
+            val orchestrator =
+                orchestrator(
+                    tracker,
+                    remote,
+                    waiting,
+                    FakeSink(),
+                    workflow(comments = AnchorFirstFixture.CHANNEL),
+                    channel = human,
+                    commentReaderFor = human.reader,
+                )
+
+            orchestrator.tick()
+
+            human.assertUnanchoredAtNotice(before = 1)
+            anchorsPost()
+            orchestrator.tick()
+
+            val text = human.anchorText()
+            assertContains(text, "refs/loop/base/main", message = "the anchor keeps why the merge was refused")
+            human.approve(human.posted.last())
+            orchestrator.tick()
+            assertEquals("octocat", (Wait.of(waiting.records.values.single()) as Wait.Approval).approvedBy)
+        }
+
+    @Test
+    fun `op-12 a refused merge whose wait the store fails to save posts its anchor once over several ticks`() =
+        runTest {
+            val verified = verifiedWorktree()
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = ancestryRemote().apply { writeBaseRef = false }
+            val waiting = FakeWaitingIssues(approvedWait(clean(verified)))
+            val human = AnchorFirstFixture(tracker, waiting)
+            val orchestrator =
+                orchestrator(
+                    tracker,
+                    remote,
+                    waiting,
+                    FakeSink(),
+                    workflow(comments = AnchorFirstFixture.CHANNEL),
+                    channel = human,
+                    commentReaderFor = human.reader,
+                )
+            // The first tick pushes and starts the merge wait; from then on the store fails every write, the fall back's too.
+            waiting.onAccess = {
+                if (waiting.records.values
+                        .single()
+                        .reason == WaitReason.Merge
+                ) {
+                    waiting.writeFailure = IOException("database is locked")
+                }
+            }
+
+            repeat(3) {
+                orchestrator.tick()
+                advanceTimeBy(30_000)
+            }
+
+            val anchors = tracker.comments.map { it.second.text }.filter { LoopMarker.anchorOf(it) != null }
+            assertEquals(1, anchors.size, anchors.joinToString("\n---\n"))
+
+            waiting.onAccess = {}
+            waiting.writeFailure = null
+            orchestrator.tick()
+            val wait = Wait.of(waiting.records.values.single()) as Wait.Approval
+            assertEquals(human.posted.last(), wait.anchor?.id, "the wait is saved on the one anchor")
+            assertEquals(1, tracker.comments.count { LoopMarker.anchorOf(it.second.text) != null })
         }
 
     @Test
