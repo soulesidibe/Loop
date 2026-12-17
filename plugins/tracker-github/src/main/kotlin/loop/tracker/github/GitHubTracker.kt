@@ -78,8 +78,17 @@ class GitHubTracker(
      */
     private val warnedAreas = ConcurrentHashMap<String, Pair<Int, Int>>()
 
-    /** The ids of the comments this tracker posted (op-01), which the comment channel never reads. */
-    private val posted: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /**
+     * The ids of the comments this tracker posted (op-01), which the comment channel never reads, the last
+     * [MAX_POSTED_COMMENTS] only (op-16): an older one still carries [LoopMarker], or the bot login of a GitHub App.
+     */
+    private val posted = RecentIds(MAX_POSTED_COMMENTS)
+
+    /** The number of comment ids [posted] holds, [MAX_POSTED_COMMENTS] at most (op-16). */
+    internal val postedCount: Int get() = posted.size
+
+    /** op-16: the pages of the issue threads read last, with their `ETag`, so a poll of an unchanged thread costs no quota. */
+    private val threads = CommentCache()
 
     /** The login of the token's account once [owner] read it (op-01). */
     @Volatile
@@ -255,7 +264,10 @@ class GitHubTracker(
         return catching {
             val body = JsonObject(mapOf("body" to JsonPrimitive(text))).toString()
             val url = URI("$repoPath/issues/$issueId/comments")
+            // op-16: forgotten before the post, so a read the post races never keeps a page without Loop's comment.
+            threads.forget(url.toString())
             val response = send("POST", url, absent = emptySet(), body = body)
+            threads.forget(url.toString())
             commentCounts.computeIfPresent(issueId) { _, count -> count + 1 }
             val item = response?.let { runCatching { parse(it.body, url) }.getOrNull() } as? JsonObject
             val id = item?.commentId()
@@ -269,7 +281,11 @@ class GitHubTracker(
     override fun commentThread(issueId: String): CommentThread? {
         if (!ISSUE_NUMBER.matches(issueId)) return null
         return object : CommentThread {
-            override suspend fun comments(): Result<List<ThreadComment>> = catching { threadComments(issueId) }
+            override suspend fun comments(): Result<List<ThreadComment>> = comments(null)
+
+            override suspend fun comments(since: Instant?): Result<List<ThreadComment>> = catching { threadComments(issueId, since) }
+
+            override val origin: String = GitHubComments.origin(settings.apiUrl)
 
             override suspend fun tokenOwner(): Result<String> = catching { owner() }
 
@@ -283,10 +299,19 @@ class GitHubTracker(
     /**
      * Every comment of issue [issueId], oldest first, page by page (op-01), read by [GitHubComments.read]. One this
      * process posted, that carries [LoopMarker], or by the bot login of the tracker's GitHub App (op-07), is
-     * [ThreadComment.byLoop].
+     * [ThreadComment.byLoop]. Only those updated at or after [since] when given, each page asked with its `ETag` (op-16).
      */
-    private suspend fun threadComments(issueId: String): List<ThreadComment> =
-        GitHubComments.read(client, URI("$repoPath/issues/$issueId/comments?per_page=$MAX_PAGE_SIZE"), settings.apiUrl) { it in posted }
+    private suspend fun threadComments(
+        issueId: String,
+        since: Instant?,
+    ): List<ThreadComment> =
+        GitHubComments.read(
+            client,
+            URI("$repoPath/issues/$issueId/comments?per_page=$MAX_PAGE_SIZE"),
+            settings.apiUrl,
+            since,
+            threads,
+        ) { it in posted }
 
     /** The login of the token's account, `GET /user`, asked once and kept (op-01). */
     private suspend fun owner(): String {
@@ -640,6 +665,9 @@ class GitHubTracker(
 
         /** The most issues whose malformed `Area:` line [GitHubTracker] remembers having warned about (m4-17). */
         const val MAX_WARNED_AREAS: Int = 10_000
+
+        /** The most ids of the comments it posted [GitHubTracker] keeps (op-16), the oldest forgotten first. */
+        const val MAX_POSTED_COMMENTS: Int = 10_000
 
         const val API_VERSION: String = GitHubClient.API_VERSION
 

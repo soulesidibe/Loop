@@ -217,14 +217,26 @@ class GitHubPullRequests(
     /**
      * The conversation of pull request [number] (op-03), the comments of the issue of the same number, oldest first,
      * never its review comments or reviews; see [GitHubComments.read]. Loop posts nothing there, so only [LoopMarker]
-     * and the bot login of a GitHub App (op-07) mark a comment as Loop's.
+     * and the bot login of a GitHub App (op-07) mark a comment as Loop's. Only those updated at or after [since] when
+     * given, each page asked with its `ETag` (op-16).
      */
-    suspend fun conversation(number: Long): List<ThreadComment> =
+    suspend fun conversation(
+        number: Long,
+        since: Instant? = null,
+    ): List<ThreadComment> =
         GitHubComments.read(
             client,
             URI("${client.apiUrl}/repos/$owner/$repo/issues/$number/comments?per_page=${GitHubComments.PAGE_SIZE}"),
             client.apiUrl,
+            since,
+            conversations,
         ) { false }
+
+    /** op-16: the pages of the conversations read last, with their `ETag`. Loop posts on none, so none is forgotten. */
+    private val conversations = CommentCache()
+
+    /** op-16: the host the ids of this repository's comments belong to, see [GitHubComments.origin]. */
+    val origin: String get() = GitHubComments.origin(client.apiUrl)
 
     /**
      * Asks [logins] to review pull request [number] (op-07), `POST .../pulls/{number}/requested_reviewers`, sent once,

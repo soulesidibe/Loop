@@ -16,6 +16,7 @@ import java.net.URI
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 /**
  * Pull request delivery on GitHub (m2-25): [push] and, since m2-26, [fetchBase] through [GitPush], to and from the
@@ -186,8 +187,14 @@ class GitHubDelivery(
     override fun pullRequestThread(url: String): CommentThread? {
         val number = pullRequests.numberOf(url) ?: return null
         return object : CommentThread {
-            override suspend fun comments(): Result<List<ThreadComment>> =
-                github("Cannot read the conversation of pull request #$number on $repository") { pullRequests.conversation(number) }
+            override suspend fun comments(): Result<List<ThreadComment>> = comments(null)
+
+            override suspend fun comments(since: Instant?): Result<List<ThreadComment>> =
+                github("Cannot read the conversation of pull request #$number on $repository") {
+                    pullRequests.conversation(number, since)
+                }
+
+            override val origin: String = pullRequests.origin
 
             override suspend fun tokenOwner(): Result<String> =
                 github("Cannot read the owner of the token of $repository") { pullRequests.tokenOwner() }

@@ -144,6 +144,19 @@ public interface CommentThread {
     /** Every comment of the issue, oldest first. */
     public suspend fun comments(): Result<List<ThreadComment>>
 
+    /**
+     * The comments of the issue, oldest first, that the tracker changed at or after [since], every comment when [since] is
+     * null (op-16). A hint that spares a long thread: the list may hold older comments too, so a reader still compares
+     * each with its anchor. The default reads every comment.
+     */
+    public suspend fun comments(since: Instant?): Result<List<ThreadComment>> = comments()
+
+    /**
+     * The host the ids of this thread's comments belong to, such as `api.github.com`, or null for the tracker's own
+     * (op-16). Two threads of different origins number their comments apart, so the same id names two comments.
+     */
+    public val origin: String? get() = null
+
     /** The login of the account whose token the tracker writes with, the default approver (op-01). */
     public suspend fun tokenOwner(): Result<String>
 
