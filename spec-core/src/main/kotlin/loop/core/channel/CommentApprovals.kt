@@ -157,8 +157,13 @@ class CommentApprovals(
             }
             val decision =
                 guarded { read(current, comment, text) }.getOrElse {
-                    // Neither read nor ignored: the next tick asks again, and no later comment is read before it.
-                    warn(current, "cannot read comment ${comment.id} with the comment reader, Loop tries again: ${describe(it)}")
+                    // Neither read nor ignored: the next tick asks again, and no later comment is read before it. Loop-469:
+                    // a reader that runs in the background, backs off or holds says so once.
+                    when {
+                        it !is ReaderJobs.Pending ->
+                            warn(current, "cannot read comment ${comment.id} with the comment reader, Loop tries again: ${describe(it)}")
+                        !it.quiet -> warn(current, it.message.orEmpty())
+                    }
                     return current
                 }
             when (decision) {
