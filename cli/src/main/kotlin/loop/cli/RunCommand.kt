@@ -265,7 +265,8 @@ class RunCommand(
         }
         // m5-19: a runner that cannot run in the sandbox the workflow asks for never starts outside it.
         sandboxRefusal(workflow, runnerOf(workflow).capabilities)?.let { fail(it) }
-        // m5-19: Claude Code in the sandbox reads its login from its agent keychain only, so it must be signed in there.
+        // m5-19: Claude Code in the sandbox reads its login from its agent keychain only, so it must be signed in there. Each
+        // reviewer that may run, the comment reader included (Loop-469), is checked with the runner.
         claudeCodeLoginRefusal(workflow, runnerSandbox, host.rawEnv)?.let { fail(it) }
         // m5-21: Codex in the sandbox, runner or reviewer, runs on its agent login, so it must be signed in there.
         codexLoginRefusal(workflow, runnerSandbox)?.let { fail(it) }
@@ -288,6 +289,8 @@ class RunCommand(
         riskReviewerWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
         // m5-36: a guard model that cannot run fails safe, to the operator, and says so once here.
         guardWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
+        // Loop-469: so does a comment reader that cannot run, rather than on each tick an approver comments.
+        commentReaderWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
         // m5-24: the host paths of the hook profile, read once, when the first sandboxed hook needs them.
         val hookHostPaths by lazy { HostPaths.read(host.rawEnv) }
         val workspacesOf = { wf: WorkflowFile ->
