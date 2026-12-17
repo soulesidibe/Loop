@@ -201,26 +201,30 @@ class CommentCoexistenceOrchestratorTest {
                 .toRecord(),
         )
 
-    /** Records a request of issue t-1 asked at [at], as the broker of `loop run` does. */
-    private fun asked(at: Instant): ApprovalRequest {
+    /** Records the request [id] of the issue [issueId], t-1 by default, asked at [at], as the broker of `loop run` does. */
+    private fun asked(
+        at: Instant,
+        id: String = REQUEST,
+        issueId: String = "id-t-1",
+    ): ApprovalRequest {
         sink.events +=
             ApprovalRequestedMidRun.event(
                 ts = at,
                 projectId = project,
                 data =
                     mapOf(
-                        ApprovalRequestedMidRun.REQUEST to REQUEST,
+                        ApprovalRequestedMidRun.REQUEST to id,
                         ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST,
                         ApprovalRequestedMidRun.ACTION to "registry.npmjs.org",
                         ApprovalRequestedMidRun.REASON to "npm install",
                         ApprovalRequestedMidRun.DEADLINE to (at + 30.minutes).toString(),
                     ),
                 runId = RunId("r1"),
-                issueId = "id-t-1",
-                issueIdentifier = "t-1",
+                issueId = issueId,
+                issueIdentifier = issueId.removePrefix("id-"),
                 attemptId = AttemptId("a0"),
             )
-        return ApprovalLog.requests(sink.events).single()
+        return ApprovalLog.requests(sink.events).single { it.id == id }
     }
 
     private fun comment(
@@ -360,6 +364,40 @@ class CommentCoexistenceOrchestratorTest {
             assertTrue("301" in wait.commentsRead)
             assertEquals(emptyList(), read, "the reader never sees a reply written for a request")
             assertEquals(1, repliesTo("301").size, repliesTo("301").toString())
+        }
+
+    @Test
+    fun `op-11 a near miss of a reply to a request, or one naming no request of the issue, never reaches the approval reader`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            orchestrator.approvalRequested(asked(SchedulerClock(testScheduler).now()))
+            asked(SchedulerClock(testScheduler).now(), id = "cccc3333", issueId = "id-t-2")
+            val replies =
+                mapOf(
+                    "401" to "loop: approve $REQUEST.",
+                    "402" to "loop: approve $REQUEST thanks",
+                    "403" to "loop: approve `$REQUEST`",
+                    "404" to "loop: approve $REQUEST\n\n-- \nSoule",
+                    "405" to "loop: deny $REQUEST, too risky",
+                    "406" to "loop: approve 3f9a1c2f",
+                    "407" to "loop: approve cccc3333",
+                )
+            replies.forEach { (id, text) -> thread += comment(id, text) }
+
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            val wait = store.approval()!!
+            assertFalse(wait.approved, "the reader would have approved it")
+            assertFalse(wait.sentBack)
+            assertEquals(emptyList(), read, "the reader never sees a reply written for a request")
+            assertTrue(ApprovalLog.requests(sink.events).first { it.id == REQUEST }.pending, "a near miss decides no request")
+            for (id in replies.keys) {
+                assertTrue(id in wait.commentsRead, "$id: ${wait.commentsRead}")
+                assertEquals(1, repliesTo(id).size, "$id: ${repliesTo(id)}")
+            }
         }
 
     private companion object {
