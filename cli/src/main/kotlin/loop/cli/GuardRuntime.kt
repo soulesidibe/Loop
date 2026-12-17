@@ -20,11 +20,44 @@ import kotlin.io.path.deleteRecursively
 fun guardRuntime(workflow: WorkflowFile): RiskReviewerRuntime? = workflow.config.guard?.let { RiskReviewerRuntime.of(it.model) }
 
 /**
+ * op-03, Loop-469: the runtime of the comment reader of [workflow], from `channel.reader` as `risk.reviewer`'s, while
+ * `channel.comments` is on; null when it is off, since no comment is then read.
+ */
+fun commentReaderRuntime(workflow: WorkflowFile): RiskReviewerRuntime? =
+    workflow.config.channel
+        .takeIf { it.comments }
+        ?.let { RiskReviewerRuntime.of(it.reader) }
+
+/**
  * The runtimes of the read only reviewers `loop run` may start for [workflow]: the merge risk reviewer's when it runs
- * ([riskReviewerRuns]) and the guard model's (m5-36), so the start checks of the agent logins cover both.
+ * ([riskReviewerRuns]), the guard model's (m5-36) and the comment reader's while `channel.comments` is on (Loop-469,
+ * [commentReaderRuntime]), so the start checks of the agent logins cover each.
  */
 fun reviewerRuntimes(workflow: WorkflowFile): Set<RiskReviewerRuntime> =
-    setOfNotNull(riskReviewerRuntime(workflow).takeIf { riskReviewerRuns(workflow) }, guardRuntime(workflow))
+    setOfNotNull(
+        riskReviewerRuntime(workflow).takeIf { riskReviewerRuns(workflow) },
+        guardRuntime(workflow),
+        commentReaderRuntime(workflow),
+    )
+
+/**
+ * Loop-469: the startup warning of a workflow whose comment reader cannot run, `channel.comments` on and the program of
+ * `channel.reader`'s runtime not found, or, for a Codex model, `runners.codex` not readable ([guardUnavailable], which
+ * judges any reviewer model). No comment then approves or sends back a result, and this warning says so once, at the
+ * start, rather than on each tick an approver comments. Null otherwise.
+ */
+fun commentReaderWarning(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): String? {
+    val channel = workflow.config.channel.takeIf { it.comments } ?: return null
+    val unavailable = guardUnavailable(workflow, channel.reader, hostEnv) ?: return null
+    return "channel.reader is ${channel.reader}, but ${unavailable.cause}, $READER_OUTCOME" + unavailable.fix?.let { ". $it" }.orEmpty()
+}
+
+/** What a comment reader that cannot run means for the operator (Loop-469). */
+const val READER_OUTCOME: String =
+    "so no comment approves or sends back a result waiting for approval, and the operator uses loop approve or loop send-back"
 
 /**
  * The startup warning of a workflow whose guard model cannot run (m5-36): the program of its runtime cannot be found,
