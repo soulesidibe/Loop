@@ -660,7 +660,11 @@ class RequestCommentsTest {
 
             for (text in nearMisses) {
                 assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", text), text)
-                assertEquals(RequestClaim.Closed("bbbb2222"), comments.claims(project, "26", text.replace("3f9a1c2e", "bbbb2222", ignoreCase = true)), text)
+                assertEquals(
+                    RequestClaim.Closed("bbbb2222"),
+                    comments.claims(project, "26", text.replace("3f9a1c2e", "bbbb2222", ignoreCase = true)),
+                    text,
+                )
             }
             assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false))
         }

@@ -7,9 +7,9 @@ import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.CommentThread
 import loop.api.EventSink
-import loop.api.RecordedEvent
 import loop.api.PostedComment
 import loop.api.ProjectId
+import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.SecretRedactor
