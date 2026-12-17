@@ -134,8 +134,10 @@ class StatusLineCommandTest {
         assertEquals("Loop: no run, 2 waiting for you, \$0.50 of \$2.00 today", result.stdout.trimEnd())
     }
 
+    // The name is the one op-06 gave this test. Since op-17 a missing store no longer fails: the line is the empty one,
+    // exit 0, as loop operator mcp --all answers, and the store is still not created.
     @Test
-    fun `op-17 a missing store gives the empty line with exit 0 and is not created`() {
+    fun `a missing store fails with exit 3 and is not created`() {
         fixture.writeWorkflow()
         val storeFile = fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)
         assertFalse(Files.exists(storeFile))
