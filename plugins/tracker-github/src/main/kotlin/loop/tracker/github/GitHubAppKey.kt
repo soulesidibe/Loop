@@ -1,6 +1,7 @@
 package loop.tracker.github
 
 import java.io.ByteArrayOutputStream
+import java.math.BigInteger
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.MessageDigest
@@ -8,6 +9,7 @@ import java.security.Signature
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.InvalidKeySpecException
 import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.RSAPrivateKeySpec
 import java.util.Base64
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -94,6 +96,18 @@ class GitHubAppKey private constructor(
                 }
             return (key as? RSAPrivateKey)?.let(::GitHubAppKey)
         }
+
+        /**
+         * Loop-493: the key a load with deferred secrets reads `app_private_key` as, while the real key stays unread.
+         * Loop drops the settings that hold it, so it never signs a token. It is built from fixed numbers, as making a
+         * real key would slow every command that loads `WORKFLOW.md` without its secrets.
+         */
+        internal val DEFERRED: GitHubAppKey by lazy {
+            val spec = RSAPrivateKeySpec(BigInteger.ONE.shiftLeft(DEFERRED_BITS - 1).add(BigInteger.ONE), BigInteger.valueOf(3))
+            GitHubAppKey(KeyFactory.getInstance("RSA").generatePrivate(spec) as RSAPrivateKey)
+        }
+
+        private const val DEFERRED_BITS = 2048
 
         /**
          * The one line form of [text] a keychain item holds: the base64 body of its PEM, with no header and no line

@@ -69,6 +69,14 @@ public class PluginProfile(
         @JvmField
         public val UNDECLARED: PluginProfile = PluginProfile(emptyList())
 
+        /**
+         * bl-70, Loop-493: what a secret of [secrets] reads as when a load with deferred secrets could not read it, an
+         * unset `$NAME` or a `keychain:` item it never opens. Loop drops the settings a plugin parses from it, so a plugin
+         * that checks the shape of a secret, such as a private key, accepts this value in its place and checks the rest
+         * of its section as usual. It is never a credential.
+         */
+        public const val DEFERRED_SECRET: String = "loop-deferred-secret"
+
         /** A whole value `$NAME`, the rule of every `$VAR` in `WORKFLOW.md` (plan D3). */
         private val ENV_REF = Regex("""\$([A-Za-z_][A-Za-z0-9_]*)""")
     }
