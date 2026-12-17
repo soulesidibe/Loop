@@ -314,21 +314,27 @@ class CommentAnswers(
 
         /**
          * Why a wait does not take a comment that [claim] names a request in (op-11), a clause for a refusal reply: such a
-         * comment never [does] what a wait's comment does. When its id names no request, a date or a build number of 8
-         * characters, it tells to reword the comment without it, or [alone], when given, so the same text is not refused
-         * again.
+         * comment never [does] what a wait's comment does. When the request is open, it gives the exact reply that decides
+         * it. When the id names a request, it tells to reword the comment without it, if it was meant for the wait. When
+         * its id names no request, a date or a build number of 8 characters, it tells to reword the comment without it, or
+         * [alone], when given, so the same text is not refused again.
          */
         internal fun requestReason(
             claim: RequestClaim.Closed,
             does: String,
             alone: String? = null,
         ): String =
-            if (claim.named) {
+            if (claim.open) {
+                "it names approval request ${claim.id}, which is open, and a reply to a request never $does. " +
+                    "To decide the request, reply on the issue with exactly `$PREFIX approve ${claim.id}` or " +
+                    "`$PREFIX deny ${claim.id} <reason>`. If the comment was meant for this wait, reword it without the id ${claim.id}"
+            } else if (claim.named) {
                 "it names approval request ${claim.id}, which is already answered, not open to a reply here, " +
-                    "or a request of another issue, and a reply to a request never $does"
+                    "or a request of another issue, and a reply to a request never $does. " +
+                    "If the comment was meant for this wait, reword it without the id ${claim.id}"
             } else {
                 "it reads as a reply to approval request ${claim.id}, and no request has that id, " +
-                    "and a reply to a request never $does. Reword it without the bare 8 character number ${claim.id}" +
+                    "and a reply to a request never $does. Reword it without the bare number ${claim.id}" +
                     alone?.let { ", or $it" }.orEmpty()
             }
 

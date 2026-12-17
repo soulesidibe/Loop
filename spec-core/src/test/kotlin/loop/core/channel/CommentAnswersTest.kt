@@ -249,6 +249,7 @@ class CommentAnswersTest {
             assertEquals(setOf("101"), current().commentsRead)
             assertTrue(posted.single().contains("approval request 3f9a1c2e, which is already answered, not open"), posted.single())
             assertTrue(posted.single().contains("never answers the question"), posted.single())
+            assertTrue(posted.single().contains("reword it without the id 3f9a1c2e"), posted.single())
             assertEquals(listOf(CommentIgnored.NOT_WAITING), events(CommentIgnored).map { it[Tracker.REASON] })
         }
 

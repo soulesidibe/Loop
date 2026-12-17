@@ -18,12 +18,15 @@ sealed interface RequestClaim {
     /**
      * A comment addressed to Loop that names the request [id], [named] true: an exact approval or denial of a request of
      * the issue which no longer reads it here (answered, dismissed, stale, not anchored, or written on the pull request),
-     * or any comment, whatever its first word, holding a word equal to the id of a request of the project in any state.
-     * Or, [named] false, an exact approval or denial naming [id], of the shape of a request id, which is no request of the
-     * project: a mistyped id, or a date or a build number. The wait reads it as nothing and replies once.
+     * or any comment, however it parses, holding a word equal to the id of a request of the project in any state. Or,
+     * [named] false, an exact approval or denial whose id [id] looks like a request id and is no request of the project:
+     * a mistyped id, or a date or a build number. [open] is true when the request [id] is of the issue, still waits for
+     * its answer and is before its deadline, so the reply can point to the exact reply that decides it. The wait reads it
+     * as nothing and replies once.
      */
     data class Closed(
         val id: String,
         val named: Boolean = true,
+        val open: Boolean = false,
     ) : RequestClaim
 }
