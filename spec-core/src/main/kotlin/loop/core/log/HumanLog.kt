@@ -101,6 +101,10 @@ class HumanLog(
         write(clock.now(), null, ended + canceled)
     }
 
+    /** op-14: one run level line of [text], such as a GitHub request sent again with a new token after GitHub refused one. */
+    @Synchronized
+    fun note(text: String) = guard { write(clock.now(), null, text) }
+
     @Synchronized
     override fun polled(
         eligible: List<String>,
