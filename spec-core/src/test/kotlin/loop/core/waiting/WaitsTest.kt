@@ -246,7 +246,7 @@ class WaitsTest {
         assertEquals(later, refused.since)
         assertFalse(refused.approved)
         assertEquals(
-            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e"),
+            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e") + (WaitKeys.ANCHOR_ROUND to "1"),
             refused.toRecord().data,
         )
     }
@@ -265,7 +265,12 @@ class WaitsTest {
     fun `an approval wait keeps a commented pull request and loses its approval`() {
         val approval = assertIs<Wait.Approval>(Wait.of(record(WaitReason.Approval, approvalData - "pull_request")))
         assertEquals(approvalData, approval.commented("https://github.com/acme/widgets/pull/7").toRecord().data)
-        assertEquals(approvalData - "approved_by" - "approved_at" - "pull_request", approval.unapproved().toRecord().data)
+        // op-12: each fall back is a new round, so its anchor has a key of its own.
+        assertEquals(
+            approvalData - "approved_by" - "approved_at" - "pull_request" + (WaitKeys.ANCHOR_ROUND to "1"),
+            approval.unapproved().toRecord().data,
+        )
+        assertEquals("2", approval.unapproved().unapproved().toRecord().data[WaitKeys.ANCHOR_ROUND])
         assertFalse(approval.unapproved().approved)
     }
 

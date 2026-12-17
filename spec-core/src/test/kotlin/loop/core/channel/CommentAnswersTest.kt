@@ -68,28 +68,27 @@ class CommentAnswersTest {
     private fun answers(
         approvers: List<String>? = null,
         unrecorded: UnrecordedAnchors = UnrecordedAnchors(),
-    ) =
-        CommentAnswers(
-            waits = waits,
-            clock = clock,
-            record = { _, definition, data ->
-                recorded += definition to data
-                recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
-            },
-            post = { _, text ->
-                postFailure?.let { Result.failure(it) } ?: run {
-                    posted += text
-                    val comment = PostedComment((nextId++).toString(), github + 1.hours)
-                    ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
-                    Result.success(comment)
-                }
-            },
-            redact = { it.replace("ghp_secret", "[REDACTED]") },
-            approvers = approvers,
-            warn = { _, reason -> warned += reason },
-            replies = replies,
-            unrecorded = unrecorded,
-        )
+    ) = CommentAnswers(
+        waits = waits,
+        clock = clock,
+        record = { _, definition, data ->
+            recorded += definition to data
+            recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+        },
+        post = { _, text ->
+            postFailure?.let { Result.failure(it) } ?: run {
+                posted += text
+                val comment = PostedComment((nextId++).toString(), github + 1.hours)
+                ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
+                Result.success(comment)
+            }
+        },
+        redact = { it.replace("ghp_secret", "[REDACTED]") },
+        approvers = approvers,
+        warn = { _, reason -> warned += reason },
+        replies = replies,
+        unrecorded = unrecorded,
+    )
 
     private val answers = answers()
 
