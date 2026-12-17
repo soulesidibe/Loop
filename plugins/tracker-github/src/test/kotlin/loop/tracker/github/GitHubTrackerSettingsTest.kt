@@ -1,6 +1,7 @@
 package loop.tracker.github
 
 import kotlinx.coroutines.test.runTest
+import loop.api.PluginProfile
 import java.net.URI
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -393,5 +394,23 @@ class GitHubTrackerSettingsTest {
         val unset = failure(mapOf("repo" to "o/r", "app_client_id" to "Iv23li", "app_private_key" to "\$APP_KEY"))
         assertIs<GitHubConfigError.MissingSecret>(unset)
         assertEquals("tracker.provider.app_private_key uses \$APP_KEY, which is not set", unset.message)
+    }
+
+    @Test
+    fun `Loop-493 the stand in of a deferred key reads as the placeholder key, the rest of the section still checked`() {
+        val literal =
+            parse(mapOf("repo" to "o/r", "app_client_id" to "Iv23li", "app_private_key" to PluginProfile.DEFERRED_SECRET)).getOrThrow()
+        assertEquals(GitHubAppKey.DEFERRED, literal.app?.key)
+
+        val fromEnv =
+            parse(
+                mapOf("repo" to "o/r", "app_client_id" to "Iv23li", "app_private_key" to "\$APP_KEY"),
+                env = mapOf("APP_KEY" to PluginProfile.DEFERRED_SECRET),
+            ).getOrThrow()
+        assertEquals(GitHubAppKey.DEFERRED, fromEnv.app?.key)
+
+        val badClient =
+            failure(mapOf("repo" to "o/r", "app_client_id" to "Iv23 li", "app_private_key" to PluginProfile.DEFERRED_SECRET))
+        assertEquals("tracker.provider.app_client_id must hold only letters and digits, got \"Iv23 li\"", badClient.message)
     }
 }
