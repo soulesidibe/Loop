@@ -1,6 +1,7 @@
 package loop.core.waiting
 
 import loop.api.HumanTouch
+import loop.api.ReadComment
 import loop.core.events.Delivery
 import loop.core.events.EventDefinition
 import loop.core.events.HumanTouched
@@ -115,7 +116,7 @@ object SendBacks {
      * `sent_back`, with the reason as the store kept it and [via] added to its data, and the `human_touch` of the send
      * back through [record], under the attempt that asked. A wait [refusal] refuses, or that another send back won, is
      * refused with nothing changed; null from [waits] means the issue does not wait. A store that cannot be written is a
-     * failure. Posting the reason on the issue stays with the caller. [readCommentId], the comment that sent it back
+     * failure. Posting the reason on the issue stays with the caller. [comment], the comment that sent it back
      * (op-11), is read in the same store write, and only then.
      */
     suspend fun give(
@@ -125,12 +126,12 @@ object SendBacks {
         reason: String,
         at: Instant,
         via: Map<String, String> = emptyMap(),
-        readCommentId: String? = null,
+        comment: ReadComment? = null,
         record: suspend (Wait.Approval, EventDefinition, Map<String, String>) -> Unit,
     ): Result<Given> {
         check(reason)?.let { return Result.success(Given.Refused(it)) }
         val trimmed = reason.trim()
-        val decision = waits.sendBack(issueId, by, trimmed, at, readCommentId).getOrElse { return Result.failure(it) }
+        val decision = waits.sendBack(issueId, by, trimmed, at, comment).getOrElse { return Result.failure(it) }
         val sent = (decision as? Waits.Decision.Written)?.wait as? Wait.Approval
         if (sent == null) {
             val refused = decision.wait?.let { refusal(it) } ?: Refusal(Kind.NotWaiting, NOT_WAITING)

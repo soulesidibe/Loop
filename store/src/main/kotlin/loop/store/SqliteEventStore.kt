@@ -29,6 +29,7 @@ import loop.api.ParkedIssue
 import loop.api.ParkedIssues
 import loop.api.ProjectId
 import loop.api.QueuedRetry
+import loop.api.ReadComment
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.ResourceLock
@@ -501,12 +502,16 @@ class SqliteEventStore private constructor(
         issueId: String,
         by: String,
         at: Instant,
-        readCommentId: String?,
+        comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.approved && !it.sentBack }) { found ->
+        decide(
+            projectId,
+            issueId,
+            { it.reason == WaitReason.Approval && !it.approved && !it.sentBack && it.holdsWaitOf(comment) },
+        ) { found ->
             found
                 .copy(data = found.data + mapOf(WaitingIssue.APPROVED_BY to redactor.redact(by), WaitingIssue.APPROVED_AT to at.toString()))
-                .withCommentRead(readCommentId)
+                .withCommentRead(comment?.id)
         }
 
     /**
@@ -520,12 +525,14 @@ class SqliteEventStore private constructor(
         by: String,
         answer: String,
         at: Instant,
-        readCommentId: String?,
+        comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Ask && it.data[WaitingIssue.ANSWERED_AT] == null }) { found ->
+        decide(projectId, issueId, {
+            it.reason == WaitReason.Ask && it.data[WaitingIssue.ANSWERED_AT] == null && it.holdsWaitOf(comment)
+        }) { found ->
             found
                 .copy(data = found.data + WaitingIssue.answerData(redactor.redact(by), redactor.redact(answer), at))
-                .withCommentRead(readCommentId)
+                .withCommentRead(comment?.id)
         }
 
     /**
@@ -539,10 +546,10 @@ class SqliteEventStore private constructor(
         by: String,
         reason: String,
         at: Instant,
-        readCommentId: String?,
+        comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack }) { found ->
-            found.sentBack(redactor.redact(by), redactor.redact(reason), at).withCommentRead(readCommentId)
+        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack && it.holdsWaitOf(comment) }) { found ->
+            found.sentBack(redactor.redact(by), redactor.redact(reason), at).withCommentRead(comment?.id)
         }
 
     /**

@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import loop.api.AttemptId
 import loop.api.CommentThread
 import loop.api.LoopMarker
@@ -38,6 +39,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -74,6 +76,15 @@ class RequestCommentsTest {
     /** The instants the store was read from, each read. */
     private val reads = mutableListOf<Instant>()
 
+    /** Runs at each post, before it returns. */
+    private var beforePost: suspend () -> Unit = {}
+
+    /** True when each record suspends, as a store on another thread does. */
+    private var recordSuspends = false
+
+    /** A failure of the store's reads, null for none. */
+    private var eventsFailure: Throwable? = null
+
     /** A failure of the store's records, null for none. */
     private var recordFailure: Throwable? = null
 
@@ -88,12 +99,14 @@ class RequestCommentsTest {
         approvers = { _ -> approvers },
         events = { projectId, since ->
             reads += since
-            Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
+            eventsFailure?.let { Result.failure(it) }
+                ?: Result.success(store.filter { it.projectId == projectId && it.kind in RequestComments.KINDS && it.ts > since })
         },
         answers = RequestAnswers(transaction, clock),
         clock = clock,
         record = { request, definition, data ->
             recordFailure?.let { failure -> throw failure }
+            if (recordSuspends) yield()
             store +=
                 definition.event(
                     ts = clock.now(),
@@ -107,6 +120,7 @@ class RequestCommentsTest {
             Result.success(Unit)
         },
         post = { _, text ->
+            beforePost()
             postFailure?.let { Result.failure(it) } ?: run {
                 posted += text
                 val id = nextId++
@@ -618,12 +632,12 @@ class RequestCommentsTest {
         runTest {
             comments.anchor(asked())
 
-            assertTrue(comments.claims(project, "26", "loop: approve 3F9A1C2E"))
-            assertTrue(channel().claims(project, "26", "loop: deny 3f9a1c2e not now"))
-            assertFalse(comments.claims(project, "27", "loop: approve 3f9a1c2e"))
-            assertFalse(comments.claims(project, "26", "loop: approve 99999999"))
-            assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e please"))
-            assertFalse(comments.claims(project, "26", "loop: use the mirror"))
+            assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3F9A1C2E"))
+            assertEquals(RequestClaim.Skip, channel().claims(project, "26", "loop: deny 3f9a1c2e not now"))
+            assertEquals(RequestClaim.None, comments.claims(project, "27", "loop: approve 3f9a1c2e"))
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: approve 99999999"))
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: approve 3f9a1c2e please"))
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: use the mirror"))
         }
 
     @Test
@@ -706,17 +720,75 @@ class RequestCommentsTest {
         }
 
     @Test
-    fun `op-11 only an open request is claimed, one answered or stale is left to the wait`() =
+    fun `op-11 only an open request is claimed, a reply naming one answered or stale is closed, never the wait's to decide`() =
         runTest {
             comments.anchor(asked())
             comments.anchor(asked("bbbb2222"))
-            assertTrue(comments.claims(project, "26", "loop: approve 3f9a1c2e"))
+            assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3f9a1c2e"))
 
             RequestAnswers(transaction, clock).answer(project, "3f9a1c2e", true, "soule", null) { true }
-            assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e"), "answered from a terminal since")
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2e"),
+                comments.claims(project, "26", "loop: approve 3f9a1c2e"),
+                "answered from a terminal",
+            )
 
             host += 30.minutes + RequestComments.STALE_AFTER
-            assertFalse(comments.claims(project, "26", "loop: deny bbbb2222"), "past its deadline and stale")
+            assertEquals(
+                RequestClaim.Closed("bbbb2222"),
+                comments.claims(project, "26", "loop: deny bbbb2222"),
+                "past its deadline and stale",
+            )
+
+            host += 30.days
+            assertEquals(RequestClaim.Closed("bbbb2222"), comments.claims(project, "26", "loop: deny bbbb2222"), "past the read window")
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: approve it"), "no request of the issue")
+        }
+
+    @Test
+    fun `op-11 a reply to an open request is closed on the pull request or when the request has no anchor`() =
+        runTest {
+            comments.anchor(asked())
+            asked("bbbb2222")
+
+            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false))
+            assertEquals(RequestClaim.Closed("bbbb2222"), comments.claims(project, "26", "loop: approve bbbb2222"))
+        }
+
+    @Test
+    fun `op-11 a store that cannot be read skips a reply for this tick, never leaves it to the wait`() =
+        runTest {
+            comments.anchor(asked())
+            eventsFailure = IOException("database is locked")
+
+            assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3f9a1c2e"))
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: looks good"), "no reply to a request, no read")
+        }
+
+    @Test
+    fun `op-11 a comment a wait read is never read as a reply once the wait ended, its decision event lost`() =
+        runTest {
+            comments.anchor(asked())
+            comments.learnRead(listOf("2005"))
+
+            tick(thread(comment(5, "loop: looks good, merge it")))
+
+            assertEquals(1, posted.size, "the anchor alone")
+            assertEquals(emptyList(), ignored())
+        }
+
+    @Test
+    fun `op-11 what the channel keeps of a request and its comments goes once it left the read window`() =
+        runTest {
+            comments.anchor(asked())
+            tick(thread(comment(5, "loop: approve 3f9a1c2e")))
+            comments.learnRead(listOf("2007"))
+            assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
+
+            host += ApprovalRequest.DEFAULT_TIMEOUT + RequestComments.STALE_AFTER + 1.minutes
+            tick(thread())
+
+            assertEquals(0, comments.kept(), "nothing kept past the window")
         }
 
     @Test
@@ -726,12 +798,16 @@ class RequestCommentsTest {
             tick(thread(comment(5, "loop: approve 3f9a1c2e")))
             assertTrue(request().answer!!.approved)
 
-            assertTrue(comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
-            assertFalse(comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2009"), "a later comment is the wait's")
+            assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
+            assertEquals(
+                RequestClaim.Closed("3f9a1c2e"),
+                comments.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2009"),
+                "a later comment is closed for the wait",
+            )
 
             // A restarted channel learns it from the store.
             val restarted = channel()
-            assertTrue(restarted.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
+            assertEquals(RequestClaim.Skip, restarted.claims(project, "26", "loop: approve 3f9a1c2e", commentId = "2005"))
         }
 
     @Test

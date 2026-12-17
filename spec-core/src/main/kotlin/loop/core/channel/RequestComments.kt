@@ -1,5 +1,7 @@
 package loop.core.channel
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import loop.api.CommentThread
 import loop.api.LoopMarker
 import loop.api.PostedComment
@@ -111,14 +113,23 @@ class RequestComments(
      */
     private val told: MutableMap<String, ApprovalRequest> = ConcurrentHashMap()
 
-    /** The comment ids read, for a request or by a wait (op-01, op-03). */
-    private val read: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /**
+     * When each request was asked, by request id, so what this channel keeps of a request is dropped once the request
+     * left the read window (op-11).
+     */
+    private val asked: MutableMap<String, Instant> = ConcurrentHashMap()
+
+    /**
+     * The comment ids read, for a request or by a wait (op-01, op-03), each with when it was last seen in the store or
+     * in a wait, dropped once that is past the read window (op-11).
+     */
+    private val read: MutableMap<String, Instant> = ConcurrentHashMap()
 
     /**
      * The comment ids this channel took for a request (op-11): the ones that answered it and the ones it recorded as
-     * ignored. A wait of the issue never reads them, even once their request is no longer open.
+     * ignored. A wait of the issue never reads them, even once their request is no longer open. Kept as [read] is.
      */
-    private val taken: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val taken: MutableMap<String, Instant> = ConcurrentHashMap()
 
     /** The `comment_ignored` records of strangers of each request, by request id (op-11: an approver's are not counted). */
     private val ignored: MutableMap<String, Int> = ConcurrentHashMap()
@@ -142,6 +153,7 @@ class RequestComments(
      */
     suspend fun anchor(request: ApprovalRequest) {
         told[request.id] = request
+        asked.merge(request.id, request.at) { a, b -> maxOf(a, b) }
         val now = clock.now()
         val events = events(request.projectId, since(now)).getOrElse { return warnStore(it) }
         learn(events)
@@ -150,38 +162,75 @@ class RequestComments(
     }
 
     /**
-     * True when [text], a comment on the issue [issueId] of the project [projectId], is the exact approval or a denial
-     * of an open request of that issue posted on it, pending and not past [STALE_AFTER], which this channel decides:
-     * the wait of the same issue (op-01, op-03) must not take it. One naming a request answered or stale is the wait's,
-     * so no comment is lost to a request that reads it no more (op-11). A comment [commentId] this channel already took
-     * for a request, its answer or one it recorded as ignored, is claimed whatever its request is now, so a wait never
-     * reads it a second time.
+     * What [text], a comment [commentId] a wait of the issue [issueId] of the project [projectId] is about to read, is to
+     * this channel (op-11), see [RequestClaim]. [onIssue] is false for a comment of the wait's pull request, which this
+     * channel never reads.
+     *
+     * - [RequestClaim.Skip]: the exact approval or a denial of an open request of the issue anchored on it, pending and
+     *   not past [STALE_AFTER], which this channel decides, or a comment this channel already took for a request, its
+     *   answer or one it recorded as ignored, whatever its request is now. Also a store that cannot be read, so an open
+     *   request's reply never reaches the wait: the next tick asks again.
+     * - [RequestClaim.Closed]: an approval or a denial that names any other request of the issue, answered, dismissed,
+     *   stale, not anchored, older than the read window, or one written on the pull request. It never decides the wait:
+     *   the wait reads it as no answer and replies once, so it is not lost either.
+     * - [RequestClaim.None]: any other comment, the wait's to read.
      */
     suspend fun claims(
         projectId: ProjectId,
         issueId: String,
         text: String,
         commentId: String? = null,
-    ): Boolean {
-        if (commentId != null && commentId in taken) return true
+        onIssue: Boolean = true,
+    ): RequestClaim {
+        if (commentId != null && commentId in taken) return RequestClaim.Skip
         val id =
             when (val reply = RequestReply.parse(text)) {
                 is RequestReply.Approve -> reply.id
                 is RequestReply.Deny -> reply.id
-                RequestReply.Remark, null -> return false
+                RequestReply.Remark, null -> return RequestClaim.None
             }
         val now = clock.now()
-        // The store as it is now: a request answered since the last tick, from a terminal too, claims nothing.
-        val events = events(projectId, since(now)).getOrElse { return false }
+        // The store as it is now: a request answered since the last tick, from a terminal too, is closed.
+        val events =
+            events(projectId, since(now)).getOrElse {
+                warnStore(it)
+                return RequestClaim.Skip
+            }
         learn(events)
-        if (commentId != null && commentId in taken) return true
-        return requestsOf(events).any { request ->
-            request.issueId == issueId &&
-                request.id.equals(id, ignoreCase = true) &&
-                anchorIssues[request.id] == issueId &&
-                request.pending &&
-                now < request.deadline + STALE_AFTER
-        }
+        if (commentId != null && commentId in taken) return RequestClaim.Skip
+        val request =
+            requestsOf(events).firstOrNull { it.issueId == issueId && it.id.equals(id, ignoreCase = true) }
+                ?: return older(projectId, issueId, id)
+        val open = onIssue && anchorIssues[request.id] == issueId && request.pending && now < request.deadline + STALE_AFTER
+        return if (open) RequestClaim.Skip else RequestClaim.Closed(request.id)
+    }
+
+    /**
+     * What a reply naming [id], a request of the issue [issueId] past the read window or none at all, is: the whole store
+     * is read for it, only for such a reply, so a reply to a request long answered never decides a wait either.
+     */
+    private suspend fun older(
+        projectId: ProjectId,
+        issueId: String,
+        id: String,
+    ): RequestClaim {
+        val events =
+            events(projectId, Instant.fromEpochSeconds(0)).getOrElse {
+                warnStore(it)
+                return RequestClaim.Skip
+            }
+        val request = ApprovalLog.requests(events).firstOrNull { it.issueId == issueId && it.id.equals(id, ignoreCase = true) }
+        return request?.let { RequestClaim.Closed(it.id) } ?: RequestClaim.None
+    }
+
+    /**
+     * Takes [ids], the comments the waits of the project read or posted now, as read here for the read window (op-11),
+     * so a comment a wait decided with is never read as a reply here once its wait ended, even when the event of the
+     * decision was not recorded. Called once per tick, before a decided wait can end.
+     */
+    fun learnRead(ids: Collection<String>) {
+        val now = clock.now()
+        ids.forEach { seen(read, it, now) }
     }
 
     /**
@@ -204,6 +253,7 @@ class RequestComments(
         learn(events)
         retryReplies()
         val requests = requestsOf(events)
+        prune(now)
         // op-11: an anchor posted and not recorded is recorded again whatever its deadline, never posted twice.
         requests.filter { it.id in unrecorded }.forEach { anchorOne(it, now) }
         // A guard still judging the request has not sent it to the human yet (m5-43), unless the human was told already.
@@ -225,10 +275,39 @@ class RequestComments(
         return now - longest - STALE_AFTER
     }
 
+    /**
+     * Drops what this channel keeps past the read window at [now] (op-11), so a long run does not grow without bound: the
+     * comment ids last seen before it, and what it keeps of each request asked before it, which it reads no more.
+     */
+    private fun prune(now: Instant) {
+        val window = since(now)
+        read.values.removeIf { it < window }
+        taken.values.removeIf { it < window }
+        val gone = asked.filterValues { it < window }.keys
+        if (gone.isEmpty()) return
+        listOf(anchors, anchorIssues, unrecorded, told, ignored).forEach { it.keys.removeAll(gone) }
+        anchorFailed.removeAll(gone)
+        asked.keys.removeAll(gone)
+    }
+
+    /** How many entries this channel keeps in memory, of requests and of comments, for the tests of [prune]. */
+    internal fun kept(): Int =
+        listOf(asked, read, taken, anchors, anchorIssues, unrecorded, told, ignored).sumOf { it.size } + anchorFailed.size
+
+    /** Marks [commentId] seen at [now] in [ids], [read] or [taken]. */
+    private fun seen(
+        ids: MutableMap<String, Instant>,
+        commentId: String,
+        now: Instant,
+    ) {
+        ids.merge(commentId, now) { a, b -> maxOf(a, b) }
+    }
+
     /** The requests [events] hold, each with what the human was told of it, and their timeouts taken into [longest]. */
     private fun requestsOf(events: List<RecordedEvent>): List<ApprovalRequest> =
         ApprovalLog.requests(events).map { request ->
             longest = maxOf(longest, request.deadline - request.at)
+            asked.merge(request.id, request.at) { a, b -> maxOf(a, b) }
             val said = told[request.id] ?: return@map request
             request.copy(guardDecision = request.guardDecision ?: said.guardDecision, advice = request.advice ?: said.advice)
         }
@@ -251,7 +330,8 @@ class RequestComments(
             unrecorded[request.id]?.let { return recordAnchor(request, it) }
             val posted = guarded { post(request, redact(anchorText(request, approvers(request.issueId))).trim()) }
             val comment = posted.getOrNull()
-            if (comment != null) return recordAnchor(request, comment)
+            // op-11: a posted anchor is recorded even when the caller is cancelled now, so no tick posts it a second time.
+            if (comment != null) return withContext(NonCancellable) { recordAnchor(request, comment) }
             if (request.id in anchorFailed) return
             val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
             val data = mapOf(Tracker.REASON to redact(reason).take(REASON_MAX), Comments.REQUEST to request.id)
@@ -342,8 +422,8 @@ class RequestComments(
             if (!CommentAnswers.isApprover(comment.author, allowed)) {
                 // A stranger gets no reply, and past the cap not even a record: a public thread can be flooded.
                 if ((ignored[subject.id] ?: 0) >= CommentAnswers.MAX_IGNORED) {
-                    read += comment.id
-                    taken += comment.id
+                    seen(read, comment.id, now)
+                    seen(taken, comment.id, now)
                     continue
                 }
                 ignore(subject, comment, CommentIgnored.NOT_APPROVER, stranger = true)
@@ -383,9 +463,10 @@ class RequestComments(
                 PrintableText.cut(redact(PrintableText.oneLine(it)), ApprovalRequests.REASON_MAX)
             }
         val via = mapOf(Comments.VIA to Comments.VIA_COMMENT, Comments.COMMENT_ID to comment.id)
+        val now = clock.now()
         // Read first, so a slow store never lets a second tick of this process read it again.
-        read += comment.id
-        taken += comment.id
+        seen(read, comment.id, now)
+        seen(taken, comment.id, now)
         val outcome =
             guarded {
                 answers.answer(projectId, request.id, approved, comment.author, reason, via) { it.issueId == request.issueId }
@@ -441,8 +522,9 @@ class RequestComments(
         reason: String,
         stranger: Boolean = false,
     ): Boolean {
-        read += comment.id
-        taken += comment.id
+        val now = clock.now()
+        seen(read, comment.id, now)
+        seen(taken, comment.id, now)
         val data =
             mapOf(
                 Comments.COMMENT_ID to comment.id,
@@ -494,6 +576,7 @@ class RequestComments(
      * the comments a wait took as its answer, approval or send back (op-11), so none is read here once the wait ends.
      */
     private fun learn(events: List<RecordedEvent>) {
+        val now = clock.now()
         val counts = mutableMapOf<String, Int>()
         for (event in events) {
             when (event.kind) {
@@ -508,18 +591,18 @@ class RequestComments(
                 CommentAnchorFailed.name -> event.data[Comments.REQUEST]?.let(anchorFailed::add)
                 CommentIgnored.name -> {
                     // One with no request is a comment a wait read (op-01, op-03): never read here either.
-                    event.data[Comments.COMMENT_ID]?.let(read::add)
+                    event.data[Comments.COMMENT_ID]?.let { seen(read, it, now) }
                     val request = event.data[Comments.REQUEST] ?: continue
-                    event.data[Comments.COMMENT_ID]?.let(taken::add)
+                    event.data[Comments.COMMENT_ID]?.let { seen(taken, it, now) }
                     if (event.data[Tracker.REASON] != CommentIgnored.NOT_APPROVER) continue
                     counts[request] = (counts[request] ?: 0) + 1
                 }
                 ApprovalRequestAnswered.name ->
                     event.data[Comments.COMMENT_ID]?.let {
-                        read += it
-                        taken += it
+                        seen(read, it, now)
+                        seen(taken, it, now)
                     }
-                QuestionAnswered.name, ApprovalGiven.name, SentBack.name -> event.data[Comments.COMMENT_ID]?.let(read::add)
+                QuestionAnswered.name, ApprovalGiven.name, SentBack.name -> event.data[Comments.COMMENT_ID]?.let { seen(read, it, now) }
             }
         }
         counts.forEach { (request, count) -> ignored.merge(request, count) { a, b -> maxOf(a, b) } }

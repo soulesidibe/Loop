@@ -56,11 +56,23 @@ class CommentAnswersTest {
     /** The comments Loop posted, as GitHub would list them after: with the marker, by the token's owner. */
     private val ownThread = mutableListOf<ThreadComment>()
 
+    /** A failure each record of the channel gives, none when null (op-11). */
+    private var recordFailure: Exception? = null
+
+    /** The warnings the channel logged. */
+    private val warned = mutableListOf<String>()
+
+    /** The replies whose post failed, kept across the channels built in a test as the orchestrator keeps them (op-11). */
+    private val replies = UnsentReplies()
+
     private fun answers(approvers: List<String>? = null) =
         CommentAnswers(
             waits = waits,
             clock = clock,
-            record = { _, definition, data -> recorded += definition to data },
+            record = { _, definition, data ->
+                recorded += definition to data
+                recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+            },
             post = { _, text ->
                 postFailure?.let { Result.failure(it) } ?: run {
                     posted += text
@@ -71,6 +83,8 @@ class CommentAnswersTest {
             },
             redact = { it.replace("ghp_secret", "[REDACTED]") },
             approvers = approvers,
+            warn = { _, reason -> warned += reason },
+            replies = replies,
         )
 
     private val answers = answers()
@@ -203,7 +217,9 @@ class CommentAnswersTest {
     fun `a comment another reader claims, a reply to a mid run request on the issue, is skipped, not read nor recorded`() =
         runTest {
             stored(wait())
-            val claimed: suspend (ThreadComment) -> Boolean = { it.text.contains("approve 3f9a1c2e") }
+            val claimed: suspend (ThreadComment) -> RequestClaim = {
+                if (it.text.contains("approve 3f9a1c2e")) RequestClaim.Skip else RequestClaim.None
+            }
 
             answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e")), approvers = null, claimed = claimed)
 
@@ -215,6 +231,42 @@ class CommentAnswersTest {
             answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e"), comment(102, "loop: second")), null, claimed)
 
             assertEquals("second", current().answer)
+        }
+
+    @Test
+    fun `op-11 a reply that names a closed request is never the answer, is read and replied to once`() =
+        runTest {
+            stored(wait())
+            val claimed: suspend (ThreadComment) -> RequestClaim = {
+                if (it.text.contains("3f9a1c2e")) RequestClaim.Closed("3f9a1c2e") else RequestClaim.None
+            }
+            val issue = thread(comment(101, "loop: deny 3f9a1c2e"))
+
+            answers.read(current(), issue, approvers = null, claimed = claimed)
+            answers.read(current(), issue, approvers = null, claimed = claimed)
+
+            assertFalse(current().answered)
+            assertEquals(setOf("101"), current().commentsRead)
+            assertTrue(posted.single().contains("approval request 3f9a1c2e, which is already answered or not open"), posted.single())
+            assertTrue(posted.single().contains("never answers the question"), posted.single())
+            assertEquals(listOf(CommentIgnored.NOT_WAITING), events(CommentIgnored).map { it[Tracker.REASON] })
+        }
+
+    @Test
+    fun `op-11 a stranger's reply is never asked about as a request's, and an ignored record that fails is logged`() =
+        runTest {
+            stored(wait())
+            val claims = mutableListOf<String>()
+            val claimed: suspend (ThreadComment) -> RequestClaim = {
+                claims += it.id
+                RequestClaim.Skip
+            }
+            recordFailure = IOException("disk full")
+
+            answers.read(current(), thread(comment(101, "loop: approve 3f9a1c2e", author = "mallory")), null, claimed)
+
+            assertEquals(emptyList(), claims)
+            assertTrue(warned.any { it.contains("cannot record comment 101 as ignored") }, warned.toString())
         }
 
     @Test

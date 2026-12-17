@@ -3,6 +3,7 @@ package loop.core.waiting
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.ProjectId
+import loop.api.ReadComment
 import loop.api.RunId
 import loop.api.WaitDecision
 import loop.api.WaitReason
@@ -442,7 +443,7 @@ class WaitsTest {
                         issueId: String,
                         by: String,
                         at: Instant,
-                        readCommentId: String?,
+                        comment: ReadComment?,
                     ): Result<WaitDecision> {
                         calls += "approve"
                         val found = fake.records.getValue(projectId.value to issueId)
@@ -592,10 +593,10 @@ class WaitsTest {
                         by: String,
                         answer: String,
                         at: Instant,
-                        readCommentId: String?,
+                        comment: ReadComment?,
                     ): Result<WaitDecision> {
                         calls += "answer"
-                        return fake.answer(projectId, issueId, by, answer, at, readCommentId)
+                        return fake.answer(projectId, issueId, by, answer, at, comment)
                     }
                 }
             val waits = Waits(store, project)
@@ -658,8 +659,8 @@ class WaitsTest {
             waits.save(approval)
             waits.save(ask)
 
-            waits.sendBack("id-1", "soule", "Use Save.", later, readCommentId = "101").getOrThrow()
-            waits.answer("id-2", "soule", "Yes.", later, readCommentId = "102").getOrThrow()
+            waits.sendBack("id-1", "soule", "Use Save.", later, ReadComment("101", since, AttemptId("a1"))).getOrThrow()
+            waits.answer("id-2", "soule", "Yes.", later, ReadComment("102", since, AttemptId("a2"))).getOrThrow()
 
             // What the tick gives the reactions, with no read of the store in between.
             val seen = waits.current(WaitReason.Approval).single() as Wait.Approval
@@ -683,7 +684,7 @@ class WaitsTest {
             )
             store.writeFailure = IOException("disk full")
 
-            assertTrue(waits.approve("id-1", "soule", later, readCommentId = "101").isFailure)
+            assertTrue(waits.approve("id-1", "soule", later, ReadComment("101", since, AttemptId("a1"))).isFailure)
 
             store.writeFailure = null
             val kept = waits.current().single() as Wait.Approval
@@ -705,10 +706,10 @@ class WaitsTest {
                         by: String,
                         reason: String,
                         at: Instant,
-                        readCommentId: String?,
+                        comment: ReadComment?,
                     ): Result<WaitDecision> {
                         calls += "sendBack"
-                        return fake.sendBack(projectId, issueId, by, reason, at, readCommentId)
+                        return fake.sendBack(projectId, issueId, by, reason, at, comment)
                     }
                 }
             val waits = Waits(store, project)

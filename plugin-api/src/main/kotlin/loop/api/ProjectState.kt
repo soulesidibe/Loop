@@ -182,25 +182,30 @@ public interface WaitingIssues {
         issueId: String,
         by: String,
         at: Instant,
-    ): Result<WaitingIssue?> = approve(projectId, issueId, by, at, readCommentId = null).map { it.record }
+    ): Result<WaitingIssue?> = approve(projectId, issueId, by, at, comment = null).map { it.record }
 
     /**
-     * Approves the wait of [issueId] as the other version does, and in the same write adds [readCommentId], when given,
+     * Approves the wait of [issueId] as the other version does, and in the same write adds the id of [comment], when given,
      * to the comments the comment channel read for the wait ([WaitingIssue.COMMENTS_READ]) (op-11): the comment that
-     * decided the wait is read exactly when the decision is written. What the call did, [WaitDecision]. This default
-     * reads then writes; a store that can do it in one transaction overrides it.
+     * decided the wait is read exactly when the decision is written. A [comment] decides only the wait it was read for,
+     * same `since` and attempt id ([WaitingIssue.holdsWaitOf]); any other wait of the issue is kept as it is. What the
+     * call did, [WaitDecision]. This default reads then writes; a store that can do it in one transaction overrides it.
      */
     public suspend fun approve(
         projectId: ProjectId,
         issueId: String,
         by: String,
         at: Instant,
-        readCommentId: String?,
+        comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.approved && !it.sentBack }) { found ->
+        decide(
+            projectId,
+            issueId,
+            { it.reason == WaitReason.Approval && !it.approved && !it.sentBack && it.holdsWaitOf(comment) },
+        ) { found ->
             found
                 .copy(data = found.data + mapOf(WaitingIssue.APPROVED_BY to by, WaitingIssue.APPROVED_AT to at.toString()))
-                .withCommentRead(readCommentId)
+                .withCommentRead(comment?.id)
         }
 
     /**
@@ -215,10 +220,10 @@ public interface WaitingIssues {
         by: String,
         answer: String,
         at: Instant,
-    ): Result<WaitingIssue?> = answer(projectId, issueId, by, answer, at, readCommentId = null).map { it.record }
+    ): Result<WaitingIssue?> = answer(projectId, issueId, by, answer, at, comment = null).map { it.record }
 
     /**
-     * Answers the wait of [issueId] as the other version does, and in the same write adds [readCommentId], when given, to
+     * Answers the wait of [issueId] as the other version does, and in the same write adds the id of [comment], when given, to
      * the comments read for the wait (op-11). What the call did, [WaitDecision]. This default reads then writes; a store
      * that can do it in one transaction overrides it.
      */
@@ -228,10 +233,12 @@ public interface WaitingIssues {
         by: String,
         answer: String,
         at: Instant,
-        readCommentId: String?,
+        comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Ask && it.data[WaitingIssue.ANSWERED_AT] == null }) { found ->
-            found.copy(data = found.data + WaitingIssue.answerData(by, answer, at)).withCommentRead(readCommentId)
+        decide(projectId, issueId, {
+            it.reason == WaitReason.Ask && it.data[WaitingIssue.ANSWERED_AT] == null && it.holdsWaitOf(comment)
+        }) { found ->
+            found.copy(data = found.data + WaitingIssue.answerData(by, answer, at)).withCommentRead(comment?.id)
         }
 
     /**
@@ -266,10 +273,10 @@ public interface WaitingIssues {
         by: String,
         reason: String,
         at: Instant,
-    ): Result<WaitingIssue?> = sendBack(projectId, issueId, by, reason, at, readCommentId = null).map { it.record }
+    ): Result<WaitingIssue?> = sendBack(projectId, issueId, by, reason, at, comment = null).map { it.record }
 
     /**
-     * Sends the wait of [issueId] back as the other version does, and in the same write adds [readCommentId], when given,
+     * Sends the wait of [issueId] back as the other version does, and in the same write adds the id of [comment], when given,
      * to the comments read for the wait (op-11). What the call did, [WaitDecision]. This default reads then writes; a
      * store that can do it in one transaction overrides it.
      */
@@ -279,10 +286,10 @@ public interface WaitingIssues {
         by: String,
         reason: String,
         at: Instant,
-        readCommentId: String?,
+        comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack }) { found ->
-            found.sentBack(by, reason, at).withCommentRead(readCommentId)
+        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack && it.holdsWaitOf(comment) }) { found ->
+            found.sentBack(by, reason, at).withCommentRead(comment?.id)
         }
 
     /**
@@ -318,6 +325,17 @@ public interface WaitingIssues {
             }
     }
 }
+
+/**
+ * The comment [id] a comment channel decides a wait with (op-11), and the wait it read it for, by its [since] and
+ * [attemptId]: [WaitingIssues.approve], [WaitingIssues.answer] and [WaitingIssues.sendBack] write the decision only while
+ * the store holds that wait, and read the comment in the same write.
+ */
+public data class ReadComment(
+    public val id: String,
+    public val since: Instant,
+    public val attemptId: AttemptId?,
+)
 
 /**
  * What a decision written to a wait did (op-11), [WaitingIssues.approve], [WaitingIssues.answer] or
@@ -404,6 +422,13 @@ public data class WaitingIssue(
             attemptId == read.attemptId &&
             data[ANSWERED_AT] == null &&
             read.data[ANSWERED_AT] == null
+
+    /**
+     * True when this record is the wait [comment] was read for (op-11): the same `since` and attempt id, so a comment
+     * read for one wait never decides a later wait of the same issue. True when [comment] is null, a decision of a
+     * command.
+     */
+    public fun holdsWaitOf(comment: ReadComment?): Boolean = comment == null || (since == comment.since && attemptId == comment.attemptId)
 
     /**
      * This record with the comment [id] added to the comments the comment channel read for the wait,
