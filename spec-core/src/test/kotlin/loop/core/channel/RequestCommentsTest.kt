@@ -186,7 +186,26 @@ class RequestCommentsTest {
                 return Result.success((ownThread + comments).sortedBy { it.id.toLong() })
             }
 
+            override suspend fun comments(since: Instant?): Result<List<ThreadComment>> {
+                sinces += since
+                return comments()
+            }
+
             override suspend fun tokenOwner(): Result<String> = Result.success(owner)
+        }
+
+    /** The `since` each read of a thread asked with (op-16). */
+    private val sinces = mutableListOf<Instant?>()
+
+    @Test
+    fun `op-16 the issue is read since a minute before the earliest anchor of its requests`() =
+        runTest {
+            comments.anchor(asked())
+            comments.anchor(asked(id = "44cc55dd", action = "pypi.org"))
+
+            tick(thread())
+
+            assertEquals(listOf<Instant?>(github - 1.minutes), sinces)
         }
 
     private suspend fun tick(

@@ -131,8 +131,11 @@ class CommentApprovals(
 
     /**
      * Reads the comments of the [issue] thread, and of the [pullRequest] conversation when the wait holds one, for the
-     * anchored, unapproved wait [wait], oldest first by GitHub's ids, see the class. [approvers] are `channel.approvers`,
-     * null for the token's owner alone; [state] is the issue's state as this tick read it, for the refusals of
+     * anchored, unapproved wait [wait], oldest first by GitHub's ids, see the class, each read since a minute before the
+     * anchor (op-16). A pull request on another origin than the issue, another GitHub Enterprise instance, numbers its
+     * comments apart: each of its ids gets `@<host>`, so the same number on both is two comments, and the comments of
+     * both are ordered, and the pull request's compared with the anchor, by GitHub's `created_at`. [approvers] are
+     * `channel.approvers`, null for the token's owner alone; [state] is the issue's state as this tick read it, for the refusals of
      * `loop approve`. An approver's comment is [claimed] first, true for one of the issue, false for one of the pull
      * request (op-04, op-11), see [RequestClaim]: the reply to an open mid run request is skipped and left to its
      * channel, and one that names any other request of the issue, or any request from the pull request, is read as
@@ -157,24 +160,32 @@ class CommentApprovals(
                     return null
                 },
             )
+        val since = CommentAnswers.since(anchor)
         val onIssue =
-            guarded { issue.comments() }.getOrElse {
+            guarded { issue.comments(since) }.getOrElse {
                 warn(wait, "cannot read the issue comments: ${describe(it)}")
                 return null
             }
+        // op-16: a pull request on another origin than the issue numbers its comments apart, so each of its ids names its
+        // host, and the comments of both are ordered and compared with the anchor by GitHub's created_at alone.
+        val apart = pullRequest?.origin?.takeIf { issue.origin != null && it != issue.origin }
         val onPullRequest =
             pullRequest
                 ?.let { thread ->
-                    guarded { thread.comments() }.getOrElse {
+                    guarded { thread.comments(since) }.getOrElse {
                         warn(wait, "cannot read the pull request conversation: ${describe(it)}")
                         return null
                     }
                 }.orEmpty()
+                .map { comment -> apart?.let { comment.copy(id = "${comment.id}@$it") } ?: comment }
         val issueIds = onIssue.mapTo(mutableSetOf()) { it.id }
-        val comments =
-            (onIssue + onPullRequest)
-                .distinctBy { it.id }
-                .sortedWith(compareBy<ThreadComment>({ it.id.toLongOrNull() ?: Long.MAX_VALUE }, { it.createdAt }))
+        val order =
+            if (apart != null) {
+                compareBy<ThreadComment>({ it.createdAt }, { it.id !in issueIds }, { it.id.substringBefore('@').toLongOrNull() })
+            } else {
+                compareBy<ThreadComment>({ it.id.toLongOrNull() ?: Long.MAX_VALUE }, { it.createdAt })
+            }
+        val comments = (onIssue + onPullRequest).distinctBy { it.id }.sortedWith(order)
         var current = wait
         for (comment in comments) {
             if (!counts(comment, anchor, current)) continue

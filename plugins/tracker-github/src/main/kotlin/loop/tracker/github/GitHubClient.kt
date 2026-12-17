@@ -52,6 +52,7 @@ class GitHubClient(
     private fun headers(
         token: String,
         write: Boolean,
+        extra: Map<String, String>,
     ): Map<String, String> {
         val headers =
             mapOf(
@@ -60,21 +61,22 @@ class GitHubClient(
                 "X-GitHub-Api-Version" to API_VERSION,
                 "User-Agent" to USER_AGENT,
             )
-        return if (write) headers + ("Content-Type" to "application/json") else headers
+        return (if (write) headers + ("Content-Type" to "application/json") else headers) + extra
     }
 
     /**
      * Sends one request, once, again only after a 401 to a GitHub App (op-14). The response on a success, null
      * when the status is in [absent]. Fails with [TrackerError.Unavailable] when GitHub cannot be reached, with
      * [TrackerError.RateLimited] while requests are held and on a rate limit answer, with [TrackerError.Status] on any
-     * other non success.
+     * other non success. The [extra] headers go with GitHub's, such as `If-None-Match` (op-16).
      */
     suspend fun send(
         method: String,
         url: URI,
         absent: Set<Int>,
         body: String? = null,
-    ): GitHubResponse? = exchange(method, url, absent, body).takeIf { it.status in SUCCESS }
+        extra: Map<String, String> = emptyMap(),
+    ): GitHubResponse? = exchange(method, url, absent, body, extra).takeIf { it.status in SUCCESS }
 
     /**
      * Sends one request like [send], but returns the response when its status is a success or in [expected], so the
@@ -85,8 +87,9 @@ class GitHubClient(
         url: URI,
         expected: Set<Int>,
         body: String? = null,
+        extra: Map<String, String> = emptyMap(),
     ): GitHubResponse {
-        val first = once(method, url, expected, body)
+        val first = once(method, url, expected, body, extra)
         // op-14: a GitHub App's token refused with a 401, revoked by a reinstall, is sent again once with a new token.
         // GitHub did nothing with a request it refused this way, so a write is sent again too.
         if (first.status == UNAUTHORIZED &&
@@ -94,7 +97,7 @@ class GitHubClient(
             UNAUTHORIZED !in expected
         ) {
             credential.retried("the request $method ${url.path}")
-            return checked(once(method, url, expected, body))
+            return checked(once(method, url, expected, body, extra))
         }
         return checked(first)
     }
@@ -115,10 +118,11 @@ class GitHubClient(
         url: URI,
         expected: Set<Int>,
         body: String?,
+        extra: Map<String, String>,
     ): Sent {
         val ticket = hold.ticket()
         val token = credential.token()
-        val headers = headers(token, write = body != null)
+        val headers = headers(token, write = body != null, extra)
         val response =
             try {
                 transport.send(method, url, headers, body)

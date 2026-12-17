@@ -81,6 +81,7 @@ import loop.core.channel.CommentReader
 import loop.core.channel.FallbackAnchor
 import loop.core.channel.HumanNotices
 import loop.core.channel.NoticeSettings
+import loop.core.channel.OnceThread
 import loop.core.channel.ReaderJobs
 import loop.core.channel.RequestClaim
 import loop.core.channel.RequestComments
@@ -908,27 +909,6 @@ class Orchestrator(
         tickThreads[issueId]?.let { return it }
         val thread = tracker.commentThread(issueId) ?: return null
         return OnceThread(thread, io).also { tickThreads[issueId] = it }
-    }
-
-    /**
-     * op-11: [thread] read at most once, its network calls on [io], so the tick's own coroutine, which alone touches the
-     * waits, never runs them.
-     */
-    private class OnceThread(
-        private val thread: CommentThread,
-        private val io: CoroutineContext,
-    ) : CommentThread {
-        private var comments: Result<List<ThreadComment>>? = null
-        private var owner: Result<String>? = null
-
-        override val postsAsBot: Boolean get() = thread.postsAsBot
-
-        override suspend fun comments(): Result<List<ThreadComment>> =
-            comments ?: withContext(io) { thread.comments() }.also { comments = it }
-
-        override suspend fun tokenOwner(): Result<String> = owner ?: withContext(io) { thread.tokenOwner() }.also { owner = it }
-
-        override suspend fun author(): Result<String> = if (thread.postsAsBot) withContext(io) { thread.author() } else tokenOwner()
     }
 
     /**

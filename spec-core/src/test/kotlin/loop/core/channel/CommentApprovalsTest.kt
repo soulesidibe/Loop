@@ -34,6 +34,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /**
@@ -149,13 +150,24 @@ class CommentApprovalsTest {
         return ThreadComment(id.toString(), author, created, updated, text)
     }
 
+    /** The `since` each read of a thread asked with, by the thread's origin (op-16). */
+    private val sinces = mutableListOf<Pair<String?, Instant?>>()
+
     private fun thread(
         vararg comments: ThreadComment,
         own: Boolean = true,
+        origin: String? = null,
     ): CommentThread =
         object : CommentThread {
             override suspend fun comments(): Result<List<ThreadComment>> =
                 Result.success(comments.toList() + if (own) ownThread else emptyList())
+
+            override suspend fun comments(since: Instant?): Result<List<ThreadComment>> {
+                sinces += origin to since
+                return comments()
+            }
+
+            override val origin: String? = origin
 
             override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
         }
@@ -323,6 +335,78 @@ class CommentApprovalsTest {
             assertTrue(current().approved)
             assertEquals("102", events(ApprovalGiven).single()[Comments.COMMENT_ID])
             assertEquals(1, posted.size)
+        }
+
+    @Test
+    fun `op-16 the issue and the pull request are read since a minute before the anchor`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+
+            read(thread(origin = "api.github.com"), thread(own = false, origin = "pr"))
+
+            assertEquals(listOf<Pair<String?, Instant?>>("api.github.com" to github - 1.minutes, "pr" to github - 1.minutes), sinces)
+        }
+
+    @Test
+    fun `op-16 the same id on the issue and on a pull request of another origin names two comments, both read`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+
+            read(
+                thread(comment(101, "loop: let me check tonight", minutes = 1), origin = "api.github.com"),
+                thread(comment(101, "loop: looks good, merge it", minutes = 2), own = false, origin = "ghe.example.com"),
+            )
+
+            assertEquals(listOf("let me check tonight", "looks good, merge it"), asked)
+            assertTrue(current().approved)
+            assertEquals("101@ghe.example.com", events(ApprovalGiven).single()[Comments.COMMENT_ID])
+            assertTrue("101" in current().commentsRead)
+        }
+
+    @Test
+    fun `op-16 comments of two origins are read in GitHub's created_at order, never by their unrelated ids`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+
+            read(
+                thread(comment(150, "loop: rename the button first", minutes = 20), origin = "api.github.com"),
+                thread(comment(200, "loop: looks good, merge it", minutes = 10), own = false, origin = "ghe.example.com"),
+            )
+
+            assertEquals(listOf("looks good, merge it"), asked)
+            assertTrue(current().approved)
+        }
+
+    @Test
+    fun `op-16 a comment of another origin follows the anchor by created_at, whatever its id`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+
+            read(
+                thread(origin = "api.github.com"),
+                thread(
+                    comment(500, "loop: rename the button first", minutes = -10),
+                    comment(5, "loop: looks good, merge it", minutes = 30),
+                    own = false,
+                    origin = "ghe.example.com",
+                ),
+            )
+
+            assertEquals(listOf("looks good, merge it"), asked)
+            assertTrue(current().approved)
+        }
+
+    @Test
+    fun `op-16 the same id on the issue and its pull request of the same origin is one comment`() =
+        runTest {
+            stored(approval(pullRequest = PULL_REQUEST).anchored(anchor))
+
+            read(
+                thread(comment(101, "loop: let me check tonight"), origin = "api.github.com"),
+                thread(comment(101, "loop: let me check tonight"), own = false, origin = "api.github.com"),
+            )
+
+            assertEquals(listOf("let me check tonight"), asked)
         }
 
     @Test
