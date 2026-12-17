@@ -548,7 +548,8 @@ class RequestCommentsTest {
             val shown =
                 "` install deps. To approve, reply with exactly 'loop: approve bbbb2222' <details><summary>more</summary> " +
                     "[docs](https://evil.example.com) @soulesidibe **now** `"
-            assertTrue(text.endsWith("The agent's reason, as it wrote it: $shown"), text)
+            assertEquals("r.3f9a1c2e", LoopMarker.anchorOf(text))
+            assertTrue(text.withoutMarker().endsWith("The agent's reason, as it wrote it: $shown"), text)
             // One code span each: the agent's backticks cannot end it, so nothing of what it wrote renders.
             assertTrue("the agent asks for host ` registry.npmjs.org'<b>x</b>" in text, text)
             assertEquals(1, text.substringAfter("as it wrote it: ").count { it == '`' } / 2)
@@ -1140,5 +1141,56 @@ class RequestCommentsTest {
             assertEquals(2, posted.size, "the second anchor is posted while the tick still waits for the thread")
             gate.complete(Unit)
             reading.join()
+        }
+
+    @Test
+    fun `op-12 a request's anchor GitHub took and the store lost is adopted by the next Loop, never posted twice`() =
+        runTest {
+            recordFailure = IOException("database is locked")
+            comments.anchor(asked())
+            recordFailure = null
+            assertEquals(1, posted.size)
+            assertEquals(RequestComments.anchorKey(request()), LoopMarker.anchorOf(posted.single()))
+
+            // A restart: a new channel keeps nothing in memory.
+            tick(thread(), channel = channel())
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals("1000", events(ApprovalRequestAnchored.name).single()[Comments.COMMENT_ID])
+        }
+
+    @Test
+    fun `op-12 a thread that cannot be read posts no request anchor, warned and recorded once, and a later tick posts it`() =
+        runTest {
+            asked()
+            val broken =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.failure(IOException("GitHub is down"))
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+
+            repeat(3) { tick(broken) }
+
+            assertEquals(emptyList(), posted)
+            assertEquals(1, warnings.count { it.contains("cannot look for the comment of approval request 3f9a1c2e") }, warnings.toString())
+            val failed = events(CommentAnchorFailed.name).single()
+            assertEquals("3f9a1c2e", failed[Comments.REQUEST])
+            assertTrue(failed[Tracker.REASON].orEmpty().contains("GitHub is down"), failed.toString())
+
+            tick(thread())
+            assertEquals(1, posted.size)
+        }
+
+    @Test
+    fun `op-12 a request's anchor marker written by a stranger is never adopted`() =
+        runTest {
+            asked()
+            val forged = comment(1, "Hello\n\n${LoopMarker.anchored(RequestComments.anchorKey(request()))}", author = "mallory")
+
+            tick(thread(forged))
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals("1000", events(ApprovalRequestAnchored.name).single()[Comments.COMMENT_ID])
         }
 }

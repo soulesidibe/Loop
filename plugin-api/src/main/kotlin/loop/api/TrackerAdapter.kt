@@ -165,6 +165,12 @@ public interface CommentThread {
      * so GitHub notifies them. False by default: a comment posted with a person's token mentions no one.
      */
     public val postsAsBot: Boolean get() = false
+
+    /**
+     * The login Loop's own comments are written by (op-12): the token's owner by default, the GitHub App's own bot login
+     * when the tracker posts as one, so a lost anchor is adopted only when Loop wrote it, never when another App did.
+     */
+    public suspend fun author(): Result<String> = tokenOwner()
 }
 
 /**
@@ -182,10 +188,32 @@ public object LoopMarker {
     public fun mark(text: String): String = if (carries(text)) text else "$text\n\n$TEXT"
 
     /**
-     * True when the last line of [text] that is not blank is the marker, unquoted (op-11). A reply that quotes a comment
-     * of Loop, `> <!-- loop:posted -->`, or names the marker inside a line, is a human's.
+     * True when the last line of [text] that is not blank is the marker, unquoted (op-11), or the marker of an anchor
+     * ([anchored]). A reply that quotes a comment of Loop, `> <!-- loop:posted -->`, or names the marker inside a line,
+     * is a human's.
      */
-    public fun carries(text: String): Boolean = text.lines().lastOrNull { it.isNotBlank() }?.trim() == TEXT
+    public fun carries(text: String): Boolean {
+        val last = lastLine(text) ?: return false
+        return last == TEXT || ANCHORED.matches(last)
+    }
+
+    /**
+     * The marker of the anchor of one wait or request (op-12), [key] its key, such as `r.0a1b2c3d`: the marker with the
+     * key inside it, so a Loop that lost the id of an anchor it posted finds it again on the thread instead of posting a
+     * second one. Letters, digits, `.`, `_`, `:` and `-` only.
+     */
+    public fun anchored(key: String): String {
+        require(KEY.matches(key)) { "an anchor key holds only letters, digits, '.', '_', ':' and '-': $key" }
+        return "<!-- loop:posted anchor=$key -->"
+    }
+
+    /** The key of the anchor marker ([anchored]) that ends [text], null when it ends with another line (op-12). */
+    public fun anchorOf(text: String): String? = lastLine(text)?.let { ANCHORED.matchEntire(it)?.groupValues?.get(1) }
+
+    private val KEY = Regex("[A-Za-z0-9._:-]+")
+    private val ANCHORED = Regex("<!-- loop:posted anchor=([A-Za-z0-9._:-]+) -->")
+
+    private fun lastLine(text: String): String? = text.lines().lastOrNull { it.isNotBlank() }?.trim()
 }
 
 /** Why a tracker call failed. */

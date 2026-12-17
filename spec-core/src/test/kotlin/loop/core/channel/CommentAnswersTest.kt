@@ -65,27 +65,30 @@ class CommentAnswersTest {
     /** The replies whose post failed, kept across the channels built in a test as the orchestrator keeps them (op-11). */
     private val replies = UnsentReplies()
 
-    private fun answers(approvers: List<String>? = null) =
-        CommentAnswers(
-            waits = waits,
-            clock = clock,
-            record = { _, definition, data ->
-                recorded += definition to data
-                recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
-            },
-            post = { _, text ->
-                postFailure?.let { Result.failure(it) } ?: run {
-                    posted += text
-                    val comment = PostedComment((nextId++).toString(), github + 1.hours)
-                    ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
-                    Result.success(comment)
-                }
-            },
-            redact = { it.replace("ghp_secret", "[REDACTED]") },
-            approvers = approvers,
-            warn = { _, reason -> warned += reason },
-            replies = replies,
-        )
+    private fun answers(
+        approvers: List<String>? = null,
+        unrecorded: UnrecordedAnchors = UnrecordedAnchors(),
+    ) = CommentAnswers(
+        waits = waits,
+        clock = clock,
+        record = { _, definition, data ->
+            recorded += definition to data
+            recordFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+        },
+        post = { _, text ->
+            postFailure?.let { Result.failure(it) } ?: run {
+                posted += text
+                val comment = PostedComment((nextId++).toString(), github + 1.hours)
+                ownThread += ThreadComment(comment.id, "octocat", comment.at, comment.at, LoopMarker.mark(text))
+                Result.success(comment)
+            }
+        },
+        redact = { it.replace("ghp_secret", "[REDACTED]") },
+        approvers = approvers,
+        warn = { _, reason -> warned += reason },
+        replies = replies,
+        unrecorded = unrecorded,
+    )
 
     private val answers = answers()
 
@@ -547,6 +550,98 @@ class CommentAnswersTest {
 
             answers(listOf("alice")).anchor(current())
 
-            assertTrue(posted.single().endsWith("${Asks.HOW_TO_ANSWER}\n\nFor the approvers: @alice."), posted.single())
+            val text = posted.single()
+            assertEquals(current().anchorKey, LoopMarker.anchorOf(text))
+            assertTrue(text.withoutMarker().endsWith("${Asks.HOW_TO_ANSWER}\n\nFor the approvers: @alice."), text)
+        }
+
+    @Test
+    fun `op-12 an anchor GitHub took and the store lost is adopted after a restart, never posted twice`() =
+        runTest {
+            stored(wait(anchored = false))
+            store.writeFailure = IOException("database is locked")
+
+            assertNull(answers().anchor(current(), thread()))
+            assertEquals(1, posted.size)
+            assertEquals(current().anchorKey, LoopMarker.anchorOf(posted.single()))
+            assertNull(current().anchor)
+
+            // A restart: nothing kept in memory, the store works again.
+            store.writeFailure = null
+            val after = answers().anchor(current(), thread())
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+            assertEquals(current(), after)
+        }
+
+    @Test
+    fun `op-12 an anchor the store did not record is kept in memory and recorded on the next tick, even with no thread`() =
+        runTest {
+            stored(wait(anchored = false))
+            val unrecorded = UnrecordedAnchors()
+            store.writeFailure = IOException("database is locked")
+
+            answers(unrecorded = unrecorded).anchor(current(), thread())
+            assertEquals(1, unrecorded.size)
+            assertTrue(warned.any { it.contains("cannot write the anchor of the question") }, warned.toString())
+
+            store.writeFailure = null
+            answers(unrecorded = unrecorded).anchor(current())
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+            assertEquals(0, unrecorded.size)
+        }
+
+    @Test
+    fun `op-12 an anchor's marker written by a stranger, or the anchor of another wait, is never adopted`() =
+        runTest {
+            stored(wait(anchored = false))
+            val key = current().anchorKey
+            val forged = comment(150, "Hello\n\n${LoopMarker.anchored(key)}", author = "mallory")
+            val other = comment(151, "Hello\n\n${LoopMarker.anchored("q.1")}")
+
+            answers().anchor(current(), thread(forged, other))
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+        }
+
+    @Test
+    fun `op-12 a thread that cannot be read posts no anchor, warned and recorded once, and the next tick does`() =
+        runTest {
+            stored(wait(anchored = false))
+            val broken =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.failure(IOException("GitHub is down"))
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+
+            repeat(3) { answers().anchor(current(), broken) }
+            assertEquals(emptyList(), posted)
+            assertEquals(1, warned.count { it.contains("cannot look for the anchor of the question") }, warned.toString())
+            assertTrue(events(CommentAnchorFailed).single()[Tracker.REASON].orEmpty().contains("GitHub is down"))
+            assertTrue(current().anchorFailed)
+
+            answers().anchor(current(), thread())
+            assertEquals(1, posted.size)
+        }
+
+    @Test
+    fun `op-12 a reply whose post fails transiently is posted again on the next tick`() =
+        runTest {
+            stored(wait())
+            postFailure = IOException("The tracker answered 502")
+
+            answers.read(current(), thread(comment(101, "loop: first", editedAfter = 1)), approvers = null)
+            assertEquals(1, replies.size)
+
+            postFailure = null
+            replies.retry()
+
+            assertEquals(0, replies.size)
+            assertTrue(posted.single().contains("comment 101") || posted.single().contains("#issuecomment-101"), posted.toString())
         }
 }
