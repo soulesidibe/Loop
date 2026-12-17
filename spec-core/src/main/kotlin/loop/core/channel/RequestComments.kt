@@ -132,7 +132,7 @@ class RequestComments(
     private val taken: MutableMap<String, Instant> = ConcurrentHashMap()
 
     /**
-     * The comment ids of near misses ([nearMiss]) that name no request of their issue in the whole store (op-11), so a
+     * The comment ids of comments whose words ([named]) name no request of the project in the whole store (op-11), so a
      * wait whose reader fails on one never reads the store back for it on each tick. Kept as [read] is.
      */
     private val unnamed: MutableMap<String, Instant> = ConcurrentHashMap()
@@ -178,11 +178,13 @@ class RequestComments(
      *   now. Also a store that cannot be read, so an open request's reply never reaches the wait: the next tick asks again.
      * - [RequestClaim.Closed]: an exact approval or denial that names any other request of the issue, answered,
      *   dismissed, stale, not anchored, older than the read window, or one written on the pull request, or that names an
-     *   id of the shape of a request id which is no request of the issue, mistyped or another issue's. Also a near miss
-     *   ([nearMiss]) that names any request of the issue, in any state. It never decides the wait: the wait reads it as no
-     *   answer and replies once, so it is not lost either.
-     * - [RequestClaim.None]: any other comment, the wait's to read. Only a token of the shape of a request id
-     *   ([isRequestId]) is looked up, so `loop: approve it` costs no read of the store.
+     *   id of the shape of a request id which is no request of the issue, mistyped or another issue's. Also any other
+     *   comment addressed to Loop, whatever its first word, holding a word ([named]) equal to the id of a request of the
+     *   project in any state: `loop: approved <id>`, `loop: lgtm <id>`, `loop: approve <id>.`. It never decides the
+     *   wait: the wait reads it as no answer and replies once, so it is not lost either.
+     * - [RequestClaim.None]: any other comment, the wait's to read, `loop: looks good, fixed in deadbeef` included when no
+     *   request has the id deadbeef. Only a word of the shape of a request id ([isRequestId]) is looked up, so
+     *   `loop: approve it` costs no read of the store, and a comment whose words name no request is looked up once.
      */
     suspend fun claims(
         projectId: ProjectId,
@@ -199,7 +201,7 @@ class RequestComments(
             when (reply) {
                 is RequestReply.Approve -> listOf(reply.id).filter(::isRequestId)
                 is RequestReply.Deny -> listOf(reply.id).filter(::isRequestId)
-                RequestReply.Remark -> nearMiss(text)
+                RequestReply.Remark -> named(text)
             }
         if (ids.isEmpty()) return RequestClaim.None
         val now = clock.now()
@@ -211,10 +213,12 @@ class RequestComments(
             }
         learn(events)
         if (commentId != null && commentId in taken) return RequestClaim.Skip
+        val requests = requestsOf(events)
         val request =
-            requestsOf(events).firstOrNull { request -> request.issueId == issueId && ids.any { request.id.equals(it, ignoreCase = true) } }
-                ?: return older(projectId, issueId, ids, exact, commentId)
-        if (!exact) return RequestClaim.Closed(request.id)
+            requests.firstOrNull { it.issueId == issueId && names(ids, it) }
+                ?: requests.firstOrNull { names(ids, it) }
+                ?: return older(projectId, ids, exact, commentId)
+        if (!exact || request.issueId != issueId) return RequestClaim.Closed(request.id)
         val live = request.pending && now < request.deadline + STALE_AFTER
         val anchored = anchorIssues[request.id] == issueId
         // op-11: an anchor posted and not recorded yet is the request's all the same: its reply is read once it is.
@@ -222,15 +226,20 @@ class RequestComments(
         return if (onIssue && live && (anchored || inFlight)) RequestClaim.Skip else RequestClaim.Closed(request.id)
     }
 
+    private fun names(
+        ids: List<String>,
+        request: ApprovalRequest,
+    ): Boolean = ids.any { request.id.equals(it, ignoreCase = true) }
+
     /**
-     * What a reply naming one of [ids], no request of the issue [issueId] in the read window, is: the whole store is read
-     * for it, only for such a reply, so a reply to a request long answered never decides a wait either. An [exact]
-     * approval or denial that names no request of the issue at all, a mistyped id or another issue's, is closed too. A
-     * near miss that names none is the wait's, and its [commentId] is kept so the store is not read for it again.
+     * What a comment naming one of [ids], no request of the project in the read window, is: the whole store is read for
+     * it, only for such a comment, so a reply to a request long answered never decides a wait either. An [exact] approval
+     * or denial that names no request of the project at all, a mistyped id or a date, is closed too, [RequestClaim.Closed]
+     * with named false. Any other comment that names none is the wait's, and its [commentId] is kept so the store is not
+     * read for it again.
      */
     private suspend fun older(
         projectId: ProjectId,
-        issueId: String,
         ids: List<String>,
         exact: Boolean,
         commentId: String?,
@@ -240,13 +249,10 @@ class RequestComments(
                 warnStore(it)
                 return RequestClaim.Skip
             }
-        val request =
-            ApprovalLog.requests(events).firstOrNull { request ->
-                request.issueId == issueId && ids.any { request.id.equals(it, ignoreCase = true) }
-            }
+        val request = ApprovalLog.requests(events).firstOrNull { names(ids, it) }
         return when {
             request != null -> RequestClaim.Closed(request.id)
-            exact -> RequestClaim.Closed(ids.first())
+            exact -> RequestClaim.Closed(ids.first(), named = false)
             else -> {
                 if (commentId != null) seen(unnamed, commentId, clock.now())
                 RequestClaim.None
@@ -668,22 +674,19 @@ class RequestComments(
 
         private val REQUEST_ID = Regex("[0-9a-fA-F]{8}")
 
-        private val DECIDING = Regex("""^[^\p{L}\p{N}]*(approve|deny)(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
-
         private val WORD = Regex("""[\p{L}\p{N}]+""")
 
         /** True when [token] has the shape of a request id, 8 hex characters ([ApprovalRequests.randomId]). */
         fun isRequestId(token: String): Boolean = REQUEST_ID.matches(token)
 
         /**
-         * The words of the shape of a request id in [text], a comment addressed to Loop, when its first word is approve or
-         * deny (op-11): the near misses no exact form reads, `loop: approve <id>.`, `loop: approve request <id>`,
-         * `` loop: approve `<id>` ``, `loop: deny <id>, reason`, or an approval followed by a signature or a quoted
-         * block. Punctuation and backticks around a word are no part of it. None for any other comment.
+         * The words of the shape of a request id in [text], a comment addressed to Loop, whatever its first word (op-11):
+         * `loop: approve <id>.`, `loop: approved <id>`, `loop: lgtm <id>`, `loop: deny <id>, reason`, or a reply followed
+         * by a signature or a quoted block. Punctuation and backticks around a word are no part of it. None for a comment
+         * not addressed to Loop.
          */
-        fun nearMiss(text: String): List<String> {
+        fun named(text: String): List<String> {
             val said = CommentAnswers.addressed(text) ?: return emptyList()
-            if (!DECIDING.containsMatchIn(said)) return emptyList()
             return WORD
                 .findAll(said)
                 .map { it.value }

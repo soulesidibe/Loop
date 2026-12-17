@@ -1,7 +1,7 @@
 package loop.core.channel
 
 import loop.api.PostedComment
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ConcurrentLinkedDeque
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -20,7 +20,7 @@ class UnsentReplies(
         var tries: Int = 0,
     )
 
-    private val queue = ConcurrentLinkedQueue<Unsent>()
+    private val queue = ConcurrentLinkedDeque<Unsent>()
 
     /** The replies waiting for their next try. */
     val size: Int get() = queue.size
@@ -37,7 +37,8 @@ class UnsentReplies(
 
     /**
      * Posts each reply that failed before, in order, one try more each. Taken off the queue one at a time (op-11), so a
-     * cancel keeps the replies not tried yet; the one whose post a cancel stopped is put back too.
+     * cancel keeps the replies not tried yet; the one whose post a cancel stopped is put back at the front, so the order
+     * stays.
      */
     suspend fun retry() {
         repeat(queue.size) {
@@ -46,7 +47,7 @@ class UnsentReplies(
                 send(reply)
             } catch (e: CancellationException) {
                 reply.tries--
-                queue += reply
+                queue.addFirst(reply)
                 throw e
             }
         }

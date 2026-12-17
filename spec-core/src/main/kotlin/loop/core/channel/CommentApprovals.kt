@@ -139,7 +139,13 @@ class CommentApprovals(
                 RequestClaim.None -> Unit
                 RequestClaim.Skip -> continue
                 is RequestClaim.Closed -> {
-                    val reply = refusedReply(comment, CommentAnswers.requestReason(claim.id, "approves the result or sends it back"))
+                    val reason =
+                        CommentAnswers.requestReason(
+                            claim,
+                            "approves the result or sends it back",
+                            alone = "write `$PREFIX approve` alone to approve the result",
+                        )
+                    val reply = refusedReply(comment, reason)
                     current = ignore(current, comment, CommentIgnored.NOT_WAITING, reply) ?: return null
                     continue
                 }

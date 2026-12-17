@@ -29,6 +29,8 @@ import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.CommentIgnored
 import loop.core.events.Comments
+import loop.core.events.QuestionAnswered
+import loop.core.events.Tracker
 import loop.core.log.KeyValueLog
 import loop.core.waiting.Wait
 import loop.core.workflow.AgentConfig
@@ -46,6 +48,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
@@ -343,7 +346,7 @@ class CommentCoexistenceOrchestratorTest {
             assertTrue("203" in wait.commentsRead, wait.toString())
             assertEquals(emptyList(), read, "the reader never sees a reply written for a request")
             assertEquals(1, repliesTo("203").size, repliesTo("203").toString())
-            assertTrue(repliesTo("203").single().contains("already answered or not open"), repliesTo("203").single())
+            assertTrue(repliesTo("203").single().contains("already answered, not open"), repliesTo("203").single())
         }
 
     @Test
@@ -400,9 +403,133 @@ class CommentCoexistenceOrchestratorTest {
             }
         }
 
+    /**
+     * The comments of the review of attempt 4: each names a request of the issue, open ([REQUEST]) or ended ([ENDED]), or
+     * of another issue ([OTHER]), whatever its first word. None is a reply the request channel reads, and none may reach
+     * a wait's reader or answer a question.
+     */
+    private fun naming(): List<String> {
+        val forms =
+            listOf(
+                "loop: approved %s",
+                "loop: yes approve %s",
+                "loop: I approve %s",
+                "loop: please approve %s",
+                "loop: ok %s",
+                "loop: lgtm %s",
+                "loop: allow %s",
+                "loop: fine by me for %s",
+                "loop: denied %s too risky",
+            )
+        return forms.flatMap { form -> listOf(REQUEST, ENDED).map { form.format(it) } } + "loop: approve $OTHER."
+    }
+
+    /** Records the requests [naming] names: [REQUEST] open on the issue, [ENDED] past its deadline, [OTHER] of t-2. */
+    private suspend fun TestScope.requests(orchestrator: Orchestrator) {
+        val now = SchedulerClock(testScheduler).now()
+        asked(now - 2.hours, id = ENDED)
+        asked(now, id = OTHER, issueId = "id-t-2")
+        orchestrator.approvalRequested(asked(now))
+    }
+
+    private fun askWait(): FakeWaitingIssues =
+        FakeWaitingIssues(
+            Wait
+                .ask(project, "id-t-1", "t-1", AttemptId("a0"), RunId("r0"), github, state = "todo", questionKind = "product")
+                .asking("Question for a human (product): Archived items?")
+                .anchored(anchor)
+                .toRecord(),
+        )
+
+    /** The ask wait of t-1, failing when it ended: an answered question dispatches the issue, which ends its wait. */
+    private fun FakeWaitingIssues.ask(): Wait.Ask =
+        Wait.of(assertNotNull(records[project.value to "id-t-1"], "the question was answered: ${sink.answered()}")) as Wait.Ask
+
+    private fun FakeSink.answered(): List<String?> = events.filter { it.kind == QuestionAnswered.name }.map { it.data[Tracker.CHARS] }
+
+    @Test
+    fun `op-11 a comment naming a request whatever its first word never reaches the approval reader, and gets one reply`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            requests(orchestrator)
+            val texts = naming().mapIndexed { i, text -> (500 + i).toString() to text }.toMap()
+            texts.forEach { (id, text) -> thread += comment(id, text) }
+
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            val wait = store.approval()!!
+            assertFalse(wait.approved, "the reader would have approved it")
+            assertFalse(wait.sentBack)
+            assertEquals(emptyList(), read, "the reader never sees a comment naming a request")
+            assertTrue(ApprovalLog.requests(sink.events).first { it.id == REQUEST }.pending, "no comment decides the request")
+            for ((id, text) in texts) {
+                assertTrue(id in wait.commentsRead, "$text: ${wait.commentsRead}")
+                assertEquals(1, repliesTo(id).size, "$text: ${repliesTo(id)}")
+            }
+        }
+
+    @Test
+    fun `op-11 a comment naming a request whatever its first word never answers the question, and gets one reply`() =
+        runTest {
+            val store = askWait()
+            val orchestrator = orchestrator(store)
+            requests(orchestrator)
+            val texts = naming().mapIndexed { i, text -> (500 + i).toString() to text }.toMap()
+            texts.forEach { (id, text) -> thread += comment(id, text) }
+
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            val wait = store.ask()
+            assertEquals(null, wait.answer, "no comment naming a request is taken as the answer")
+            assertEquals(emptyList(), read)
+            assertTrue(ApprovalLog.requests(sink.events).first { it.id == REQUEST }.pending, "no comment decides the request")
+            for ((id, text) in texts) {
+                assertTrue(id in wait.commentsRead, "$text: ${wait.commentsRead}")
+                assertEquals(1, repliesTo(id).size, "$text: ${repliesTo(id)}")
+            }
+        }
+
+    @Test
+    fun `op-11 a word of a request id's shape that names no request leaves the comment to the wait`() =
+        runTest {
+            val store = askWait()
+            val orchestrator = orchestrator(store)
+            requests(orchestrator)
+            thread += comment("601", "loop: looks good, fixed in deadbeef")
+
+            orchestrator.tick()
+
+            assertEquals(listOf("looks good, fixed in deadbeef".length.toString()), sink.answered(), "the wait took it as the answer")
+        }
+
+    @Test
+    fun `op-11 an exact approval naming an 8 character number that is no request says to reword it or approve alone`() =
+        runTest {
+            val store = approvalWait()
+            val orchestrator = orchestrator(store)
+            thread += comment("701", "loop: approve 20261217")
+
+            orchestrator.tick()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertFalse(store.approval()!!.approved)
+            assertEquals(emptyList(), read)
+            val reply = repliesTo("701").single()
+            assertTrue("without the bare 8 character number 20261217" in reply, reply)
+            assertTrue("write `loop: approve` alone to approve the result" in reply, reply)
+        }
+
     private companion object {
         const val IO = "io"
         const val REQUEST = "3f9a1c2e"
+        const val ENDED = "bbbb2222"
+        const val OTHER = "cccc3333"
         val TOKENS = LedgerTokens(input = 900, output = 12, cacheRead = 0, cacheCreation = 0)
     }
 }

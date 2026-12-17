@@ -40,7 +40,7 @@ class UnsentRepliesTest {
 
             cancelOn = null
             replies.retry()
-            assertEquals(listOf("one", "three", "two"), posted)
+            assertEquals(listOf("one", "two", "three"), posted, "in the order they were sent")
             assertEquals(0, replies.size)
         }
 
