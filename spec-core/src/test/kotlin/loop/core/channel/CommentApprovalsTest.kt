@@ -569,7 +569,7 @@ class CommentApprovalsTest {
             approvals(listOf("alice", "bob")).anchor(current())
 
             assertTrue(
-                posted.single().endsWith(
+                posted.single().withoutMarker().endsWith(
                     "or on its pull request with a comment that starts with loop:, for example " +
                         "loop: looks good, merge it. To send it back, say what to change, for example loop: rename the button first. " +
                         "Only the comments of the approvers written after this one count, and Loop replies when it reads one.\n\n" +
@@ -789,4 +789,135 @@ class CommentApprovalsTest {
             CommentApprovals.answerLines("abc1234", false),
         )
     }
+
+    @Test
+    fun `op-12 an approval anchor posted again after a failed summary holds the wait's checks and judgment calls`() =
+        runTest {
+            val wait =
+                Wait.approval(
+                    project,
+                    "27",
+                    "#27",
+                    AttemptId("a1"),
+                    RunId("r1"),
+                    github,
+                    to = "review",
+                    fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
+                    checks = "- ./gradlew test passed\n- ./gradlew ktlintCheck passed",
+                    judgmentCalls = 2,
+                    state = "in_progress",
+                )
+            stored(wait)
+
+            approvals.anchor(current(), thread())
+
+            val text = posted.single()
+            assertTrue("- ./gradlew test passed\n- ./gradlew ktlintCheck passed" in text, text)
+            assertTrue("Judgment calls left to a human: 2" in text, text)
+            assertTrue("Fingerprint: git:0123456789abcdef0123456789abcdef01234567:clean" in text, text)
+            assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER), text)
+            assertEquals(current().anchorKey, LoopMarker.anchorOf(text))
+        }
+
+    @Test
+    fun `op-12 an approval anchor GitHub took and the store lost is adopted after a restart, never posted twice`() =
+        runTest {
+            stored(approval())
+            store.writeFailure = IOException("database is locked")
+
+            assertNull(approvals().anchor(current(), thread()))
+            assertEquals(1, posted.size)
+            assertNull(current().anchor)
+
+            // A restart: a new channel keeps nothing in memory, the store works again.
+            store.writeFailure = null
+            approvals().anchor(current(), thread())
+
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+        }
+
+    @Test
+    fun `op-12 a thread that cannot be read posts no approval anchor, warned and recorded once, and a later tick posts it`() =
+        runTest {
+            stored(approval())
+            val broken =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.failure(IOException("GitHub is down"))
+
+                    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
+                }
+
+            repeat(3) { approvals.anchor(current(), broken) }
+
+            assertEquals(emptyList(), posted)
+            assertEquals(1, warned.count { it.contains("cannot look for the anchor of the wait") }, warned.toString())
+            assertTrue(events(CommentAnchorFailed).single()[Tracker.REASON].orEmpty().contains("GitHub is down"))
+            assertTrue(current().anchorFailed)
+
+            approvals.anchor(current(), thread())
+            assertEquals(1, posted.size)
+            assertEquals(PostedComment("1000", github + 1.hours), current().anchor)
+        }
+
+    @Test
+    fun `op-12 under a GitHub App only an anchor of the App's own bot login is adopted, never another App's`() =
+        runTest {
+            stored(approval())
+            val key = current().anchorKey
+            val other = comment(150, "Hello\n\n${LoopMarker.anchored(key)}", author = "other-app[bot]")
+            val ours = comment(151, "Hello\n\n${LoopMarker.anchored(key)}", author = "loop-app[bot]")
+
+            fun app(vararg comments: ThreadComment) =
+                object : CommentThread {
+                    override suspend fun comments(): Result<List<ThreadComment>> = Result.success(comments.toList())
+
+                    override suspend fun tokenOwner(): Result<String> = Result.failure(IOException("an installation token has no user"))
+
+                    override val postsAsBot: Boolean = true
+
+                    override suspend fun author(): Result<String> = Result.success("loop-app[bot]")
+                }
+
+            approvals.anchor(current(), app(other))
+            assertEquals(1, posted.size, "another App's marker is not Loop's anchor")
+
+            stored(approval())
+            approvals.anchor(current(), app(other, ours))
+            assertEquals(1, posted.size, posted.toString())
+            assertEquals(PostedComment("151", ours.createdAt), current().anchor)
+        }
+
+    @Test
+    fun `op-12 an approval reply whose post fails transiently is posted again on the next tick`() =
+        runTest {
+            stored(approval().anchored(anchor))
+            postFailure = IOException("The tracker answered 502")
+
+            read(thread(comment(101, "loop: approve", editedAfter = 1)))
+            assertEquals(1, replies.size)
+
+            postFailure = null
+            replies.retry()
+
+            assertEquals(0, replies.size)
+            assertTrue(posted.single().contains("comment 101"), posted.toString())
+        }
+
+    @Test
+    fun `op-12 the anchor of an earlier fall back of the wait is never adopted for the next one`() =
+        runTest {
+            stored(approval())
+            approvals.anchor(current(), thread())
+            val first = current()
+            // A refused merge sends the wait back unapproved: a new round, so a new anchor.
+            stored(first.unapproved("the merge was refused"))
+            assertEquals(null, current().anchor)
+            assertTrue(current().anchorKey != first.anchorKey, current().anchorKey)
+
+            approvals.anchor(current(), thread())
+
+            assertEquals(2, posted.size, posted.toString())
+            assertEquals(PostedComment("1001", github + 1.hours), current().anchor)
+        }
 }
