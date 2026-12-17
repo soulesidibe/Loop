@@ -9,13 +9,16 @@ import loop.api.PostedComment
 import loop.api.RiskReview
 import loop.api.RiskReviewer
 import loop.api.ThreadComment
+import loop.api.TrackerError
 import loop.core.channel.CommentApprovals
 import loop.core.waiting.Wait
 import loop.core.workflow.ChannelConfig
 import loop.core.workflow.WorkflowFile
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -51,14 +54,22 @@ internal class AnchorFirstFixture(
 
     private var next = 300L
 
+    /** Loop's comments as the thread shows them, written by the token's owner and carrying the marker. */
+    private val ours = mutableListOf<ThreadComment>()
+
     init {
         tracker.thread =
             object : CommentThread {
-                override suspend fun comments(): Result<List<ThreadComment>> = Result.success(replies.toList())
+                override suspend fun comments(): Result<List<ThreadComment>> =
+                    Result.success((ours + replies).sortedBy { it.id.toLong() })
 
                 override suspend fun tokenOwner(): Result<String> = Result.success(OWNER)
             }
-        tracker.posts = { PostedComment((next++).toString().also { posted += it }, AT) }
+        tracker.posts = { comment ->
+            val id = (next++).toString().also { posted += it }
+            ours += ThreadComment(id, OWNER, AT, AT, LoopMarker.mark(comment.text), byLoop = true)
+            PostedComment(id, AT)
+        }
     }
 
     override fun notify(notice: HumanNotice): Result<Unit> {
@@ -96,15 +107,49 @@ internal class AnchorFirstFixture(
         return anchor.id
     }
 
-    /** The token owner's reply that approves, written right after the anchor [anchorId]. */
+    /**
+     * Checks the one notice of a fall back whose anchored post failed: Loop had posted [before] comments, none of the fall
+     * back, and the wait was saved with no anchor and its failure recorded, so a later tick posts the anchor.
+     */
+    fun assertUnanchoredAtNotice(before: Int) {
+        val seen = notices.single()
+        assertEquals(before, seen.comments.size, seen.comments.joinToString("\n---\n"))
+        val wait = assertNotNull(seen.wait, "the wait is saved before the notice")
+        assertNull(wait.anchor)
+        assertTrue(wait.anchorFailed)
+    }
+
+    /** The text of the anchor the store holds now, Loop's last comment, with the marker of the wait's key. */
+    fun anchorText(): String {
+        val wait = assertNotNull(waiting.records.values.singleOrNull()?.let { Wait.of(it) as? Wait.Approval })
+        val anchor = assertNotNull(wait.anchor, "the wait is anchored")
+        assertEquals(posted.last(), anchor.id)
+        val text = tracker.comments.last().second.text
+        assertEquals(wait.anchorKey, LoopMarker.anchorOf(text), text)
+        return text
+    }
+
+    /**
+     * The token owner's reply that approves, written right after the anchor [anchorId], its id above any id Loop gives
+     * its own comments.
+     */
     fun approve(anchorId: String) {
-        val id = (anchorId.toLong() + 1).toString()
+        val id = (anchorId.toLong() * REPLY_IDS + 1).toString()
         replies += ThreadComment(id, OWNER, AT + 1.minutes, AT + 1.minutes, "loop: looks good, merge it")
     }
 
     companion object {
         const val OWNER = "octocat"
         const val READER = "claude-haiku-4-5"
+        private const val REPLY_IDS = 10
+
+        /** Fails each post of an anchor, a comment ending with a keyed marker, on [tracker], until the call it returns. */
+        fun failAnchors(tracker: FakeTracker): () -> Unit {
+            tracker.commentFailureFor = {
+                if (LoopMarker.anchorOf(it.text) != null) TrackerError.Unavailable(IOException("connection reset")) else null
+            }
+            return { tracker.commentFailureFor = { null } }
+        }
         val AT: Instant = Instant.parse("2026-12-15T10:00:00Z")
         val CHANNEL = ChannelConfig(comments = true, reader = READER)
         private val TOKENS = LedgerTokens(input = 900, output = 12, cacheRead = 0, cacheCreation = 0)

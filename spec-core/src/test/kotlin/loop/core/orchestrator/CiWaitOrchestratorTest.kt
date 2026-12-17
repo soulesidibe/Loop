@@ -615,6 +615,36 @@ class CiWaitOrchestratorTest {
         }
 
     @Test
+    fun `op-12 a red CI whose anchor fails to post keeps the failed runs, and the anchor a later tick posts says them`() =
+        runTest {
+            val setup = Setup(workflow(comments = AnchorFirstFixture.CHANNEL))
+            setup.remote.answers += red
+            val human = AnchorFirstFixture(setup.tracker, setup.waiting)
+            val anchorsPost = AnchorFirstFixture.failAnchors(setup.tracker)
+            val orchestrator =
+                orchestrator(
+                    setup.tracker,
+                    setup.remote,
+                    setup.waiting,
+                    setup.sink,
+                    setup.workflow,
+                    channel = human,
+                    commentReaderFor = human.reader,
+                )
+            tick(orchestrator)
+            tick(orchestrator, after = 30_000)
+
+            human.assertUnanchoredAtNotice(before = 1)
+            anchorsPost()
+            tick(orchestrator, after = 1_000)
+
+            assertContains(human.anchorText(), "Failed runs:\n- lint with ", message = "the anchor keeps the red checks")
+            human.approve(human.posted.last())
+            tick(orchestrator, after = 1_000)
+            assertEquals("octocat", (Wait.of(assertNotNull(setup.wait)) as Wait.Approval).approvedBy)
+        }
+
+    @Test
     fun `m4-32, after a red CI wait loop send-back sends the issue back with its pull request open, the next delivery updates it`() =
         runTest {
             val workflow =

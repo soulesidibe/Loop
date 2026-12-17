@@ -52,6 +52,7 @@ import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
+import java.io.IOException
 import java.nio.file.Files.createDirectories
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
@@ -329,6 +330,84 @@ class PullRequestDeliveryOrchestratorTest {
             orchestrator.tick()
             assertEquals("octocat", (Wait.of(waiting.records.values.single()) as Wait.Approval).approvedBy)
             orchestrator.tick()
+
+            assertEquals(listOf("id-t-1" to "review"), tracker.moves)
+        }
+
+    @Test
+    fun `op-12 a failed delivery whose anchor fails to post keeps the reason, and the anchor a later tick posts says it`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = FakeRemote().apply { pullRequestFailure = DeliveryError.Rejected("GitHub answered 403: Resource not accessible") }
+            val waiting = FakeWaitingIssues(approvedWait())
+            val human = AnchorFirstFixture(tracker, waiting)
+            val anchorsPost = AnchorFirstFixture.failAnchors(tracker)
+            val workflow = workflow(channel = AnchorFirstFixture.CHANNEL)
+            val orchestrator =
+                orchestrator(tracker, remote, waiting, FakeSink(), workflow, channel = human, commentReaderFor = human.reader)
+
+            orchestrator.tick()
+
+            human.assertUnanchoredAtNotice(before = 0)
+            anchorsPost()
+            advanceTimeBy(30_000)
+            orchestrator.tick()
+
+            assertContains(human.anchorText(), "GitHub answered 403: Resource not accessible", message = "the anchor keeps the reason")
+        }
+
+    @Test
+    fun `op-12 a store that fails after the anchor of a failed delivery was posted gets it posted once over several ticks`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = FakeRemote().apply { pullRequestFailure = DeliveryError.Rejected("GitHub answered 403: Resource not accessible") }
+            val waiting = FakeWaitingIssues(approvedWait()).apply { writeFailure = IOException("database is locked") }
+            val human = AnchorFirstFixture(tracker, waiting)
+            val workflow = workflow(channel = AnchorFirstFixture.CHANNEL)
+            val orchestrator =
+                orchestrator(tracker, remote, waiting, FakeSink(), workflow, channel = human, commentReaderFor = human.reader)
+
+            repeat(3) {
+                orchestrator.tick()
+                advanceTimeBy(30_000)
+            }
+
+            assertEquals(listOf("300"), human.posted, "the store kept the approved wait, and each fall back adopts the one anchor")
+
+            waiting.writeFailure = null
+            orchestrator.tick()
+            val wait = Wait.of(waiting.records.values.single()) as Wait.Approval
+            assertFalse(wait.approved)
+            assertEquals("300", wait.anchor?.id, "the wait is saved on the anchor posted first")
+            assertEquals(listOf("300"), human.posted)
+        }
+
+    @Test
+    fun `op-12 a restart after the anchor of a failed delivery was posted adopts it, and a reply written before the save counts`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = FakeRemote().apply { pullRequestFailure = DeliveryError.Rejected("GitHub answered 403: Resource not accessible") }
+            val waiting = FakeWaitingIssues(approvedWait()).apply { writeFailure = IOException("database is locked") }
+            val human = AnchorFirstFixture(tracker, waiting)
+            val workflow = workflow(channel = AnchorFirstFixture.CHANNEL)
+            orchestrator(tracker, remote, waiting, FakeSink(), workflow, channel = human, commentReaderFor = human.reader).tick()
+            assertEquals(listOf("300"), human.posted)
+            // Loop stops before the store took the wait; the operator answers the anchor GitHub already shows.
+            human.approve("300")
+            waiting.writeFailure = null
+
+            val restarted = orchestrator(tracker, remote, waiting, FakeSink(), workflow, channel = human, commentReaderFor = human.reader)
+            restarted.tick()
+
+            assertEquals(listOf("300"), human.posted, "the restarted Loop adopts the anchor, it posts no second one")
+            assertEquals("300", (Wait.of(waiting.records.values.single()) as Wait.Approval).anchor?.id)
+
+            remote.pullRequestFailure = null
+            advanceTimeBy(30_000)
+            restarted.tick()
+            assertEquals("octocat", (Wait.of(waiting.records.values.single()) as Wait.Approval).approvedBy)
+            advanceTimeBy(30_000)
+            restarted.tick()
 
             assertEquals(listOf("id-t-1" to "review"), tracker.moves)
         }

@@ -382,10 +382,12 @@ class RequestComments(
             val key = anchorKey(request)
             val found =
                 thread?.let { guarded { AnchorAdoption.find(it, key) } }?.getOrElse {
-                    return warn(
+                    val reason =
                         "cannot look for the comment of approval request ${request.id} of ${request.identifier} on its issue, " +
-                            "Loop tries again: ${describe(it)}",
-                    )
+                            "Loop tries again: ${describe(it)}"
+                    // Warned and recorded once per request, as a failed post is, not on every tick.
+                    if (request.id !in anchorFailed) warn(reason)
+                    return failOnce(request, reason)
                 }
             if (found != null) return withContext(NonCancellable) { recordAnchor(request, found) }
             val text = AnchorAdoption.text(redact(anchorText(request, approvers(request.issueId))).trim(), key)
@@ -393,20 +395,25 @@ class RequestComments(
             val comment = posted.getOrNull()
             // op-11: a posted anchor is recorded even when the caller is cancelled now, so no tick posts it a second time.
             if (comment != null) return withContext(NonCancellable) { recordAnchor(request, comment) }
-            if (request.id in anchorFailed) return
-            val reason = posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment"
-            val data = mapOf(Tracker.REASON to redact(reason).take(REASON_MAX), Comments.REQUEST to request.id)
-            // op-11: a failure the store did not keep is recorded again on the next try.
-            guarded { record(request, CommentAnchorFailed, data) }
-                .onSuccess { anchorFailed += request.id }
-                .onFailure {
-                    warn(
-                        "cannot record the failed comment of approval request ${request.id} of ${request.identifier}: ${describe(it)}",
-                    )
-                }
+            failOnce(request, posted.exceptionOrNull()?.let(::describe) ?: "the tracker gave no id for the comment")
         } finally {
             anchoring -= request.id
         }
+    }
+
+    /** Records `comment_anchor_failed` of [request] for [reason], the first time only (op-04, op-12). */
+    private suspend fun failOnce(
+        request: ApprovalRequest,
+        reason: String,
+    ) {
+        if (request.id in anchorFailed) return
+        val data = mapOf(Tracker.REASON to redact(reason).take(REASON_MAX), Comments.REQUEST to request.id)
+        // op-11: a failure the store did not keep is recorded again on the next try.
+        guarded { record(request, CommentAnchorFailed, data) }
+            .onSuccess { anchorFailed += request.id }
+            .onFailure {
+                warn("cannot record the failed comment of approval request ${request.id} of ${request.identifier}: ${describe(it)}")
+            }
     }
 
     /**

@@ -20,9 +20,10 @@ object AnchorAdoption {
 
     /**
      * The anchor of [key] Loop posted on [thread], oldest first, null when there is none. Only a comment that ends with the
-     * marker of that key, unedited and written by Loop counts: by the token's owner, or by a GitHub App, whose login ends
-     * with `[bot]` and is no person's, when the tracker posts as one. So a stranger who writes the marker on the thread
-     * is never adopted. A failure when the thread or the token's owner cannot be read: the caller posts nothing then.
+     * marker of that key, unedited and written by Loop counts: by [CommentThread.author], the token's owner, or the
+     * tracker's own GitHub App when it posts as one, never another App. So a stranger, or another bot, who writes the
+     * marker on the thread is never adopted. A failure when the thread or Loop's login cannot be read: the caller posts
+     * nothing then.
      */
     suspend fun find(
         thread: CommentThread,
@@ -31,15 +32,10 @@ object AnchorAdoption {
         val comments = thread.comments().getOrElse { return Result.failure(it) }
         val keyed = comments.filter { !it.edited && LoopMarker.anchorOf(it.text) == key }
         if (keyed.isEmpty()) return Result.success(null)
-        val owner = if (thread.postsAsBot) null else thread.tokenOwner().getOrElse { return Result.failure(it) }
-        val found =
-            keyed.firstOrNull {
-                owner?.let { login -> it.author.equals(login, ignoreCase = true) } ?: it.author.endsWith(BOT_SUFFIX, ignoreCase = true)
-            } ?: return Result.success(null)
+        val author = thread.author().getOrElse { return Result.failure(it) }
+        val found = keyed.firstOrNull { it.author.equals(author, ignoreCase = true) } ?: return Result.success(null)
         return Result.success(PostedComment(found.id, found.createdAt))
     }
-
-    private const val BOT_SUFFIX = "[bot]"
 }
 
 /**
