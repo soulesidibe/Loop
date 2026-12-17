@@ -1094,6 +1094,13 @@ class Orchestrator(
     private val settledEarly = mutableSetOf<String>()
 
     /**
+     * Issue ids whose attempt ended since this tick polled the trackers: the poll read them while they ran, so their
+     * state in it is stale, still active after the agent handed the issue off. They are not dispatched from that read;
+     * the next poll reads them again.
+     */
+    private val endedSincePoll = mutableSetOf<String>()
+
+    /**
      * True when the merge waits still hold in memory a CI poll or an early conflict check of the issue [issueId]
      * (bl-182), for tests: a wait that ended holds neither.
      */
@@ -1139,6 +1146,7 @@ class Orchestrator(
         // bl-188: a reload that raised the build capacity starts the queued builds it now has room for.
         buildGate.admit()
         // m4-13: each tracker polled with its own active states; one that fails is skipped this tick, the others go on.
+        endedSincePoll.clear()
         val polled = trackers.poll(effective.trackers)
         polled.failures.forEach { (id, error) ->
             log.log(LogLevel.ERROR, "poll", LogOutcome.FAILED, pollContext, fields = mapOf("tracker" to id), reason = error.describe())
@@ -1195,6 +1203,7 @@ class Orchestrator(
                         !waits.isBusy(it.id) &&
                         it.id !in delivered &&
                         it.id !in settledEarly &&
+                        it.id !in endedSincePoll &&
                         !retries.isWaiting(it.id, now)
                 },
             )
@@ -1666,6 +1675,7 @@ class Orchestrator(
         executions -= issue.id
         running -= issue.id
         claimed -= issue.id
+        endedSincePoll += issue.id
         attemptEnded.trySend(Unit)
     }
 

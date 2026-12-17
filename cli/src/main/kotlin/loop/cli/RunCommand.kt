@@ -54,6 +54,7 @@ import loop.core.log.KeyValueLog
 import loop.core.log.LogContext
 import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
+import loop.core.operator.OperatorView
 import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.Orchestrator
 import loop.core.orchestrator.TickResult
@@ -82,6 +83,8 @@ import loop.runner.process.DenyMatcher
 import loop.runner.process.agentEnvironment
 import loop.store.GzipAttemptRecords
 import loop.tracker.github.GitHubClients
+import loop.tracker.github.GitHubTransport
+import loop.tracker.github.JdkGitHubTransport
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -216,8 +219,15 @@ class RunCommand(
         val trackersAt = AtomicReference(workflow.trackers)
         // m4-48 (bl-50): one GitHub client per API origin and token for the life of the run, shared by the trackers and
         // pull request delivery, the CI wait's polls included, so a request one of them spends holds the others. op-07: the
-        // redactor learns each installation token a GitHub App gets before it is used.
-        val gitHub = GitHubClients(onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) })
+        // redactor learns each installation token a GitHub App gets before it is used; op-14: and forgets each one once
+        // it ended, so a run of weeks does not keep one per hour, and both logs, the one `loop log` prints included, show
+        // each call sent again with a new token after GitHub refused one. The human log is built further down.
+        val humanNotes = AtomicReference<HumanLog?>(null)
+        val gitHub =
+            gitHubClients(redactor) { line ->
+                log.log(LogLevel.WARN, GITHUB_APP_TOKEN_EVENT, LogOutcome.ROTATED, context, reason = line)
+                humanNotes.get()?.note(line)
+            }
         val tracker =
             project.trackerPoll(
                 onWarning = { warning -> log.log(LogLevel.WARN, "tracker", LogOutcome.FAILED, context, reason = warning.trimEnd('.')) },
@@ -307,6 +317,7 @@ class RunCommand(
                 )
             }
         val humanLog = HumanLog(humanLogFile, clock, redactor, base = workflow.path.parent, names = project.ids::name)
+        humanNotes.set(humanLog)
         // m4-09, bl-156: an idle sleep assertion held while an attempt, a verification or a merge check runs.
         val keepAwake = KeepAwake(host.awakeLauncher, log, context)
         // m2-19: the ledger line of each turn, in a file of its own like the human log; a failed write warns once.
@@ -720,7 +731,23 @@ class RunCommand(
                                 approvals.settleStopped(projectId)
                                 // m1-16, spec 8.6: the workspaces of terminal issues go before the first tick, in both modes.
                                 orchestrator.removeTerminalWorkspaces()
-                                withResourceTicks(resourceGrants, resourcesAt::get, log, context) {
+                                // op-15: the status snapshot `loop status --line` prints without opening the store.
+                                val snapshots =
+                                    StatusSnapshotWriter(
+                                        file = runFiles.statusFile,
+                                        runId = runId.value,
+                                        clock = clock,
+                                        redact = redactor::redact,
+                                        counts = {
+                                            val budgets = guardWorkflow.get().config.budgets
+                                            OperatorView(StoreReads(store), projectId, project.ids, runId, budgets, null, clock = clock)
+                                                .lineCounts()
+                                        },
+                                        onFailure = { reason ->
+                                            log.log(LogLevel.WARN, "status", LogOutcome.FAILED, context, reason = reason)
+                                        },
+                                    )
+                                withResourceTicks(resourceGrants, resourcesAt::get, log, context, snapshots) {
                                     if (once) {
                                         broken = printSummary(orchestrator.tick(), redactor)
                                     } else {
@@ -780,15 +807,24 @@ class RunCommand(
      * took with `request_resource` is prepared, and one it released is given back and granted to the next in its
      * queue, while its turn goes on. A tick reads the store only while the workflow declares resources. A failed tick
      * logs a warning and the next one tries again. The ticks stop when [block] returns or is canceled, and the grants
-     * close, which interrupts the provider calls still in flight.
+     * close, which interrupts the provider calls still in flight. Since op-15 the status snapshot ticks beside them, every
+     * [StatusSnapshots.TICK], and stops with them.
      */
     private suspend fun withResourceTicks(
         grants: ResourceGrants,
         resources: () -> List<ResourceDeclaration>,
         log: KeyValueLog,
         context: LogContext,
+        snapshots: StatusSnapshotWriter,
         block: suspend () -> Unit,
     ) = coroutineScope {
+        val statusTicks =
+            launch {
+                while (true) {
+                    snapshots.tick()
+                    delay(StatusSnapshots.TICK)
+                }
+            }
         val ticks =
             launch {
                 while (true) {
@@ -804,6 +840,7 @@ class RunCommand(
             block()
         } finally {
             ticks.cancel()
+            statusTicks.cancel()
             // bl-208: the provider calls the ticks started in the background stop with the run.
             grants.close()
         }
@@ -996,9 +1033,6 @@ class RunCommand(
         /** m4-25: how often `loop run` prepares and gives back the resources of its attempts. */
         const val RESOURCE_TICK_MS = 500L
         const val CONTEXT_OCCUPANCY = "context_occupancy"
-
-        /** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
-        const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
     }
 }
 
@@ -1019,4 +1053,29 @@ internal fun attemptAuditsOf(
         networkAudited = networkAudited,
         reviewedOpen = reviewedOpen,
         guards = guards,
+    )
+
+/** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
+private const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
+
+/** op-14: the log event of a call sent again with a new installation token after GitHub refused one. */
+private const val GITHUB_APP_TOKEN_EVENT = "github_app_token"
+
+/**
+ * The GitHub clients of a run (m4-48): [redactor] learns each installation token a GitHub App gets before it is
+ * used (op-07), and forgets each one once it ended, so it holds only the live ones, never one per hour (op-14).
+ * [onRetry] gets one line each time a call is sent again with a new token after GitHub refused one (op-14).
+ */
+internal fun gitHubClients(
+    redactor: SecretRedactor,
+    transport: GitHubTransport = JdkGitHubTransport(),
+    clock: Clock = Clock.System,
+    onRetry: (String) -> Unit = {},
+): GitHubClients =
+    GitHubClients(
+        transport,
+        clock,
+        onToken = { token -> redactor.learn(mapOf(GITHUB_APP_TOKEN to token)) },
+        onRetired = { token -> redactor.forget(mapOf(GITHUB_APP_TOKEN to token)) },
+        onRetry = onRetry,
     )

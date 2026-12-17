@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -211,6 +212,46 @@ class OrchestratorDispatchTest {
             runCurrent()
 
             assertEquals(setOf("m1-02", "m1-03"), gated.inFlight)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `an issue whose attempt ended after the poll read it is not dispatched again from that read`() =
+        runTest {
+            // Regression of a flake of MachineLimitsCommandTest: an issue ran twice and the next one never.
+            val gated = GatedRunner()
+            val tracker = FakeTracker(listOf(issue("m1-01"), issue("m1-02")))
+            // Each agent waits for its gate, then hands its issue off with `loop tool move review`, as a real one does.
+            val runner =
+                FakeRunner { ctx, _ ->
+                    flow {
+                        emit(RunnerEvent.SessionStarted(SESSION, threadId = "th1", turnId = TURN))
+                        gated.gate(ctx.issue.identifier).await()
+                        ToolRequestQueue(Path.of(checkNotNull(ctx.env["LOOP_TOOL_CONFIG"])).parent, nowMillis = { 1_000L })
+                            .enqueue(ToolRequest.Move("review"))
+                        emit(RunnerEvent.TurnCompleted(SESSION, TURN, exitCode = 0))
+                    }
+                }
+            val orchestrator = orchestrator(tracker, runner, workflow = workflow(AgentConfig(maxConcurrentAgents = 1)))
+            val job = launch { orchestrator.runUntilCancelled() }
+            runCurrent()
+            assertEquals(listOf("m1-01"), runner.calls.map { it.first.issue.identifier })
+
+            // The next poll reads m1-01 still todo. Before that poll dispatches, its agent hands it off and the attempt
+            // ends, its slot and claim released.
+            var raced = false
+            tracker.afterFetch = {
+                tracker.afterFetch = {}
+                raced = true
+                gated.gate("m1-01").complete(Unit)
+                delay(500)
+            }
+            advanceTimeBy(2_000)
+            runCurrent()
+
+            assertTrue(raced, "the poll ran while m1-01 ran")
+            assertEquals("review", tracker.issues[0].state)
+            assertEquals(listOf("m1-01", "m1-02"), runner.calls.map { it.first.issue.identifier })
             job.cancelAndJoin()
         }
 
