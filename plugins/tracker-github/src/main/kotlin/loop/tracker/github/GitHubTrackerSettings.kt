@@ -1,5 +1,6 @@
 package loop.tracker.github
 
+import loop.api.PluginProfile
 import loop.api.ProfileType
 import java.net.URI
 import java.net.URISyntaxException
@@ -103,6 +104,7 @@ data class GitHubTrackerSettings(
          * op-07: the GitHub App of `app_client_id` and `app_private_key`, null when neither is written. Both are needed,
          * and `token` is refused beside them, so it is clear which identity Loop posts as. The key is a literal or a
          * whole `$NAME`, like `token`, and must hold an RSA private key, see [GitHubAppKey.parse].
+         * Loop-493: a key a load with deferred secrets left unread reads as [GitHubAppKey.DEFERRED].
          */
         private fun app(
             provider: Map<String, Any?>,
@@ -143,8 +145,9 @@ data class GitHubTrackerSettings(
                     }
                     resolved
                 }
+            // Loop-493: a key a load with deferred secrets left unread comes as the stand in, which is no RSA key.
             val key =
-                GitHubAppKey.parse(text)
+                (if (text == PluginProfile.DEFERRED_SECRET) GitHubAppKey.DEFERRED else GitHubAppKey.parse(text))
                     ?: throw GitHubConfigError.Invalid(
                         "tracker.provider.$APP_PRIVATE_KEY " + (name?.let { "uses \$$it, which " } ?: "") +
                             "holds no RSA private key, give the key GitHub made for the App",
