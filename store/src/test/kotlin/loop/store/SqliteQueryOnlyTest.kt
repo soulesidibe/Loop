@@ -52,6 +52,28 @@ class SqliteQueryOnlyTest {
         }
 
     @Test
+    fun `op-17 a reader attaches no other database, as a query does`() {
+        open().close()
+
+        SqliteEventStore.openReadOnly(home, Redactor.NONE).getOrThrow().use { store -> assertEquals(0, store.attachedLimit()) }
+    }
+
+    @Test
+    fun `op-17 the projects of the store are every project with a row, each once, in id order`() =
+        runTest {
+            val other = ProjectId("0000000000000000")
+            open().use { store ->
+                store.record(event).getOrThrow()
+                store.record(event.copy(issueId = "t-2")).getOrThrow()
+                store.record(event.copy(projectId = other)).getOrThrow()
+            }
+
+            SqliteEventStore.openReadOnly(home, Redactor.NONE).getOrThrow().use { store ->
+                assertEquals(listOf(other, project), store.projectIds().getOrThrow())
+            }
+        }
+
+    @Test
     fun `a missing store is refused and never created`() {
         val failure = SqliteEventStore.openReadOnly(home, Redactor.NONE).exceptionOrNull()
 

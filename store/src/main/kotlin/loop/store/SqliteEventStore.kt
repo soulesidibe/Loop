@@ -45,6 +45,8 @@ import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
 import org.sqlite.SQLiteConfig
+import org.sqlite.SQLiteConnection
+import org.sqlite.SQLiteLimits
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
@@ -897,6 +899,25 @@ class SqliteEventStore private constructor(
             }
         }
 
+    /**
+     * Every project this store holds a row of (op-17), events, waits, parks or ledger rows, in id order, for the machine
+     * wide view of `loop status --line --all` and `loop operator mcp --all`. It only reads.
+     */
+    suspend fun projectIds(): Result<List<ProjectId>> =
+        withContext(Dispatchers.IO) {
+            sql {
+                synchronized(connection) {
+                    connection.prepareStatement(SELECT_PROJECT_IDS).use { st ->
+                        st.executeQuery().use { rs -> buildList { while (rs.next()) add(ProjectId(rs.getString(1))) } }
+                    }
+                }
+            }
+        }
+
+    /** The limit on attached databases of this store's connection (op-17): 0 for a reader, so it can attach no other file. */
+    internal fun attachedLimit(): Int =
+        synchronized(connection) { (connection as SQLiteConnection).database.limit(SQLiteLimits.SQLITE_LIMIT_ATTACHED.id, -1) }
+
     override suspend fun resourceLockRows(): Result<ResourceLockRows> =
         withContext(Dispatchers.IO) {
             sql { synchronized(connection) { selectResourceRows() } }
@@ -1224,6 +1245,9 @@ class SqliteEventStore private constructor(
         private const val DELETE_SLOT = "DELETE FROM machine_slots WHERE project_id = ? AND holder = ?"
         private const val SELECT_MACHINE_ATTEMPTS_SINCE =
             "SELECT $ATTEMPT_COLUMNS, attempt_number, human_touches FROM attempts WHERE finished_at >= ? ORDER BY seq"
+        private const val SELECT_PROJECT_IDS =
+            "SELECT project_id FROM events UNION SELECT project_id FROM waiting_issues UNION SELECT project_id FROM parked_issues " +
+                "UNION SELECT project_id FROM attempts ORDER BY 1"
         private const val RESOURCE_LOCK_COLUMNS =
             "kind, resource_id, project_id, issue_id, identifier, attempt_id, granted_at, prepared, " +
                 "prepare_error, answered, release_requested_at"
@@ -1512,6 +1536,8 @@ class SqliteEventStore private constructor(
                     }
                 val connection = DriverManager.getConnection("jdbc:sqlite:$file", config.toProperties())
                 try {
+                    // op-17: as StoreQuery.open, a reader attaches no other database file.
+                    (connection as SQLiteConnection).setLimit(SQLiteLimits.SQLITE_LIMIT_ATTACHED, 0)
                     connection.createStatement().use { it.execute("PRAGMA query_only = 1") }
                     val version = checkedVersion(connection)
                     check(version == SCHEMA_VERSION) {
