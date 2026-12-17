@@ -74,7 +74,9 @@ class StatusCommand(
     ).flag()
     private val all by option(
         "--all",
-        help = "With --line, one line over every project under LOOP_HOME, reading no workflow",
+        help =
+            "With --line, one line over every active project under LOOP_HOME, each with a live run, an event in the last 7 days " +
+                "or something waiting, reading no workflow",
     ).flag()
 
     override fun help(context: Context): String = "Print what the project's run is doing: running, retrying, waiting and parked issues"
@@ -210,7 +212,8 @@ class StatusCommand(
     /**
      * `loop status --line` (op-06): the one line of [OperatorView.line] for the Claude Code status line, as `Loop: 1
      * running, 2 waiting for you, $0.25 of $2.00 today`. It reads the store read only, like `loop operator mcp`: a
-     * missing store, or one of an older schema, fails with exit 3 and is not created. It reads no tracker and no machine
+     * missing store is not created and the line is the empty one, `Loop: no run, 0 waiting for you, $0.00 today` (op-17),
+     * and a store of an older schema fails with exit 3. It reads no tracker and no machine
      * config, and, like `loop status`, has no attempt guard. Since op-15, while a run is live and its status snapshot
      * is of that run and fresh ([StatusSnapshots.fresh]), the line is the snapshot's and the store is not opened.
      */
@@ -229,10 +232,16 @@ class StatusCommand(
             echo(redact(line))
             return
         }
-        val store = project.readOnlyStore().getOrElse { fail(it.sentence(), EXIT_STORE) }
+        // op-17: before any run there is no store, and the line is the empty one, as the MCP server answers.
+        val store =
+            project.readOnlyStore().getOrElse {
+                if (it.cause !is StoreError.NotCreated) fail(it.sentence(), EXIT_STORE)
+                null
+            }
         val read =
-            store.use {
-                val view = OperatorView(StoreReads(store), project.projectId, project.ids, live, project.workflow.config.budgets, null)
+            (store ?: AutoCloseable {}).use {
+                val reads = store?.let(::StoreReads) ?: NoStoreReads
+                val view = OperatorView(reads, project.projectId, project.ids, live, project.workflow.config.budgets, null)
                 runBlocking { view.line() }
             }
         echo(redact(read.getOrElse { fail("cannot read the store at ${project.storeFile}: ${it.sentence()}", EXIT_STORE) }))
@@ -240,21 +249,28 @@ class StatusCommand(
 
     /**
      * `loop status --line --all` (op-17): one line over every project under `LOOP_HOME`, [MachineView.line], as `Loop, 2
-     * projects: 1 running, 2 waiting for you, $0.25 of $2.00 today`, the spend held against the machine's day budget. It
-     * reads no `WORKFLOW.md` and opens the store read only: a missing store fails with exit 3, as `--line` does.
+     * active projects: 1 running, 2 waiting for you, $0.25 of $2.00 today`, the spend held against the machine's day
+     * budget. A project counts when it has a live run, an event in the last 7 days, or something waiting
+     * ([MachineView.COUNTED]). It reads no `WORKFLOW.md` and opens the store read only: a missing store is not created
+     * and only live runs count, as `--line` and `loop operator mcp --all` do.
      */
     private fun machineLine() {
         if (liveRuns || fullIds || workflowPath != null) {
             throw UsageError("--line --all takes no workflow, no --live-runs and no --full-ids, it reads every project under LOOP_HOME")
         }
         val redactor = SecretRedactor().also { it.learn(keychainSecrets(host.keychain)) }
-        val store = machineReadOnlyStore(host.loopHome).getOrElse { fail(redactor.redact(it.sentence()), EXIT_STORE) }
+        // op-17: before any run there is no store, and the line counts the live runs only, as the MCP server does.
+        val store =
+            machineReadOnlyStore(host.loopHome).getOrElse {
+                if (it.cause !is StoreError.NotCreated) fail(redactor.redact(it.sentence()), EXIT_STORE)
+                null
+            }
         val read =
-            store.use {
+            (store ?: AutoCloseable {}).use {
                 runBlocking {
                     val (limits, error) = readMachineLimits(host.loopHome)
                     machineProjects(host.loopHome, store).mapCatching { projects ->
-                        MachineView(StoreReads(store), projects, limits, error, redactor).line().getOrThrow()
+                        MachineView(store?.let(::StoreReads) ?: NoStoreReads, projects, limits, error, redactor).line().getOrThrow()
                     }
                 }
             }

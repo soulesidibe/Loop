@@ -128,7 +128,7 @@ class MachineView(
      * The machine wide line of `loop status --line --all`, as `Loop, 2 active projects: 1 running, 3 waiting for you,
      * $0.75 of $5.00 today`: the attempts every live run runs, what waits for the operator in every project, and what
      * every project spent in the last 24 hours, against the machine's `per_day_usd` when it sets one. The projects are
-     * those the caller gave, the active ones of [ACTIVE_WINDOW].
+     * those the caller gave, the active ones as [COUNTED] says.
      */
     suspend fun line(): Result<String> = lineCounts().map { it.line("Loop, ${plural(projects.size)}") }
 
@@ -197,13 +197,14 @@ class MachineView(
     companion object {
         /**
          * How far back an event makes a project active (op-17). The machine wide views count only the active projects,
-         * each with a live run or with an event in this window, so a project long gone, such as a removed worktree, is
-         * not counted and neither are its old waits.
+         * each with a live run, an event in this window, or something waiting for its owner however old, so a project
+         * long gone with nothing waiting, such as a removed worktree, is not counted.
          */
         val ACTIVE_WINDOW: Duration = 7.days
 
         /** Which projects the machine wide views count, as `projects` says it. */
-        const val COUNTED = "the active projects: each with a live run, or with an event in the last 7 days"
+        const val COUNTED =
+            "the active projects: each with a live run, an event in the last 7 days, or something waiting, an open wait or a parked issue"
 
         /** No project has this id: the view that reads only the machine's spend reads no project's rows. */
         private const val MACHINE = "machine"

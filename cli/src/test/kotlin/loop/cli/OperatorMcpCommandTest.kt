@@ -285,8 +285,7 @@ class OperatorMcpCommandTest {
 
     @Test
     fun `op-17 --all serves every project under LOOP_HOME, summed or one by one, and the store is unchanged`() {
-        // A project with neither a live run nor an event in the last 7 days is not counted, nor is its old wait.
-        // Recorded first, as Loop records events in time order.
+        // A project quiet for 30 days with a wait still open counts, with its wait; one with nothing waiting does not.
         OtherProject.seedStale(fixture)
         seed()
         OtherProject.seed(fixture)
@@ -303,6 +302,8 @@ class OperatorMcpCommandTest {
                     call(6, "waits", """{"project":"other"}"""),
                     call(7, "issue_timeline", """{"project":"other","issue":"o-1"}"""),
                     call(8, "status", """{"project":"nope"}"""),
+                    call(9, "waits", """{"project":"stale"}"""),
+                    call(10, "status", """{"project":"gone"}"""),
                     args = listOf("--all"),
                 )
             } finally {
@@ -332,15 +333,15 @@ class OperatorMcpCommandTest {
                 .jsonArray
                 .map { it.jsonObject }
         assertEquals(
-            listOf(OtherProject.ID.value, project.value).sorted(),
+            listOf(OtherProject.ID.value, OtherProject.STALE.value, project.value).sorted(),
             projects.map { it.getValue("project").jsonPrimitive.content },
         )
 
-        // t-4 and o-1 run; t-2, the request of t-4 and o-2 wait for you.
+        // t-4 and o-1 run; t-2, the request of t-4, o-2 and s-2 wait for you.
         val status = replies.getValue(4).also { assertTrue(!it.isError(), it.toString()) }.answer()
         assertEquals(2, status.getValue("running").jsonPrimitive.int)
-        assertEquals(3, status.getValue("waiting_for_you").jsonPrimitive.int)
-        assertEquals(2, status.getValue("projects").jsonArray.size)
+        assertEquals(4, status.getValue("waiting_for_you").jsonPrimitive.int)
+        assertEquals(3, status.getValue("projects").jsonArray.size)
 
         // 50 cents in this project and 25 in the other, both counted by the machine.
         val spend = replies.getValue(5).answer()
@@ -355,7 +356,7 @@ class OperatorMcpCommandTest {
                         .getValue("usd")
                         .jsonPrimitive.content
             }
-        assertEquals(mapOf(project.value to "0.5", OtherProject.ID.value to "0.25"), byProject)
+        assertEquals(mapOf(project.value to "0.5", OtherProject.ID.value to "0.25", OtherProject.STALE.value to "0.0"), byProject)
         assertEquals(
             "0.75",
             spend
@@ -381,6 +382,9 @@ class OperatorMcpCommandTest {
         )
 
         assertTrue(replies.getValue(8).isError(), replies.toString())
+        val staleWaits = replies.getValue(9).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(listOf("default:s-2"), staleWaits.issues("waits"))
+        assertTrue(replies.getValue(10).isError(), "a project with nothing waiting and no recent event is not counted")
         assertEquals(before, dump(), "loop operator mcp --all wrote to the store")
     }
 
@@ -395,7 +399,7 @@ class OperatorMcpCommandTest {
         val projects = replies.getValue(2).also { assertTrue(!it.isError(), it.toString()) }.answer()
         assertEquals(0, projects.getValue("projects").jsonArray.size)
         assertEquals(
-            "the active projects: each with a live run, or with an event in the last 7 days",
+            "the active projects: each with a live run, an event in the last 7 days, or something waiting, an open wait or a parked issue",
             projects.getValue("counted").jsonPrimitive.content,
         )
         val status = replies.getValue(3).also { assertTrue(!it.isError(), it.toString()) }.answer()

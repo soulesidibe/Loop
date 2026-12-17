@@ -135,16 +135,15 @@ class StatusLineCommandTest {
     }
 
     @Test
-    fun `a missing store fails with exit 3 and is not created`() {
+    fun `op-17 a missing store gives the empty line with exit 0 and is not created`() {
         fixture.writeWorkflow()
         val storeFile = fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)
         assertFalse(Files.exists(storeFile))
 
         val result = fixture.inProcess("status", "--line", fixture.workflow.toString())
 
-        assertEquals(3, result.exitCode, result.toString())
-        assertEquals("", result.stdout, result.toString())
-        assertTrue(result.stderr.startsWith("loop status: cannot open the store at $storeFile"), result.toString())
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("Loop: no run, 0 waiting for you, \$0.00 today", result.stdout.trimEnd(), result.toString())
         assertFalse(Files.exists(storeFile), "loop status --line created the store")
     }
 
@@ -162,8 +161,7 @@ class StatusLineCommandTest {
 
     @Test
     fun `op-17 --all sums what runs, what waits for you and the spend of every project under LOOP_HOME, reading no workflow`() {
-        // A project with neither a live run nor an event in the last 7 days is not counted, nor is its old wait.
-        // Recorded first, as Loop records events in time order.
+        // A project quiet for 30 days with a wait still open counts, with its wait; one with nothing waiting does not.
         OtherProject.seedStale(fixture)
         seed()
         OtherProject.seed(fixture)
@@ -174,8 +172,8 @@ class StatusLineCommandTest {
             val result = fixture.inProcess("status", "--line", "--all")
 
             assertEquals(0, result.exitCode, result.toString())
-            // t-4 and o-1 run; t-2, the request of t-4 and o-2 wait for you; 50 and 25 cents were spent.
-            assertEquals("Loop, 2 active projects: 2 running, 3 waiting for you, \$0.75 today", result.stdout.trimEnd(), result.toString())
+            // t-4 and o-1 run; t-2, the request of t-4, o-2 and s-2 wait for you; 50 and 25 cents were spent.
+            assertEquals("Loop, 3 active projects: 2 running, 4 waiting for you, \$0.75 today", result.stdout.trimEnd(), result.toString())
         } finally {
             other.release()
             ours.release()
@@ -188,15 +186,15 @@ class StatusLineCommandTest {
             .toFile()
             .writeText("machine:\n  per_day_usd: 5\n")
         val idle = fixture.inProcess("status", "--line", "--all")
-        assertEquals("Loop, 2 active projects: no run, 3 waiting for you, \$0.75 of \$5.00 today", idle.stdout.trimEnd(), idle.toString())
+        assertEquals("Loop, 3 active projects: no run, 4 waiting for you, \$0.75 of \$5.00 today", idle.stdout.trimEnd(), idle.toString())
     }
 
     @Test
-    fun `op-17 --all on a Loop home with no store fails with exit 3 and creates nothing`() {
+    fun `op-17 --all on a Loop home with no store gives the empty line with exit 0 and creates nothing`() {
         val result = fixture.inProcess("status", "--line", "--all")
 
-        assertEquals(3, result.exitCode, result.toString())
-        assertTrue(result.stderr.startsWith("loop status: cannot open the store at "), result.toString())
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("Loop, 0 active projects: no run, 0 waiting for you, \$0.00 today", result.stdout.trimEnd(), result.toString())
         assertFalse(Files.exists(fixture.loopHome.resolve(SqliteEventStore.FILE_NAME)), "loop status --line --all created the store")
     }
 

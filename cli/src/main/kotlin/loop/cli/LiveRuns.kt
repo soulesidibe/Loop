@@ -89,11 +89,12 @@ internal fun scanLiveRuns(
 
 /**
  * Whether a run of any project under [loopHome] is live by its run file (op-17), looked at with no lock and no change.
- * A run file that does not read counts as live, as a run writes its record. A run folder that cannot be listed does not.
+ * A run file that does not read is read once more, as a run may be writing its record, then counts as no run, so a
+ * corrupt run file never keeps a reader waiting. A run folder that cannot be listed counts as no run either.
  */
 internal fun anyRunLive(loopHome: Path): Boolean =
     try {
-        RunFiles.all(loopHome).any { it.peek(retry = false).let { peek -> peek is RunFiles.Peek.Live || peek is RunFiles.Peek.Unreadable } }
+        RunFiles.all(loopHome).any { it.peek() is RunFiles.Peek.Live }
     } catch (e: IOException) {
         false
     } catch (e: UncheckedIOException) {
