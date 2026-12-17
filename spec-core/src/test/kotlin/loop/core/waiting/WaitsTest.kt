@@ -19,6 +19,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /** bl-79: the waits of a project, their typed records and their transitions, against an in-memory store. */
@@ -246,9 +247,14 @@ class WaitsTest {
         assertEquals(later, refused.since)
         assertFalse(refused.approved)
         assertEquals(
-            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e"),
+            approvalData - "approved_by" - "approved_at" + ("fingerprint" to "git:head2:e:e") + (WaitKeys.ANCHOR_ROUND to "1") +
+                // op-12: the anchor's key comes from the merge wait's start, so a merge refused again gives the same key.
+                (WaitKeys.ANCHOR_KEY to Wait.approvalAnchorKey(merge.since, 1)),
             refused.toRecord().data,
         )
+        assertEquals(merge.refused(later + 1.minutes).anchorKey, refused.anchorKey)
+        // A later fall back of the approval wait drops that key: its own start and the next round.
+        assertEquals(Wait.approvalAnchorKey(later, 2), refused.unapproved("again").anchorKey)
     }
 
     @Test
@@ -265,7 +271,13 @@ class WaitsTest {
     fun `an approval wait keeps a commented pull request and loses its approval`() {
         val approval = assertIs<Wait.Approval>(Wait.of(record(WaitReason.Approval, approvalData - "pull_request")))
         assertEquals(approvalData, approval.commented("https://github.com/acme/widgets/pull/7").toRecord().data)
-        assertEquals(approvalData - "approved_by" - "approved_at" - "pull_request", approval.unapproved().toRecord().data)
+        // op-12: each fall back is a new round, so its anchor has a key of its own.
+        assertEquals(
+            approvalData - "approved_by" - "approved_at" - "pull_request" + (WaitKeys.ANCHOR_ROUND to "1"),
+            approval.unapproved().toRecord().data,
+        )
+        val again = approval.unapproved().unapproved()
+        assertEquals("2", again.toRecord().data[WaitKeys.ANCHOR_ROUND])
         assertFalse(approval.unapproved().approved)
     }
 

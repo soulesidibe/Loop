@@ -23,12 +23,14 @@ import loop.api.ActionsRuns
 import loop.api.AttemptId
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.HumanChannel
 import loop.api.MergeMethod
 import loop.api.ProjectId
 import loop.api.PullRequest
 import loop.api.PullRequestState
 import loop.api.RecordedEvent
 import loop.api.Redactor
+import loop.api.RiskReviewer
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
@@ -50,6 +52,7 @@ import loop.core.verify.WorkspaceGit
 import loop.core.waiting.Wait
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
@@ -156,11 +159,13 @@ class CiWaitOrchestratorTest {
     private fun workflow(
         merge: MergeConfig = actions,
         maxConcurrentAgents: Int = 10,
+        comments: ChannelConfig = ChannelConfig(),
     ): WorkflowFile =
         WorkflowFile(
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1, maxConcurrentAgents = maxConcurrentAgents),
+                    channel = comments,
                     kinds =
                         KindsConfig(
                             KindConfig(
@@ -360,6 +365,8 @@ class CiWaitOrchestratorTest {
         workflow: WorkflowFile = workflow(),
         runner: FakeRunner = FakeRunner(),
         pausedBefore: RecordedEvent? = null,
+        channel: HumanChannel = HumanChannel.NONE,
+        commentReaderFor: (WorkflowFile, String) -> RiskReviewer? = { _, _ -> null },
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -387,6 +394,8 @@ class CiWaitOrchestratorTest {
             workspaceGit = workspaceGit,
             queuePausedBefore = { pausedBefore },
             audits = AttemptAudits.ofEmptyHome(),
+            channel = channel,
+            commentReaderFor = commentReaderFor,
         )
     }
 
@@ -564,6 +573,75 @@ class CiWaitOrchestratorTest {
                     .state,
             )
             assertEquals(emptyList(), setup.tracker.moves, "no dispatch, the issue is not moved")
+        }
+
+    @Test
+    fun `op-12 a red CI posts the wait's anchor before the notice, and a reply right after it approves`() =
+        runTest {
+            val setup = Setup(workflow(comments = AnchorFirstFixture.CHANNEL))
+            setup.remote.answers += red
+            val human = AnchorFirstFixture(setup.tracker, setup.waiting)
+            val orchestrator =
+                orchestrator(
+                    setup.tracker,
+                    setup.remote,
+                    setup.waiting,
+                    setup.sink,
+                    setup.workflow,
+                    channel = human,
+                    commentReaderFor = human.reader,
+                )
+            tick(orchestrator)
+
+            tick(orchestrator, after = 30_000)
+
+            // The comment of the pull request, then the failed runs, which are the anchor, no third comment.
+            val anchor = human.assertAnchoredBeforeNotice(before = 1)
+            assertContains(
+                human.notices
+                    .single()
+                    .comments
+                    .last(),
+                "Failed runs:\n- lint with ",
+            )
+            assertEquals(2, setup.tracker.comments.size, setup.tracker.comments.toString())
+
+            // The operator answers as soon as the notice comes.
+            human.approve(anchor)
+            tick(orchestrator, after = 1_000)
+
+            assertEquals(1, human.read.size)
+            assertEquals("octocat", (Wait.of(assertNotNull(setup.wait)) as Wait.Approval).approvedBy)
+        }
+
+    @Test
+    fun `op-12 a red CI whose anchor fails to post keeps the failed runs, and the anchor a later tick posts says them`() =
+        runTest {
+            val setup = Setup(workflow(comments = AnchorFirstFixture.CHANNEL))
+            setup.remote.answers += red
+            val human = AnchorFirstFixture(setup.tracker, setup.waiting)
+            val anchorsPost = AnchorFirstFixture.failAnchors(setup.tracker)
+            val orchestrator =
+                orchestrator(
+                    setup.tracker,
+                    setup.remote,
+                    setup.waiting,
+                    setup.sink,
+                    setup.workflow,
+                    channel = human,
+                    commentReaderFor = human.reader,
+                )
+            tick(orchestrator)
+            tick(orchestrator, after = 30_000)
+
+            human.assertUnanchoredAtNotice(before = 1)
+            anchorsPost()
+            tick(orchestrator, after = 1_000)
+
+            assertContains(human.anchorText(), "Failed runs:\n- lint with ", message = "the anchor keeps the red checks")
+            human.approve(human.posted.last())
+            tick(orchestrator, after = 1_000)
+            assertEquals("octocat", (Wait.of(assertNotNull(setup.wait)) as Wait.Approval).approvedBy)
         }
 
     @Test
