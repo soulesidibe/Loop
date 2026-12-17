@@ -16,6 +16,7 @@ import loop.api.AttemptId
 import loop.api.AttemptLedger
 import loop.api.DeliveryError
 import loop.api.DeliveryExecutor
+import loop.api.HumanChannel
 import loop.api.HumanTouch
 import loop.api.LedgerAttempt
 import loop.api.LedgerRow
@@ -51,10 +52,12 @@ import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
 import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
+import loop.core.waiting.Wait
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.AutoMergeConfig
 import loop.core.workflow.BudgetsConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.ContextConfig
@@ -89,6 +92,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -166,11 +170,13 @@ class AutoMergeOrchestratorTest {
         budgets: BudgetsConfig = BudgetsConfig(),
         merge: MergeConfig = MergeConfig(MergeMethod.Merge, CiMode.None),
         context: ContextConfig = ContextConfig(),
+        comments: ChannelConfig = ChannelConfig(),
     ): WorkflowFile =
         WorkflowFile(
             config =
                 WorkflowConfig(
                     agent = AgentConfig(maxTurns = 1, maxConcurrentAgents = 10),
+                    channel = comments,
                     budgets = budgets,
                     context = context,
                     kinds =
@@ -391,6 +397,8 @@ class AutoMergeOrchestratorTest {
         preflight: PreflightCheck = PreflightCheck { PreflightResult.Ok(workflow) },
         reviewerFor: (WorkflowFile) -> RiskReviewer? = { reviewer },
         logOut: (String) -> Unit = {},
+        channel: HumanChannel = HumanChannel.NONE,
+        commentReaderFor: (WorkflowFile, String) -> RiskReviewer? = { _, _ -> null },
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -421,6 +429,8 @@ class AutoMergeOrchestratorTest {
             riskReviewerFor = reviewerFor,
             preflight = preflight,
             audits = AttemptAudits.ofEmptyHome(),
+            channel = channel,
+            commentReaderFor = commentReaderFor,
         )
     }
 
@@ -477,6 +487,8 @@ class AutoMergeOrchestratorTest {
         val sink: FakeSink,
         val ledger: FakeLedger,
         val reviewer: RiskReviewer?,
+        val orchestrator: Orchestrator,
+        val human: AnchorFirstFixture?,
     ) {
         val comment: String get() =
             tracker.comments
@@ -503,12 +515,14 @@ class AutoMergeOrchestratorTest {
         ciPolls: Int = 0,
         reviewerFor: (WorkflowFile) -> RiskReviewer? = { reviewer },
         logOut: (String) -> Unit = {},
+        comments: Boolean = false,
     ): Run {
         val verified = worktree()
         val remote = FakeRemote().apply { base = git(project, "rev-parse", "main") }
         prepare(remote)
         val waiting = FakeWaitingIssues(wait(verified))
         val sink = FakeSink()
+        val human = AnchorFirstFixture(tracker, waiting).takeIf { comments }
         val orchestrator =
             orchestrator(
                 tracker,
@@ -522,6 +536,8 @@ class AutoMergeOrchestratorTest {
                 preflight = preflight?.invoke(workflow) ?: PreflightCheck { PreflightResult.Ok(workflow) },
                 reviewerFor = reviewerFor,
                 logOut = logOut,
+                channel = human ?: HumanChannel.NONE,
+                commentReaderFor = human?.reader ?: { _, _ -> null },
             )
         started(orchestrator)
         orchestrator.tick()
@@ -535,7 +551,7 @@ class AutoMergeOrchestratorTest {
             orchestrator.tick()
             testScheduler.advanceUntilIdle()
         }
-        return Run(tracker, remote, waiting, sink, ledger, reviewer)
+        return Run(tracker, remote, waiting, sink, ledger, reviewer, orchestrator, human)
     }
 
     // When every condition holds.
@@ -860,6 +876,47 @@ class AutoMergeOrchestratorTest {
             val run = autoMerge(prepare = { it.mergeable = Result.success(Mergeability(true, "blocked")) })
 
             assertCiFellBack(run, "pull request #7 is not mergeable and green, mergeable true, state blocked")
+        }
+
+    @Test
+    fun `op-12 an auto merge that falls back posts the anchor before the notice, and a reply right after it approves`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow = workflow(comments = AnchorFirstFixture.CHANNEL),
+                    prepare = { it.mergeable = Result.success(Mergeability(true, "blocked")) },
+                    comments = true,
+                )
+            val human = assertNotNull(run.human)
+
+            assertTrue(run.fellBack())
+            // The comment of the pull request, then why Loop did not merge, which is the anchor, no third comment.
+            val anchor = human.assertAnchoredBeforeNotice(before = 1)
+            assertContains(
+                human.notices
+                    .single()
+                    .comments
+                    .last(),
+                "- ci: pull request #7 is not mergeable and green",
+            )
+            assertEquals(2, run.tracker.comments.size, run.tracker.comments.toString())
+
+            // The operator answers as soon as the notice comes.
+            human.approve(anchor)
+            advanceTimeBy(1_000)
+            run.orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, human.read.size)
+            assertEquals(
+                "octocat",
+                (
+                    Wait.of(
+                        run.waiting.records.values
+                            .single(),
+                    ) as Wait.Approval
+                ).approvedBy,
+            )
         }
 
     @Test
