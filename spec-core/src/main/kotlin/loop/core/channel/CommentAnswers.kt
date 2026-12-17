@@ -319,7 +319,8 @@ class CommentAnswers(
             id: String,
             does: String,
         ): String =
-            "it approves or denies approval request $id, which is already answered or not open to a reply here, " +
+            "it names approval request $id, which is already answered or not open to a reply here, " +
+                "or no request of this issue, " +
                 "and a reply to a request never $does"
 
         /** True when [login] is one of [approvers], compared case insensitively as GitHub does. */

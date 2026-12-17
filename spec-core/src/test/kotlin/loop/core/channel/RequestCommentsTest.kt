@@ -634,10 +634,75 @@ class RequestCommentsTest {
 
             assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3F9A1C2E"))
             assertEquals(RequestClaim.Skip, channel().claims(project, "26", "loop: deny 3f9a1c2e not now"))
-            assertEquals(RequestClaim.None, comments.claims(project, "27", "loop: approve 3f9a1c2e"))
-            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: approve 99999999"))
-            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: approve 3f9a1c2e please"))
+            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "27", "loop: approve 3f9a1c2e"), "another issue's")
+            assertEquals(RequestClaim.Closed("99999999"), comments.claims(project, "26", "loop: approve 99999999"), "mistyped")
+            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e please"), "near miss")
             assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: use the mirror"))
+        }
+
+    @Test
+    fun `op-11 a near miss naming a request of the issue in any state is closed, never the wait's to read`() =
+        runTest {
+            comments.anchor(asked())
+            comments.anchor(asked("bbbb2222"))
+            RequestAnswers(transaction, clock).answer(project, "bbbb2222", true, "soule", null) { true }
+            val nearMisses =
+                listOf(
+                    "loop: approve 3f9a1c2e.",
+                    "loop: approve 3f9a1c2e thanks",
+                    "loop: approve request 3f9a1c2e",
+                    "loop: approve `3f9a1c2e`",
+                    "loop: approve 3F9A1C2E\n\n-- \nSoule, sent from my phone",
+                    "loop: approve 3f9a1c2e\n\n> On Dec 15 Loop wrote:\n> Approval request 3f9a1c2e",
+                    "loop: deny 3f9a1c2e, too risky",
+                    "loop: Approve: 3f9a1c2e!",
+                )
+
+            for (text in nearMisses) {
+                assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", text), text)
+                assertEquals(RequestClaim.Closed("bbbb2222"), comments.claims(project, "26", text.replace("3f9a1c2e", "bbbb2222", ignoreCase = true)), text)
+            }
+            assertEquals(RequestClaim.Closed("3f9a1c2e"), comments.claims(project, "26", "loop: approve 3f9a1c2e", onIssue = false))
+        }
+
+    @Test
+    fun `op-11 an exact reply naming an id of a request's shape that is no request of the issue is closed`() =
+        runTest {
+            comments.anchor(asked())
+            asked("cccc3333", issue = "27")
+
+            assertEquals(RequestClaim.Closed("3f9a1c2f"), comments.claims(project, "26", "loop: approve 3f9a1c2f"), "mistyped")
+            assertEquals(RequestClaim.Closed("cccc3333"), comments.claims(project, "26", "loop: deny cccc3333 no"), "another issue's")
+        }
+
+    @Test
+    fun `op-11 a reply whose words have no request id's shape is the wait's and costs no read of the store`() =
+        runTest {
+            comments.anchor(asked())
+            val before = reads.size
+
+            for (text in listOf("loop: approve it", "loop: approve this", "loop: deny it, the tests fail", "loop: approve, looks good")) {
+                assertEquals(RequestClaim.None, comments.claims(project, "26", text, commentId = "2005"), text)
+            }
+            assertEquals(before, reads.size)
+
+            // A near miss whose word of that shape names no request: read once, then known.
+            val commit = "loop: approve, fixed in deadbeef"
+            assertEquals(RequestClaim.None, comments.claims(project, "26", commit, commentId = "2006"))
+            val once = reads.size
+            assertEquals(RequestClaim.None, comments.claims(project, "26", commit, commentId = "2006"))
+            assertEquals(once, reads.size)
+            assertEquals(RequestClaim.None, comments.claims(project, "26", "loop: looks good 3f9a1c2e"), "not an approval or a denial")
+        }
+
+    @Test
+    fun `op-11 the exact reply to an open request whose anchor is posted and not yet recorded is skipped, not used up`() =
+        runTest {
+            recordFailure = IOException("database is locked")
+            comments.anchor(asked())
+            recordFailure = null
+
+            assertEquals(RequestClaim.Skip, comments.claims(project, "26", "loop: approve 3f9a1c2e"))
         }
 
     @Test

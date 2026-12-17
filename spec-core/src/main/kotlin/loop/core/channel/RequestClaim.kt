@@ -17,7 +17,9 @@ sealed interface RequestClaim {
 
     /**
      * An approval or a denial that names the request [id] of the issue, which no longer reads it here: answered,
-     * dismissed, stale, not anchored, or written on the pull request. The wait reads it as nothing and replies once.
+     * dismissed, stale, not anchored, or written on the pull request. Or one that names [id], of the shape of a request
+     * id, which is no request of the issue, or a near miss of either form that names a request of the issue in any state.
+     * The wait reads it as nothing and replies once.
      */
     data class Closed(
         val id: String,
