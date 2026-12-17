@@ -291,11 +291,15 @@ internal class RecordedGitHub : GitHubTransport {
         body: String?,
     ): GitHubResponse {
         requests += Request(url.toString(), method, body)
-        return routes["$method $url"] ?: response(404, """{"message":"Not Found"}""")
+        // op-16: `since` is a hint the channel still filters after, so a route answers the whole thread for any since.
+        val route = url.toString().replace(SINCE, "")
+        return routes["$method $route"] ?: response(404, """{"message":"Not Found"}""")
     }
 
     companion object {
         const val API = "https://api.github.com"
+
+        private val SINCE = Regex("&since=[^&]*")
 
         private val dir: Path
             get() = Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))
