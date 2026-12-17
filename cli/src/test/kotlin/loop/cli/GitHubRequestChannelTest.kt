@@ -176,7 +176,9 @@ class GitHubRequestChannelTest {
             assertTrue("The agent's reason, as it wrote it: ` npm install needs the registry `" in anchor, anchor)
             assertTrue("Deadline: 2026-12-15T12:30:00Z" in anchor, anchor)
             assertTrue("`loop: approve 3f9a1c2e`" in anchor && "`loop: deny 3f9a1c2e`" in anchor, anchor)
-            assertTrue(anchor.endsWith(LoopMarker.TEXT), anchor)
+            // op-12: the anchor ends with the marker that carries the request's key.
+            assertTrue(LoopMarker.carries(anchor), anchor)
+            assertEquals("r.3f9a1c2e", LoopMarker.anchorOf(anchor), anchor)
             val anchored = store.single { it.kind == ApprovalRequestAnchored.name }.data
             assertEquals("2320000001", anchored[Comments.COMMENT_ID])
             assertEquals("2026-12-15T10:00:00Z", anchored[ApprovalRequestAnchored.COMMENT_AT])
@@ -210,7 +212,7 @@ class GitHubRequestChannelTest {
             )
             // The anchor, then one reply per approver reply read: edited, three remarks, the approval, the late denial.
             assertEquals(7, posts.size)
-            assertTrue(posts.all { LoopMarker.TEXT in bodyOf(it) })
+            assertTrue(posts.all { LoopMarker.carries(bodyOf(it)) })
         }
 
     @Test
