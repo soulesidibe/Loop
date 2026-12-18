@@ -22,6 +22,7 @@ import loop.core.operator.MachineView
 import loop.core.operator.OperatorStore
 import loop.core.operator.OperatorView
 import loop.core.operator.SequencedEvent
+import loop.core.operator.issueNotRecorded
 import loop.core.operator.redacted
 import loop.core.trackers.IssueIdDisplay
 import loop.core.workflow.WorkflowFile
@@ -140,13 +141,18 @@ class OperatorMcpCommand(
                             ids.typed(issue).getOrElse {
                                 return ToolReply(redact("${it.message}."), isError = true)
                             }
-                        return reply(Needs.RUN_OR_UNKNOWN) { timeline(typed.value) }
+                        // Loop-498: the id or the identifier, resolved in the store; an issue it recorded nothing for is an error.
+                        return reply(Needs.RUN_OR_UNKNOWN, issueNotRecorded(issue)) { issueTimeline(typed) }
                     }
 
-                    /** One read of a fresh [OperatorView], its JSON as text, or its failure as a tool error. */
+                    /**
+                     * One read of a fresh [OperatorView], its JSON as text, or its failure as a tool error. A read that
+                     * finds nothing is the tool error [nothing].
+                     */
                     private suspend fun reply(
                         needs: Needs,
-                        read: suspend OperatorView.() -> Result<JsonObject>,
+                        nothing: String? = null,
+                        read: suspend OperatorView.() -> Result<JsonObject?>,
                     ): ToolReply {
                         // The run file read may sleep once on a half written record, and every read here touches the disk.
                         val (loaded, run, machine) =
@@ -174,7 +180,10 @@ class OperatorMcpCommand(
                                 runFileError = run.error?.let { redact("cannot read the run file at ${files.runFile}: $it") },
                             )
                         return view.read().fold(
-                            onSuccess = { ToolReply(redacted(it, redactor).toString()) },
+                            onSuccess = { found ->
+                                found?.let { ToolReply(redacted(it, redactor).toString()) }
+                                    ?: ToolReply(redact("$nothing."), isError = true)
+                            },
                             onFailure = {
                                 ToolReply(
                                     redact("cannot read the store at ${project.storeFile}: ${it.sentence()}."),
@@ -242,7 +251,9 @@ class OperatorMcpCommand(
                     override suspend fun timeline(
                         project: String,
                         issue: String,
-                    ) = read(project, { error("a timeline is of one project") }) { machine -> timeline(machine.issueId(issue)) }
+                    ) = read(project, { error("a timeline is of one project") }, issueNotRecorded(issue)) { machine ->
+                        issueTimeline(machine.issueId(issue))
+                    }
 
                     /** The machine view of the moment, its projects and their run files read again, and the machine limits. */
                     private suspend fun <T> machine(answer: suspend MachineView.() -> T): T {
@@ -261,11 +272,15 @@ class OperatorMcpCommand(
                         )
                     }
 
-                    /** One read of every project with [every], or of the one [project] names with [one]. */
+                    /**
+                     * One read of every project with [every], or of the one [project] names with [one]. A read that finds
+                     * nothing is the tool error [nothing].
+                     */
                     private suspend fun read(
                         project: String?,
                         every: suspend MachineView.() -> Result<JsonObject>,
-                        one: suspend OperatorView.(MachineView) -> Result<JsonObject>,
+                        nothing: String? = null,
+                        one: suspend OperatorView.(MachineView) -> Result<JsonObject?>,
                     ): ToolReply =
                         try {
                             machine {
@@ -280,7 +295,10 @@ class OperatorMcpCommand(
                                         view(found).one(this)
                                     }
                                 read.fold(
-                                    onSuccess = { ToolReply(redacted(it, redactor).toString()) },
+                                    onSuccess = { found ->
+                                        found?.let { ToolReply(redacted(it, redactor).toString()) }
+                                            ?: ToolReply(redact("$nothing."), isError = true)
+                                    },
                                     onFailure = { throw StoreUnreadable(it) },
                                 )
                             }
@@ -407,6 +425,11 @@ internal class StoreReads(
             events.map { SequencedEvent(it.seq, it.event) }
         }
 
+    override suspend fun issueIdsNamed(
+        projectId: ProjectId,
+        identifier: String,
+    ): Result<List<String>> = store.issueIdsNamed(projectId, identifier)
+
     override suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>> = store.list(projectId)
 
     override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> = store.waitingIssues(projectId)
@@ -444,6 +467,11 @@ internal object NoStoreReads : OperatorStore {
         projectId: ProjectId,
         issueId: String,
     ): Result<List<SequencedEvent>> = Result.success(emptyList())
+
+    override suspend fun issueIdsNamed(
+        projectId: ProjectId,
+        identifier: String,
+    ): Result<List<String>> = Result.success(emptyList())
 
     override suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>> = Result.success(emptyList())
 
