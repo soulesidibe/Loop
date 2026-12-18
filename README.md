@@ -23,7 +23,7 @@ Loop implements the [Symphony service specification](docs/symphony/README.md) an
 
 ## Status
 
-Loop is pre 1.0 and changes quickly. Its first five milestones (the Symphony core, verification and delivery, plugins and context control, parallel production on real projects, and permissions hardening) are done. R1, ready to install builds, is in progress. The plan is in [`docs/PLAN.md`](docs/PLAN.md).
+Loop is pre 1.0 and changes quickly. Its first five milestones (the Symphony core, verification and delivery, plugins and context control, parallel production on real projects, and permissions hardening) are done. Op (the operator surface) is done, and R1 (ready to install builds) has its issues done. Next is V1: making Loop easy to find and easy to try, with outside testers before a public launch. The plan is in [`docs/PLAN.md`](docs/PLAN.md).
 
 What works today:
 
