@@ -76,6 +76,17 @@ class SqliteIssueIdFormsTest {
         verdict = null,
     )
 
+    @Test
+    fun `Loop-498 the ids recorded with an identifier read bare rows as the primary's`() =
+        runTest {
+            open(IssueIdForms.AS_STORED).use { it.record(event("t-1")).getOrThrow() }
+
+            open(forms).use { store ->
+                store.record(event("$PRIMARY:t-1")).getOrThrow()
+                assertEquals(listOf("$PRIMARY:t-1"), store.issueIdsNamed(project, "t-1").getOrThrow())
+            }
+        }
+
     private fun parked(issueId: String) = ParkedIssue(project, issueId, "t-1", ParkReason("stalled"), "todo", setOf("a"), at)
 
     private fun claim(issueId: String) = Claim(project, issueId, "t-1", AttemptId("a-1"), RunId("r1"), at)

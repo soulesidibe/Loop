@@ -14,13 +14,15 @@ import loop.api.RecordedEvent
 import loop.core.events.RunDrained
 import loop.core.events.RunDraining
 import loop.core.events.TraceText
+import loop.core.operator.storedIssueId
 import loop.store.StoreError
 import loop.store.StoredEvent
 import java.nio.file.Path
 
 /**
  * `loop trace <issue> [--full-ids]`: the recorded timeline of an issue (plan U1). The issue is read from the tracker,
- * or, when the tracker's secret is unset in this shell (bl-70), looked up by its id in the store, without its title.
+ * or, when the tracker's secret is unset in this shell (bl-70), looked up in the store by its id or its identifier
+ * (Loop-498), without its title.
  */
 class TraceCommand(
     private val host: Host,
@@ -39,7 +41,8 @@ class TraceCommand(
         val ids = project.ids
         // m4-47: a bare id is the primary tracker's, a namespaced one names a tracker of the project.
         val typed = ids.typed(issue).getOrElse { fail(it.message.orEmpty(), EXIT_ISSUE) }
-        // bl-70: without the secret of its tracker, the issue is looked up by its id in the store, and has no title.
+        // bl-70: without the secret of its tracker, the issue is looked up in the store, by its id or since Loop-498 its
+        // identifier, and has no title.
         // m4-47: so is an extra tracker's issue, since a command reads only the primary tracker until the routed reads of m4-14.
         val secret = project.trackerSecret
         val found =
@@ -48,7 +51,7 @@ class TraceCommand(
             } else if (secret == null) {
                 fetch(project, typed.value)
             } else {
-                val why = "the tracker is not read, ${secret.sentence}. The issue is looked up by its id in the store"
+                val why = "the tracker is not read, ${secret.sentence}. The issue is looked up by its id or its identifier in the store"
                 echo(redact("loop trace: $why."), err = true)
                 null
             }
@@ -65,7 +68,12 @@ class TraceCommand(
         val events =
             store.use {
                 runBlocking {
-                    val ofIssue = store.eventsForIssue(projectId, found?.id ?: typed.value).getOrElse(unreadable)
+                    // Loop-498: without the tracker, the id or the identifier the store recorded, so both trace the issue.
+                    val issueId =
+                        found?.id
+                            ?: StoreReads(store).storedIssueId(projectId, ids, typed).getOrElse(unreadable)
+                            ?: return@runBlocking null
+                    val ofIssue = store.eventsForIssue(projectId, issueId).getOrElse(unreadable)
                     // m4-10: the drain of a run the issue took part in is run level, it prints among the issue's lines.
                     val runs = ofIssue.mapNotNull { it.event.runId }.toSet()
                     val drains =
@@ -76,6 +84,12 @@ class TraceCommand(
                     (ofIssue + drains).sortedBy { it.seq }
                 }
             }
+        // Loop-498: the store recorded nothing for the issue, by its id or its identifier.
+        if (events == null) {
+            val form = "read as an issue id or as an issue identifier"
+            echo(redact("No attempt recorded for \"$issue\" in project ${projectId.value}, $form."))
+            return
+        }
         val blocks = blocksOf(events)
         // m1-09: a blocked issue has no attempt but its candidate_skipped lines say why, so it still prints.
         if (blocks.isEmpty()) {
