@@ -107,7 +107,9 @@ internal fun answerApprovalRequest(
 /** What Loop does with an approval in this version, as the agent is told it. */
 private fun actedOn(kind: ApprovalKind): String =
     when (kind) {
-        ApprovalKind.Host -> "When the attempt runs in the sandbox, its network proxy lets it reach the host from now on."
+        ApprovalKind.Host ->
+            "When an attempt runs in the sandbox, its network proxy lets it reach the host. " +
+                "The host stays approved for this issue until it is delivered or closed."
         ApprovalKind.Command -> "Loop runs the command in the attempt's workspace when the agent asks again."
     }
 

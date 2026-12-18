@@ -336,7 +336,8 @@ internal class Merges(
             return
         }
         endWaiting(wait)
-        recordWaitEvent(wait, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE))
+        // Loop-499: the issue left the active states, Loop lets go of it, which ends its host approvals.
+        recordWaitEvent(wait, HumanTouched, mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.released(true)))
         log.log(
             LogLevel.INFO,
             WAITING,

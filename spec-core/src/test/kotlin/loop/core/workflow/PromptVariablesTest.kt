@@ -122,6 +122,18 @@ class PromptVariablesTest {
     }
 
     @Test
+    fun `Loop-499 loop approved_hosts renders the hosts approved for the issue and nothing when there is none`() {
+        val source = "Work.{% if loop.approved_hosts %}\n\nAlready approved, do not ask again:\n{{ loop.approved_hosts }}{% endif %}"
+        val template = engine.parse(source, PromptVariables.schema).getOrThrow()
+        val hosts = "- example.com (ports 443 and 80)\n- registry.npmjs.org:443"
+
+        val approved = template.render(PromptVariables.of(issue, 2, approvedHosts = hosts)).getOrThrow()
+
+        assertEquals("Work.\n\nAlready approved, do not ask again:\n$hosts", approved)
+        assertEquals("Work.", template.render(PromptVariables.of(issue, null)).getOrThrow())
+    }
+
+    @Test
     fun `m4-32 after loop send-back the reason renders as loop verify_findings with retry kind sent_back`() {
         val source =
             "Work on {{ issue.identifier }}.{% if loop.retry_kind %} Kind: {{ loop.retry_kind }}.{% endif %}" +

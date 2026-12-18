@@ -21,6 +21,7 @@ import loop.core.events.GuardDecided
 import loop.core.events.NetworkRefused
 import loop.core.events.PolicyDenied
 import loop.core.events.SandboxDenied
+import loop.core.sandbox.NetworkConfig
 import loop.core.workflow.WorkflowError
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
@@ -195,6 +196,33 @@ class GuardFactsTest {
             assertEquals("./gradlew test --offline", first.text("action"))
             assertEquals("the tests", first.text("agent_reason"))
             assertEquals("approved by the guard", first.text("answer"))
+        }
+
+    @Test
+    fun `Loop-499 an earlier request Loop approved at once on the issue's approval reads as approved by loop, not the owner`() =
+        runTest {
+            changed = emptyList()
+            val earlier = attempt.copy(attemptId = AttemptId("attempt-0"), network = NetworkConfig())
+            approvals.request(earlier, "example.com", "read the page")
+            RequestAnswers(transaction(), clock).answer(attempt.projectId, "req1", true, by = "soule", reason = null) { true }.getOrThrow()
+            approvals.request(attempt.copy(network = NetworkConfig()), "example.com", "read it again")
+
+            approvals.request(attempt, "make deploy", "the issue deploys")
+
+            val first =
+                data(questions.last().prompt)
+                    .getValue("earlier_requests")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+            assertEquals("example.com (ports 443 and 80)", first.text("action"))
+            assertEquals("approved by loop, already approved for the issue as request req1", first.text("answer"))
+        }
+
+    private fun transaction() =
+        ApprovalTransaction { project, decide ->
+            synchronized(recorded) { decide(recorded.filter { it.projectId == project }).forEach { recorded += it } }
+            Result.success(Unit)
         }
 
     @Test

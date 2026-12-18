@@ -168,9 +168,13 @@ internal class RetryCoordinator(
      * the others are fetched by id in one call. Not found drops the record; a failed
      * fetch keeps them parked this tick. Parks whose store write failed are written
      * again first and stay parked until then. Null when the store cannot be read: the
-     * caller dispatches nothing, rather than dispatch a parked issue.
+     * caller dispatches nothing, rather than dispatch a parked issue. [released] says whether a changed issue can no
+     * longer be dispatched, out of the active states or not eligible: its human touch then says Loop lets go of it (Loop-499).
      */
-    suspend fun stillParked(candidates: List<Issue>): Set<String>? {
+    suspend fun stillParked(
+        candidates: List<Issue>,
+        released: (Issue) -> Boolean = { false },
+    ): Set<String>? {
         pendingParks.values.toList().forEach { write(it) }
         val pending = pendingParks.keys.toSet()
         val records =
@@ -223,10 +227,11 @@ internal class RetryCoordinator(
                 record.issueId,
                 record.identifier,
                 HumanTouched,
-                mapOf(
+                mapOfNotNull(
                     HumanTouched.TOUCH to HumanTouch.MOVE,
                     HumanTouched.FROM_STATE to record.state,
                     HumanTouched.TO_STATE to current.state,
+                    HumanTouched.released(released(current)),
                 ),
             )
             log.log(
