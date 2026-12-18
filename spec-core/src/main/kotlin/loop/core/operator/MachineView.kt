@@ -88,8 +88,11 @@ class MachineView(
     private fun known(): String =
         if (projects.isEmpty()) "which has none" else "its active projects are ${projects.joinToString(", ") { it.id.value }}"
 
-    /** The store id of the issue [typed] in the machine wide view: a bare id is the `default` tracker's. */
-    fun issueId(typed: String): String = NamespacedId.read(typed.trim(), TrackersConfig.DEFAULT_ID).value
+    /**
+     * The issue [typed] names in the machine wide view, by its id or its identifier: a bare one is the `default`
+     * tracker's. [OperatorView.issueTimeline] resolves it in the store.
+     */
+    fun issueId(typed: String): NamespacedId = NamespacedId.read(typed.trim(), TrackersConfig.DEFAULT_ID)
 
     /** Every project of the machine, its live run and its `WORKFLOW.md` when a run file names one. Reads no store. */
     fun projectList(): JsonObject =

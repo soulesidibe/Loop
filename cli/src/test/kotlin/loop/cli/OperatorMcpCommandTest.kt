@@ -419,6 +419,101 @@ class OperatorMcpCommandTest {
         assertTrue("--all" in result.stderr, result.toString())
     }
 
+    /** Loop-498: one finished attempt of issue [issueId], whose identifier is pg-31. */
+    private fun seedNamed(issueId: String) {
+        val started = fixture.attemptStarted(T1_ATTEMPT, issueId).copy(issueIdentifier = "pg-31")
+        fixture.seed(started, started.copy(kind = "attempt_finished"))
+    }
+
+    /** Loop-498: the timelines [replies] gives from [first] on, the id, the identifier, then an unknown issue. */
+    private fun assertIdAndIdentifier(
+        replies: Map<Int, JsonObject>,
+        first: Int,
+        shown: String,
+        unknown: String,
+    ) {
+        val byId = replies.getValue(first).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        val byIdentifier = replies.getValue(first + 1).also { assertTrue(!it.isError(), it.toString()) }.answer()
+        assertEquals(byId, byIdentifier)
+        assertEquals(shown, byId.getValue("issue").jsonPrimitive.content)
+        assertEquals(
+            T1_ATTEMPT,
+            byId
+                .getValue("attempts")
+                .jsonArray
+                .single()
+                .jsonObject
+                .getValue("attempt_id")
+                .jsonPrimitive.content,
+        )
+        val missing = replies.getValue(first + 2)
+        assertTrue(missing.isError(), missing.toString())
+        assertEquals(
+            "the store recorded nothing for \"$unknown\" in this project, read as an issue id or as an issue identifier. " +
+                "Give the issue id, as loop trace takes it, or the identifier status and waits show.",
+            missing.text(),
+        )
+    }
+
+    @Test
+    fun `Loop-498 issue_timeline takes the identifier status and waits show as well as the id, and an unknown issue is an error`() {
+        fixture.writeWorkflow()
+        seedNamed("31")
+
+        val (replies, run) =
+            session(
+                call(2, "issue_timeline", """{"issue":"31"}"""),
+                call(3, "issue_timeline", """{"issue":"pg-31"}"""),
+                call(4, "issue_timeline", """{"issue":"pg-99"}"""),
+                call(5, "waits"),
+            )
+
+        assertEquals(0, run.exitCode, run.toString())
+        assertIdAndIdentifier(replies, 2, "pg-31", "pg-99")
+        assertTrue(!replies.getValue(5).isError(), replies.toString())
+    }
+
+    @Test
+    fun `Loop-498 with trackers, issue_timeline takes the namespaced identifier as well as the namespaced id`() {
+        fixture.projectDir
+            .resolve("other")
+            .toFile()
+            .mkdirs()
+        fixture.writeWorkflow(extra = "trackers:\n  - id: local\n    kind: files\n    provider:\n      dir: ./other\n")
+        seedNamed("default:31")
+
+        val (replies, run) =
+            session(
+                call(2, "issue_timeline", """{"issue":"default:31"}"""),
+                call(3, "issue_timeline", """{"issue":"default:pg-31"}"""),
+                call(4, "issue_timeline", """{"issue":"local:pg-31"}"""),
+                call(5, "waits"),
+            )
+
+        assertEquals(0, run.exitCode, run.toString())
+        assertIdAndIdentifier(replies, 2, "default:pg-31", "local:pg-31")
+        assertTrue(!replies.getValue(5).isError(), replies.toString())
+    }
+
+    @Test
+    fun `Loop-498 --all, issue_timeline of a project takes the identifier as well as the id`() {
+        fixture.writeWorkflow()
+        seedNamed("default:31")
+
+        val (replies, run) =
+            session(
+                call(2, "issue_timeline", """{"project":"${project.value}","issue":"default:31"}"""),
+                call(3, "issue_timeline", """{"project":"${project.value}","issue":"default:pg-31"}"""),
+                call(4, "issue_timeline", """{"project":"${project.value}","issue":"pg-99"}"""),
+                call(5, "status"),
+                args = listOf("--all"),
+            )
+
+        assertEquals(0, run.exitCode, run.toString())
+        assertIdAndIdentifier(replies, 2, "default:pg-31", "pg-99")
+        assertTrue(!replies.getValue(5).isError(), replies.toString())
+    }
+
     @Test
     fun `an issue id of an unknown tracker is a tool error, and the session goes on`() {
         seed()
