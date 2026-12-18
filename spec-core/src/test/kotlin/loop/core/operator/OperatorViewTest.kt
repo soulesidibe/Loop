@@ -28,12 +28,15 @@ import loop.api.RunId
 import loop.api.WaitingIssue
 import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
+import loop.core.trackers.NamespacedId
 import loop.core.waiting.Wait
 import loop.core.workflow.BudgetsConfig
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
@@ -160,6 +163,16 @@ class OperatorViewTest {
             issueId: String,
         ) = Result.success(sequenced(events).filter { it.event.projectId == projectId && it.event.issueId == issueId })
 
+        override suspend fun issueIdsNamed(
+            projectId: ProjectId,
+            identifier: String,
+        ) = Result.success(
+            events
+                .filter { it.projectId == projectId && it.issueIdentifier == identifier }
+                .mapNotNull { it.issueId }
+                .distinct(),
+        )
+
         override suspend fun parked(projectId: ProjectId) = Result.success(parked.filter { it.projectId == projectId })
 
         override suspend fun waits(projectId: ProjectId): Result<List<WaitingIssue>> {
@@ -268,6 +281,62 @@ class OperatorViewTest {
             assertEquals("npm install needs it", fromAgent.string("reason"))
             assertEquals(false, request.getValue("timed_out").jsonPrimitive.boolean)
             assertEquals("loop approve t-1 --request 3f9a1c2e or loop deny t-1 --request 3f9a1c2e", request.string("answer_with"))
+        }
+
+    /** Loop-498: the events of issue 31, identifier pg-31, an attempt and an issue level line, and of local:7, pg-7. */
+    private val named =
+        listOf(
+            event("attempt_started", "x", "a-31", 50).named("default:31", "pg-31"),
+            event("attempt_finished", "x", "a-31", 40, mapOf("outcome" to "succeeded")).named("default:31", "pg-31"),
+            event("issue_unparked", "x", null, 30).named("default:31", "pg-31"),
+            event("attempt_started", "x", "a-7", 20).named("local:7", "pg-7"),
+        )
+
+    private fun RecordedEvent.named(
+        issueId: String,
+        identifier: String,
+    ) = copy(issueId = issueId, issueIdentifier = identifier)
+
+    private fun namedView(ids: IssueIdDisplay) = OperatorView(storeOf(named), project, ids, live, BudgetsConfig(), null, clock = clock)
+
+    @Test
+    fun `Loop-498 the timeline of an issue by its identifier is its timeline by its id`() =
+        runTest {
+            val view = namedView(ids)
+
+            val byId = view.issueTimeline(NamespacedId("default", "31")).getOrThrow()
+            val byIdentifier = view.issueTimeline(NamespacedId("default", "pg-31")).getOrThrow()
+
+            assertEquals(byId, byIdentifier)
+            assertEquals("pg-31", byId?.string("issue"))
+            assertEquals(1, byId?.getValue("attempts")?.jsonArray?.size)
+            assertEquals(1, byId?.getValue("issue_level")?.jsonArray?.size)
+        }
+
+    @Test
+    fun `Loop-498 with trackers, a namespaced identifier is the issue of its own tracker only`() =
+        runTest {
+            val view = namedView(IssueIdDisplay("default", listOf("default", "local"), namespaced = true))
+
+            val byId = view.issueTimeline(NamespacedId("local", "7")).getOrThrow()
+            val byIdentifier = view.issueTimeline(NamespacedId("local", "pg-7")).getOrThrow()
+
+            assertEquals(byId, byIdentifier)
+            assertEquals("local:pg-7", byId?.string("issue"))
+            assertEquals(1, byId?.getValue("attempts")?.jsonArray?.size)
+            assertEquals("default:pg-31", view.issueTimeline(NamespacedId("default", "pg-31")).getOrThrow()?.string("issue"))
+            assertNull(view.issueTimeline(NamespacedId("default", "pg-7")).getOrThrow(), "pg-7 is the local tracker's")
+        }
+
+    @Test
+    fun `Loop-498 an issue the store recorded nothing for, by its id or its identifier, has no timeline`() =
+        runTest {
+            val view = namedView(ids)
+
+            assertNull(view.issueTimeline(NamespacedId("default", "99")).getOrThrow())
+            assertNull(view.issueTimeline(NamespacedId("default", "pg-99")).getOrThrow())
+            assertContains(issueNotRecorded("pg-99"), "\"pg-99\"")
+            assertContains(issueNotRecorded("pg-99"), "issue id or as an issue identifier")
         }
 
     @Test

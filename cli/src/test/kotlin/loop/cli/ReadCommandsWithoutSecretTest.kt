@@ -137,19 +137,37 @@ class ReadCommandsWithoutSecretTest {
         assertContains(
             result.stderr,
             "loop trace: the tracker is not read, tracker.provider.token uses \$$TOKEN_VAR, which is not set. " +
-                "The issue is looked up by its id in the store.",
+                "The issue is looked up by its id or its identifier in the store.",
         )
         assertEquals(emptyList(), requests.toList())
     }
 
     @Test
-    fun `loop trace with the token variable unset says when the store holds no attempt of the issue`() {
+    fun `Loop-498 loop trace with the token variable unset traces the issue by its identifier as by its id`() {
+        project()
+
+        val byId = fixture.inProcess("trace", "26", "--workflow", fixture.workflow.toString(), env = unset)
+        val byIdentifier = fixture.inProcess("trace", "Hello-World-26", "--workflow", fixture.workflow.toString(), env = unset)
+
+        assertEquals(0, byIdentifier.exitCode, byIdentifier.toString())
+        assertEquals(byId.stdout, byIdentifier.stdout)
+        val lines = byIdentifier.stdout.lines()
+        assertEquals("Issue Hello-World-26", lines.first(), byIdentifier.toString())
+        assertTrue(lines.any { it.startsWith("Attempt 1 ") }, byIdentifier.toString())
+        assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun `loop trace with the token variable unset says when the store holds nothing for the issue in either form`() {
         project()
 
         val result = fixture.inProcess("trace", "99", "--workflow", fixture.workflow.toString(), env = unset)
 
         assertEquals(0, result.exitCode, result.toString())
-        assertEquals("No attempt recorded for this issue in project ${fixture.projectId()}.", result.stdout.trim())
+        assertEquals(
+            "No attempt recorded for \"99\" in project ${fixture.projectId()}, read as an issue id or as an issue identifier.",
+            result.stdout.trim(),
+        )
         assertEquals(emptyList(), requests.toList())
     }
 

@@ -133,7 +133,11 @@ object OperatorMcpServer {
             buildJsonObject {
                 putJsonObject(ISSUE) {
                     put("type", "string")
-                    put("description", "The issue id, as loop trace takes it, such as t-1.")
+                    put(
+                        "description",
+                        "The issue id, as loop trace takes it, such as 31, or its identifier, as status and waits show it, " +
+                            "such as loop-playground-31.",
+                    )
                 }
             }
         server.readTool(ISSUE_TIMELINE, TIMELINE_DESCRIPTION, ToolSchema(properties = issue, required = listOf(ISSUE))) { arguments ->
@@ -169,7 +173,11 @@ object OperatorMcpServer {
                 }
                 putJsonObject(ISSUE) {
                     put("type", "string")
-                    put("description", "The issue id, such as default:t-1. A bare id is the default tracker's.")
+                    put(
+                        "description",
+                        "The issue id, such as default:31, or its identifier, as status and waits show it, such as " +
+                            "default:loop-playground-31. A bare one is the default tracker's.",
+                    )
                 }
             }
         server.readTool(

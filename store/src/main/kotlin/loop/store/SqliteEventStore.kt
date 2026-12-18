@@ -156,6 +156,29 @@ class SqliteEventStore private constructor(
         }
 
     /**
+     * The ids of the issues of [projectId] whose events carry the identifier [identifier], each once, in the order the
+     * store first recorded them (Loop-498). An identifier is what `loop status` shows, so a read of the store alone
+     * finds the issue by it as well as by its id.
+     */
+    suspend fun issueIdsNamed(
+        projectId: ProjectId,
+        identifier: String,
+    ): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            sql {
+                synchronized(connection) {
+                    connection.prepareStatement(SELECT_ISSUE_IDS_BY_IDENTIFIER).use { st ->
+                        st.setString(1, projectId.value)
+                        st.setString(2, identifier)
+                        st.executeQuery().use { rs ->
+                            buildList { while (rs.next()) add(ids.read(rs.getString(1))) }.distinct()
+                        }
+                    }
+                }
+            }
+        }
+
+    /**
      * Every event of [runId] in [projectId], run level events included, in recording order (m1-09,
      * read by `loop stop`). Since op-15 the index `events_project_run_kind` finds them without a scan of the project's
      * events.
@@ -1181,6 +1204,9 @@ class SqliteEventStore private constructor(
         private const val INSERT = "INSERT INTO events ($COLUMNS) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         private const val SELECT_BY_ISSUE =
             "SELECT seq, $COLUMNS FROM events WHERE project_id = ? AND issue_id IN (?, ?) ORDER BY seq"
+        private const val SELECT_ISSUE_IDS_BY_IDENTIFIER =
+            "SELECT issue_id FROM events WHERE project_id = ? AND issue_identifier = ? AND issue_id IS NOT NULL " +
+                "GROUP BY issue_id ORDER BY MIN(seq)"
         private const val SELECT_BY_RUN =
             "SELECT seq, $COLUMNS FROM events WHERE project_id = ? AND run_id = ? ORDER BY seq"
         private const val SELECT_BY_PROJECT = "SELECT seq, $COLUMNS FROM events WHERE project_id = ?"
