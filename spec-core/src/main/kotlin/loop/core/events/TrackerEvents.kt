@@ -21,6 +21,12 @@ object Tracker {
     /** m2-26: and once its pull request merged. */
     const val MERGED = "merged"
 
+    /**
+     * Loop-499: `true` on the agent's move Loop applied host side to a state outside the active ones, a handoff (m2-23),
+     * as in a workflow with no kinds: Loop lets go of the issue, which ends its host approvals. Absent otherwise.
+     */
+    const val HANDOFF = "handoff"
+
     /** The [BY] of a change Loop applied host side for a queued request (m1-23). */
     const val BY_HOST = "host"
 
@@ -357,6 +363,16 @@ object HumanTouched : EventDefinition(HumanTouch.EVENT) {
     const val TOUCH = HumanTouch.TOUCH
     const val FROM_STATE = "from_state"
     const val TO_STATE = "to_state"
+
+    /**
+     * Loop-499: `true` on a human move that ended a wait or a park of the issue outside its active states, closed, moved
+     * out of them or gone: Loop let go of the issue, which ends its host approvals ([loop.core.approvals.HostApprovals]).
+     * Absent otherwise, and on a move to another active state.
+     */
+    const val RELEASED = "released"
+
+    /** The [RELEASED] field of a move, its value null when Loop keeps the issue, [released] false. */
+    fun released(released: Boolean): Pair<String, String?> = RELEASED to "true".takeIf { released }
 
     override val sample = mapOf(TOUCH to HumanTouch.MOVE, TO_STATE to "todo")
 }

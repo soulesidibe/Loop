@@ -61,6 +61,11 @@ data class CommandRan(
  * recorded before m5-43, and [guardDecision] the guard's first `guard_decided` for it, null while the guard runs.
  * Since m5-42 [advice] is what the guard advised for a request it could not settle, `the guard advises deny: <reason>`,
  * shown with its notice and its `loop status` entry; null when the guard advised nothing Loop shows.
+ *
+ * Since Loop-499 [reuses] is the earlier request of the issue whose approval of the host this one reuses: Loop approved
+ * it at once and told no one. Null for a request a human or the guard was asked. [issueScoped] is true for a host request
+ * recorded since Loop-499, with `scope=issue`: its approval holds for the issue until it is delivered or closed. An older
+ * one opened the host to its own attempt only, and still does.
  */
 data class ApprovalRequest(
     val id: String,
@@ -81,6 +86,8 @@ data class ApprovalRequest(
     val guard: String? = null,
     val guardDecision: GuardRuling? = null,
     val advice: String? = null,
+    val reuses: String? = null,
+    val issueScoped: Boolean = false,
 ) {
     /** Nobody answered it and nobody dismissed it: its notice stands and `loop status` lists it, timed out or not. */
     val pending: Boolean get() = answer == null && dismissal == null
@@ -208,6 +215,8 @@ object ApprovalLog {
                 event.data[ApprovalRequestedMidRun.DEADLINE]?.let { runCatching { Instant.parse(it) }.getOrNull() }
                     ?: (event.ts + ApprovalRequest.DEFAULT_TIMEOUT),
             guard = event.data[ApprovalRequestedMidRun.GUARD]?.takeIf { it.isNotBlank() },
+            reuses = event.data[ApprovalRequestedMidRun.REUSES]?.takeIf { it.isNotBlank() },
+            issueScoped = event.data[ApprovalRequestedMidRun.SCOPE] == ApprovalRequestedMidRun.SCOPE_ISSUE,
         )
     }
 

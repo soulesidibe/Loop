@@ -157,7 +157,162 @@ class ApprovalRequestsTest {
             assertEquals("not_askable", portless.error, "an entry for port 443 never opens every port of the host")
             assertEquals("approved", approved.field("status"), approved.json)
             assertContains(approved.field("message").orEmpty(), "Loop's network proxy lets your attempt reach it from now on")
+            assertContains(approved.field("message").orEmpty(), "stays approved for this issue until it is delivered or closed")
             assertEquals(listOf("approval_requested_mid_run", "approval_request_answered", "human_touch"), kinds())
+        }
+
+    @Test
+    fun `Loop-499 a host approved for the issue is approved at once later, recorded with the request it reuses, told to no one`() =
+        runTest {
+            val proxied = attempt.copy(network = NetworkConfig())
+            val later = proxied.copy(attemptId = AttemptId("attempt-2"))
+            approvals.request(proxied, "example.com", "read the page")
+            answer("req1", approved = true)
+            val told = noticed.size
+
+            val again = approvals.request(later, "example.com", "read the page again")
+            val poll = approvals.request(later, "example.com", "read the page again")
+            val port = approvals.request(later, "example.com:443", "only https")
+
+            assertEquals("approved", again.field("status"), again.json)
+            assertEquals("req2", again.field("request"))
+            assertEquals("req1", again.field("reuses"))
+            assertContains(again.field("message").orEmpty(), "already approved for this issue, request req1")
+            assertContains(again.field("message").orEmpty(), "stays approved for this issue until it is delivered or closed")
+            assertEquals(again.json, poll.json, "a poll of the reused request answers the same")
+            assertEquals("approved", port.field("status"), "a port the approval opens")
+            assertEquals("req1", port.field("reuses"))
+            assertEquals(told, noticed.size, "no one is told")
+            val reused = recorded.filter { it.attemptId == AttemptId("attempt-2") }
+            assertEquals(
+                listOf(
+                    "approval_requested_mid_run",
+                    "approval_request_answered",
+                    "approval_requested_mid_run",
+                    "approval_request_answered",
+                ),
+                reused.map { it.kind },
+            )
+            assertEquals("req1", reused[0].data["reuses"])
+            assertEquals("loop", reused[1].data["by"])
+            assertEquals("approved", reused[1].data["answer"])
+            assertEquals("req1", reused[1].data["reuses"])
+            assertTrue(ApprovalLog.pending(recorded).isEmpty(), "loop status lists nothing")
+        }
+
+    @Test
+    fun `Loop-499 another issue, another port and a delivered issue ask a human again`() =
+        runTest {
+            approvals.request(attempt, "example.com", "read the page")
+            answer("req1", approved = true)
+
+            val other =
+                approvals.request(
+                    attempt.copy(issueId = "default:t-2", identifier = "t-2", attemptId = AttemptId("b1")),
+                    "example.com",
+                    "x",
+                )
+            val port = approvals.request(attempt.copy(attemptId = AttemptId("attempt-2")), "example.com:8443", "x")
+            recorded +=
+                loop.core.events.IssueMoved.event(
+                    ts = now,
+                    projectId = attempt.projectId,
+                    data = mapOf("to" to "review", "verified" to "true"),
+                    issueId = attempt.issueId,
+                )
+            val delivered = approvals.request(attempt.copy(attemptId = AttemptId("attempt-3")), "example.com", "x")
+
+            assertEquals(listOf("pending", "pending", "pending"), listOf(other, port, delivered).map { it.field("status") })
+            assertEquals(listOf(null, null, null), listOf(other, port, delivered).map { it.field("reuses") })
+            assertEquals(listOf("req1", "req2", "req3", "req4"), noticed.map { it.id })
+        }
+
+    @Test
+    fun `Loop-499 a reused approval is written in one store transaction, and a failed one records nothing pending`() =
+        runTest {
+            val batches = mutableListOf<List<String>>()
+            var fail = false
+            val transacted =
+                ApprovalRequests(
+                    history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                    sink = sink,
+                    clock = clock,
+                    denied = prefixes,
+                    notify = { noticed += it },
+                    newId = { "req${++ids}" },
+                    transaction = { project, decide ->
+                        if (fail) return@ApprovalRequests Result.failure(IllegalStateException("store down"))
+                        val written = decide(recorded.filter { it.projectId == project })
+                        batches += written.map { it.kind }
+                        recorded += written
+                        Result.success(Unit)
+                    },
+                )
+            transacted.request(attempt, "example.com", "read the page")
+            answer("req1", approved = true)
+            val sunk = recorded.size
+
+            val again = transacted.request(attempt.copy(attemptId = AttemptId("attempt-2")), "example.com", "again")
+
+            assertEquals("approved", again.field("status"), again.json)
+            assertEquals(listOf(listOf("approval_requested_mid_run", "approval_request_answered")), batches)
+            assertEquals(sunk + 2, recorded.size)
+
+            fail = true
+            val failed = transacted.request(attempt.copy(attemptId = AttemptId("attempt-3")), "example.com", "again")
+
+            assertEquals(BrokerResources.STORE_ERROR, failed.error, failed.json)
+            assertEquals(emptyList(), recorded.filter { it.attemptId == AttemptId("attempt-3") })
+            assertTrue(ApprovalLog.pending(recorded).isEmpty(), "no request is left pending for a human")
+            assertEquals(listOf("req1"), noticed.map { it.id }, "no one is told")
+        }
+
+    @Test
+    fun `Loop-499 a host request records scope issue, and one approved before the change is asked again`() =
+        runTest {
+            approvals.request(attempt, "example.com", "read the page")
+            assertEquals("issue", recorded.single().data["scope"])
+            approvals.request(attempt, "make deploy-staging", "deploy")
+            assertNull(recorded.last().data["scope"], "a command is one request, one run")
+
+            // An approval recorded before Loop-499, with no scope: it held for its own attempt only.
+            recorded.clear()
+            recorded +=
+                loop.core.events.ApprovalRequestedMidRun.event(
+                    ts = asked,
+                    projectId = attempt.projectId,
+                    data = mapOf("request" to "old1", "action_kind" to "host", "action" to "example.com", "reason" to "old"),
+                    issueId = attempt.issueId,
+                    issueIdentifier = attempt.identifier,
+                    attemptId = AttemptId("attempt-0"),
+                )
+            recorded +=
+                loop.core.events.ApprovalRequestAnswered.event(
+                    ts = asked,
+                    projectId = attempt.projectId,
+                    data = mapOf("request" to "old1", "answer" to "approved", "by" to "soule"),
+                    issueId = attempt.issueId,
+                )
+            noticed.clear()
+
+            val later = approvals.request(attempt, "example.com", "read the page")
+
+            assertEquals("pending", later.field("status"), later.json)
+            assertNull(later.field("reuses"))
+            assertEquals(1, noticed.size, "a human is asked")
+        }
+
+    @Test
+    fun `Loop-499 a reused approval takes no slot of the attempt's three`() =
+        runTest {
+            approvals.request(attempt, "example.com", "read the page")
+            answer("req1", approved = true)
+            val later = attempt.copy(attemptId = AttemptId("attempt-2"))
+
+            approvals.request(later, "example.com", "again")
+            val asked = listOf("a.example.org", "b.example.org", "c.example.org").map { approvals.request(later, it, "x") }
+
+            assertEquals(listOf("pending", "pending", "pending"), asked.map { it.field("status") })
         }
 
     @Test
@@ -181,6 +336,8 @@ class ApprovalRequestsTest {
                     "action" to "registry.npmjs.org",
                     "reason" to "npm install needs the registry",
                     "deadline" to "2026-12-02T10:30:00Z",
+                    // Loop-499: its approval holds for the issue.
+                    "scope" to "issue",
                 ),
                 requested.data,
             )

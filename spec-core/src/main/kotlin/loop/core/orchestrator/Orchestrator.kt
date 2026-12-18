@@ -66,6 +66,7 @@ import loop.api.WaitReason
 import loop.api.WaitingIssues
 import loop.core.approvals.ApprovalRequest
 import loop.core.approvals.ApprovalTransaction
+import loop.core.approvals.HostApprovals
 import loop.core.approvals.IssueFacts
 import loop.core.approvals.RequestAnswers
 import loop.core.audit.AttemptAudit
@@ -497,6 +498,11 @@ class Orchestrator(
      * check passed on a pull request's head, green under `ci: none` for `approved_green`; the default has none.
      */
     private val mergeChecksBefore: suspend () -> Result<List<RecordedEvent>> = { Result.success(emptyList()) },
+    /**
+     * Loop-499: the events of the project in the run store, every run, that hold the host approvals of an issue and their
+     * ends ([HostApprovals.KINDS]), read at each attempt's start for `loop.approved_hosts`; the default has none.
+     */
+    private val hostApprovalsBefore: suspend () -> Result<List<RecordedEvent>> = { Result.success(emptyList()) },
     /** m4-10: true once `loop drain` asked this run to drain, read at each dispatch. */
     private val drainRequested: () -> Boolean = { false },
     /** m4-50: the resource locks of the shared store, freed at the end of each attempt. */
@@ -1189,7 +1195,8 @@ class Orchestrator(
         // m2-26, bl-172: the merge waits, one delivery at a time, the head of the queue on a free agent slot.
         val verifications = restored + syncMerges(scope, issues)
         val parkedIds =
-            retries.stillParked(issues) ?: return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
+            retries.stillParked(issues) { RetryTarget.of(it, effective) != RetryTarget.Eligible }
+                ?: return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
         // bl-39: while the runner hold waits for its probe, no attempt or retry is dispatched; at the probe, only one.
         var gate = hold.gate()
         if (gate == RunnerHold.Gate.Closed) return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
@@ -2355,6 +2362,7 @@ class Orchestrator(
         val workspaceReused: Boolean,
         val workspace: Path,
         val fetchedBase: String?,
+        val approvedHosts: String? = null,
     )
 
     /** One by-id read of the issue; [issue] is null when the tracker no longer has it or the read failed. */
@@ -2971,7 +2979,9 @@ class Orchestrator(
             if (before != after) return "the move to ${request.to} would change the kind of the issue from $before to $after"
             val from = current.state
             withContext(io) { tracker.moveIssue(current, request.to) }.getOrElse { return it.describe() }
-            record(IssueMoved, data = mapOf(Tracker.FROM to from, Tracker.TO to request.to, Tracker.BY to BY_HOST))
+            // Loop-499: a move out of the active states hands the issue off, which ends its host approvals.
+            val handoff = Tracker.HANDOFF to "true".takeUnless { workflow.trackers.entryOf(issue.id).isActive(request.to) }
+            record(IssueMoved, data = mapOfNotNull(Tracker.FROM to from, Tracker.TO to request.to, Tracker.BY to BY_HOST, handoff))
             return null
         }
 
@@ -3647,6 +3657,8 @@ class Orchestrator(
             // m3-10: a retry or a reused workspace gets a session brief built from facts, a fresh first dispatch none.
             val brief = if (attempt != null || workspaceReused) sessionBrief(issue, workspace.path, fetchedBase, findings) else null
             // m4-19: the kind's own template or the body, and its context sources as the workspace holds them now.
+            // Loop-499: the hosts approved for the issue in its earlier attempts, open on this attempt's proxy too.
+            val approvedHosts = approvedHosts()
             val sources = contextSources(workspace.path)
             val (template, rendered) =
                 templates
@@ -3665,6 +3677,7 @@ class Orchestrator(
                                         sources,
                                         answer,
                                         issueBase,
+                                        approvedHosts,
                                     ),
                                 ).getOrThrow()
                     }.getOrElse { error ->
@@ -3674,7 +3687,7 @@ class Orchestrator(
             verifyFindings -= issue.id
             // bl-221: the answer or the reason is in the prompt, and its wait ends once a turn completed, see endCarried.
             carried = listOfNotNull(answered, sentBack)
-            promptInputs = PromptInputs(attempt, findings, workspaceReused, workspace.path, fetchedBase)
+            promptInputs = PromptInputs(attempt, findings, workspaceReused, workspace.path, fetchedBase, approvedHosts)
             // m3-12: only a session that can rotate needs the commit, and the working tree (bl-136), its progress starts from.
             if (runner.capabilities.occupancy) {
                 val (head, tree) = workspaceFacts(workspace.path)
@@ -3685,7 +3698,7 @@ class Orchestrator(
                 fillPrompt(
                     template,
                     rendered,
-                    PromptContent(issue, findings, brief, sources, answer, issueBase),
+                    PromptContent(issue, findings, brief, sources, answer, issueBase, approvedHosts),
                     attempt,
                     workspaceReused,
                     retryKind,
@@ -3816,6 +3829,27 @@ class Orchestrator(
                     val reason = redactor.redact("cannot freeze the acceptance commands: ${error.describe()}").take(REASON_MAX)
                     log.log(LogLevel.WARN, ACCEPTANCE_COMMANDS, LogOutcome.FAILED, logContext(), reason = reason)
                 }
+        }
+
+        /**
+         * `loop.approved_hosts` (Loop-499): the hosts approved for the issue since Loop last let go of it that this attempt's
+         * network proxy opens, null when there is none, when the attempt has no proxy or, logged, when the store cannot be
+         * read. The proxy reads the store itself, so a failed read here only leaves them out of the prompt.
+         */
+        private suspend fun approvedHosts(): String? {
+            // m5-33: only an attempt in the sandbox, with a broker, gets a network proxy.
+            val network =
+                workflow.config.sandbox
+                    ?.takeUnless { it.none }
+                    ?.network
+                    ?.takeIf { broker != null } ?: return null
+            val events =
+                hostApprovalsBefore().getOrElse { error ->
+                    val reason = redactor.redact("cannot read the approved hosts: ${error.describe()}").take(REASON_MAX)
+                    log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, logContext(), reason = reason)
+                    return null
+                }
+            return HostApprovals.prompt(HostApprovals.of(events, issue.id), network)
         }
 
         /**
@@ -3998,6 +4032,7 @@ class Orchestrator(
                     content.contextSources,
                     content.answer,
                     content.base,
+                    content.approvedHosts,
                 )
             if (slots == null) {
                 val reason = "the template does not render without the issue"
@@ -4356,6 +4391,7 @@ class Orchestrator(
                                 PromptVariables.RETRY_ROTATION,
                                 sources,
                                 base = issueBase,
+                                approvedHosts = inputs.approvedHosts,
                             )
                         it to it.render(variables).getOrThrow()
                     }.getOrElse { error ->
@@ -4365,7 +4401,7 @@ class Orchestrator(
                         return Rotation.Ended(Executed(AttemptOutcome.Failed, "template error: ${error.describe()}", turns = number))
                     }
             // m3-14: filled to the prompt limit like the attempt's first prompt, the notices trimmed after it.
-            val content = PromptContent(issue, findings, brief, sources, base = issueBase)
+            val content = PromptContent(issue, findings, brief, sources, base = issueBase, approvedHosts = inputs.approvedHosts)
             val filled = fillPrompt(template, rendered, content, inputs.attempt, inputs.workspaceReused, PromptVariables.RETRY_ROTATION)
             val prompt = filled.prompt + noticesText(notices, workflow.config.context.toolOutputTokens)
             // A cut rotated prompt records its budget and its cuts on the session_rotated event, as the first prompt does
@@ -5427,7 +5463,9 @@ class Orchestrator(
                     is Standing.Active -> found.issue
                     is Standing.Gone -> {
                         endWaiting(wait)
-                        recordWaitEvent(wait, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE))
+                        // Loop-499: the issue left the active states, Loop lets go of it.
+                        val touch = mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.released(true))
+                        recordWaitEvent(wait, HumanTouched, touch)
                         log.log(
                             LogLevel.INFO,
                             WAITING,
@@ -5538,6 +5576,8 @@ class Orchestrator(
                     HumanTouched.TOUCH to HumanTouch.MOVE,
                     HumanTouched.FROM_STATE to wait.state,
                     HumanTouched.TO_STATE to issue?.state,
+                    // Loop-499: out of the active states or gone, Loop lets go of the issue; another active state keeps it.
+                    HumanTouched.released(found is Standing.Gone),
                 )
             recordWaitEvent(wait, HumanTouched, touch)
             log.log(

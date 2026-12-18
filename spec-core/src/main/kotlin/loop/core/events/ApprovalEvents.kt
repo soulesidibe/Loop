@@ -6,7 +6,8 @@ package loop.core.events
  * approve <issue> --request <id>` or `loop deny`. Recorded once per request: a call that only polls records nothing.
  * Named apart from the delivery's [ApprovalRequested]. The store keeps it, so a restart keeps the request. Since m5-31
  * [DEADLINE] is when a request nobody answered is denied, the request's time plus `approvals.timeout_minutes`. Since
- * m5-43 [GUARD] is the guard model that judges it before the operator, absent when none does.
+ * m5-43 [GUARD] is the guard model that judges it before the operator, absent when none does. Since Loop-499 [REUSES]
+ * names the earlier request of the issue that already approved the host, and Loop answers it at once, telling no one.
  */
 object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
     const val REQUEST = "request"
@@ -15,6 +16,16 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
     const val ACTION = "action"
     const val REASON = "reason"
     const val DEADLINE = "deadline"
+
+    /** Loop-499: the earlier request of the issue whose approval this one reuses, approved at once with no human asked. */
+    const val REUSES = "reuses"
+
+    /**
+     * Loop-499: [SCOPE_ISSUE] on a host request recorded since Loop-499, whose approval holds for the issue until it is
+     * delivered or closed. A host request without it, recorded before, opened the host to its own attempt only.
+     */
+    const val SCOPE = "scope"
+    const val SCOPE_ISSUE = "issue"
     const val HOST = "host"
     const val COMMAND = "command"
 
@@ -29,11 +40,18 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
             DEADLINE to "2026-12-02T10:30:00Z",
         )
 
-    /** `asked for approval of host registry.npmjs.org (request 3f9a1c2e)`. */
+    /**
+     * `asked for approval of host registry.npmjs.org (request 3f9a1c2e)`, with `, already approved for the issue as request
+     * <id>` when it reuses one (Loop-499).
+     */
     override fun humanSentence(
         data: Map<String, String>,
         facts: HumanFacts,
-    ): String = "asked for approval of ${data[ACTION_KIND] ?: "action"} ${data[ACTION].orEmpty()} (request ${data[REQUEST].orEmpty()})"
+    ): String {
+        val reuses = data[REUSES]?.let { ", already approved for the issue as request $it" }.orEmpty()
+        val what = "${data[ACTION_KIND] ?: "action"} ${data[ACTION].orEmpty()}"
+        return "asked for approval of $what (request ${data[REQUEST].orEmpty()})$reuses"
+    }
 }
 
 /**
@@ -42,7 +60,8 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
  * m5-31 an answer given once the request's deadline passed has [DISMISSED] `true`: it only clears the notice, and the
  * request stays denied for want of an answer. Since m5-36 an answer of the guard model has [GUARD] `true` and [BY]
  * `guard`; no human gave it, so it is no human touch. Since op-04 an answer an approver gave with a reply on the issue
- * has [Comments.VIA] `comment` and the reply's [Comments.COMMENT_ID].
+ * has [Comments.VIA] `comment` and the reply's [Comments.COMMENT_ID]. Since Loop-499 Loop approves at once, [BY] `loop`
+ * with [REUSES], a host request already approved for the issue as the request [REUSES] names; no human gave it either.
  */
 object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
     const val REQUEST = ApprovalRequestedMidRun.REQUEST
@@ -53,6 +72,7 @@ object ApprovalRequestAnswered : EventDefinition("approval_request_answered") {
     const val DENIED = "denied"
     const val DISMISSED = "dismissed"
     const val GUARD = "guard"
+    const val REUSES = ApprovalRequestedMidRun.REUSES
 
     override val trace = TraceShow.TIMELINE_AND_ISSUE_LEVEL
     override val human = HumanShow.ISSUE

@@ -18,6 +18,7 @@ import loop.api.Redactor
 import loop.api.RunId
 import loop.core.broker.AttemptGate
 import loop.core.broker.BrokerResources
+import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.ApprovedCommandRan
 import loop.core.events.ApprovedCommandRefused
@@ -90,8 +91,9 @@ data class ApprovalReply(
  * 1. An action on the deny list ([denied], the attempt's list) is refused at once, `deny_list`, and recorded as a
  *    `policy_denied` of the attempt's runner: no approval lifts it.
  * 2. The action, its ends trimmed, must be a command of `approvals.commands` exactly as written, or else a network host
- *    [ApprovalHosts] takes, asked for the rest of the attempt. A local, loopback, link local or private host and
- *    anything else are `not_askable`, and so is a host `sandbox.network.ask` does not list when it lists any (m5-33).
+ *    [ApprovalHosts] takes, asked for the issue until it is delivered or closed (Loop-499). A local, loopback, link
+ *    local or private host and anything else are `not_askable`, and so is a host `sandbox.network.ask` does not list
+ *    when it lists any (m5-33).
  * 3. The same action asked again in the same attempt is the same request, a poll: it answers `pending` until a human
  *    answered it, then `approved` or `denied`, and records nothing.
  * 4. A new one past [MAX_PER_ATTEMPT] in the attempt is `too_many_approvals`. Otherwise it is recorded as
@@ -112,7 +114,9 @@ data class ApprovalReply(
  * stays listed until an operator answers it late, see [RequestAnswers]. An approved command is run by Loop through
  * [runs], started by the first poll that finds it approved, and the polls after it end get its output; without [runs]
  * it is not run. An approved host opens at once to the attempt's network proxy, for the rest of the attempt (m5-33,
- * [NetworkProxyBroker reads the approvals][loop.core.broker.NetworkProxyBroker]), and the answer says so.
+ * [NetworkProxyBroker reads the approvals][loop.core.broker.NetworkProxyBroker]) and since Loop-499 for every later attempt
+ * of the issue until it is delivered or closed, and the answer says so. A host request the issue's approvals already cover
+ * ([HostApprovals]) is approved at once by Loop, recorded with the request it reuses, told to no one and takes no slot.
  */
 class ApprovalRequests(
     private val history: suspend (ProjectId) -> Result<List<RecordedEvent>>,
@@ -195,10 +199,16 @@ class ApprovalRequests(
                     // again is a new request, which a human answers anew.
                     mine
                         .lastOrNull { it.kind == kind && it.action == wanted }
-                        ?.takeIf { it.refused == null }
+                        ?.takeIf { it.refused == null && !(it.reuses != null && it.answer == null) }
                         ?.let { return@write answerOf(it, attempt, gate) }
-                    if (mine.size >= MAX_PER_ATTEMPT) return@write tooMany()
                     val ids = events.mapNotNull { it.data[ApprovalRequestedMidRun.REQUEST] }.toSet()
+                    // Loop-499: a host already approved for the issue is approved at once, and takes no slot.
+                    if (kind == ApprovalKind.Host) {
+                        HostApprovals.covering(HostApprovals.of(events, attempt.issueId), wanted)?.let { earlier ->
+                            return@write reuse(attempt, wanted, why, earlier, ids, gate)
+                        }
+                    }
+                    if (mine.count { it.reuses == null } >= MAX_PER_ATTEMPT) return@write tooMany()
                     val id = generateSequence { newId() }.first { it !in ids }
                     val at = clock.now()
                     val request =
@@ -216,6 +226,7 @@ class ApprovalRequests(
                             deadline = at + attempt.timeout,
                             // m5-45: a guard in shadow mode never holds the request back from the operator.
                             guard = attempt.guard?.takeIf { it.mode == GuardMode.Enforce }?.model,
+                            issueScoped = kind == ApprovalKind.Host,
                         )
                     record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
@@ -224,6 +235,61 @@ class ApprovalRequests(
             } ?: return ended()
         recorded?.let { request -> notices?.launch { settle(request, attempt, gate) } ?: settle(request, attempt, gate) }
         return reply
+    }
+
+    /**
+     * Records the host request of [attempt] for [action] and [reason] as approved at once by Loop, reusing [earlier], an
+     * approval of the same issue that covers it (Loop-499): its `approval_requested_mid_run` and its
+     * `approval_request_answered` by [LOOP_BY], both with the reused request, the first human approved one, so the record
+     * says whose approval it stands on. Both are written in one store [transaction], so no reader sees the request pending
+     * and a failed write leaves neither. Nobody is told and no guard is asked. Called under the lock, through the gate.
+     */
+    private suspend fun reuse(
+        attempt: ApprovalAttempt,
+        action: String,
+        reason: String,
+        earlier: ApprovalRequest,
+        ids: Set<String>,
+        gate: AttemptGate,
+    ): ApprovalReply {
+        val at = clock.now()
+        val reused = earlier.reuses ?: earlier.id
+        val answer = ApprovalAnswer(approved = true, by = LOOP_BY, reason = null, at = at)
+        val request =
+            ApprovalRequest(
+                id = generateSequence { newId() }.first { it !in ids },
+                projectId = attempt.projectId,
+                runId = attempt.runId,
+                issueId = attempt.issueId,
+                identifier = attempt.identifier,
+                attemptId = attempt.attemptId,
+                kind = ApprovalKind.Host,
+                action = action,
+                reason = reason,
+                at = at,
+                answer = answer,
+                deadline = at + attempt.timeout,
+                reuses = reused,
+                issueScoped = true,
+            )
+        val data =
+            mapOf(
+                ApprovalRequestAnswered.REQUEST to request.id,
+                ApprovalRequestAnswered.ANSWER to ApprovalRequestAnswered.APPROVED,
+                ApprovalRequestAnswered.BY to LOOP_BY,
+                ApprovalRequestAnswered.REUSES to reused,
+            )
+        val answered = ApprovalRequestAnswered.event(ts = at, projectId = request.projectId, data = data).of(request)
+        val written =
+            try {
+                transaction.run(request.projectId) { listOf(requested(request), answered) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        written.exceptionOrNull()?.let { return storeFailure(it) }
+        return answerOf(request, attempt, gate)
     }
 
     /**
@@ -626,6 +692,19 @@ class ApprovalRequests(
                 ApprovalReply(json(STATUS_DENIED, "${who(answer)} denied $what, request ${request.id}$reason. $GO_ON", *ids))
             }
             request.kind == ApprovalKind.Command && runs != null -> commandAnswer(request, attempt, gate, ids, runs)
+            // Loop-499: approved at once on an earlier approval of the issue, which the agent is told.
+            request.reuses != null -> {
+                val acted = actedOn(request.kind, proxied = attempt.network != null)
+                ApprovalReply(
+                    json(
+                        STATUS_APPROVED,
+                        "The $what was already approved for this issue, request ${request.reuses}, so Loop approved it at " +
+                            "once as request ${request.id}, with no one asked. $acted",
+                        *ids,
+                        REUSES to request.reuses,
+                    ),
+                )
+            }
             else -> {
                 val acted = actedOn(request.kind, proxied = attempt.network != null)
                 ApprovalReply(json(STATUS_APPROVED, "${who(answer)} approved $what, request ${request.id}. $acted", *ids))
@@ -842,7 +921,8 @@ class ApprovalRequests(
         when (kind) {
             ApprovalKind.Host ->
                 if (proxied) {
-                    "Loop's network proxy lets your attempt reach it from now on, until the attempt ends."
+                    "Loop's network proxy lets your attempt reach it from now on, and every later attempt of this issue too: " +
+                        "the host stays approved for this issue until it is delivered or closed, so you need not ask for it again."
                 } else {
                     "Your attempt runs with no network proxy, so Loop neither blocks nor opens a host for it."
                 }
@@ -906,6 +986,9 @@ class ApprovalRequests(
                         put(ApprovalRequestedMidRun.DEADLINE, request.deadline.toString())
                         // m5-43: so loop status shows the guard checking it, and a restart finds it when the guard never ended.
                         request.guard?.let { put(ApprovalRequestedMidRun.GUARD, it) }
+                        request.reuses?.let { put(ApprovalRequestedMidRun.REUSES, it) }
+                        // Loop-499: a host approval of this request holds for the issue, not only the attempt.
+                        if (request.issueScoped) put(ApprovalRequestedMidRun.SCOPE, ApprovalRequestedMidRun.SCOPE_ISSUE)
                     },
             ).of(request)
 
@@ -932,6 +1015,12 @@ class ApprovalRequests(
 
         /** Who an answer of the guard model is by (m5-36). */
         const val GUARD_BY = "guard"
+
+        /** Who approves a host request at once on an earlier approval of the issue (Loop-499). */
+        const val LOOP_BY = "loop"
+
+        /** The field of an answer that names the request whose approval it reuses (Loop-499). */
+        const val REUSES = ApprovalRequestedMidRun.REUSES
 
         /** Why the guard's answer to a request was not recorded: an operator answered first, or its attempt ended. */
         const val SETTLED_FIRST = "the request was answered or its attempt ended before the guard answered"

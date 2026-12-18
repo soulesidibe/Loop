@@ -16,6 +16,8 @@ data class PromptContent(
     val answer: String? = null,
     /** `issue.base` (Loop-221), never cut: it counts in the template slot. */
     val base: String? = null,
+    /** `loop.approved_hosts` (Loop-499), never cut: it counts in the template slot. */
+    val approvedHosts: String? = null,
 )
 
 /**
@@ -101,6 +103,7 @@ object PromptFill {
                         of.contextSources,
                         content.answer,
                         content.base,
+                        content.approvedHosts,
                     ),
                 ).getOrNull()
 
