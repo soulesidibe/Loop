@@ -30,7 +30,7 @@ import loop.core.sandbox.NetworkConfig
  *   human's move that ended a wait or a park outside the active states.
  *
  * An ask, an approval wait, a send back, a merge check rework, a retry or a resume records none of them, so the approval
- * holds. A closing Loop never read, the issue closed and reopened while no attempt, wait, retry or park of it was
+ * holds. A move to `needs_info` is a handoff, in Loop mode too, so it ends them, where an `ask` keeps them (Loop-504). A closing Loop never read, the issue closed and reopened while no attempt, wait, retry or park of it was
  * watched, records nothing, so it ends nothing.
  */
 object HostApprovals {

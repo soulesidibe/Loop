@@ -7,8 +7,12 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.DeliveryExecutor
 import loop.api.EventSink
+import loop.api.IsolatedGit
+import loop.api.MergeMethod
 import loop.api.ProjectId
+import loop.api.PullRequest
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
@@ -17,9 +21,11 @@ import loop.core.audit.AttemptAudits
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.NetworkProxyBroker
+import loop.core.delivery.MergeCheck
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.AuditViolation
+import loop.core.events.MergeCheckFinished
 import loop.core.events.NetworkRefused
 import loop.core.log.KeyValueLog
 import loop.core.sandbox.NetworkConfig
@@ -27,11 +33,22 @@ import loop.core.sandbox.NetworkProxy
 import loop.core.sandbox.SandboxConfig
 import loop.core.sandbox.Upstream
 import loop.core.sandbox.ipv4Socket
+import loop.core.verify.CheckResult
+import loop.core.verify.CheckRunner
+import loop.core.verify.Fingerprinter
+import loop.core.verify.WorkspaceFingerprint
+import loop.core.verify.WorkspaceFingerprinter
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.CheckConfig
+import loop.core.workflow.CiMode
+import loop.core.workflow.DeliveryConfig
+import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
+import loop.core.workflow.MergeConfig
+import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.commandRunner
@@ -39,14 +56,18 @@ import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -129,10 +150,16 @@ class HostApprovalOrchestratorTest {
                 ),
         )
 
+    /** Every check passes, so a submitted result is verified and waits for a human's approval. */
+    private val passing = CheckRunner { _, _, _ -> CheckResult(0, timedOut = false, durationMs = 5) }
+
     private fun TestScope.orchestrator(
         tracker: FakeTracker,
         runner: FakeRunner,
         workflow: WorkflowFile,
+        fingerprinter: Fingerprinter = WorkspaceFingerprint,
+        workspaceGit: WorkspaceGit = WorkspaceGit(),
+        remote: DeliveryExecutor? = null,
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -157,6 +184,10 @@ class HostApprovalOrchestratorTest {
             broker = broker,
             audits = audits,
             hostApprovalsBefore = { Result.success(store.toList()) },
+            checkRunnerFor = { passing },
+            fingerprinter = fingerprinter,
+            workspaceGit = workspaceGit,
+            deliveryFor = { remote },
         )
     }
 
@@ -297,6 +328,176 @@ class HostApprovalOrchestratorTest {
                     .contains("Approved:\n- example.com (ports 443 and 80)"),
                 runner.turnInputs.last().second,
             )
+        }
+
+    @Test
+    fun `Loop-504 a host approved in attempt 1 opens to the attempt after a send back of its verified result, not parked`() =
+        runTest {
+            val runner = runner(ToolRequest.Move("review"))
+            val orchestrator = orchestrator(FakeTracker(listOf(issue("t-1"))), runner, workflow())
+
+            orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf("waiting_approval"), kinds("attempt_finished").map { it.data["exit_reason"] })
+            assertNotNull(waiting.sendBack(project, "id-t-1", "soule", "Use Save.", Instant.parse("2026-12-18T10:05:00Z")).getOrThrow())
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+
+            assertReachedAndNotParked()
+            assertContains(runner.turnInputs.last().second, "Approved:\n- example.com (ports 443 and 80)")
+        }
+
+    /** A real project repository, whose worktree of `loop/t-1` is the workspace of `t-1`, for the merge check. */
+    private inner class Repository {
+        val home: Path = Files.createDirectories(root.resolve("git-home"))
+        val project: Path = Files.createDirectories(root.resolve("project"))
+        val workspace: Path = root.resolve("workspaces/t-1")
+        val git = WorkspaceGit(mapOf("PATH" to System.getenv("PATH").orEmpty(), "HOME" to home.toString(), "LANG" to "C"))
+
+        fun git(
+            dir: Path,
+            vararg args: String,
+        ): String = IsolatedGit.run(dir, *(listOf("-c", "core.hooksPath=/dev/null") + args).toTypedArray(), home = home)
+
+        fun commit(
+            dir: Path,
+            file: String,
+            text: String,
+        ): String {
+            dir.resolve(file).writeText(text)
+            git(dir, "add", file)
+            git(dir, "commit", "-q", "-m", "change $file")
+            return git(dir, "rev-parse", "HEAD")
+        }
+
+        init {
+            git(project, "init", "-q", "-b", "main")
+            commit(project, "a.txt", "one\n")
+            git(project, "worktree", "add", "-q", "-b", "loop/t-1", workspace.toString())
+            commit(workspace, "work.txt", "work\n")
+        }
+
+        /** A commit on the base that conflicts with the branch's, made on `upstream` so local `main` stays behind. */
+        fun conflictingBase(): String {
+            git(project, "checkout", "-q", "-B", "upstream", "main")
+            val sha = commit(project, "work.txt", "conflicting\n")
+            git(project, "checkout", "-q", "main")
+            return sha
+        }
+    }
+
+    /** A GitHub like remote that takes every push, opens one pull request and fetches [base]. */
+    private class Remote(
+        val base: String,
+    ) : DeliveryExecutor {
+        override val repository: String = "acme/widgets"
+        val pushes = mutableListOf<String>()
+        var pull: PullRequest? = null
+
+        override suspend fun push(
+            sha: String,
+            branch: String,
+        ): Result<Unit> {
+            pushes += sha
+            pull = pull?.copy(headSha = sha)
+            return Result.success(Unit)
+        }
+
+        override suspend fun findPullRequest(branch: String): Result<PullRequest?> = Result.success(pull?.copy(created = false))
+
+        override suspend fun openPullRequest(
+            branch: String,
+            title: String,
+            body: String,
+        ): Result<PullRequest> =
+            Result.success(
+                PullRequest(7, "https://github.com/acme/widgets/pull/7", created = true, headSha = pushes.lastOrNull()).also { pull = it },
+            )
+
+        override suspend fun updatePullRequest(
+            number: Long,
+            title: String,
+            body: String,
+        ): Result<PullRequest> = Result.success(checkNotNull(pull).copy(created = false))
+
+        override suspend fun fetchBase(): Result<String> = Result.success(base)
+
+        override suspend fun baseTip(): Result<String> = Result.success(base)
+
+        override suspend fun pullRequest(number: Long): Result<PullRequest> = Result.success(checkNotNull(pull).copy(created = false))
+
+        override suspend fun mergePullRequest(
+            number: Long,
+            sha: String,
+            method: MergeMethod,
+        ): Result<String> = error("a conflict never merges")
+    }
+
+    @Test
+    fun `Loop-504 a host approved in attempt 1 opens to the attempt after a merge check rework, not parked`() =
+        runTest {
+            val repository = Repository()
+            val remote = Remote(repository.conflictingBase())
+            val merging =
+                workflow().let { base ->
+                    val kind =
+                        KindConfig(
+                            listOf(CheckConfig.Command("./gradlew test")),
+                            delivery =
+                                DeliveryConfig(
+                                    DeliveryPolicy.Human,
+                                    PullRequestConfig("acme/widgets", "LOOP_PR_TOKEN", merge = MergeConfig(MergeMethod.Merge, CiMode.None)),
+                                    onDeliveredMoveTo = "done",
+                                ),
+                        )
+                    base.copy(path = repository.project.resolve("WORKFLOW.md"), config = base.config.copy(kinds = KindsConfig(kind)))
+                }
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val runner = runner(ToolRequest.Move("review"))
+            val orchestrator =
+                orchestrator(
+                    tracker,
+                    runner,
+                    merging,
+                    fingerprinter = WorkspaceFingerprinter(repository.git),
+                    workspaceGit = repository.git,
+                    remote = remote,
+                )
+
+            orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf("waiting_approval"), kinds("attempt_finished").map { it.data["exit_reason"] })
+            assertNotNull(waiting.approve(project, "id-t-1", "soule", Instant.parse("2026-12-18T10:05:00Z")).getOrThrow())
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+            assertEquals(MergeCheck.CONFLICT, kinds(MergeCheckFinished.name).single().data["outcome"])
+            advanceTimeBy(5_000)
+            orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+
+            assertReachedAndNotParked()
+            assertContains(runner.turnInputs.last().second, "Approved:\n- example.com (ports 443 and 80)")
+        }
+
+    @Test
+    fun `Loop-504 another issue dispatched after the approval gets no approved host in its prompt and is refused`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val runner = runner(first = { tracker.issues += issue("t-2") })
+            val orchestrator = orchestrator(tracker, runner, workflow())
+
+            orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+            advanceTimeBy(1_000)
+            orchestrator.tick()
+            testScheduler.advanceUntilIdle()
+
+            val other = runner.turnInputs.single { it.second.startsWith("Work on t-2.") }.second
+            assertTrue("Approved:" !in other, other)
+            val refused = kinds(NetworkRefused.name).single()
+            assertEquals("id-t-2", refused.issueId)
+            assertEquals("example.com:443", refused.data[NetworkRefused.HOST])
         }
 
     @Test

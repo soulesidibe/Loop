@@ -8,8 +8,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
-import loop.api.IsolatedGit
 import loop.api.EventSink
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.RunId
