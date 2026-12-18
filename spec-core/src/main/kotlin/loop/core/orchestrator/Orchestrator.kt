@@ -1189,7 +1189,8 @@ class Orchestrator(
         // m2-26, bl-172: the merge waits, one delivery at a time, the head of the queue on a free agent slot.
         val verifications = restored + syncMerges(scope, issues)
         val parkedIds =
-            retries.stillParked(issues) ?: return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
+            retries.stillParked(issues) { effective.trackers.entryOf(it.id).isTerminal(it.state) }
+                ?: return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
         // bl-39: while the runner hold waits for its probe, no attempt or retry is dispatched; at the probe, only one.
         var gate = hold.gate()
         if (gate == RunnerHold.Gate.Closed) return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
@@ -5404,6 +5405,15 @@ class Orchestrator(
     }
 
     /**
+     * Loop-499: the [HumanTouched.TERMINAL] field of a human move of [issueId] to [state], set when [state] is a terminal
+     * state of its tracker: the issue was closed, which ends its host approvals.
+     */
+    private fun closing(
+        issueId: String,
+        state: String?,
+    ): Pair<String, String?> = HumanTouched.closing(state != null && effective.trackers.entryOf(issueId).isTerminal(state))
+
+    /**
      * Goes through the approval waits of this tick's read (m2-24), so a `loop approve` from another process is seen
      * like a `loop resume` (m1-07). An approved wait is delivered: its issue moves to the wait's target state, recorded
      * as `issue_moved` with `approved`, and the wait ends. A wait whose issue is gone, see [standings], ends at once,
@@ -5427,7 +5437,8 @@ class Orchestrator(
                     is Standing.Active -> found.issue
                     is Standing.Gone -> {
                         endWaiting(wait)
-                        recordWaitEvent(wait, HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE))
+                        val touch = mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, closing(wait.issueId, found.issue?.state))
+                        recordWaitEvent(wait, HumanTouched, touch)
                         log.log(
                             LogLevel.INFO,
                             WAITING,
@@ -5538,6 +5549,7 @@ class Orchestrator(
                     HumanTouched.TOUCH to HumanTouch.MOVE,
                     HumanTouched.FROM_STATE to wait.state,
                     HumanTouched.TO_STATE to issue?.state,
+                    closing(wait.issueId, issue?.state),
                 )
             recordWaitEvent(wait, HumanTouched, touch)
             log.log(

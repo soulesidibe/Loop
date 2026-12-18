@@ -532,6 +532,22 @@ class OrchestratorRetryTest {
         }
 
     @Test
+    fun `Loop-499 a parked issue a human closed is a human touch marked terminal, a move to another state is not`() =
+        runTest {
+            val sink = FakeSink()
+            val tracker = FakeTracker(listOf(issue("m1-02", state = "done"))).apply { filterByStates = true }
+
+            orchestrator(tracker, FakeRunner(), sink, FakeParkedIssues(parkedRecord(state = "todo"))).tick()
+            val closed = sink.ofKind("human_touch").single().data
+            tracker.issues[0] = issue("m1-02", state = "review")
+            val other = FakeSink()
+            orchestrator(tracker, FakeRunner(), other, FakeParkedIssues(parkedRecord(state = "todo"))).tick()
+
+            assertEquals("true", closed["terminal"], closed.toString())
+            assertNull(other.ofKind("human_touch").single().data["terminal"])
+        }
+
+    @Test
     fun `a parked issue not found by id has its record dropped`() =
         runTest {
             val parked = FakeParkedIssues(parkedRecord(issueId = "id-gone", identifier = "gone"))

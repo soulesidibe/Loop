@@ -1938,6 +1938,7 @@ class MergeCheckOrchestratorTest {
 
             assertEquals(emptyMap(), waiting.records)
             assertEquals("move", sink.data("human_touch")["touch"])
+            assertEquals("true", sink.data("human_touch")["terminal"], "Loop-499: a closing, which ends the host approvals")
             assertEquals(emptyList(), tracker.moves)
         }
 

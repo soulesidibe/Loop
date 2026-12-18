@@ -728,6 +728,15 @@ class Verification(
     }
 
     /**
+     * Records the human move of the issue to [state] found before a delivery move, marked as a closing when [state] is a
+     * terminal state of its tracker, which ends the issue's host approvals (Loop-499).
+     */
+    private suspend fun recordHumanMove(state: String) {
+        val closed = workflow.trackers.entryOf(issueId).isTerminal(state)
+        record(HumanTouched, mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to state, HumanTouched.closing(closed)))
+    }
+
+    /**
      * Starts the auto merge of the verified result (m2-28): the issue is read again first, like for a move, then
      * a `Waiting(approval)` approved by `auto` is written, so the next tick delivers the pull request and starts
      * its merge check, and the auto merge gate decides right before the merge. The failure's reason, null when it
@@ -743,7 +752,7 @@ class Verification(
         val from = current.state
         if (from.normalized() == to.normalized()) return null
         if (!workflow.trackers.entryOf(issueId).isActive(from)) {
-            if (!ownMove(from)) record(HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to from))
+            if (!ownMove(from)) recordHumanMove(from)
             return "the issue is no longer active, it is in $from"
         }
         startApprovalWait(to, from, approvedBy = AutoMerge.AUTO)
@@ -774,7 +783,7 @@ class Verification(
         val from = current.state
         if (from.normalized() == to.normalized()) return null
         if (!workflow.trackers.entryOf(issueId).isActive(from)) {
-            if (!ownMove(from)) record(HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to from))
+            if (!ownMove(from)) recordHumanMove(from)
             return "the issue is no longer active, it is in $from"
         }
         val facts =
@@ -826,7 +835,7 @@ class Verification(
         if (from.normalized() == to.normalized()) return null
         if (!workflow.trackers.entryOf(issueId).isActive(from)) {
             // A human changed it during the checks, and the human's change wins, like for a move (m2-19).
-            if (!ownMove(from)) record(HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to from))
+            if (!ownMove(from)) recordHumanMove(from)
             return "the issue is no longer active, it is in $from"
         }
         // m4-22: the deliverable first, so the evidence summary and its approval stay the last comment. A deliverable
@@ -886,7 +895,7 @@ class Verification(
         val from = current.state
         if (from.normalized() == to.normalized()) return null
         if (!workflow.trackers.entryOf(issueId).isActive(from)) {
-            if (!ownMove(from)) record(HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to from))
+            if (!ownMove(from)) recordHumanMove(from)
             return "the issue is no longer active, it is in $from"
         }
         val comment =
@@ -1071,7 +1080,7 @@ class Verification(
         if (from.normalized() == to.normalized()) return null
         if (!workflow.trackers.entryOf(issueId).isActive(from)) {
             // A human changed it during the checks, and the human's change wins (m2-03): a human touch (m2-19).
-            if (!ownMove(from)) record(HumanTouched, mapOf(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to from))
+            if (!ownMove(from)) recordHumanMove(from)
             return "the issue is no longer active, it is in $from"
         }
         withContext(io) { tracker.moveIssue(current, to) }.getOrElse { return it.describe() }
