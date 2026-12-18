@@ -4,7 +4,7 @@
 
 For one line in the Claude Code status line, see [`loop status --line`](status-line.md).
 
-Written 2026-12-15 in issue op-05 (#256). Terms follow [`CONTEXT.md`](../CONTEXT.md). The decisions are in the parent spec, [`.loop/specs/loop-op.md`](../.loop/specs/loop-op.md).
+Written 2026-12-15 in issue op-05 (#256). Terms follow [`CONTEXT.md`](../CONTEXT.md).
 
 ## Contents
 

@@ -1,12 +1,12 @@
 # Loop
 
-Loop is an issue execution harness written in Kotlin. The plan is in `docs/PLAN.md`, the glossary in `CONTEXT.md`, the decisions in `docs/adr/`.
+Loop is an issue execution harness written in Kotlin. The glossary is in `CONTEXT.md`, the decisions in `docs/adr/` and `docs/spec-decisions.md`.
 
 ## Agent skills
 
 ### Issue tracker
 
-Two trackers since m5-01. New issues, backlog ones included, are GitHub issues of `soulesidibe/Loop` (tracker `gh`, the primary). The backlog left in files, `.loop/issues/` (tracker `default`, issue ids such as `default:bl-47`), only shrinks. Specs stay in `.loop/specs/`. See `docs/agents/issue-tracker.md`.
+Two trackers since m5-01. New issues, backlog ones included, are GitHub issues of `soulesidibe/Loop` (tracker `gh`, the primary). The backlog left in files, `.loop/issues/` (tracker `default`, issue ids such as `default:bl-47`), only shrinks. Specs are kept outside this repository. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

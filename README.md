@@ -23,7 +23,7 @@ Loop implements the [Symphony service specification](docs/symphony/README.md) an
 
 ## Status
 
-Loop is pre 1.0 and changes quickly. Its first five milestones (the Symphony core, verification and delivery, plugins and context control, parallel production on real projects, and permissions hardening) are done. R1, ready to install builds, is in progress. The plan is in [`docs/PLAN.md`](docs/PLAN.md).
+Loop is pre 1.0 and changes quickly.
 
 What works today:
 
@@ -250,7 +250,6 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 ### Reference and architecture
 
 - [`CONTEXT.md`](CONTEXT.md): the glossary of terms used across Loop.
-- [`docs/PLAN.md`](docs/PLAN.md): what Loop is for, its principles, and its milestones.
 - [`docs/spec-decisions.md`](docs/spec-decisions.md): how Loop reads the Symphony spec, and every extension.
 - [`docs/adr/`](docs/adr/): architecture decision records.
 
