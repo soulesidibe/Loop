@@ -733,7 +733,10 @@ class Verification(
      */
     private suspend fun recordHumanMove(state: String) {
         val closed = workflow.trackers.entryOf(issueId).isTerminal(state)
-        record(HumanTouched, mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to state, HumanTouched.closing(closed)))
+        record(
+            HumanTouched,
+            mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to state, HumanTouched.closing(closed)),
+        )
     }
 
     /**

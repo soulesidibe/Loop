@@ -33,6 +33,7 @@ import loop.core.events.SentBack
 import loop.core.events.Tracker
 import java.io.IOException
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -307,6 +308,7 @@ class RequestCommentsTest {
                 ),
                 posted.last(),
             )
+            assertContains(posted.last(), "The host stays approved for this issue until it is delivered or closed.")
         }
 
     @Test

@@ -223,7 +223,8 @@ class NetworkProxyBrokerTest {
         definition: EventDefinition,
         data: Map<String, String>,
     ) {
-        history += definition.event(ts = Instant.parse("2026-12-05T10:05:00Z"), projectId = ProjectId("p"), data = data, issueId = "default:t-1")
+        history +=
+            definition.event(ts = Instant.parse("2026-12-05T10:05:00Z"), projectId = ProjectId("p"), data = data, issueId = "default:t-1")
     }
 
     @Test

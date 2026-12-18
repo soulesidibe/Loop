@@ -52,7 +52,12 @@ class HostApprovalsTest {
             ApprovalRequestAnswered.event(
                 ts = at,
                 projectId = PROJECT,
-                data = mapOf(ApprovalRequestAnswered.REQUEST to id, ApprovalRequestAnswered.ANSWER to answer, ApprovalRequestAnswered.BY to "soule"),
+                data =
+                    mapOf(
+                        ApprovalRequestAnswered.REQUEST to id,
+                        ApprovalRequestAnswered.ANSWER to answer,
+                        ApprovalRequestAnswered.BY to "soule",
+                    ),
                 issueId = issue,
             )
     }
