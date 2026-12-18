@@ -24,6 +24,8 @@ import kotlin.test.fail
  */
 class RecordedGitHubIssue(
     private val label: String = "gh-ready",
+    /** The `author_association` GitHub gives issue 26 (Loop-497), its owner's by default. */
+    private val association: String = "OWNER",
 ) : AutoCloseable {
     private val recorded: Path =
         Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))
@@ -100,17 +102,20 @@ class RecordedGitHubIssue(
             path == "$repo/issues/26" -> 200 to labelled().toString()
             path == "$repo/issues/26/comments" -> 200 to JsonArray(emptyList()).toString()
             path == repo -> 200 to recorded.resolve("repository.json").readText()
+            // Loop-497: the installation of a GitHub App on the repository, for a tracker that posts as one.
+            path == "$repo/installation" -> 200 to """{"id":42}"""
+            path == "/api/app" -> 200 to """{"slug":"loop-playground"}"""
             else -> 404 to recorded.resolve("issue-not-found.json").readText()
         }
 
-    /** Issue 26 with its current labels, no comment, by the repository's owner, so its own labels decide. */
+    /** Issue 26 with its current labels, no comment, by an author of [association], so its own labels decide. */
     private fun labelled(): JsonObject =
         JsonObject(
             issue +
                 mapOf(
                     "labels" to JsonArray(labels.toList().map { JsonObject(mapOf("name" to JsonPrimitive(it))) }),
                     "comments" to JsonPrimitive(0),
-                    "author_association" to JsonPrimitive("OWNER"),
+                    "author_association" to JsonPrimitive(association),
                 ),
         )
 
@@ -141,6 +146,9 @@ class RecordedGitHubIssue(
                 method == "POST" && path == "$repo/issues/26/comments" -> "create-comment-26"
                 // m4-33: a created issue, answered with the recorded issue 27.
                 method == "POST" && path == "$repo/issues" -> "create-issue-27"
+                // Loop-497: the installation token of a GitHub App, minted for a tracker that posts as one.
+                method == "POST" && path == "/api/app/installations/42/access_tokens" ->
+                    return 201 to """{"token":"ghs_loop497Doctor0123456789","expires_at":"2099-01-01T00:00:00Z"}"""
                 else -> "issue-not-found"
             }
         val status =
