@@ -162,7 +162,7 @@ class ApprovalRequestsTest {
         }
 
     @Test
-    fun `Loop-499 a host approved for the issue is approved at once in a later attempt, recorded with the request it reuses, told to no one`() =
+    fun `Loop-499 a host approved for the issue is approved at once later, recorded with the request it reuses, told to no one`() =
         runTest {
             val proxied = attempt.copy(network = NetworkConfig())
             val later = proxied.copy(attemptId = AttemptId("attempt-2"))
@@ -185,7 +185,12 @@ class ApprovalRequestsTest {
             assertEquals(told, noticed.size, "no one is told")
             val reused = recorded.filter { it.attemptId == AttemptId("attempt-2") }
             assertEquals(
-                listOf("approval_requested_mid_run", "approval_request_answered", "approval_requested_mid_run", "approval_request_answered"),
+                listOf(
+                    "approval_requested_mid_run",
+                    "approval_request_answered",
+                    "approval_requested_mid_run",
+                    "approval_request_answered",
+                ),
                 reused.map { it.kind },
             )
             assertEquals("req1", reused[0].data["reuses"])
@@ -201,7 +206,12 @@ class ApprovalRequestsTest {
             approvals.request(attempt, "example.com", "read the page")
             answer("req1", approved = true)
 
-            val other = approvals.request(attempt.copy(issueId = "default:t-2", identifier = "t-2", attemptId = AttemptId("b1")), "example.com", "x")
+            val other =
+                approvals.request(
+                    attempt.copy(issueId = "default:t-2", identifier = "t-2", attemptId = AttemptId("b1")),
+                    "example.com",
+                    "x",
+                )
             val port = approvals.request(attempt.copy(attemptId = AttemptId("attempt-2")), "example.com:8443", "x")
             recorded +=
                 loop.core.events.IssueMoved.event(

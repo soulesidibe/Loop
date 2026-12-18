@@ -8,8 +8,8 @@ import loop.core.trackers.NamespacedId
  * The variables the prompt template renders with: the spec's `issue` and
  * `attempt` (5.4), and Loop's own under `loop` (plan 8.9), so far
  * `loop.verify_findings` (m2-06), `loop.workspace_reused` (bl-19), `loop.session_brief` (m3-10), `loop.retry_kind`
- * (m3-11), `loop.context_sources` (m4-19) and `loop.answer` (m4-52), and Loop's `issue.tracker` (m4-12) and
- * `issue.base` (Loop-221). The Orchestrator
+ * (m3-11), `loop.context_sources` (m4-19), `loop.answer` (m4-52) and `loop.approved_hosts` (Loop-499), and Loop's
+ * `issue.tracker` (m4-12) and `issue.base` (Loop-221). The Orchestrator
  * and [Preflight] both build
  * them here, and the static check's [schema] is derived from the same map, so
  * they cannot drift.
@@ -81,7 +81,7 @@ object PromptVariables {
             mapOf(
                 ISSUE to issueFields(SAMPLE_ISSUE, SAMPLE_BASE).keys,
                 ATTEMPT to null,
-                LOOP to loopFields(null, false, null, null, null, null).keys,
+                LOOP to loopFields(null, false, null, null, null, null, null).keys,
             ),
         )
 
@@ -95,7 +95,8 @@ object PromptVariables {
      * is one of [RETRY_KINDS], null on a first dispatch (m3-11). [contextSources] is the list of the kind's context
      * sources, null when the kind declares none (m4-19). [answer] is the agent's question and the human's answer in the
      * first prompt after `loop answer`, null otherwise (m4-52). [base] is `issue.base`, the issue's base branch (Loop-221),
-     * null when the kind delivers no pull request.
+     * null when the kind delivers no pull request. [approvedHosts] is `loop.approved_hosts`, one line `- <host>` per host
+     * approved for the issue since it was last delivered or closed, null when there is none (Loop-499).
      */
     fun of(
         issue: Issue,
@@ -107,11 +108,12 @@ object PromptVariables {
         contextSources: String? = null,
         answer: String? = null,
         base: String? = null,
+        approvedHosts: String? = null,
     ): Map<String, Any?> =
         mapOf(
             ISSUE to issueFields(issue, base),
             ATTEMPT to attempt,
-            LOOP to loopFields(verifyFindings, workspaceReused, sessionBrief, retryKind, contextSources, answer),
+            LOOP to loopFields(verifyFindings, workspaceReused, sessionBrief, retryKind, contextSources, answer, approvedHosts),
         )
 
     private fun loopFields(
@@ -121,6 +123,7 @@ object PromptVariables {
         retryKind: String?,
         contextSources: String?,
         answer: String?,
+        approvedHosts: String?,
     ): Map<String, Any?> =
         mapOf(
             VERIFY_FINDINGS to verifyFindings,
@@ -129,6 +132,7 @@ object PromptVariables {
             RETRY_KIND to retryKind,
             CONTEXT_SOURCES to contextSources,
             ANSWER to answer,
+            APPROVED_HOSTS to approvedHosts,
         )
 
     /**
@@ -161,6 +165,9 @@ object PromptVariables {
     private const val WORKSPACE_REUSED = "workspace_reused"
     private const val SESSION_BRIEF = "session_brief"
     private const val RETRY_KIND = "retry_kind"
+
+    /** `loop.approved_hosts` (Loop-499), the hosts approved for the issue in its earlier attempts. */
+    private const val APPROVED_HOSTS = "approved_hosts"
 
     /** `loop.answer` (m4-52), which preflight looks for in a template that can be answered (bl-221). */
     const val ANSWER = "answer"

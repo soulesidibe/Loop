@@ -42,7 +42,8 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
         facts: HumanFacts,
     ): String {
         val reuses = data[REUSES]?.let { ", already approved for the issue as request $it" }.orEmpty()
-        return "asked for approval of ${data[ACTION_KIND] ?: "action"} ${data[ACTION].orEmpty()} (request ${data[REQUEST].orEmpty()})$reuses"
+        val what = "${data[ACTION_KIND] ?: "action"} ${data[ACTION].orEmpty()}"
+        return "asked for approval of $what (request ${data[REQUEST].orEmpty()})$reuses"
     }
 }
 

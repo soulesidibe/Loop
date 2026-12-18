@@ -105,7 +105,8 @@ object PromptSlots {
     /**
      * The slots of [rendered], the render of [template] for [issue], [attempt], [verifyFindings], [workspaceReused],
      * [sessionBrief] and [contextSources]; null when a render without them fails. Every render keeps [attempt], [workspaceReused],
-     * [retryKind] and [answer], so what they show counts in the template slot (bl-19, m3-11, m4-52).
+     * [retryKind], [answer] and [approvedHosts], so what they show counts in the template slot (bl-19, m3-11, m4-52,
+     * Loop-499).
      */
     fun measure(
         template: Template,
@@ -119,9 +120,22 @@ object PromptSlots {
         contextSources: String? = null,
         answer: String? = null,
         base: String? = null,
+        approvedHosts: String? = null,
     ): PromptSlotSizes? =
-        renders(template, issue, attempt, rendered, verifyFindings, workspaceReused, sessionBrief, retryKind, contextSources, answer, base)
-            ?.sizes(String::length)
+        renders(
+            template,
+            issue,
+            attempt,
+            rendered,
+            verifyFindings,
+            workspaceReused,
+            sessionBrief,
+            retryKind,
+            contextSources,
+            answer,
+            base,
+            approvedHosts,
+        )?.sizes(String::length)
 
     /**
      * The slots of [rendered] as [measure] finds them, in characters and in tokens of [counter] (m3-13). Each token slot
@@ -140,6 +154,7 @@ object PromptSlots {
         contextSources: String? = null,
         answer: String? = null,
         base: String? = null,
+        approvedHosts: String? = null,
     ): PromptMeasure? {
         val renders =
             renders(
@@ -154,6 +169,7 @@ object PromptSlots {
                 contextSources,
                 answer,
                 base,
+                approvedHosts,
             )
                 ?: return null
         return PromptMeasure(renders.sizes(String::length), renders.sizes(counter::count))
@@ -198,6 +214,7 @@ object PromptSlots {
         contextSources: String?,
         answer: String?,
         base: String?,
+        approvedHosts: String?,
     ): Renders? {
         fun render(
             of: Issue,
@@ -206,7 +223,17 @@ object PromptSlots {
         ): String? =
             template
                 .render(
-                    PromptVariables.of(of, attempt, findings, workspaceReused, brief, retryKind, answer = answer, base = base),
+                    PromptVariables.of(
+                        of,
+                        attempt,
+                        findings,
+                        workspaceReused,
+                        brief,
+                        retryKind,
+                        answer = answer,
+                        base = base,
+                        approvedHosts = approvedHosts,
+                    ),
                 ).getOrNull()
 
         val withoutSources = if (contextSources == null) rendered else render(issue, verifyFindings, sessionBrief) ?: return null

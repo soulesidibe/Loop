@@ -692,6 +692,8 @@ class RunCommand(
                     mergeChecksBefore = {
                         store.eventsOfKinds(projectId, setOf(MergeCheckFinished.name)).map { stored -> stored.map { it.event } }
                     },
+                    // Loop-499: the host approvals of every run, for loop.approved_hosts.
+                    hostApprovalsBefore = { approvalHistory(projectId) },
                 )
             noticesOf.set(orchestrator)
             log.log(
