@@ -364,5 +364,8 @@ object HumanTouched : EventDefinition(HumanTouch.EVENT) {
      */
     const val TERMINAL = "terminal"
 
+    /** The [TERMINAL] field of a move to a state that [terminal] says is terminal, its value null when it is not. */
+    fun closing(terminal: Boolean): Pair<String, String?> = TERMINAL to "true".takeIf { terminal }
+
     override val sample = mapOf(TOUCH to HumanTouch.MOVE, TO_STATE to "todo")
 }
