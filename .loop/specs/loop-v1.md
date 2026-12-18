@@ -66,8 +66,8 @@ V1 is a milestone of its own, outside the M numbering like R1 and Op, so M6 to M
 
 ### Lanes
 
-- Human lane: v1-00 to v1-03, v1-06 to v1-08 and v1-10 to v1-13. Most of V1 is the owner's work.
-- Agent lane: the friction fixes of v1-04, and drafts of v1-10 through the `content` and `research` kinds.
+- Human lane: v1-00 to v1-03 and v1-05 to v1-13. Most of V1 is the owner's work.
+- Agent lane: the friction fixes of v1-04, any change to `loop report` that the numbers page of v1-09 needs (filed as its own agent issue), and drafts of v1-10 through the `content` and `research` kinds.
 
 ## Issues
 
@@ -77,15 +77,15 @@ In the order they block each other. GitHub issues whose titles open with `v1-NN:
 - v1-01 (ready-for-human): the name check. No blocker.
 - v1-02 (ready-for-human): positioning and the message: who Loop is for, the one line claim, the proof. No blocker.
 - v1-03 (ready-for-human): the developer experience audit on a clean Mac and on Linux, timed, which is also the R1 exit. No blocker.
-- v1-04: the friction fixes, one agent issue per point found in v1-03, after v1-03.
-- v1-05: a public demo repository with ready issues, after v1-04's fix for the issue format.
-- v1-06 (ready-for-human): visual identity, the site and the docs on Loop's domain, after v1-01 and v1-02.
+- v1-04: the friction fixes, one `ready-for-agent` issue per point found in v1-03, after v1-03.
+- v1-05 (ready-for-human): a public demo repository with ready issues, after v1-04's fix for the issue format.
+- v1-06 (ready-for-human): visual identity, the site and the docs on Loop's domain, submitted to Google Search Console with its sitemap, after v1-01 and v1-02.
 - v1-07 (ready-for-human): the repository's front page: a short demo video, the quick start first, a contributing guide, issue templates and GitHub Discussions, after v1-04.
 - v1-08 (ready-for-human): the tester round, after v1-04, v1-05 and v1-07.
-- v1-09: the public numbers page from `loop report`, after v1-06.
+- v1-09 (ready-for-human): the public numbers page from `loop report`, after v1-06.
 - v1-10 (ready-for-human): articles, comparison pages and listings, after v1-06.
 - v1-11 (ready-for-human): the waitlist for a hosted version on the site, after v1-06.
-- v1-12 (ready-for-human): measurement: site visits, installs, stars, testers still active, waitlist sign ups, written down each week, after v1-06.
+- v1-12 (ready-for-human): measurement: site visits, installs, stars, testers still active, waitlist sign ups and whether the site is indexed, written down each week, after v1-06. The numbers 30 days after the launch are the ones the exit records.
 - v1-13 (ready-for-human): the launch, after v1-08's fixes, v1-09 and v1-10. It ends 30 days later with the exit.
 
 ## Exit
