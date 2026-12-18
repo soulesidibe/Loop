@@ -1,6 +1,6 @@
 # Loop in the Claude Code status line
 
-`loop status --line` prints one short line about a project: what runs, what waits for you and what the project spent today. It is made for the status line of Claude Code, so you see Loop while you work, on your machine or over SSH.
+`loop status --line` prints one short line about a project: what runs, what waits for you and what the project spent today. It is made for the status line of Claude Code, so you see Loop while you work, on the Mac that runs Loop.
 
 Written 2026-12-15 in issue op-06 (#257). Terms follow [`CONTEXT.md`](../CONTEXT.md). The decisions are in the parent spec, [`.loop/specs/loop-op.md`](../.loop/specs/loop-op.md).
 
@@ -117,6 +117,8 @@ The first time, the line is empty until the first refresh ends. To check the scr
 When you want the line with no cache, the command can be `loop status --line /Users/me/projects/app/WORKFLOW.md` itself: it is right at each update, and takes the time measured above.
 
 ## Over SSH
+
+Loop is used on one Mac for now, the one that runs `loop run`, and this setup is not tested (decided 2026-12-18): a Loop on another machine will be the hosted version, later.
 
 When Loop runs on another machine, run the line there through `ssh`, with the launcher's full path, since a non-interactive SSH session may not read the shell profile that puts `~/.local/bin` on the `PATH`. In the script above:
 

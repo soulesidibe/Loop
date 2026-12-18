@@ -230,7 +230,7 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 | `loop report` | Print what the project delivered and spent over a window (`--since=<duration>`, default `7d`). |
 | `loop query [<sql>]` | Run one read-only SQL statement over the machine store (`--tables`, `--format=table\|json`, `--limit=<n>`). |
 | `loop replay <attempt>` | Replay a recorded attempt with the current config (`--prompt` diffs the rendered prompt, `--verify` reruns checks). |
-| `loop operator mcp` | Serve a read only view of the project (status, waits, an issue's timeline, spend today) to Claude Code, Codex, Cursor or any MCP host on stdio, locally or over SSH. Refused inside an attempt. See [`docs/operator-mcp.md`](docs/operator-mcp.md). |
+| `loop operator mcp` | Serve a read only view of the project (status, waits, an issue's timeline, spend today) to Claude Code, Codex, Cursor or any MCP host on stdio, on the Mac that runs Loop. Refused inside an attempt. See [`docs/operator-mcp.md`](docs/operator-mcp.md). |
 
 `loop tool` (`move`, `comment`, `mcp`) is used internally by agent processes inside attempts. Run `loop <command> --help` for all options of any command.
 
@@ -241,8 +241,8 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 - [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md): setting up Seatbelt sandboxing, `loop sign-in`, `loop keychain`, network allow lists, and mid-run approvals.
 - [`docs/github-app.md`](docs/github-app.md): Loop posting as a GitHub App of your own, so GitHub notifies you of its comments and pull requests, made with `loop github-app create`.
 - [`docs/plugins/`](docs/plugins/README.md): index and configuration profiles for every tracker, runner, sandbox provider, resource provider, and exporter.
-- [`docs/operator-mcp.md`](docs/operator-mcp.md): seeing what Loop is doing from Claude Code, Codex or Cursor with `loop operator mcp`, locally or over SSH.
-- [`docs/status-line.md`](docs/status-line.md): Loop in the Claude Code status line with `loop status --line`, locally or over SSH.
+- [`docs/operator-mcp.md`](docs/operator-mcp.md): seeing what Loop is doing from Claude Code, Codex or Cursor with `loop operator mcp`, on the Mac that runs Loop.
+- [`docs/status-line.md`](docs/status-line.md): Loop in the Claude Code status line with `loop status --line`, on the Mac that runs Loop.
 - [`docs/workspaces.md`](docs/workspaces.md): clone workspaces, worktree hooks, and per-issue base branches.
 - [`docs/gemini-skills.md`](docs/gemini-skills.md): sharing skills and project instructions with Gemini through the Antigravity CLI (`agy`).
 - [`docs/self-hosting.md`](docs/self-hosting.md): installing Loop, running it on its own issues, Keychain and sandbox runbooks, and the GitHub playground.

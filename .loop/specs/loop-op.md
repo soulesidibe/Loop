@@ -17,8 +17,8 @@ Loop runs on one Mac, and it reaches the operator in two ways only: one line on 
 The operator sees and answers whatever Loop needs from them, from anywhere, with no SSH, and an agent can never answer for them.
 
 - **GitHub is the channel.** The operator already has GitHub on their phone. A question is answered, a verified result approved or sent back, and a mid-run request approved or denied with a comment on the issue that starts with `loop:`. Only such comments by the listed `approvers` count, and Loop never reads a comment it posted itself.
-- **A push tells the operator.** GitHub sends no notification for activity made with the operator's own token, so until Loop posts as its own identity the notice reaches the phone through a one way push from `hooks.on_human_needed`.
-- **A read only view from any coding tool.** One read model over the store, served by a read only operator MCP server and a one line status for the Claude Code status line, both over SSH when Loop runs on another machine.
+- **GitHub tells the operator.** GitHub sends no notification for activity made with the operator's own token, so Loop posts as its own GitHub App (op-07), and each comment that waits for the operator mentions the approvers, which GitHub Mobile notifies. Loop never asks its user to install another app to be notified (decided 2026-12-18); channels such as Slack, Discord, Telegram or WhatsApp belong to later milestones.
+- **A read only view from any coding tool.** One read model over the store, served by a read only operator MCP server and a one line status for the Claude Code status line, on the Mac that runs Loop.
 
 Decided on 2026-12-04 in the grilling of bl-44, and confirmed on 2026-12-15 when the milestone was planned: the first goal is the operator away from the Mac; the view from coding tools comes second.
 
@@ -26,7 +26,7 @@ Decided on 2026-12-04 in the grilling of bl-44, and confirmed on 2026-12-15 when
 
 1. As the operator away from the Mac, I want to answer an agent's question with a comment on its GitHub issue, so that the attempt goes on without my SSH session.
 2. As the operator, I want approving or sending back a verified result that waits for me to take a plain comment on its issue, with no review button and no command syntax, so that I can do it in a few words from my phone, whether or not its pull request is open yet.
-3. As the operator, I want to approve or deny an agent's mid-run request with a reply on the issue, so that I can answer it from my phone within its 30 minutes, once a push told me, instead of only from the Mac.
+3. As the operator, I want to approve or deny an agent's mid-run request with a reply on the issue, so that I can answer it from my phone within its 30 minutes, once GitHub told me, instead of only from the Mac.
 4. As the operator, I want my phone to tell me when Loop needs me, so that I do not poll `loop status`.
 5. As the operator, I want only comments that the people I list address to Loop to answer, approve, send back or deny, and never one by Loop, an agent or another AI session posting with my login, so that a comment cannot move work I did not decide.
 6. As the operator at my desk, I want to see what Loop runs, what waits for me and today's spend from Claude Code or any MCP host, so that I do not switch to a terminal.
@@ -58,14 +58,16 @@ Decided on 2026-12-04 in the grilling of bl-44, and confirmed on 2026-12-15 when
 
 ### The push
 
-Until op-07, the push is docs only: a short script for `hooks.on_human_needed` that sends the notice and its link through ntfy, or a Telegram bot that only sends, with its token kept out of the script. No Telegram or Slack channel plugin is built; the operator replies on GitHub (op-02).
+Until op-07, the push was docs only: a short script for `hooks.on_human_needed` that sent the notice and its link through ntfy, with its token kept out of the script (op-02). No Telegram or Slack channel plugin is built; the operator replies on GitHub.
+
+Decided on 2026-12-18, while the exit was prepared: Loop never asks its user to install an app to be notified, so the ntfy example and its test were removed. The phone learns that Loop needs the operator through the GitHub App of op-07: each comment that waits for them ends with `For the approvers: @<login>`, and GitHub notifies whoever it mentions. A channel in the tools the user already has, such as Slack, Discord, Telegram or WhatsApp, belongs to a later milestone.
 
 ### The read model and its views
 
 - **One read model in `loop.core`** over the store, the trace and the ledger: running attempts, waits and parks with their reasons and pull requests, pending mid-run requests, an issue's timeline, spend today against budgets. `loop status` already reads the store and the run file only, so it starts from there.
-- **`loop operator mcp`.** A stdio MCP server with read tools only: status, issue timeline, waits, spend today. It opens no port. Remotely it runs as `ssh <host> loop operator mcp`, so the operator's SSH key is the only authentication. It writes nothing to the store.
+- **`loop operator mcp`.** A stdio MCP server with read tools only: status, issue timeline, waits, spend today. It opens no port. It writes nothing to the store. Loop runs and is watched on one Mac (decided 2026-12-18), so the MCP host starts it on that Mac. It can also run as `ssh <host> loop operator mcp`, the operator's SSH key then the only authentication, but that use is not tested: a Loop on another machine will be the hosted version, later.
 - **Never for agents.** It refuses to start inside an attempt (`LOOP_ATTEMPT_ID` set), as every action command does, it is distinct from the agent facing `loop tool mcp`, and it is never in an agent's MCP config. Since an agent can unset a variable, `operator` also joins `DeniedCommands.OPERATOR_SUBCOMMANDS` and the deny list's `operator` entry, so an agent's `loop operator` is denied by name and by the launcher path, as `loop approve` is.
-- **`loop status --line`.** One short line, running, waiting for you and spend today, fast enough for a status line, also over SSH. Like `loop status`, it reads only and has no attempt guard.
+- **`loop status --line`.** One short line, running, waiting for you and spend today, fast enough for a status line, on the Mac that runs Loop. Like `loop status`, it reads only and has no attempt guard.
 
 ### The bot identity
 
@@ -89,7 +91,7 @@ GitHub issues whose titles open with `op-NN:`, in the order they block each othe
 
 - op-00, #260 (ready-for-human): the milestone in `docs/PLAN.md`, M8 without the Telegram or Slack channel, section 12's `HumanChannel` row and section 10.4 pointing at the comment channel, bl-44 closed as split.
 - op-01, #254: answer a waiting question with an issue comment. The tracer slice: `approvers`, the comment id rule, the sandbox check, the reply and the records.
-- op-02, #259: docs, a one way push from `hooks.on_human_needed`. No blocker.
+- op-02, #259: docs, a one way push from `hooks.on_human_needed`. No blocker. Its ntfy example was removed on 2026-12-18, see [The push](#the-push).
 - op-03, #255: approve or send back a verified result with a plain comment on its issue, with or without a pull request, after op-01.
 - op-04, #441: approve or deny a mid-run request with a reply on the issue, after op-01.
 - op-05, #256: the read model and the read only operator MCP server. No blocker, may run beside op-01.
@@ -99,7 +101,7 @@ GitHub issues whose titles open with `op-NN:`, in the order they block each othe
 
 ## Exit
 
-On the playground's test GitHub repository, through a GitHub tracker, since the comment channel reads GitHub only, with the operator's laptop closed (Loop's Mac stays awake) and no SSH session: the operator answers an agent's question, approves one verified result, sends another back with a reason and approves a mid-run request within its deadline, each with a comment addressed to Loop from the phone, after a push told them. A comment addressed to Loop by a second account outside `approvers` is recorded as `comment_ignored` and changes nothing, and a comment by the operator's login without the `loop:` prefix and a comment Loop posted change nothing. Back at the desk, `loop operator mcp` over SSH shows the same state from Claude Code, `loop status --line` shows it in the status line, and `loop trace` shows each action came from a comment.
+On the playground's test GitHub repository, through a GitHub tracker, since the comment channel reads GitHub only, with Loop posting as the playground's GitHub App and the operator's laptop closed (Loop's Mac stays awake): the operator answers an agent's question, approves one verified result, sends another back with a reason and approves a mid-run request within its deadline, each with a comment addressed to Loop from the phone, after GitHub notified them of the App's mention. A comment addressed to Loop by a login outside `approvers` is recorded as `comment_ignored` and changes nothing, and a comment by the operator's login without the `loop:` prefix and a comment Loop posted change nothing. Back at the desk, on Loop's own Mac, `loop operator mcp` shows the same state from Claude Code, `loop status --line` shows it in the status line, and `loop trace` shows each action came from a comment.
 
 ## Testing decisions
 
