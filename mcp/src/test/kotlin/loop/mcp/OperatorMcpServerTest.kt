@@ -166,6 +166,48 @@ class OperatorMcpServerTest {
             assertTrue("machine_config_error" in described.getValue("spend_today"))
         }
 
+    /** The description of the `issue` input of `issue_timeline` in the tools/list of the server this client talks to. */
+    private suspend fun Client.issueInput(): String =
+        request("tools/list", "{}")
+            .getValue("result")
+            .jsonObject
+            .getValue("tools")
+            .jsonArray
+            .map { it.jsonObject }
+            .single { it.getValue("name").jsonPrimitive.content == "issue_timeline" }
+            .getValue("inputSchema")
+            .jsonObject
+            .getValue("properties")
+            .jsonObject
+            .getValue("issue")
+            .jsonObject
+            .getValue("description")
+            .jsonPrimitive.content
+
+    @Test
+    fun `Loop-498 the issue input of issue_timeline names the issue id and the identifier`() =
+        withClient {
+            initialize()
+
+            assertEquals(
+                "The issue id, as loop trace takes it, such as 31, or its identifier, as status and waits show it, " +
+                    "such as loop-playground-31.",
+                issueInput(),
+            )
+        }
+
+    @Test
+    fun `Loop-498 the issue input of the machine wide issue_timeline names the issue id and the identifier`() =
+        withMachine {
+            initialize()
+
+            assertEquals(
+                "The issue id, such as default:31, or its identifier, as status and waits show it, such as " +
+                    "default:loop-playground-31. A bare one is the default tracker's.",
+                issueInput(),
+            )
+        }
+
     @Test
     fun `each tool answers its handler's text`() =
         withClient {
