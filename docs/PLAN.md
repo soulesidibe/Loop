@@ -966,7 +966,7 @@ Each milestone ends with real issues delivered on one of your projects. Observab
 - **Exit:** at least five testers outside the owner reach a first verified pull request on the demo repository in under 15 minutes from the installer without help, and at least one runs Loop on their own repository; the site is live and indexed; the launch is done; 30 days after it, its numbers are written into `docs/spec-decisions.md` and the owner chooses the next milestone with them.
 
 ### Order after V1
-Decided 2026-12-18: M8 comes next, as the base of a Loop that runs somewhere other than the operator's Mac, then M6, M9 and M7. M10 stays optional. The milestones below keep their numbers.
+Decided 2026-12-18: M8 comes next, as the base of a Loop that runs somewhere other than the operator's Mac, then M6, M9 and M7. M10 stays optional. The milestones below keep their numbers. Since ADR 0004 sets the minor version from a numbered milestone, a milestone merged after a higher numbered one (M6 after M8, for example) ships as patches of that minor, as `release.yml` already does with a warning.
 
 ### M6. Manager agents and memory across issues
 - Koog experts, triage (vague issue bounce, scope estimate, split proposals after rotations without progress), reviewer.

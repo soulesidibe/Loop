@@ -9,7 +9,7 @@ labels: [ready-for-human]
 Loop works, but almost nobody knows it exists, and a developer who finds it has a long road to a first result.
 
 - **Nobody sees it.** On 2026-12-18 the repository had 2 stars, 0 forks and no homepage. Loop's name is shared with other products, so a search for it finds them first.
-- **The first run is long and fails in silence.** From the README, a new developer reaches a first pull request in about ten steps: install, git 2.45 or later, `loop sign-in`, `loop init`, `loop keychain init`, a fine grained GitHub token made by hand on github.com, `loop keychain set`, the labels on the repository, an issue in the right format, then `loop run`. Several of these fail with no message a newcomer would see. An issue without a real `## Acceptance criteria` heading is skipped as not ready, and until #497 every issue of a private organization member was skipped as untrusted once Loop posted as a GitHub App.
+- **The first run is long and fails in silence.** From the README, a new developer reaches a first pull request in about ten steps: install, git 2.45 or later, `loop sign-in`, `loop init`, `loop keychain init`, a fine grained GitHub token made by hand on github.com, `loop keychain set`, the labels on the repository, an issue with the `ready-for-agent` label, then `loop run`. Some of these fail with no message a newcomer would see: an issue without that label never starts, and nothing says why. Once Loop posts as a GitHub App, every issue of a private organization member is skipped as untrusted, and since #497 only `loop doctor` says so.
 - **No outside developer has tried it.** Every run so far is the owner's, on the owner's projects. Nothing says how long a stranger takes to get a first verified pull request, or where they stop.
 - **The R1 exit never ran.** The ten R1 issues are done and 0.5.3 is released, but nobody has installed Loop on a clean Mac and a clean Linux machine and recorded the result.
 
@@ -43,7 +43,7 @@ Nothing goes on a site, a social card or a domain before the name is settled. v1
 ### Developer experience before outreach
 
 - **The audit is a fresh run, timed.** The owner, or a developer who has never run Loop, starts from a clean Mac and a clean Linux machine with the one line installer and a new GitHub repository, and writes down every step, every wait and every error until the first verified pull request. That record is the R1 exit and the input of v1-04.
-- **The fixes are agent work.** v1-04 is split into one issue per friction point, each with its own acceptance criteria, filed as `ready-for-agent` once the audit is in. Likely candidates, to confirm with the audit: `loop init` creates the labels and writes a sample issue in the right format; `loop status` says why each skipped issue was skipped; the token step names exactly which fine grained token to make and checks it; and #214, the pull request body, which is what an outsider reads of Loop's work.
+- **The fixes are agent work.** v1-04 is split into one issue per friction point, each with its own acceptance criteria, filed as `ready-for-agent` once the audit is in. Likely candidates, to confirm with the audit: `loop init` creates the labels and writes a sample issue; `loop status` says why each issue it does not start was left out; whether the token hints of `loop keychain set` and `loop doctor` are enough; and #214, the pull request body, which is what an outsider reads of Loop's work.
 - **The goal is a number.** Under 15 minutes from the installer to a first verified pull request, with no help, on the demo repository. v1-03 records the starting time, and the tester round records it again.
 
 ### Testers
@@ -78,15 +78,15 @@ In the order they block each other. GitHub issues whose titles open with `v1-NN:
 - v1-02 (ready-for-human): positioning and the message: who Loop is for, the one line claim, the proof. No blocker.
 - v1-03 (ready-for-human): the developer experience audit on a clean Mac and on Linux, timed, which is also the R1 exit. No blocker.
 - v1-04: the friction fixes, one `ready-for-agent` issue per point found in v1-03, after v1-03.
-- v1-05 (ready-for-human): a public demo repository with ready issues, after v1-04's fix for the issue format.
+- v1-05 (ready-for-human): a public demo repository with ready issues, after v1-04.
 - v1-06 (ready-for-human): visual identity, the site and the docs on Loop's domain, submitted to Google Search Console with its sitemap, after v1-01 and v1-02.
-- v1-07 (ready-for-human): the repository's front page: a short demo video, the quick start first, a contributing guide, issue templates and GitHub Discussions, after v1-04.
+- v1-07 (ready-for-human): the repository's front page: a short demo video, the quick start first, an updated contributing guide that says whether outside pull requests are accepted, issue templates and GitHub Discussions, after v1-04.
 - v1-08 (ready-for-human): the tester round, after v1-04, v1-05 and v1-07.
 - v1-09 (ready-for-human): the public numbers page from `loop report`, after v1-06.
 - v1-10 (ready-for-human): articles, comparison pages and listings, after v1-06.
 - v1-11 (ready-for-human): the waitlist for a hosted version on the site, after v1-06.
 - v1-12 (ready-for-human): measurement: site visits, installs, stars, testers still active, waitlist sign ups and whether the site is indexed, written down each week, after v1-06. The numbers 30 days after the launch are the ones the exit records.
-- v1-13 (ready-for-human): the launch, after v1-08's fixes, v1-09 and v1-10. It ends 30 days later with the exit.
+- v1-13 (ready-for-human): the launch, after v1-08's fixes, v1-09, v1-10, v1-11 and v1-12. It ends 30 days later with the exit.
 
 ## Exit
 
