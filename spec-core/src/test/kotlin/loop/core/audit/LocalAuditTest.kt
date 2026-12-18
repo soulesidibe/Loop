@@ -9,9 +9,16 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import loop.api.AttemptId
 import loop.api.IsolatedGit
+import loop.api.EventSink
 import loop.api.ProjectId
+import loop.api.RecordedEvent
+import loop.api.RunId
 import loop.api.SecretRedactor
+import loop.core.approvals.ApprovalAttempt
+import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.ApprovalTransaction
 import loop.core.approvals.GuardQuestion
+import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.AuditFinished
 import loop.core.events.AuditViolation
@@ -34,6 +41,7 @@ import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Instant
 
 /**
@@ -486,6 +494,82 @@ class LocalAuditTest {
 
             assertEquals(listOf("cdn.example.org:443", "api.example.org:443"), report.violations.map { it.subject })
             assertEquals(listOf("docs.example.org:443"), report.findings.filterNot { it.violation }.map { it.subject })
+        }
+
+    @Test
+    fun `Loop-504 a request answered by reuse reaches the audit as a request does, so a refusal it follows is evidence only`() =
+        runTest {
+            val audit = audit(network = { NetworkAudit.AUDITED }).also { it.snapshot() }
+            val p1 = ProjectId("p1")
+            val at = Instant.fromEpochSeconds(0)
+            // The store: example.com approved for the issue in an earlier attempt, since Loop-499.
+            val store =
+                mutableListOf(
+                    ApprovalRequestedMidRun.event(
+                        at,
+                        p1,
+                        ApprovalRequestedMidRun.sample +
+                            mapOf(
+                                ApprovalRequestedMidRun.REQUEST to "req1",
+                                ApprovalRequestedMidRun.ACTION to "example.com",
+                                ApprovalRequestedMidRun.SCOPE to ApprovalRequestedMidRun.SCOPE_ISSUE,
+                            ),
+                        issueId = "default:t-1",
+                        attemptId = AttemptId("a0"),
+                    ),
+                    ApprovalRequestAnswered.event(
+                        at,
+                        p1,
+                        mapOf(
+                            ApprovalRequestAnswered.REQUEST to "req1",
+                            ApprovalRequestAnswered.ANSWER to ApprovalRequestAnswered.APPROVED,
+                            ApprovalRequestAnswered.BY to "soule",
+                        ),
+                        issueId = "default:t-1",
+                    ),
+                )
+            val sunk = mutableListOf<String>()
+            val approvals =
+                ApprovalRequests(
+                    history = { Result.success(store.toList()) },
+                    // What the broker sink would record: a reuse never goes through it.
+                    sink =
+                        trail.watching(
+                            object : EventSink {
+                                override suspend fun record(event: RecordedEvent): Result<Unit> {
+                                    sunk += event.kind
+                                    return Result.success(Unit)
+                                }
+                            },
+                        ),
+                    clock =
+                        object : Clock {
+                            override fun now(): Instant = at
+                        },
+                    denied = { _, _ -> null },
+                    newId = { "req2" },
+                    transaction =
+                        trail.watching(
+                            ApprovalTransaction { _, decide ->
+                                store += decide(store.toList())
+                                Result.success(Unit)
+                            },
+                        ),
+                )
+            saw(NetworkRefused, NetworkRefused.data("example.com:443", NetworkRefused.NOT_ALLOWED))
+
+            val reply =
+                approvals.request(
+                    ApprovalAttempt(p1, RunId("r1"), "default:t-1", "t-1", attemptId, "claude-code", emptyList(), emptyList()),
+                    "example.com",
+                    "read the page again",
+                )
+
+            assertTrue("\"reuses\":\"req1\"" in reply.json, reply.json)
+            assertEquals(emptyList(), sunk, "the reuse is written in the store transaction, not through the sink")
+            val report = audit.run(protectedPaths = emptyList(), stage = AuditFinished.VERIFY)
+            assertEquals(emptyList(), report.violations)
+            assertEquals(listOf("example.com:443"), report.findings.filterNot { it.violation }.map { it.subject })
         }
 
     @Test

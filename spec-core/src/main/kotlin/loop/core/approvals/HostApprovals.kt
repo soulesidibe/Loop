@@ -84,9 +84,9 @@ object HostApprovals {
 
     /**
      * `loop.approved_hosts` (Loop-499): one line `- <host>` per host of [approvals] the attempt's network proxy would open,
-     * a host without a port with the ports it covers, each host once; null when there is none. With no proxy, [network]
-     * null, there is none: Loop neither blocks nor opens a host. A host `sandbox.network.ask` no longer covers at any of
-     * its ports is left out, since the proxy refuses it.
+     * a host without a port with the ports of 443 and 80 the proxy opens for it (Loop-504), each host once; null when
+     * there is none. With no proxy, [network] null, there is none: Loop neither blocks nor opens a host. A host
+     * `sandbox.network.ask` no longer covers at any of its ports is left out, since the proxy refuses it.
      */
     fun prompt(
         approvals: List<ApprovalRequest>,
@@ -94,21 +94,29 @@ object HostApprovals {
     ): String? {
         if (network == null) return null
         return approvals
-            .filter { opens(it, network) }
-            .map { "- ${it.shownAction}" }
+            .mapNotNull { shown(it, network) }
+            .map { "- $it" }
             .distinct()
             .takeIf { it.isNotEmpty() }
             ?.joinToString("\n")
     }
 
-    /** Whether the proxy of [network] opens the host of [approval] at one of its ports at least. */
-    private fun opens(
+    /**
+     * The host of [approval] as the prompt shows it, with the ports the proxy of [network] opens for it: its own port, or
+     * those of 443 and 80 `sandbox.network.ask` still covers. Null when it opens none.
+     */
+    private fun shown(
         approval: ApprovalRequest,
         network: NetworkConfig,
-    ): Boolean {
-        val (name, port) = HostPattern.normalize(approval.action) ?: return false
-        val ports = port?.let(::setOf) ?: HostPattern.DEFAULT_PORTS
-        return ports.any { network.askable(name, it) }
+    ): String? {
+        val (name, port) = HostPattern.normalize(approval.action) ?: return null
+        if (port != null) return approval.action.takeIf { network.askable(name, port) }
+        val open = HostPattern.DEFAULT_PORTS.filter { network.askable(name, it) }
+        return when (open.size) {
+            0 -> null
+            1 -> "${approval.action} (port ${open.single()})"
+            else -> "${approval.action} (ports ${open.joinToString(" and ")})"
+        }
     }
 
     /** Whether [event] says Loop let go of its issue: delivered, handed off, closed or out of the active set. */
