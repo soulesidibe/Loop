@@ -6,6 +6,7 @@ import loop.api.DeliveryExecutor
 import loop.api.EventSink
 import loop.api.PullRequestState
 import loop.api.Redactor
+import loop.core.approvals.ApprovalTransaction
 import loop.core.approvals.GuardFailure
 import loop.core.approvals.GuardMode
 import loop.core.approvals.GuardModel
@@ -44,6 +45,9 @@ class AttemptAudits(
 ) {
     /** [sink] with every event read by the audits first. */
     fun watching(sink: EventSink): EventSink = trail.watching(sink)
+
+    /** [transaction] with every event it recorded read by the audits once it committed (Loop-504). */
+    fun watching(transaction: ApprovalTransaction): ApprovalTransaction = trail.watching(transaction)
 
     /**
      * [executor], the pull request delivery of [workflow], whose base fetches the audits know of ([AuditTrail.fetching]):

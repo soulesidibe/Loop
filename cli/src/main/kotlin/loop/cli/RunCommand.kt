@@ -28,6 +28,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.approvals.ApprovalLog
 import loop.core.approvals.ApprovalRequests
+import loop.core.approvals.ApprovalTransaction
 import loop.core.approvals.ApprovedCommand
 import loop.core.approvals.ApprovedRuns
 import loop.core.approvals.AttemptDenials
@@ -522,8 +523,12 @@ class RunCommand(
                 runs = ApprovedRuns(ApprovedCommand(), approvedCommands),
                 guards = guards,
                 redactor = redactor,
-                // m5-36: the guard's answer runs in the transaction of `loop approve` and `loop deny`.
-                transaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
+                // m5-36: the guard's answer runs in the transaction of `loop approve` and `loop deny`. Loop-504: the audits
+                // read what it records, as they read the broker's sink, so a request answered by reuse reaches them.
+                transaction =
+                    audits.watching(
+                        ApprovalTransaction { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
+                    ),
                 // m5-44: the guard reads the counts of the attempt's denials.
                 denials = { project -> store.eventsOfKinds(project, AttemptDenials.KINDS).map { stored -> stored.map { it.event } } },
             )

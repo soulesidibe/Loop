@@ -179,7 +179,8 @@ class NetworkProxyBrokerTest {
     @Test
     fun `Loop-499 the approval holds after a send back and a merge check rework, and not for another issue`() {
         approval("example.com", attempt)
-        issueEvent(AttemptFinished, mapOf(AttemptFinished.OUTCOME to "succeeded"))
+        // Loop-504: the attempt that submitted the result ends waiting for approval, as the orchestrator records it.
+        issueEvent(AttemptFinished, mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to "waiting_approval"))
         issueEvent(SentBack, mapOf(Delivery.BY to "soule", Delivery.REASON to "wrong title"))
         assertTrue(reaches("attempt-2", "example.com:443"), "after a send back")
 

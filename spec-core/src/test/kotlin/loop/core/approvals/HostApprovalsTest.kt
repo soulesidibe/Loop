@@ -190,7 +190,17 @@ class HostApprovalsTest {
         val narrowed = NetworkConfig(ask = listOf(NetworkAsk(HostPattern("example.com"))))
         assertEquals("- example.com (ports 443 and 80)", HostApprovals.prompt(approvals, narrowed), "no longer under ask")
         val https = NetworkConfig(ask = listOf(NetworkAsk(HostPattern("example.com", port = 443))))
-        assertEquals("- example.com (ports 443 and 80)", HostApprovals.prompt(approvals, https), "opened at one port at least")
+        // Loop-504: the line names only the ports the proxy opens, here 443, never 80.
+        assertEquals("- example.com (port 443)", HostApprovals.prompt(approvals, https), "opened at one port at least")
+        val http = NetworkConfig(ask = listOf(NetworkAsk(HostPattern("example.com", port = 80))))
+        assertEquals("- example.com (port 80)", HostApprovals.prompt(approvals, http))
+        val both =
+            NetworkConfig(
+                ask = listOf(NetworkAsk(HostPattern("example.com", port = 443)), NetworkAsk(HostPattern("example.com", port = 80))),
+            )
+        assertEquals("- example.com (ports 443 and 80)", HostApprovals.prompt(approvals, both), "two entries open both ports")
+        val apiOnly = NetworkConfig(ask = listOf(NetworkAsk(HostPattern("api.example.com", port = 8443))))
+        assertEquals("- api.example.com:8443", HostApprovals.prompt(approvals, apiOnly), "a port of its own is shown as approved")
         assertNull(HostApprovals.prompt(approvals, NetworkConfig(ask = listOf(NetworkAsk(HostPattern("other.org"))))))
     }
 
