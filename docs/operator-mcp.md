@@ -1,6 +1,6 @@
 # The operator's MCP server
 
-`loop operator mcp` lets you see what Loop is doing from Claude Code, Codex, Cursor or any MCP host. It is a stdio MCP server, named `loop-operator`, with four read only tools over the project's store. It opens no port: the MCP host starts it as a process, on your machine or over SSH.
+`loop operator mcp` lets you see what Loop is doing from Claude Code, Codex, Cursor or any MCP host. It is a stdio MCP server, named `loop-operator`, with four read only tools over the project's store. It opens no port: the MCP host starts it as a process on the Mac that runs Loop.
 
 For one line in the Claude Code status line, see [`loop status --line`](status-line.md).
 
