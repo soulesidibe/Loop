@@ -10,7 +10,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import loop.api.AttemptId
 import loop.api.Issue
 import loop.api.ParkReason
 import loop.api.ParkedIssue
@@ -22,8 +21,6 @@ import loop.api.RunnerEvent
 import loop.api.SecretRedactor
 import loop.api.TrackerError
 import loop.core.audit.AttemptAudits
-import loop.core.events.ApprovalRequestAnswered
-import loop.core.events.ApprovalRequestedMidRun
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.HooksConfig
@@ -47,7 +44,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Instant
 
 /** Retries, the attempt cap and parking (m1-07, spec 8.4 and 17.4, spec decisions answer 5). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -97,7 +93,6 @@ class OrchestratorRetryTest {
         preflight: PreflightCheck = PreflightCheck { PreflightResult.Ok(workflow) },
         hookRunner: FakeHookRunner = FakeHookRunner(),
         loopVersion: String = "unknown",
-        hostApprovals: List<RecordedEvent> = emptyList(),
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -121,7 +116,6 @@ class OrchestratorRetryTest {
             secretsOf = { emptyMap() },
             loopVersion = loopVersion,
             audits = AttemptAudits.ofEmptyHome(),
-            hostApprovalsBefore = { Result.success(hostApprovals) },
         )
     }
 
@@ -190,46 +184,6 @@ class OrchestratorRetryTest {
             orchestrator.tick()
 
             assertEquals(listOf("m1-02 first", "m1-02 retry 1"), prompts(runner))
-        }
-
-    @Test
-    fun `Loop-499 an attempt renders the hosts approved for its issue in loop approved_hosts, another issue none`() =
-        runTest {
-            val runner = succeedingRunner()
-            val template = "{{ issue.identifier }}{% if loop.approved_hosts %} hosts:\n{{ loop.approved_hosts }}{% endif %}"
-            val approvals =
-                listOf(
-                    ApprovalRequestedMidRun.event(
-                        ts = Instant.parse("2026-12-18T10:00:00Z"),
-                        projectId = PROJECT,
-                        data =
-                            mapOf(
-                                ApprovalRequestedMidRun.REQUEST to "req1",
-                                ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST,
-                                ApprovalRequestedMidRun.ACTION to "example.com",
-                                ApprovalRequestedMidRun.REASON to "the page",
-                            ),
-                        issueId = "id-m1-02",
-                        issueIdentifier = "m1-02",
-                        attemptId = AttemptId("a0"),
-                    ),
-                    ApprovalRequestAnswered.event(
-                        ts = Instant.parse("2026-12-18T10:01:00Z"),
-                        projectId = PROJECT,
-                        data =
-                            mapOf(
-                                ApprovalRequestAnswered.REQUEST to "req1",
-                                ApprovalRequestAnswered.ANSWER to ApprovalRequestAnswered.APPROVED,
-                                ApprovalRequestAnswered.BY to "soule",
-                            ),
-                        issueId = "id-m1-02",
-                    ),
-                )
-            val tracker = FakeTracker(listOf(issue("m1-02"), issue("m1-03")))
-
-            orchestrator(tracker, runner, workflow = workflow().copy(promptTemplate = template), hostApprovals = approvals).tick()
-
-            assertEquals(setOf("m1-02 hosts:\n- example.com (ports 443 and 80)", "m1-03"), prompts(runner).toSet())
         }
 
     @Test
@@ -578,7 +532,7 @@ class OrchestratorRetryTest {
         }
 
     @Test
-    fun `Loop-499 a parked issue a human closed is a human touch marked terminal, a move to another state is not`() =
+    fun `Loop-499 a parked issue a human closed or moved out of the active states is a touch marked released, not another active state`() =
         runTest {
             val sink = FakeSink()
             val tracker = FakeTracker(listOf(issue("m1-02", state = "done"))).apply { filterByStates = true }
@@ -586,11 +540,15 @@ class OrchestratorRetryTest {
             orchestrator(tracker, FakeRunner(), sink, FakeParkedIssues(parkedRecord(state = "todo"))).tick()
             val closed = sink.ofKind("human_touch").single().data
             tracker.issues[0] = issue("m1-02", state = "review")
+            val out = FakeSink()
+            orchestrator(tracker, FakeRunner(), out, FakeParkedIssues(parkedRecord(state = "todo"))).tick()
+            tracker.issues[0] = issue("m1-02", state = "in_progress")
             val other = FakeSink()
             orchestrator(tracker, FakeRunner(), other, FakeParkedIssues(parkedRecord(state = "todo"))).tick()
 
-            assertEquals("true", closed["terminal"], closed.toString())
-            assertNull(other.ofKind("human_touch").single().data["terminal"])
+            assertEquals("true", closed["released"], closed.toString())
+            assertEquals("true", out.ofKind("human_touch").single().data["released"], "out of the active states")
+            assertNull(other.ofKind("human_touch").single().data["released"], "another active state keeps the issue")
         }
 
     @Test

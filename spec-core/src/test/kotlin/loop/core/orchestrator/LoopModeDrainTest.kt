@@ -358,7 +358,7 @@ class LoopModeDrainTest {
                 sink.events.single { it.kind == "tool_request_failed" }.data,
             )
             val touch = sink.events.single { it.kind == "human_touch" }.data
-            assertEquals("true", touch["terminal"], "Loop-499: a closing, which ends the host approvals")
+            assertEquals("true", touch["released"], "Loop-499: Loop lets go of the issue, which ends its host approvals")
         }
 
     @Test

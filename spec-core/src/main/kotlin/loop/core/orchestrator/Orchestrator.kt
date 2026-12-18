@@ -1195,7 +1195,7 @@ class Orchestrator(
         // m2-26, bl-172: the merge waits, one delivery at a time, the head of the queue on a free agent slot.
         val verifications = restored + syncMerges(scope, issues)
         val parkedIds =
-            retries.stillParked(issues) { effective.trackers.entryOf(it.id).isTerminal(it.state) }
+            retries.stillParked(issues) { RetryTarget.of(it, effective) != RetryTarget.Eligible }
                 ?: return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
         // bl-39: while the runner hold waits for its probe, no attempt or retry is dispatched; at the probe, only one.
         var gate = hold.gate()
@@ -2979,7 +2979,9 @@ class Orchestrator(
             if (before != after) return "the move to ${request.to} would change the kind of the issue from $before to $after"
             val from = current.state
             withContext(io) { tracker.moveIssue(current, request.to) }.getOrElse { return it.describe() }
-            record(IssueMoved, data = mapOf(Tracker.FROM to from, Tracker.TO to request.to, Tracker.BY to BY_HOST))
+            // Loop-499: a move out of the active states hands the issue off, which ends its host approvals.
+            val handoff = Tracker.HANDOFF to "true".takeUnless { workflow.trackers.entryOf(issue.id).isActive(request.to) }
+            record(IssueMoved, data = mapOfNotNull(Tracker.FROM to from, Tracker.TO to request.to, Tracker.BY to BY_HOST, handoff))
             return null
         }
 
@@ -3830,18 +3832,24 @@ class Orchestrator(
         }
 
         /**
-         * `loop.approved_hosts` (Loop-499): the hosts approved for the issue since it was last delivered or closed, null
-         * when there is none or, logged, when the store cannot be read. The proxy reads the store itself, so a failed read
-         * here only leaves them out of the prompt.
+         * `loop.approved_hosts` (Loop-499): the hosts approved for the issue since Loop last let go of it that this attempt's
+         * network proxy opens, null when there is none, when the attempt has no proxy or, logged, when the store cannot be
+         * read. The proxy reads the store itself, so a failed read here only leaves them out of the prompt.
          */
         private suspend fun approvedHosts(): String? {
+            // m5-33: only an attempt in the sandbox, with a broker, gets a network proxy.
+            val network =
+                workflow.config.sandbox
+                    ?.takeUnless { it.none }
+                    ?.network
+                    ?.takeIf { broker != null } ?: return null
             val events =
                 hostApprovalsBefore().getOrElse { error ->
                     val reason = redactor.redact("cannot read the approved hosts: ${error.describe()}").take(REASON_MAX)
                     log.log(LogLevel.WARN, "approval", LogOutcome.FAILED, logContext(), reason = reason)
                     return null
                 }
-            return HostApprovals.prompt(HostApprovals.of(events, issue.id))
+            return HostApprovals.prompt(HostApprovals.of(events, issue.id), network)
         }
 
         /**
@@ -5432,15 +5440,6 @@ class Orchestrator(
     }
 
     /**
-     * Loop-499: the [HumanTouched.TERMINAL] field of a human move of [issueId] to [state], set when [state] is a terminal
-     * state of its tracker: the issue was closed, which ends its host approvals.
-     */
-    private fun closing(
-        issueId: String,
-        state: String?,
-    ): Pair<String, String?> = HumanTouched.closing(state != null && effective.trackers.entryOf(issueId).isTerminal(state))
-
-    /**
      * Goes through the approval waits of this tick's read (m2-24), so a `loop approve` from another process is seen
      * like a `loop resume` (m1-07). An approved wait is delivered: its issue moves to the wait's target state, recorded
      * as `issue_moved` with `approved`, and the wait ends. A wait whose issue is gone, see [standings], ends at once,
@@ -5464,7 +5463,8 @@ class Orchestrator(
                     is Standing.Active -> found.issue
                     is Standing.Gone -> {
                         endWaiting(wait)
-                        val touch = mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, closing(wait.issueId, found.issue?.state))
+                        // Loop-499: the issue left the active states, Loop lets go of it.
+                        val touch = mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.released(true))
                         recordWaitEvent(wait, HumanTouched, touch)
                         log.log(
                             LogLevel.INFO,
@@ -5576,7 +5576,8 @@ class Orchestrator(
                     HumanTouched.TOUCH to HumanTouch.MOVE,
                     HumanTouched.FROM_STATE to wait.state,
                     HumanTouched.TO_STATE to issue?.state,
-                    closing(wait.issueId, issue?.state),
+                    // Loop-499: out of the active states or gone, Loop lets go of the issue; another active state keeps it.
+                    HumanTouched.released(found is Standing.Gone),
                 )
             recordWaitEvent(wait, HumanTouched, touch)
             log.log(

@@ -13,6 +13,9 @@ import loop.core.events.PullRequestMerged
 import loop.core.events.RetryDropped
 import loop.core.events.SentBack
 import loop.core.events.Tracker
+import loop.core.sandbox.HostPattern
+import loop.core.sandbox.NetworkAsk
+import loop.core.sandbox.NetworkConfig
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -32,6 +35,7 @@ class HostApprovalsTest {
         issue: String = ISSUE,
         attempt: String = "a1",
         answer: String = ApprovalRequestAnswered.APPROVED,
+        scoped: Boolean = true,
     ) {
         events +=
             ApprovalRequestedMidRun.event(
@@ -43,7 +47,7 @@ class HostApprovalsTest {
                         ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST,
                         ApprovalRequestedMidRun.ACTION to host,
                         ApprovalRequestedMidRun.REASON to "needed",
-                    ),
+                    ) + if (scoped) mapOf(ApprovalRequestedMidRun.SCOPE to ApprovalRequestedMidRun.SCOPE_ISSUE) else emptyMap(),
                 issueId = issue,
                 issueIdentifier = issue,
                 attemptId = AttemptId(attempt),
@@ -84,8 +88,11 @@ class HostApprovalsTest {
 
         assertEquals(listOf("example.com", "api.example.com:8443"), hosts())
         assertEquals(listOf("other.example.com"), hosts("default:t-2"))
-        assertEquals("- example.com (ports 443 and 80)\n- api.example.com:8443", HostApprovals.prompt(HostApprovals.of(events, ISSUE)))
-        assertNull(HostApprovals.prompt(emptyList()))
+        assertEquals(
+            "- example.com (ports 443 and 80)\n- api.example.com:8443",
+            HostApprovals.prompt(HostApprovals.of(events, ISSUE), NetworkConfig()),
+        )
+        assertNull(HostApprovals.prompt(emptyList(), NetworkConfig()))
     }
 
     @Test
@@ -97,7 +104,7 @@ class HostApprovalsTest {
                 AttemptFinished to mapOf(AttemptFinished.OUTCOME to "canceled", AttemptFinished.REASON to "terminal"),
                 AttemptFinished to mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to "terminal"),
                 RetryDropped to mapOf(RetryDropped.REASON to "terminal"),
-                HumanTouched to mapOf(HumanTouched.TOUCH to "move", HumanTouched.TO_STATE to "done", HumanTouched.TERMINAL to "true"),
+                HumanTouched to mapOf(HumanTouched.TOUCH to "move", HumanTouched.TO_STATE to "done", HumanTouched.RELEASED to "true"),
             )
         for ((definition, data) in ends) {
             events.clear()
@@ -111,6 +118,80 @@ class HostApprovalsTest {
             approved("r3", "example.com", attempt = "a3")
             assertEquals(listOf("r3"), HostApprovals.of(events, ISSUE).map { it.id }, "a new approval after the end")
         }
+    }
+
+    @Test
+    fun `every event that says Loop let go of the issue ends its approvals, failing closed`() {
+        val ends =
+            listOf("not_active", "not_eligible", "not_found").flatMap { reason ->
+                listOf(
+                    AttemptFinished to mapOf(AttemptFinished.OUTCOME to "canceled", AttemptFinished.REASON to reason),
+                    AttemptFinished to mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to reason),
+                    RetryDropped to mapOf(RetryDropped.REASON to reason),
+                )
+            } +
+                listOf(
+                    // The agent's own handoff in a workflow with no kinds.
+                    IssueMoved to mapOf(Tracker.TO to "review", Tracker.BY to Tracker.BY_HOST, Tracker.HANDOFF to "true"),
+                    // A human move that ended a wait or a park outside the active states.
+                    HumanTouched to
+                        mapOf(HumanTouched.TOUCH to "move", HumanTouched.TO_STATE to "needs_info", HumanTouched.RELEASED to "true"),
+                    HumanTouched to mapOf(HumanTouched.TOUCH to "move", HumanTouched.RELEASED to "true"),
+                )
+        for ((definition, data) in ends) {
+            events.clear()
+            approved("r1", "example.com")
+            issueEvent(definition, data)
+
+            assertEquals(emptyList(), hosts(), "${definition.name} $data ends the approvals")
+        }
+    }
+
+    @Test
+    fun `an ask, an approval wait, a send back, a retry and a move to another active state keep the approvals`() {
+        val keeps =
+            listOf(
+                AttemptFinished to mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to "waiting_ask"),
+                AttemptFinished to mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to "waiting_approval"),
+                AttemptFinished to mapOf(AttemptFinished.OUTCOME to "failed", AttemptFinished.REASON to "refuted"),
+                AttemptFinished to mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to "max_turns"),
+                RetryDropped to mapOf(RetryDropped.REASON to "max_attempts"),
+                SentBack to mapOf("by" to "soule"),
+                IssueMoved to mapOf(Tracker.TO to "in_progress", Tracker.BY to Tracker.BY_HOST),
+                HumanTouched to mapOf(HumanTouched.TOUCH to "answer"),
+                HumanTouched to
+                    mapOf(HumanTouched.TOUCH to "move", HumanTouched.FROM_STATE to "todo", HumanTouched.TO_STATE to "in_progress"),
+            )
+        for ((definition, data) in keeps) {
+            events.clear()
+            approved("r1", "example.com")
+            issueEvent(definition, data)
+
+            assertEquals(listOf("example.com"), hosts(), "${definition.name} $data keeps the approvals")
+        }
+    }
+
+    @Test
+    fun `an approval recorded before the change, with no scope, counts for its own attempt only`() {
+        approved("r1", "example.com", attempt = "a1", scoped = false)
+
+        assertEquals(emptyList(), hosts(), "a later attempt does not get it")
+        assertEquals(listOf("r1"), HostApprovals.of(events, ISSUE, AttemptId("a1")).map { it.id }, "its own attempt does")
+        assertEquals(emptyList(), HostApprovals.of(events, ISSUE, AttemptId("a2")))
+    }
+
+    @Test
+    fun `loop approved_hosts lists only the hosts the attempt's proxy opens`() {
+        approved("r1", "example.com")
+        approved("r2", "api.example.com:8443")
+        val approvals = HostApprovals.of(events, ISSUE)
+
+        assertNull(HostApprovals.prompt(approvals, network = null), "no proxy, nothing is opened")
+        val narrowed = NetworkConfig(ask = listOf(NetworkAsk(HostPattern("example.com"))))
+        assertEquals("- example.com (ports 443 and 80)", HostApprovals.prompt(approvals, narrowed), "no longer under ask")
+        val https = NetworkConfig(ask = listOf(NetworkAsk(HostPattern("example.com", port = 443))))
+        assertEquals("- example.com (ports 443 and 80)", HostApprovals.prompt(approvals, https), "opened at one port at least")
+        assertNull(HostApprovals.prompt(approvals, NetworkConfig(ask = listOf(NetworkAsk(HostPattern("other.org"))))))
     }
 
     @Test

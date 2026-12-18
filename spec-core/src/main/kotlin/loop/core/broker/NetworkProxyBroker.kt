@@ -179,7 +179,7 @@ class NetworkProxyBroker(
     ): Boolean {
         if (!network.askable(host, port)) return false
         val events = history(grant.projectId).getOrThrow()
-        return HostApprovals.covering(HostApprovals.of(events, grant.issueId), host, port) != null
+        return HostApprovals.covering(HostApprovals.of(events, grant.issueId, grant.attemptId), host, port) != null
     }
 }
 

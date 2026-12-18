@@ -226,6 +226,7 @@ class ApprovalRequests(
                             deadline = at + attempt.timeout,
                             // m5-45: a guard in shadow mode never holds the request back from the operator.
                             guard = attempt.guard?.takeIf { it.mode == GuardMode.Enforce }?.model,
+                            issueScoped = kind == ApprovalKind.Host,
                         )
                     record(requested(request))?.let { return@write storeFailure(it) }
                     recorded = request
@@ -240,7 +241,8 @@ class ApprovalRequests(
      * Records the host request of [attempt] for [action] and [reason] as approved at once by Loop, reusing [earlier], an
      * approval of the same issue that covers it (Loop-499): its `approval_requested_mid_run` and its
      * `approval_request_answered` by [LOOP_BY], both with the reused request, the first human approved one, so the record
-     * says whose approval it stands on. Nobody is told and no guard is asked. Called under the lock, through the gate.
+     * says whose approval it stands on. Both are written in one store [transaction], so no reader sees the request pending
+     * and a failed write leaves neither. Nobody is told and no guard is asked. Called under the lock, through the gate.
      */
     private suspend fun reuse(
         attempt: ApprovalAttempt,
@@ -268,8 +270,8 @@ class ApprovalRequests(
                 answer = answer,
                 deadline = at + attempt.timeout,
                 reuses = reused,
+                issueScoped = true,
             )
-        record(requested(request))?.let { return storeFailure(it) }
         val data =
             mapOf(
                 ApprovalRequestAnswered.REQUEST to request.id,
@@ -277,9 +279,16 @@ class ApprovalRequests(
                 ApprovalRequestAnswered.BY to LOOP_BY,
                 ApprovalRequestAnswered.REUSES to reused,
             )
-        record(ApprovalRequestAnswered.event(ts = at, projectId = request.projectId, data = data).of(request))?.let {
-            return storeFailure(it)
-        }
+        val answered = ApprovalRequestAnswered.event(ts = at, projectId = request.projectId, data = data).of(request)
+        val written =
+            try {
+                transaction.run(request.projectId) { listOf(requested(request), answered) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        written.exceptionOrNull()?.let { return storeFailure(it) }
         return answerOf(request, attempt, gate)
     }
 
@@ -978,6 +987,8 @@ class ApprovalRequests(
                         // m5-43: so loop status shows the guard checking it, and a restart finds it when the guard never ended.
                         request.guard?.let { put(ApprovalRequestedMidRun.GUARD, it) }
                         request.reuses?.let { put(ApprovalRequestedMidRun.REUSES, it) }
+                        // Loop-499: a host approval of this request holds for the issue, not only the attempt.
+                        if (request.issueScoped) put(ApprovalRequestedMidRun.SCOPE, ApprovalRequestedMidRun.SCOPE_ISSUE)
                     },
             ).of(request)
 
