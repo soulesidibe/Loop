@@ -9,6 +9,7 @@ import loop.api.AttemptId
 import loop.api.DeliveryExecutor
 import loop.api.EventSink
 import loop.api.RecordedEvent
+import loop.core.approvals.ApprovalTransaction
 import loop.core.delivery.MergeCheck
 import loop.core.events.ApprovalRequestedMidRun
 import loop.core.events.BaseFetched
@@ -155,6 +156,19 @@ class AuditTrail {
                 saw(event)
                 return sink.record(event)
             }
+        }
+
+    /**
+     * [transaction] with every event it recorded read here once it committed (Loop-504): a `request_approval` answered by
+     * reuse ([loop.core.approvals.ApprovalRequests]) is written in it, not through a sink, and the audit reads its request
+     * as it reads any other. A transaction that failed recorded nothing, so nothing is read.
+     */
+    fun watching(transaction: ApprovalTransaction): ApprovalTransaction =
+        ApprovalTransaction { projectId, decide ->
+            var written: List<RecordedEvent> = emptyList()
+            transaction
+                .run(projectId) { events -> decide(events).also { written = it } }
+                .onSuccess { written.forEach(::saw) }
         }
 
     /**
