@@ -30,6 +30,7 @@ import loop.core.events.TurnEvent
 import loop.core.events.Usage
 import loop.core.machine.MachineLimits
 import loop.core.trackers.IssueIdDisplay
+import loop.core.trackers.NamespacedId
 import loop.core.waiting.Wait
 import loop.core.workflow.BudgetsConfig
 import java.math.BigDecimal
@@ -62,6 +63,15 @@ interface OperatorStore {
         projectId: ProjectId,
         issueId: String,
     ): Result<List<SequencedEvent>>
+
+    /**
+     * The ids of the issues of [projectId] whose events carry the identifier [identifier], each once, in the order
+     * first recorded (Loop-498).
+     */
+    suspend fun issueIdsNamed(
+        projectId: ProjectId,
+        identifier: String,
+    ): Result<List<String>>
 
     /** The parked issues of [projectId]. */
     suspend fun parked(projectId: ProjectId): Result<List<ParkedIssue>>
@@ -252,6 +262,15 @@ class OperatorView(
                 put("timed_out_requests", JsonArray(timedOut.map(::timedOutOf)))
             }
         }
+
+    /**
+     * The [timeline] of the issue [typed] names by its id or its identifier, resolved in the store alone (Loop-498), null
+     * when the store recorded nothing for it in either form.
+     */
+    suspend fun issueTimeline(typed: NamespacedId): Result<JsonObject?> {
+        val issueId = store.storedIssueId(projectId, ids, typed).getOrElse { return Result.failure(it) }
+        return issueId?.let { timeline(it) } ?: Result.success(null)
+    }
 
     /**
      * The timeline of the issue [issueId], a core id: its attempts in start order, each with its number, its run, how it
@@ -889,6 +908,28 @@ class OperatorView(
         val DAY = 24.hours
     }
 }
+
+/**
+ * The store id of the issue [typed] names in [projectId], from what the store recorded alone, without the tracker
+ * (Loop-498): [typed] as an id when the store recorded an event of it, else the issue whose events carry [typed] as
+ * their identifier, by [IssueIdDisplay.matches], the latest recorded when several do. Null when the store recorded
+ * nothing for it in either form.
+ */
+suspend fun OperatorStore.storedIssueId(
+    projectId: ProjectId,
+    ids: IssueIdDisplay,
+    typed: NamespacedId,
+): Result<String?> {
+    val ofId = eventsForIssue(projectId, typed.value).getOrElse { return Result.failure(it) }
+    if (ofId.isNotEmpty()) return Result.success(typed.value)
+    val named = issueIdsNamed(projectId, typed.native).getOrElse { return Result.failure(it) }
+    return Result.success(named.lastOrNull { ids.matches(typed, it, typed.native) })
+}
+
+/** Why an issue [typed] has no timeline: the store recorded nothing for it, read as an id or as an identifier (Loop-498). */
+fun issueNotRecorded(typed: String): String =
+    "the store recorded nothing for \"$typed\" in this project, read as an issue id or as an issue identifier. " +
+        "Give the issue id, as loop trace takes it, or the identifier status and waits show"
 
 /**
  * [element] with every string leaf through [redactor], keys and structure left as they are (op-05). Each value is

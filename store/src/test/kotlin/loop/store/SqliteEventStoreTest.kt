@@ -195,6 +195,22 @@ class SqliteEventStoreTest {
         }
 
     @Test
+    fun `Loop-498 the ids of the issues recorded with an identifier are listed once each, inside one project only`() =
+        runTest {
+            SqliteEventStore.open(loopHome, projectRoot, Redactor.NONE).getOrThrow().use { store ->
+                store.record(event("attempt_started", "default:31").copy(issueIdentifier = "pg-31")).getOrThrow()
+                store.record(event("attempt_finished", "default:31").copy(issueIdentifier = "pg-31")).getOrThrow()
+                store.record(event("attempt_started", "local:7").copy(issueIdentifier = "pg-31")).getOrThrow()
+                store.record(event("attempt_started", "default:32").copy(issueIdentifier = "pg-32")).getOrThrow()
+                store.record(event("attempt_started", "default:40", projectB).copy(issueIdentifier = "pg-31")).getOrThrow()
+
+                assertEquals(listOf("default:31", "local:7"), store.issueIdsNamed(projectA, "pg-31").getOrThrow())
+                assertEquals(listOf("default:32"), store.issueIdsNamed(projectA, "pg-32").getOrThrow())
+                assertEquals(emptyList(), store.issueIdsNamed(projectA, "pg-99").getOrThrow())
+            }
+        }
+
+    @Test
     fun `attempt ids starting with a prefix are listed once each, sorted, inside one project only`() =
         runTest {
             SqliteEventStore.open(loopHome, projectRoot, Redactor.NONE).getOrThrow().use { store ->
