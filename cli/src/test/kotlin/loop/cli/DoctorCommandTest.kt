@@ -540,6 +540,136 @@ class DoctorCommandTest {
         assertFalse(result.output.contains(value), result.output)
     }
 
+    /**
+     * Loop-497: a GitHub tracker `gh` on [github], the recorded issue 26 served with the association it was given, its
+     * token from `$LOOP_GH_TOKEN`, or posting as a GitHub App with the key of `$APP_KEY` when [app].
+     */
+    private fun withRecordedGitHubTracker(
+        github: RecordedGitHubIssue,
+        app: Boolean = false,
+    ) {
+        val auth =
+            if (app) {
+                "      app_client_id: Iv23liLoop497\n      app_private_key: \$APP_KEY\n"
+            } else {
+                "      token: \$LOOP_GH_TOKEN\n      allow_classic_token: true\n"
+            }
+        fixture.writeWorkflow(
+            extra =
+                "trackers:\n" +
+                    "  - id: gh\n" +
+                    "    kind: github\n" +
+                    "    provider:\n" +
+                    "      repo: octocat/Hello-World\n" +
+                    "      api_url: ${github.apiUrl}\n" +
+                    auth +
+                    "    required_labels: [gh-ready]\n" +
+                    (if (app) "channel:\n  approvers: [octocat]\n" else ""),
+        )
+    }
+
+    /** A PKCS#8 RSA private key in PEM, the key of a GitHub App. */
+    private fun appKey(): String {
+        val key =
+            java.security.KeyPairGenerator
+                .getInstance("RSA")
+                .apply { initialize(2048) }
+                .generateKeyPair()
+                .private
+        val body =
+            java.util.Base64
+                .getMimeEncoder(64, "\n".toByteArray())
+                .encodeToString(key.encoded)
+        return "-----BEGIN PRIVATE KEY-----\n$body\n-----END PRIVATE KEY-----\n"
+    }
+
+    @Test
+    fun `Loop-497 an issue by an untrusted author warns with the count, the association and both fixes, exit 0`() {
+        RecordedGitHubIssue(association = "CONTRIBUTOR").use { github ->
+            withRecordedGitHubTracker(github)
+
+            val result = doctor(env = mapOf("LOOP_GH_TOKEN" to value))
+
+            assertEquals(0, result.statusCode, result.output)
+            assertEquals(
+                "warn  tracker gh: the github tracker answered, 1 issue in its active states, and loop run skips 1 of them " +
+                    "as untrusted_author (CONTRIBUTOR), GitHub giving their authors the association CONTRIBUTOR. " +
+                    "Fix: make the authors' organization membership public on the organization's People page, or add " +
+                    "CONTRIBUTOR to trackers[0].provider.trusted_associations, then restart loop run, since a change under " +
+                    "trackers[0].provider waits for a restart.",
+                result.line("tracker gh"),
+            )
+            assertFalse(result.line("tracker gh").contains("GitHub App"), result.output)
+        }
+    }
+
+    @Test
+    fun `Loop-497 for a tracker that posts as a GitHub App, the warning names the private membership cause`() {
+        RecordedGitHubIssue(association = "CONTRIBUTOR").use { github ->
+            withRecordedGitHubTracker(github, app = true)
+
+            val result = doctor(env = mapOf("APP_KEY" to appKey()))
+
+            assertEquals(0, result.statusCode, result.output)
+            val tracker = result.line("tracker gh")
+            assertTrue(tracker.startsWith("warn  tracker gh: the github tracker answered, 1 issue in its active states, "), result.output)
+            assertContains(
+                tracker,
+                "untrusted_author (CONTRIBUTOR), GitHub giving their authors the association CONTRIBUTOR. " +
+                    "This tracker posts as a GitHub App, which cannot see a private organization membership, so GitHub " +
+                    "reports such a member as CONTRIBUTOR. Fix: ",
+            )
+            assertContains(tracker, "add CONTRIBUTOR to trackers[0].provider.trusted_associations, then restart loop run")
+        }
+    }
+
+    @Test
+    fun `Loop-497 with no issue by an untrusted author the tracker line stays as it is`() {
+        RecordedGitHubIssue(association = "MEMBER").use { github ->
+            withRecordedGitHubTracker(github)
+
+            val result = doctor(env = mapOf("LOOP_GH_TOKEN" to value))
+
+            assertEquals(0, result.statusCode, result.output)
+            assertEquals(
+                "ok    tracker gh: the github tracker answered, 1 issue in its active states",
+                result.line("tracker gh"),
+            )
+        }
+    }
+
+    @Test
+    fun `Loop-497 only an issue blocked for its author is counted, with the association its reason names`() {
+        fun issue(
+            number: Int,
+            blockedReason: String?,
+        ) = loop.api.Issue(
+            id = "$number",
+            identifier = "gh:$number",
+            title = "Issue $number",
+            state = "open",
+            priority = null,
+            labels = emptyList(),
+            blockedBy = emptyList(),
+            description = null,
+            createdAt = null,
+            blockedReason = blockedReason,
+        )
+
+        assertEquals(
+            listOf("CONTRIBUTOR", "missing"),
+            untrustedAuthorAssociations(
+                listOf(
+                    issue(1, null),
+                    issue(2, "untrusted_author (CONTRIBUTOR)"),
+                    issue(3, "blocker #9 cannot be read"),
+                    issue(4, "untrusted_author (missing)"),
+                ),
+            ),
+        )
+        assertEquals(emptyList(), untrustedAuthorAssociations(listOf(issue(5, "blocker #9 cannot be read"))))
+    }
+
     @Test
     fun `Loop-469 with channel comments on, a comment reader whose CLI cannot be found warns on its own line`() {
         fixture.writeWorkflow(extra = "channel:\n  comments: true\n")
