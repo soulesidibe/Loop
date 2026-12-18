@@ -96,6 +96,11 @@ Then start `loop run` as usual. Once it runs, you can delete the old token on Gi
 - **`channel.approvers is required`.** Add your login under `channel.approvers`, as above.
 - **A push refused for a workflow file.** The App can't change files under `.github/workflows` unless you allow it. Open the App's settings, then **Permissions and events**, set **Workflows** to read and write, and save. GitHub then asks you to accept the new permission on the installation. Loop's error message says the same.
 - **GitHub Enterprise.** The command makes Apps on github.com only. On Enterprise, make the App by hand.
+- **`loop run` dispatches nothing, and `loop log` shows `skipped, untrusted_author (CONTRIBUTOR)`.** Your repository belongs to an organization and your membership in it is private. With your own token GitHub reports your issues as `MEMBER`, but an App cannot see a private membership, so GitHub reports you as `CONTRIBUTOR`. Loop trusts `OWNER`, `MEMBER` and `COLLABORATOR` by default, so it skips your issues and leaves your comments out of what the agent reads. `loop doctor` warns about it on the tracker's line. Two fixes, pick one:
+  - Make your membership public, on the organization's **People** page.
+  - Or add `CONTRIBUTOR` to `trusted_associations` under `tracker.provider` in `WORKFLOW.md`. It trusts anyone who has committed to the repository before, and the tracker's issue text is then no longer trusted to give `acceptance_commands`, so prefer the first fix on a public repository or with `acceptance_commands`.
+
+  Then restart `loop run`: a change under `tracker.provider` waits for a restart, and a live reload keeps the old value and says so in a warning.
 
 ## Make the App by hand
 

@@ -6,16 +6,20 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import kotlinx.coroutines.runBlocking
 import loop.api.AgentEnvPolicy
+import loop.api.Issue
+import loop.api.IssueTextTrust
 import loop.api.RunnerDoctorCheck
 import loop.api.RunnerSandbox
 import loop.api.SecretRedactor
 import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference
 import loop.core.template.TemplateEngine
+import loop.core.trackers.TrackerEntry
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workspace.CloneGitVersion
+import loop.tracker.github.GitHubTrackerSettings
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -465,7 +469,7 @@ class DoctorCommand(
             } catch (e: Exception) {
                 return listOf(DoctorLine(Status.FAIL, "tracker", e.sentence(), "check the tracker settings of ${workflow.path}"))
             }
-        return workflow.trackers.all.map { entry ->
+        return workflow.trackers.all.mapIndexed { index, entry ->
             val name = "tracker ${entry.id}"
             val read =
                 try {
@@ -477,7 +481,9 @@ class DoctorCommand(
             read.fold(
                 onSuccess = { issues ->
                     val noun = if (issues.size == 1) "issue" else "issues"
-                    DoctorLine(Status.OK, name, "the ${entry.kind} tracker answered, ${issues.size} $noun in its active states")
+                    val answered = "the ${entry.kind} tracker answered, ${issues.size} $noun in its active states"
+                    untrustedAuthorLine(name, answered, issues, entry, index)
+                        ?: DoctorLine(Status.OK, name, answered)
                 },
                 onFailure = {
                     DoctorLine(
@@ -489,6 +495,42 @@ class DoctorCommand(
                 },
             )
         }
+    }
+
+    /**
+     * Loop-497: a warning, never a failure, when [issues] of [entry], the [index]th tracker of the workflow, hold issues
+     * that `loop run` skips as `untrusted_author`, with the associations GitHub gave their authors and both fixes. When
+     * the tracker posts as a GitHub App, it also names why an organization member shows as `CONTRIBUTOR`. Null when
+     * none is skipped for its author, so the line stays [answered].
+     */
+    private fun untrustedAuthorLine(
+        name: String,
+        answered: String,
+        issues: List<Issue>,
+        entry: TrackerEntry,
+        index: Int,
+    ): DoctorLine? {
+        val associations = untrustedAuthorAssociations(issues)
+        if (associations.isEmpty()) return null
+        val listed = associations.distinct().sorted()
+        val shown = listed.joinToString(", ")
+        val reasons = listed.joinToString(", ") { "${IssueTextTrust.UNTRUSTED_AUTHOR} ($it)" }
+        val app =
+            if (entry.provider[GitHubTrackerSettings.APP_CLIENT_ID] != null) {
+                ". This tracker posts as a GitHub App, which cannot see a private organization membership, so GitHub " +
+                    "reports such a member as CONTRIBUTOR"
+            } else {
+                ""
+            }
+        val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
+        return DoctorLine(
+            Status.WARN,
+            name,
+            "$answered, and loop run skips ${associations.size} of them as $reasons, GitHub giving their authors the " +
+                "association${if (listed.size == 1) "" else "s"} $shown$app",
+            "make the authors' organization membership public on the organization's People page, or add $shown to " +
+                "$section.trusted_associations, then restart loop run, since a change under $section waits for a restart",
+        )
     }
 
     /**
@@ -723,3 +765,19 @@ private sealed interface SecretReference {
         override val label: String get() = KeychainReference.PREFIX + service
     }
 }
+
+/**
+ * Loop-497: the author association of each of [issues] its tracker blocks for its author, read from the blocked reason
+ * as the tracker sets it, `untrusted_author (CONTRIBUTOR)`. An issue blocked for another reason is not counted.
+ */
+internal fun untrustedAuthorAssociations(issues: List<Issue>): List<String> =
+    issues.mapNotNull { issue ->
+        val reason = issue.blockedReason ?: return@mapNotNull null
+        if (!reason.startsWith(IssueTextTrust.UNTRUSTED_AUTHOR)) return@mapNotNull null
+        reason
+            .removePrefix(IssueTextTrust.UNTRUSTED_AUTHOR)
+            .trim()
+            .removeSurrounding("(", ")")
+            .trim()
+            .ifEmpty { "missing" }
+    }
