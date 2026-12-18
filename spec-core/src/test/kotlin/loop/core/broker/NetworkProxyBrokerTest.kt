@@ -286,6 +286,7 @@ class NetworkProxyBrokerTest {
                         ApprovalRequestedMidRun.ACTION_KIND to ApprovalRequestedMidRun.HOST,
                         ApprovalRequestedMidRun.ACTION to host,
                         ApprovalRequestedMidRun.REASON to "needed",
+                        ApprovalRequestedMidRun.SCOPE to ApprovalRequestedMidRun.SCOPE_ISSUE,
                     ),
                 issueId = issue,
                 issueIdentifier = issue.substringAfter(':'),

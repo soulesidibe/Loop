@@ -228,6 +228,81 @@ class ApprovalRequestsTest {
         }
 
     @Test
+    fun `Loop-499 a reused approval is written in one store transaction, and a failed one records nothing pending`() =
+        runTest {
+            val batches = mutableListOf<List<String>>()
+            var fail = false
+            val transacted =
+                ApprovalRequests(
+                    history = { project -> Result.success(recorded.filter { it.projectId == project }) },
+                    sink = sink,
+                    clock = clock,
+                    denied = prefixes,
+                    notify = { noticed += it },
+                    newId = { "req${++ids}" },
+                    transaction = { project, decide ->
+                        if (fail) return@ApprovalRequests Result.failure(IllegalStateException("store down"))
+                        val written = decide(recorded.filter { it.projectId == project })
+                        batches += written.map { it.kind }
+                        recorded += written
+                        Result.success(Unit)
+                    },
+                )
+            transacted.request(attempt, "example.com", "read the page")
+            answer("req1", approved = true)
+            val sunk = recorded.size
+
+            val again = transacted.request(attempt.copy(attemptId = AttemptId("attempt-2")), "example.com", "again")
+
+            assertEquals("approved", again.field("status"), again.json)
+            assertEquals(listOf(listOf("approval_requested_mid_run", "approval_request_answered")), batches)
+            assertEquals(sunk + 2, recorded.size)
+
+            fail = true
+            val failed = transacted.request(attempt.copy(attemptId = AttemptId("attempt-3")), "example.com", "again")
+
+            assertEquals(BrokerResources.STORE_ERROR, failed.error, failed.json)
+            assertEquals(emptyList(), recorded.filter { it.attemptId == AttemptId("attempt-3") })
+            assertTrue(ApprovalLog.pending(recorded).isEmpty(), "no request is left pending for a human")
+            assertEquals(listOf("req1"), noticed.map { it.id }, "no one is told")
+        }
+
+    @Test
+    fun `Loop-499 a host request records scope issue, and one approved before the change is asked again`() =
+        runTest {
+            approvals.request(attempt, "example.com", "read the page")
+            assertEquals("issue", recorded.single().data["scope"])
+            approvals.request(attempt, "make deploy-staging", "deploy")
+            assertNull(recorded.last().data["scope"], "a command is one request, one run")
+
+            // An approval recorded before Loop-499, with no scope: it held for its own attempt only.
+            recorded.clear()
+            recorded +=
+                loop.core.events.ApprovalRequestedMidRun.event(
+                    ts = asked,
+                    projectId = attempt.projectId,
+                    data = mapOf("request" to "old1", "action_kind" to "host", "action" to "example.com", "reason" to "old"),
+                    issueId = attempt.issueId,
+                    issueIdentifier = attempt.identifier,
+                    attemptId = AttemptId("attempt-0"),
+                )
+            recorded +=
+                loop.core.events.ApprovalRequestAnswered.event(
+                    ts = asked,
+                    projectId = attempt.projectId,
+                    data = mapOf("request" to "old1", "answer" to "approved", "by" to "soule"),
+                    issueId = attempt.issueId,
+                )
+            noticed.clear()
+
+            val later = approvals.request(attempt, "example.com", "read the page")
+
+            assertEquals("pending", later.field("status"), later.json)
+            assertNull(later.field("reuses"))
+            assertEquals(1, noticed.size, "a human is asked")
+        }
+
+    @Test
     fun `Loop-499 a reused approval takes no slot of the attempt's three`() =
         runTest {
             approvals.request(attempt, "example.com", "read the page")
@@ -261,6 +336,8 @@ class ApprovalRequestsTest {
                     "action" to "registry.npmjs.org",
                     "reason" to "npm install needs the registry",
                     "deadline" to "2026-12-02T10:30:00Z",
+                    // Loop-499: its approval holds for the issue.
+                    "scope" to "issue",
                 ),
                 requested.data,
             )

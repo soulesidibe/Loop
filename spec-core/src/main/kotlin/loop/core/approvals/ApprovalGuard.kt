@@ -174,6 +174,8 @@ class ApprovalGuard(
     private fun answerOf(request: ApprovalRequest): String {
         val answer = request.answer ?: return if (request.dismissal != null) "denied, nobody answered in time" else "pending"
         val word = if (answer.approved) "approved" else "denied"
+        // Loop-499: Loop approved it at once on an earlier approval of the issue, no human or guard was asked.
+        if (request.reuses != null) return "$word by loop, already approved for the issue as request ${request.reuses}"
         return if (answer.guard) "$word by the guard" else "$word by the owner"
     }
 

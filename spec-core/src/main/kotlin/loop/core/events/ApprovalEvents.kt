@@ -19,6 +19,13 @@ object ApprovalRequestedMidRun : EventDefinition("approval_requested_mid_run") {
 
     /** Loop-499: the earlier request of the issue whose approval this one reuses, approved at once with no human asked. */
     const val REUSES = "reuses"
+
+    /**
+     * Loop-499: [SCOPE_ISSUE] on a host request recorded since Loop-499, whose approval holds for the issue until it is
+     * delivered or closed. A host request without it, recorded before, opened the host to its own attempt only.
+     */
+    const val SCOPE = "scope"
+    const val SCOPE_ISSUE = "issue"
     const val HOST = "host"
     const val COMMAND = "command"
 

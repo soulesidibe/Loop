@@ -728,14 +728,13 @@ class Verification(
     }
 
     /**
-     * Records the human move of the issue to [state] found before a delivery move, marked as a closing when [state] is a
-     * terminal state of its tracker, which ends the issue's host approvals (Loop-499).
+     * Records the human move of the issue to [state], outside the active states, found before a delivery move: Loop lets go
+     * of the issue, which ends its host approvals (Loop-499).
      */
     private suspend fun recordHumanMove(state: String) {
-        val closed = workflow.trackers.entryOf(issueId).isTerminal(state)
         record(
             HumanTouched,
-            mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to state, HumanTouched.closing(closed)),
+            mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.TO_STATE to state, HumanTouched.released(true)),
         )
     }
 

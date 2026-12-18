@@ -336,9 +336,8 @@ internal class Merges(
             return
         }
         endWaiting(wait)
-        // Loop-499: a closing ends the issue's host approvals.
-        val closed = issue != null && workflow().trackers.entryOf(wait.issueId).isTerminal(issue.state)
-        recordWaitEvent(wait, HumanTouched, mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.closing(closed)))
+        // Loop-499: the issue left the active states, Loop lets go of it, which ends its host approvals.
+        recordWaitEvent(wait, HumanTouched, mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.released(true)))
         log.log(
             LogLevel.INFO,
             WAITING,
