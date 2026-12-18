@@ -62,7 +62,7 @@ Loop checks `tracker.provider` against it on every load of `WORKFLOW.md`, at sta
 
 ## Scope
 
-- Every regular file directly in `tracker.provider.dir` whose name ends in `.md` and does not start with `.` is an Issue file. Subfolders are not read, so a folder of specs beside the issues, such as `.loop/specs/`, is never dispatched.
+- Every regular file directly in `tracker.provider.dir` whose name ends in `.md` and does not start with `.` is an Issue file. Only files directly in the folder are read, so a subfolder, or a folder beside the issues such as `.loop/specs/`, is never dispatched.
 - There is no pagination and no request limit: every call lists and parses the whole folder, in file name order.
 - A fetch with an empty list of states or ids returns no Issue without reading the folder (17.3), so it succeeds even when the folder is missing.
 - The file name is a convention (`<id>-<slug>.md`, see [`agents/issue-tracker.md`](../agents/issue-tracker.md)). The adapter finds an Issue by its front matter `id`, not by its file name, except to decide whether a malformed file belongs to a requested id (see [malformed records](#malformed-records)).

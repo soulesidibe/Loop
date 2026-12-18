@@ -63,7 +63,7 @@ Skills written for Claude Code often rely on three Claude specific features that
 
 - **Slash invocation (`/tdd`, `/issue`):** a skill can be started with `/name` in an `agy` session (Spike 0 confirmed `/tdd` expands skills in `agy acp` too). In a Loop run, the `WORKFLOW.md` prompt template names the skill instead, so the agent activates it or reads its `SKILL.md`, and Loop's `agy` preset escapes a leading `/` on every prompt so untrusted issue text never triggers a slash command.
 - **Hardcoded tool names:** Claude specific names (`Bash`, `Edit`, `Read`, `mcp__loop__move`) become runtime neutral phrasing, for example "use Loop's `move`, `comment` and `submit_result` MCP tools when available, else `loop tool move` and `loop tool comment`". Under `agy acp`, Loop's MCP tools use single underscores (`mcp_loop_submit_result`, `mcp_loop_move`, `mcp_loop_comment`), whereas Claude Code uses double underscores (`mcp__loop__submit_result`).
-- **Subagent delegation (`Agent` tool, `context: fork`, `SendMessage`):** skills that fan out to parallel Claude subagents (such as expert reviewers in an issue skill) do not carry over to `agy` as written. Until Loop's Koog manager and expert agents land, either:
+- **Subagent delegation (`Agent` tool, `context: fork`, `SendMessage`):** skills that fan out to parallel Claude subagents (such as expert reviewers in an issue skill) do not carry over to `agy` as written. Either:
   - flatten those subagent steps into sequential single agent phases, portable across Claude Code, Codex and `agy`, or
   - keep a thin variant where the fan out is essential, for example one that sends its reviews to Claude through `claude -p`.
 
