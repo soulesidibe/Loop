@@ -158,7 +158,7 @@ class ReadCommandsWithoutSecretTest {
     }
 
     @Test
-    fun `loop trace with the token variable unset says when the store holds nothing for the issue in either form`() {
+    fun `loop trace with the token variable unset says when the store holds no attempt of the issue`() {
         project()
 
         val result = fixture.inProcess("trace", "99", "--workflow", fixture.workflow.toString(), env = unset)
