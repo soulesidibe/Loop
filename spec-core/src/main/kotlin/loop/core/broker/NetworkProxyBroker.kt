@@ -5,8 +5,7 @@ import loop.api.EventSink
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
-import loop.core.approvals.ApprovalKind
-import loop.core.approvals.ApprovalLog
+import loop.core.approvals.HostApprovals
 import loop.core.audit.NetworkAudit
 import loop.core.events.EventDefinition
 import loop.core.sandbox.HostPattern
@@ -28,8 +27,9 @@ import kotlin.time.Clock
  * connection slots ([ProxyLimits]).
  *
  * Every refusal of the proxy is a `network_refused` event of the attempt, through [sink], its host redacted by
- * [redactor]. A host off the allow list passes once a human approved a `request_approval` of the attempt for it ([history],
- * the store's approval events): an approval opens it at once, for the rest of the attempt. Only under the sandbox, where
+ * [redactor]. A host off the allow list passes once a `request_approval` of the issue for it was approved ([history], the
+ * store's events of [HostApprovals.KINDS]): an approval opens it at once, for the rest of the attempt and, since Loop-499,
+ * for every later attempt of the issue from its start, until the issue is delivered or closed. Only under the sandbox, where
  * every profile denies `LOOP_HOME` and so the store, the attempt cannot have written that approval itself (the
  * constraint of 2026-12-02). With hosts under `sandbox.network.ask`, only an approval of one of them opens a host.
  */
@@ -167,7 +167,10 @@ class NetworkProxyBroker(
         sink.record(event).getOrThrow()
     }
 
-    /** Whether a human approved a host request of [grant]'s attempt that covers [host] at [port], one [network] lets it ask. */
+    /**
+     * Whether a host request of [grant]'s issue covers [host] at [port], approved in this attempt or an earlier one since
+     * the issue was last delivered or closed ([HostApprovals], Loop-499), and one [network] lets it ask.
+     */
     private suspend fun approved(
         grant: AttemptGrant,
         network: NetworkConfig,
@@ -176,12 +179,7 @@ class NetworkProxyBroker(
     ): Boolean {
         if (!network.askable(host, port)) return false
         val events = history(grant.projectId).getOrThrow()
-        return ApprovalLog.requests(events).any { request ->
-            request.attemptId == grant.attemptId &&
-                request.kind == ApprovalKind.Host &&
-                request.answer?.approved == true &&
-                HostPattern.parse(request.action)?.matches(host, port) == true
-        }
+        return HostApprovals.covering(HostApprovals.of(events, grant.issueId), host, port) != null
     }
 }
 

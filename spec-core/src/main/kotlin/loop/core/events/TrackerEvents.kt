@@ -358,5 +358,11 @@ object HumanTouched : EventDefinition(HumanTouch.EVENT) {
     const val FROM_STATE = "from_state"
     const val TO_STATE = "to_state"
 
+    /**
+     * Loop-499: `true` on a move whose [TO_STATE] is a terminal state of the issue's tracker, a closing, which ends the
+     * host approvals of the issue ([loop.core.approvals.HostApprovals]). Absent otherwise.
+     */
+    const val TERMINAL = "terminal"
+
     override val sample = mapOf(TOUCH to HumanTouch.MOVE, TO_STATE to "todo")
 }
