@@ -2,7 +2,7 @@
 
 From the end of M1 phase one, Loop works its own `ready-for-agent` issues. The running Loop is an installed build outside the repository. It changes only when the operator runs `./gradlew installLoop`, typically after merging work Loop should use, never during a run with active Attempts, and every Attempt records the version it ran with. This page covers the install, the version and how to run Loop on its own issues.
 
-Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md). The plan is in the parent spec, [`.loop/specs/loop-m1-to-m3.md`](../.loop/specs/loop-m1-to-m3.md), section self hosting.
+Written 2026-11-11 in issue m1-12. Terms follow [`CONTEXT.md`](../CONTEXT.md).
 
 ## Contents
 
@@ -622,8 +622,9 @@ The default `auto_merge.protected_paths` also apply: a diff that touches `WORKFL
 
 - `scripts/`, the worktree hooks included: the checks run them.
 - `.github/`: the CI and release workflows hold write permissions (publishing a release, attesting it) that `./gradlew build` cannot verify, and auto merge is on for the `code` kind, so no agent changes them (bl-159).
+- `install.sh`: the one line installer runs on users' machines (r1-04).
 - `WORKFLOW.md`, the build scripts (`*.gradle.kts`, `*/*.gradle.kts`, `plugins/*/*.gradle.kts`), `gradle/`, `build-logic/src/`, `gradle.properties`, `gradlew`, `gradlew.bat`: the checks and how the build runs them. A `build.gradle.kts` can exclude tests or turn a check off. `build-logic/` is protected through its sources only: `diff_policy` counts ignored files too, and every build writes ignored output under `build-logic/build/` and `build-logic/.gradle/`, so protecting the folder whole refuted every result (m3-15's first attempt, 2026-11-15). For the same reason the build scripts are listed by depth instead of `**/*.gradle.kts`: Gradle's kotlin-dsl writes ignored copies of the convention plugins under `build-logic/build/kotlin-dsl/`, the build check recreates them after `diff_policy` runs, and the merge check's `diff_policy` then refuted them (m3-15, attempts 2 and 3). A module nested deeper than `plugins/*/` needs its own glob; `OwnWorkflowTest` pins the list, and bl-88 tracks fixing this in `diff_policy` itself.
-- `.loop/specs/`, `docs/adr/`, `CONTEXT.md`: the decisions the work is judged against.
+- `.loop/specs/`, `docs/adr/`, `CONTEXT.md`: the decisions the work is judged against. No spec is kept in the repository, so `.loop/specs/` only keeps an agent from adding one.
 
 `guards.deny` adds `deleted_tests`, `added_skips` and `weaker_assertions`.
 
@@ -638,7 +639,7 @@ An issue that needs an edit to a protected path names it as a human step in its 
 
 ### Branch protection on Loop's main
 
-Since m5-34 (2026-12-11), two rulesets on `soulesidibe/Loop` protect `main` and every `release/*` branch with the same rules. Nobody may bypass them, the owner and operator sessions included (open question 1 of [the M5 spec](../.loop/specs/loop-m5.md)):
+Since m5-34 (2026-12-11), two rulesets on `soulesidibe/Loop` protect `main` and every `release/*` branch with the same rules. Nobody may bypass them, the owner and operator sessions included:
 
 - A pull request is required, with no approval count, so a direct push is refused.
 - A force push and a deletion are refused.
@@ -739,7 +740,7 @@ Loop reaches the playground with a fine grained token held in the environment va
 - Export it from a shell file outside every repository, such as `~/.zshenv`. Never write the value in a file of any repository, `WORKFLOW.md` included: reference it as `token: $LOOP_PLAYGROUND_GITHUB_TOKEN`.
 - The name is not `GITHUB_TOKEN` on purpose: the `gh` CLI reads `GITHUB_TOKEN`, so every shell would switch to the narrow token.
 - The `github` target of the real integration profile (m3-25) reads it too, and reads the playground itself, as `owner/name`, from `LOOP_REAL_GITHUB_REPO`, which has no default: with the profile on and the variable unset, the test fails naming it. Its issues write permission is enough for the labels that test creates and deletes. See `docs/spec-decisions.md`, real integration profile.
-- A variable referenced as the tracker token is removed from the agent's environment (`secret_environment_names`, see [`PLAN.md`](PLAN.md)), so no Attempt sees it.
+- A variable referenced as the tracker token is removed from the agent's environment (`secret_environment_names`), so no Attempt sees it.
 
 ### A WORKFLOW.md for the playground
 

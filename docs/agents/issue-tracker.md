@@ -5,7 +5,7 @@ Since m5-01 (2026-11-30), Loop's own issues live in two trackers, both in `WORKF
 - **`gh`, the primary tracker:** the GitHub issues of `soulesidibe/Loop`. Every new issue goes here, backlog ones included. The tracker state lives off the code branch, so no issue change has to reach `main` through a pull request.
 - **`default`, the files tracker:** `.loop/issues/`, the `bl-` backlog left in files and the closed milestone issues. It keeps the id `default`, the one its store rows have carried since m4-12. It only shrinks: no new issue is written there.
 
-Specs stay in `.loop/specs/` for both.
+Specs are kept outside this repository for both.
 
 ## Issue ids
 
@@ -14,7 +14,7 @@ Every issue has a namespaced id, `<tracker>:<id>`: `gh:12` for GitHub issue #12,
 ## GitHub issues (`gh`)
 
 - **Titles.** A milestone issue's title opens with its id, `m5-02: <title>`, or `r1-01: <title>` for R1, the releases milestone. A backlog issue has no id prefix: its number is its id.
-- **Body.** The same sections as a file issue: `## Parent` (a path to the spec under `.loop/specs/`, or "None. Backlog, not scheduled in a milestone."), `## What`, `## Acceptance criteria`. Comments are GitHub comments, not a `## Comments` section. The runnable criteria rule below applies, see [runnable criteria](#runnable-criteria): the tracker trusts only the owner's text (`trusted_associations: [OWNER]`), so acceptance commands run.
+- **Body.** The same sections as a file issue: `## Parent` (the name of the spec, or "None. Backlog, not scheduled in a milestone."), `## What`, `## Acceptance criteria`. Comments are GitHub comments, not a `## Comments` section. The runnable criteria rule below applies, see [runnable criteria](#runnable-criteria): the tracker trusts only the owner's text (`trusted_associations: [OWNER]`), so acceptance commands run.
 - **Labels.** One triage label and one `priority:1` to `priority:4` label. An issue with no priority sorts last, behind the ready backlog. Only the owner applies labels, so `ready-for-agent` stays the dispatch gate.
 - **Blockers.** Native "blocked by" links replace `blocked_by`, see [the GitHub tracker profile](../plugins/tracker-github.md#blockers). To wait for a file issue, write a column 0 line in the body, `Blocked by default:bl-47`, see [blockers across trackers](#blockers-across-trackers).
 - **Milestone.** The issue's native GitHub milestone replaces the `milestone` front matter field: its title, such as `M5`, chooses the issue's base branch, see [the base branch](#the-base-branch). A backlog issue is in no milestone.
@@ -34,12 +34,12 @@ The conventions of a file issue:
 - Pull request numbers up to #119 named in issues and specs (for example "pull request #115") belong to the old private repository, which this one replaced in November 2026. Do not look them up here.
 - One file per issue: `.loop/issues/<id>-<slug>.md`, in the main checkout, versioned in git.
 - Front matter: `id`, `title`, `state`, `priority`, `labels`, `blocked_by` (a list of issue ids), the optional `area` (a list of repository relative paths, see [areas](#areas)) and the optional `milestone` (one milestone title, never a list, see [the base branch](#the-base-branch)).
-- Body sections: `## Parent` (link to the spec), `## What`, `## Acceptance criteria`, `## Comments`.
+- Body sections: `## Parent` (the name of the spec), `## What`, `## Acceptance criteria`, `## Comments`.
 - States: `todo`, `in_progress` (active); `review`, `needs_info` (handoff states); `done`, `canceled` (terminal).
 - Acceptance criteria are checkable, each with the command that checks it where one exists. Judgment calls are marked as prose. See [runnable criteria](#runnable-criteria).
 - Comments are appended under `## Comments`. Agents only write through `loop tool comment` and `loop tool move`, never by editing the file.
 - Agent comment: `2026-11-08 16:00Z agent 7f3a1c2e: <text>` (UTC, short Attempt id), continuation lines indented by 2 spaces, entries separated by one blank line. Human answer, written by hand: `2026-11-08 soule: <text>`, time optional. Details in [`plugins/tracker-files.md`](../plugins/tracker-files.md#comments).
-- Specs live in `.loop/specs/<slug>.md`, never in `.loop/issues/`, so Loop never dispatches them.
+- Specs live outside this repository, never in `.loop/issues/`, so Loop never dispatches them.
 
 ## Blockers across trackers
 
@@ -111,7 +111,7 @@ Loop runs the command of a criterion as a check when the kind declares `{ type: 
 
 ## When a skill says "publish to the issue tracker"
 
-- A spec: create `.loop/specs/<slug>.md`.
+- A spec: write it outside this repository, and copy into each issue what the agent needs.
 - An issue: create a GitHub issue, `gh issue create --repo soulesidibe/Loop --title "<title>" --body-file <file> --label needs-triage --label priority:<n>`, with the body sections above. Publish blockers first, then add the native "blocked by" links.
 - A milestone issue's title opens with `m<n>-<nn>: `, or `r1-<nn>: ` for R1. An issue not scheduled in any milestone has no prefix and writes "None. Backlog, not scheduled in a milestone." under `## Parent`.
 - Never write a new issue in `.loop/issues/`.
@@ -120,4 +120,4 @@ Loop runs the command of a criterion as a check when the kind declares `{ type: 
 
 - A GitHub issue (a number, `#12` or `gh:12`): `gh issue view <number> --repo soulesidibe/Loop --comments`.
 - A file issue (`bl-<nn>`, `m<n>-<nn>` up to m5-01, or `default:<id>`): read the file in `.loop/issues/` with that id.
-- A spec: read the file in `.loop/specs/`.
+- A spec: read it where the owner keeps it, outside this repository.

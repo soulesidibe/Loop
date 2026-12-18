@@ -33,7 +33,7 @@ A description long enough to matter, with a list:
 - The current directory is a git worktree on the branch Loop checked out for this issue (`git branch --show-current`), already checked out by Loop's workspace hooks. Work and commit on this branch only.
 - Before you change anything, sync with `refs/loop/base/main`, which may have moved since this branch was created. Loop fetched it before this run. Run `git merge-base --is-ancestor refs/loop/base/main HEAD`. On a fresh branch it passes and there is nothing to do. If it fails, your branch is behind `refs/loop/base/main`: run `git merge refs/loop/base/main` first. Use `refs/loop/base/main` as it is, never fetch or pull. Resolve any conflict keeping the intent of both sides, commit the merge with a message that starts with `m1-99: `, then run the focused tests of the code the merge touched before anything else.
 - The folder `.loop/issues/` is absent from this workspace by design, whichever tracker the issue comes from. Never create it, recreate it or edit issue files anywhere. The issue text above is all you need.
-- Read the project docs before you change code: `AGENTS.md`, `CONTEXT.md` (the glossary), `docs/adr/`, `docs/spec-decisions.md` and the parent spec the issue names under `## Parent`, a path under `.loop/specs/`. A GitHub issue names it the same way as a file issue.
+- Read the project docs before you change code: `AGENTS.md`, `CONTEXT.md` (the glossary), `docs/adr/`, `docs/spec-decisions.md`. The issue text carries what you need from its parent spec, which is not in the repository.
 
 # How to work
 
