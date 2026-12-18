@@ -118,6 +118,8 @@ When you want the line with no cache, the command can be `loop status --line /Us
 
 ## Over SSH
 
+Loop is used on one Mac for now, the one that runs `loop run`, and this setup is not tested (decided 2026-12-18): a Loop on another machine will be the hosted version, later.
+
 When Loop runs on another machine, run the line there through `ssh`, with the launcher's full path, since a non-interactive SSH session may not read the shell profile that puts `~/.local/bin` on the `PATH`. In the script above:
 
 ```sh

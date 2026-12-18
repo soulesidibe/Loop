@@ -80,6 +80,8 @@ Claude Code then names the tools `mcp__loop-operator__status`, `mcp__loop-operat
 
 ## Over SSH
 
+Loop is used on one Mac for now, the one that runs `loop run`, and this setup is not tested (decided 2026-12-18): a Loop on another machine will be the hosted version, later.
+
 When Loop runs on another machine, the MCP host starts the server there through `ssh`. Your SSH key is the only authentication: the server opens no port and holds no token. Use a key that logs in without a prompt (an agent or a key with no passphrase), since the MCP host cannot type one. `-T` asks for no terminal, so stdout carries only the protocol.
 
 A non-interactive SSH session may not read the shell profile that puts `~/.local/bin` on the `PATH`, so give the launcher's full path on that machine:
