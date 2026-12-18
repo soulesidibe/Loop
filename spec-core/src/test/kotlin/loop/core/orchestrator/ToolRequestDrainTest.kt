@@ -203,7 +203,7 @@ class ToolRequestDrainTest {
             val applied = sink.events.filter { it.kind == "issue_moved" || it.kind == "issue_commented" }
             assertEquals(
                 listOf(
-                    "issue_moved" to mapOf("from" to "todo", "to" to "review", "by" to "host"),
+                    "issue_moved" to mapOf("from" to "todo", "to" to "review", "by" to "host", "handoff" to "true"),
                     "issue_commented" to mapOf("chars" to "18", "by" to "host"),
                 ),
                 applied.map { it.kind to it.data },

@@ -413,7 +413,14 @@ class OrchestratorLedgerTest {
             orchestrator(tracker, runner, workflow(checks = listOf(CheckConfig.Command("./gradlew test"))), checks).tick()
 
             assertEquals(emptyList(), tracker.moves)
-            assertEquals(listOf(mapOf(HumanTouch.TOUCH to HumanTouch.MOVE, "to_state" to "needs_info")), touches().map { it.data })
+            assertEquals(
+                listOf(
+                    mapOf(HumanTouch.TOUCH to HumanTouch.MOVE, "to_state" to "needs_info", "released" to "true"),
+                ),
+                touches().map {
+                    it.data
+                },
+            )
         }
 
     @Test
