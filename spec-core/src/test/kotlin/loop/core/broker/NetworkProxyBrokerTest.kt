@@ -10,7 +10,17 @@ import loop.api.RunId
 import loop.core.audit.NetworkAudit
 import loop.core.events.ApprovalRequestAnswered
 import loop.core.events.ApprovalRequestedMidRun
+import loop.core.events.AttemptFinished
+import loop.core.events.Delivery
+import loop.core.events.EventDefinition
+import loop.core.events.IssueMoved
+import loop.core.events.MergeCheckFinished
+import loop.core.events.MergeRequeued
 import loop.core.events.NetworkRefused
+import loop.core.events.QuestionAnswered
+import loop.core.events.QuestionAsked
+import loop.core.events.SentBack
+import loop.core.events.Tracker
 import loop.core.sandbox.HostPattern
 import loop.core.sandbox.NetworkConfig
 import loop.core.sandbox.NetworkProxy
@@ -130,15 +140,90 @@ class NetworkProxyBrokerTest {
         broker.grant(grant(NetworkConfig()))
         val address = checkNotNull(broker.address(attempt))
         approval("registry.npmjs.org", attempt)
-        approval("other.example.com", AttemptId("attempt-2"))
+        approval("other.example.com", AttemptId("attempt-9"), issue = "default:t-2")
 
         assertTrue(connect(address, "registry.npmjs.org:443").startsWith("HTTP/1.1 200"))
-        assertTrue(connect(address, "other.example.com:443").startsWith("HTTP/1.1 403"), "another attempt's approval")
+        assertTrue(connect(address, "other.example.com:443").startsWith("HTTP/1.1 403"), "another issue's approval")
 
         broker.revoke(attempt)
         val env = broker.grant(grant(network = null))
         assertFalse(NetworkProxyEnv.PROXY in env)
         assertEquals(NetworkAudit.NOT_AUDITED, broker.networkAudit(attempt))
+    }
+
+    @Test
+    fun `Loop-499 a host approved in attempt 1 opens to attempt 2 after an ask and its answer, with no refusal for the audit`() {
+        broker.grant(grant(NetworkConfig()))
+        approval("example.com", attempt)
+        assertTrue(connect(checkNotNull(broker.address(attempt)), "example.com:443").startsWith("HTTP/1.1 200"))
+        broker.revoke(attempt)
+        issueEvent(AttemptFinished, mapOf(AttemptFinished.OUTCOME to "succeeded", AttemptFinished.EXIT_REASON to "waiting_ask"))
+        issueEvent(QuestionAsked, mapOf(QuestionAsked.QUESTION_KIND to "product"))
+        issueEvent(QuestionAnswered, mapOf(Tracker.BY to "soule"))
+
+        val second = AttemptId("attempt-2")
+        try {
+            broker.grant(grant(NetworkConfig()).copy(attemptId = second))
+            assertTrue(connect(checkNotNull(broker.address(second)), "example.com:443").startsWith("HTTP/1.1 200"))
+            assertTrue(connect(checkNotNull(broker.address(second)), "example.com:80").startsWith("HTTP/1.1 200"))
+            broker.revoke(second)
+        } finally {
+            broker.revoke(second)
+        }
+
+        // The audit's network violations are the attempt's network_refused events: there is none.
+        assertEquals(emptyList(), recorded.filter { it.kind == NetworkRefused.name })
+        assertEquals(NetworkAudit.AUDITED, broker.networkAudit(second))
+    }
+
+    @Test
+    fun `Loop-499 the approval holds after a send back and a merge check rework, and not for another issue`() {
+        approval("example.com", attempt)
+        issueEvent(AttemptFinished, mapOf(AttemptFinished.OUTCOME to "succeeded"))
+        issueEvent(SentBack, mapOf(Delivery.BY to "soule", Delivery.REASON to "wrong title"))
+        assertTrue(reaches("attempt-2", "example.com:443"), "after a send back")
+
+        issueEvent(MergeCheckFinished, mapOf(Delivery.OUTCOME to "conflict", Delivery.ROUND to "1"))
+        issueEvent(MergeRequeued, mapOf(Delivery.ROUND to "1"))
+        assertTrue(reaches("attempt-3", "example.com:443"), "after a merge check rework")
+
+        assertFalse(reaches("attempt-4", "example.com:443", issue = "default:t-2"), "another issue of the project")
+        assertEquals(listOf("example.com:443"), recorded.filter { it.kind == NetworkRefused.name }.map { it.data[NetworkRefused.HOST] })
+    }
+
+    @Test
+    fun `Loop-499 once the issue is delivered or closed, a new attempt of it does not reach the host`() {
+        approval("example.com", attempt)
+        issueEvent(IssueMoved, mapOf(Tracker.TO to "review", Tracker.BY to Tracker.BY_HOST, Tracker.VERIFIED to "true"))
+        assertFalse(reaches("attempt-2", "example.com:443"), "after its delivery")
+
+        approval("example.com", AttemptId("attempt-3"))
+        assertTrue(reaches("attempt-3", "example.com:443"), "approved again after its delivery")
+        issueEvent(AttemptFinished, mapOf(AttemptFinished.OUTCOME to "canceled", AttemptFinished.REASON to "terminal"))
+        assertFalse(reaches("attempt-4", "example.com:443"), "after its closing")
+    }
+
+    /** Whether a new attempt [id] of [issue] reaches [target] through its own proxy. */
+    private fun reaches(
+        id: String,
+        target: String,
+        issue: String = "default:t-1",
+    ): Boolean {
+        val other = AttemptId(id)
+        try {
+            broker.grant(grant(NetworkConfig()).copy(attemptId = other, issueId = issue, issueIdentifier = issue.substringAfter(':')))
+            return connect(checkNotNull(broker.address(other)), target).startsWith("HTTP/1.1 200")
+        } finally {
+            broker.revoke(other)
+        }
+    }
+
+    /** Records an event of the issue `t-1`, outside any attempt, in the history the broker reads. */
+    private fun issueEvent(
+        definition: EventDefinition,
+        data: Map<String, String>,
+    ) {
+        history += definition.event(ts = Instant.parse("2026-12-05T10:05:00Z"), projectId = ProjectId("p"), data = data, issueId = "default:t-1")
     }
 
     @Test
@@ -186,8 +271,9 @@ class NetworkProxyBrokerTest {
     private fun approval(
         host: String,
         of: AttemptId,
+        issue: String = "default:t-1",
     ) {
-        val id = "req-$host"
+        val id = "req-$host-${of.value}"
         val at = Instant.parse("2026-12-05T10:00:00Z")
         history +=
             ApprovalRequestedMidRun.event(
@@ -200,8 +286,8 @@ class NetworkProxyBrokerTest {
                         ApprovalRequestedMidRun.ACTION to host,
                         ApprovalRequestedMidRun.REASON to "needed",
                     ),
-                issueId = "default:t-1",
-                issueIdentifier = "t-1",
+                issueId = issue,
+                issueIdentifier = issue.substringAfter(':'),
                 attemptId = of,
             )
         history +=

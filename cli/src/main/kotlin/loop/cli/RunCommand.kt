@@ -33,6 +33,7 @@ import loop.core.approvals.ApprovedRuns
 import loop.core.approvals.AttemptDenials
 import loop.core.approvals.DeniedAction
 import loop.core.approvals.GuardModels
+import loop.core.approvals.HostApprovals
 import loop.core.audit.AttemptAudits
 import loop.core.audit.NetworkAudit
 import loop.core.broker.AttemptTokens
@@ -506,7 +507,8 @@ class RunCommand(
             )
         val brokerSink = audits.watching(sink)
         val approvalHistory: suspend (ProjectId) -> Result<List<RecordedEvent>> = { project ->
-            store.eventsOfKinds(project, ApprovalLog.KINDS).map { stored -> stored.map { it.event } }
+            // Loop-499: with the events that end the host approvals of an issue, its delivery and its closing.
+            store.eventsOfKinds(project, HostApprovals.KINDS).map { stored -> stored.map { it.event } }
         }
         val approvals =
             ApprovalRequests(
