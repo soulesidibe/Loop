@@ -233,8 +233,8 @@ class GitHubRunCommandTest {
         val hello = fixture.workspace("Hello-World-26").resolve("hello.txt")
         assertTrue(hello.isRegularFile(), "no hello.txt in the workspace\n$result")
         assertEquals("hello from Hello-World-26", hello.readText().trim())
-        assertTrue("Hello-World-26  succeeded  open" in result.stdout, result.toString())
-        assertTrue("1 attempt, 1 succeeded, 0 failed." in result.stdout, result.toString())
+        assertTrue("Hello-World-26  no handoff  open" in result.stdout, result.toString())
+        assertTrue("1 attempt, 0 succeeded, 1 with no handoff, 0 failed." in result.stdout, result.toString())
         val dispatched = fixture.query("SELECT issue_id FROM events WHERE kind = 'attempt_started'")
         assertEquals(listOf("default:26"), dispatched.map { it["issue_id"] })
         // Every request went to the loopback server with the token from the environment.

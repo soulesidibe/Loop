@@ -339,6 +339,36 @@ class RunCommandTest {
     }
 
     @Test
+    fun `Loop-512 an attempt that ends with no handoff is not counted as succeeded, its line says it is tried again`() {
+        fixture.issue("t-1")
+        fixture.agentScript.writeText("#!/bin/sh\necho working\n")
+
+        val result = fixture.loop("run", fixture.workflow.toString(), "--once")
+
+        assertEquals(0, result.exitCode, result.toString())
+        val lines = result.stdout.lines().filter { it.isNotBlank() }
+        val line = Regex("""^t-1\s+no handoff\s+todo\s+\d+s\s+no result was handed off, it is tried again on a later tick$""")
+        assertTrue(lines.any { line.matches(it) }, "no no handoff line for t-1\n${result.stdout}")
+        assertFalse(lines.any { Regex("""^t-1\s+succeeded""").containsMatchIn(it) }, result.stdout)
+        assertEquals("1 attempt, 0 succeeded, 1 with no handoff, 0 failed.", lines.last())
+    }
+
+    @Test
+    fun `Loop-512 an attempt with no handoff that reaches max_continuations says it is parked`() {
+        fixture.issue("t-1")
+        fixture.writeWorkflow(extra = "retries:\n  max_continuations: 1")
+        fixture.agentScript.writeText("#!/bin/sh\necho working\n")
+
+        val result = fixture.loop("run", fixture.workflow.toString(), "--once")
+
+        assertEquals(0, result.exitCode, result.toString())
+        val lines = result.stdout.lines().filter { it.isNotBlank() }
+        val line = Regex("""^t-1\s+no handoff\s+todo\s+\d+s\s+no result was handed off, it is parked$""")
+        assertTrue(lines.any { line.matches(it) }, "no parked line for t-1\n${result.stdout}")
+        assertEquals("1 attempt, 0 succeeded, 1 with no handoff, 0 failed.", lines.last())
+    }
+
+    @Test
     fun `stdout says when no issue is eligible`() {
         fixture.issue("t-2", labels = listOf("needs-triage"))
 
