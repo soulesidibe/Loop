@@ -225,7 +225,10 @@ add_to_path() {
     case ":$PATH:" in
         *":$bin_dir:"*) return ;;
     esac
-    case "$(basename "${SHELL:-sh}")" in
+    shell_name=$(basename -- "${SHELL:-sh}")
+    # A login shell's name can start with a dash, as in -zsh.
+    shell_name=${shell_name#-}
+    case "$shell_name" in
         zsh) profile="${ZDOTDIR:-$HOME}/.zshrc" ;;
         bash)
             if [ "$os_name" = macos ]; then profile="$HOME/.bash_profile"; else profile="$HOME/.bashrc"; fi
@@ -237,7 +240,7 @@ add_to_path() {
         csh | tcsh)
             # csh and tcsh never read ~/.profile, so nothing is written: the user adds the line to their own file.
             rc="$HOME/.cshrc"
-            if [ "$(basename "$SHELL")" = tcsh ] && [ -f "$HOME/.tcshrc" ]; then rc="$HOME/.tcshrc"; fi
+            if [ "$shell_name" = tcsh ] && [ -f "$HOME/.tcshrc" ]; then rc="$HOME/.tcshrc"; fi
             say "$bin_dir is not on your PATH. To use loop in this terminal, run: $CSH_PATH_LINE"
             say "To keep it on your PATH, add that line to $rc."
             return
