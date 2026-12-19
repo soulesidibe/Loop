@@ -275,7 +275,10 @@ class ApproveCommandTest {
         assertEquals("approval", waits().single()["reason"])
         assertContains(fixture.issueFile("t-1").readText(), "t-1 moves to review once an operator approves it.")
         // Loop-513: the summary of human delivery names the branch and the workspace.
-        assertContains(fixture.issueFile("t-1").readText(), "The result is on the branch loop/t-1 in the workspace ${fixture.workspace("t-1")}.")
+        assertContains(
+            fixture.issueFile("t-1").readText(),
+            "The result is on the branch loop/t-1 in the workspace ${fixture.workspace("t-1")}.",
+        )
         assertContains(events("attempt_finished").single()["data"].orEmpty(), "\"exit_reason\":\"waiting_approval\"")
     }
 
@@ -404,7 +407,10 @@ class ApproveCommandTest {
             )
             assertEquals(
                 "The result is on the branch loop/Hello-World-26 in the workspace ${fixture.workspace("Hello-World-26")}.",
-                approved.stdout.trim().lines().last(),
+                approved.stdout
+                    .trim()
+                    .lines()
+                    .last(),
             )
             assertNotNull(api.paths.firstOrNull { it.endsWith("/issues/26") }, "the tracker was never read: ${api.paths}")
             val given = events("approval_given").single()
