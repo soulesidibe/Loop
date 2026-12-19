@@ -2,6 +2,7 @@ package loop.cli
 
 import loop.api.ProjectId
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -200,16 +201,20 @@ class InstallScriptTest {
     }
 
     @Test
-    fun `under csh it writes no profile and prints the setenv line and the cshrc to add it to`() {
+    fun `under csh it writes no profile and names the cshrc, even when there is a tcshrc`() {
         stubGh()
 
-        val result = install(OLD, shell = "/bin/csh")
+        val bare = install(OLD, shell = "/bin/csh")
+        val entries = home.listDirectoryEntries().map { it.fileName.toString() }
+        home.resolve(".tcshrc").writeText("set prompt='> '\n")
+        val withTcshrc = install(OLD, shell = "/bin/csh")
 
-        assertEquals(0, result.exitCode, result.toString())
-        assertEquals(listOf(".local"), home.listDirectoryEntries().map { it.fileName.toString() }, "a profile was written")
-        assertContains(result.stdout, "To use loop in this terminal, run: setenv PATH \"\$HOME/.local/bin:\$PATH\"")
-        assertContains(result.stdout, "To keep it on your PATH, add that line to ${home.resolve(".cshrc")}.")
-        assertFalse(result.stdout.contains("export PATH"), result.toString())
+        assertEquals(listOf(".local"), entries, "a profile was written")
+        for (result in listOf(bare, withTcshrc)) {
+            assertCshAdvice(result, rc = home.resolve(".cshrc"))
+        }
+        assertEquals("set prompt='> '\n", home.resolve(".tcshrc").readText())
+        assertFalse(home.resolve(".cshrc").exists(), "the cshrc was written")
     }
 
     @Test
@@ -218,16 +223,60 @@ class InstallScriptTest {
 
         val bare = install(OLD, shell = "/bin/tcsh")
         home.resolve(".tcshrc").writeText("set prompt='> '\n")
-        val withRc = install(OLD, shell = "/bin/tcsh")
+        val withTcshrc = install(OLD, shell = "/bin/tcsh")
 
-        assertEquals(0, bare.exitCode, bare.toString())
-        assertEquals(0, withRc.exitCode, withRc.toString())
-        assertContains(bare.stdout, "add that line to ${home.resolve(".cshrc")}.")
-        assertContains(withRc.stdout, "To use loop in this terminal, run: setenv PATH \"\$HOME/.local/bin:\$PATH\"")
-        assertContains(withRc.stdout, "add that line to ${home.resolve(".tcshrc")}.")
+        assertCshAdvice(bare, rc = home.resolve(".cshrc"))
+        assertCshAdvice(withTcshrc, rc = home.resolve(".tcshrc"))
         assertEquals("set prompt='> '\n", home.resolve(".tcshrc").readText())
         assertFalse(home.resolve(".cshrc").exists(), "the cshrc was written")
         assertFalse(home.resolve(".profile").exists(), "the profile was written")
+    }
+
+    @Test
+    fun `the setenv line it prints puts the bin folder first on the PATH of a real csh`() {
+        val csh = Path("/bin/csh")
+        assumeTrue(Files.isExecutable(csh), "no csh at $csh")
+        stubGh()
+        val result = install(OLD, shell = csh.toString())
+        assertEquals(0, result.exitCode, result.toString())
+        val line =
+            result.stdout.lines().firstNotNullOfOrNull { it.substringAfter("this terminal, run: ", "").ifEmpty { null } }
+                ?: fail("no line to run in: ${result.stdout}")
+
+        val builder = ProcessBuilder(csh.toString(), "-f", "-c", "$line; echo \"\$PATH\"").directory(root.toFile())
+        builder.environment().clear()
+        builder.environment()["HOME"] = home.toString()
+        builder.environment()["PATH"] = "/usr/bin:/bin"
+        val shell = run(builder, "csh")
+
+        assertEquals(0, shell.exitCode, shell.toString())
+        assertEquals("${home.resolve(".local/bin")}:/usr/bin:/bin", shell.stdout.trim())
+    }
+
+    @Test
+    fun `a SHELL that starts with a dash picks the profile of the shell it names`() {
+        stubGh()
+
+        val result = install(OLD, shell = "-zsh")
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertContains(result.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile.")
+        assertFalse(result.stderr.contains("basename"), result.toString())
+        assertFalse(home.resolve(".profile").exists(), "the sh fallback profile was written")
+    }
+
+    /** [result] exited 0 and gave the csh advice, naming [rc], with no `export` line. */
+    private fun assertCshAdvice(
+        result: LoopResult,
+        rc: Path,
+    ) {
+        assertEquals(0, result.exitCode, result.toString())
+        assertContains(
+            result.stdout,
+            "${home.resolve(".local/bin")} is not on your PATH. To use loop in this terminal, run: $CSH_LINE\n",
+        )
+        assertContains(result.stdout, "To keep it on your PATH, add that line to $rc.\n")
+        assertFalse(result.stdout.contains("export PATH"), result.toString())
     }
 
     @Test
@@ -439,6 +488,7 @@ class InstallScriptTest {
         private const val SUMS = "SHA256SUMS"
         private const val OTHER_PROJECT = "0123456789abcdef"
         private const val TIMEOUT_SECONDS = 180L
+        private const val CSH_LINE = "setenv PATH \"\$HOME/.local/bin:\$PATH\""
 
         /** This machine's platform, as `install.sh` names it. */
         private val platform: String by lazy {
