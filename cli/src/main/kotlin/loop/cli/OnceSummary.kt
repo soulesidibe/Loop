@@ -1,0 +1,85 @@
+package loop.cli
+
+import loop.core.orchestrator.AttemptOutcome
+import loop.core.orchestrator.AttemptSummary
+import loop.core.orchestrator.TickResult
+import loop.core.trackers.TrackersConfig
+
+/** Loop-512: the `--once` summary's word for an attempt that ended cleanly with no handoff. */
+internal const val NO_HANDOFF = "no handoff"
+
+/** The exit reasons of an attempt that waits for a human, as spec-core's internal `ExitReason` writes them. */
+private const val WAITING_APPROVAL = "waiting_approval"
+private const val WAITING_ASK = "waiting_ask"
+
+/**
+ * The lines of the `--once` summary of [result]; the identifier and the state come from the tracker, so they go through
+ * [redact].
+ *
+ * Loop-512: an attempt that ended cleanly with no handoff is not counted as succeeded. Its line says that no result was
+ * handed off and what Loop does next, read from [parked], the ids of the parked issues (null when they could not be read).
+ */
+internal fun onceSummaryLines(
+    result: TickResult,
+    trackers: TrackersConfig,
+    parked: Set<String>?,
+    redact: (String) -> String,
+): List<String> {
+    val attempts = result.attempts
+    val broken = result.brokenAttempts
+    val lines = mutableListOf<String>()
+    if (broken > 0) {
+        lines += "$broken ${if (broken == 1) "attempt" else "attempts"} broke on an internal error, see the log above."
+    }
+    if (attempts.isEmpty()) {
+        if (broken == 0) lines += "No eligible issue."
+        return lines
+    }
+    var noHandoff = 0
+    attempts.forEach { attempt ->
+        val state = attempt.issueState?.let(redact) ?: "unknown"
+        val duration = "${attempt.duration.inWholeSeconds}s"
+        val identifier = redact(attempt.issueIdentifier)
+        lines +=
+            if (endedWithNoHandoff(attempt, trackers)) {
+                noHandoff++
+                "$identifier  $NO_HANDOFF  $state  $duration  ${noHandoffNext(attempt, parked)}"
+            } else {
+                "$identifier  ${attempt.outcome.name.lowercase()}  $state  $duration"
+            }
+    }
+    val succeeded = attempts.count { it.outcome == AttemptOutcome.Succeeded } - noHandoff
+    val failed = attempts.count { it.outcome == AttemptOutcome.Failed }
+    val noun = if (attempts.size == 1) "attempt" else "attempts"
+    val withNoHandoff = if (noHandoff == 0) "" else " $noHandoff with $NO_HANDOFF,"
+    lines += "${attempts.size} $noun, $succeeded succeeded,$withNoHandoff $failed failed."
+    return lines
+}
+
+/**
+ * Loop-512: true when [attempt] ended cleanly but handed nothing off. It waits for no approval and no answer, did not move
+ * its issue out of the active states, was not stopped by reconciliation, and its issue still reads active in its own
+ * tracker. An attempt whose issue state is unknown counts as handed off, since nothing shows otherwise.
+ */
+private fun endedWithNoHandoff(
+    attempt: AttemptSummary,
+    trackers: TrackersConfig,
+): Boolean {
+    if (attempt.outcome != AttemptOutcome.Succeeded) return false
+    if (attempt.exitReason == WAITING_APPROVAL || attempt.exitReason == WAITING_ASK) return false
+    if (attempt.handedOff || attempt.reconciled != null) return false
+    val state = attempt.refreshedIssue?.state ?: attempt.issueState ?: return false
+    val own = trackers.entryOf(attempt.dispatchedIssue.id)
+    return own.isActive(state) && !own.isTerminal(state)
+}
+
+/** What Loop does next with an attempt that ended with no handoff, as the end of its summary line. */
+private fun noHandoffNext(
+    attempt: AttemptSummary,
+    parked: Set<String>?,
+): String =
+    when {
+        parked == null -> "no result was handed off"
+        attempt.dispatchedIssue.id in parked -> "no result was handed off, it is parked"
+        else -> "no result was handed off, it is tried again on a later tick"
+    }
