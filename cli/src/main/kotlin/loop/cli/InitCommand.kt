@@ -172,7 +172,7 @@ class InitCommand(
 
     /**
      * The token to store or export when it is missing, with where to make it and its permissions (Loop-516), then the
-     * sign in of a sandboxed runner, then the run.
+     * check command to set when the check is the placeholder, then the sign in of a sandboxed runner, then the run.
      */
     private fun nextSteps(choices: StarterChoices): List<String> {
         val steps = mutableListOf<String>()
@@ -192,6 +192,9 @@ class InitCommand(
                 steps += "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>."
                 steps += KeychainSetCommand.TOKEN_HELP
             }
+        }
+        if (choices.check.command == null) {
+            steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
         }
         if (isMac(host)) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
         steps +=
