@@ -197,10 +197,12 @@ class InitCommandTest {
         project.resolve("build.gradle.kts").writeText("")
         gitRepository()
 
-        init("--yes")
+        val result = init("--yes")
 
         val text = written()
         assertContains(text, """- { type: command, run: "./gradlew build" }""")
+        // A check command found needs no setting first.
+        assertFalse(SET_CHECK in result.stdout, result.output)
         // The sandboxed builds get a Gradle home of their own and reach the Gradle hosts.
         assertContains(text, "GRADLE_USER_HOME: ~/.gradle-loop")
         assertContains(text, "repo.maven.apache.org:443")
@@ -262,10 +264,13 @@ class InitCommandTest {
     fun `no build file gets the placeholder too`() {
         gitRepository()
 
-        init("--yes")
+        val result = init("--yes")
 
         assertContains(written(), PLACEHOLDER)
         assertLoads(MAC)
+        // The next steps say to set it first, so the first run does not end in a failed check.
+        assertContains(result.stdout, SET_CHECK)
+        assertTrue(result.stdout.indexOf(SET_CHECK) < result.stdout.indexOf("loop run --once"), result.output)
     }
 
     @Test
@@ -478,6 +483,7 @@ class InitCommandTest {
     private companion object {
         const val MAC = "Mac OS X"
         const val LINUX = "Linux"
+        const val SET_CHECK = "Set the check command in WORKFLOW.md before the first run"
         const val PLACEHOLDER = """- { type: command, run: "echo 'set the check command' >&2; exit 1" }"""
     }
 }

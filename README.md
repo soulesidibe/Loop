@@ -154,9 +154,11 @@ It asks four questions, each with a default read from the folder, and `--yes` ta
 
 It writes a commented `WORKFLOW.md`: its front matter configures Loop, and its body is the prompt. On macOS the `sandbox:` block is `kind: seatbelt` with `workspace.git: clone`, and the GitHub token is read from Loop's keychain file (`keychain:github-token`). On Linux it is `kind: none`, so the agents run unsandboxed with your user's access, and the token is read from `$GITHUB_TOKEN`. The workspaces go in `../<folder>-workspaces`, next to your repository, so an agent never works inside your checkout. `loop init` refuses to replace an existing `WORKFLOW.md` unless given `--force`.
 
-It ends by running `loop doctor` on the new file, then prints what is left: on macOS `loop keychain set github-token` (after `loop keychain init` the first time) when the token is not stored yet, on Linux the variable to export.
+It ends by running `loop doctor` on the new file, then prints what is left: on macOS `loop keychain set github-token` (after `loop keychain init` the first time) when the token is not stored yet, on Linux the variable to export, and the check command to set when the check is the placeholder.
 
 ### 3. Add a sample issue and run one tick
+
+If `loop init` wrote the placeholder check, replace it in `WORKFLOW.md` with the command that builds and tests your project before the first run, else the run ends in a failed check.
 
 With the `files` tracker, create `.loop/issues/demo-1-hello.md` (with `github`, open an issue labeled `ready-for-agent` instead):
 
