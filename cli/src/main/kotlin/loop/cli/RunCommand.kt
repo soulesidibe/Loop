@@ -57,7 +57,6 @@ import loop.core.log.LogContext
 import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
 import loop.core.operator.OperatorView
-import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.Orchestrator
 import loop.core.orchestrator.TickResult
 import loop.core.orchestrator.attemptFile
@@ -761,7 +760,10 @@ class RunCommand(
                                     )
                                 withResourceTicks(resourceGrants, resourcesAt::get, log, context, snapshots) {
                                     if (once) {
-                                        broken = printSummary(orchestrator.tick(), redactor)
+                                        val tick = orchestrator.tick()
+                                        // Loop-512: what comes next for an attempt with no handoff, null when unreadable.
+                                        val parked = store.list(projectId).getOrNull()?.mapTo(HashSet()) { it.issueId }
+                                        broken = printSummary(tick, guardWorkflow.get(), parked, redactor)
                                     } else {
                                         orchestrator.runUntilCancelled()
                                         // m4-10: the daemon returns only once it drained after `loop drain`.
@@ -1002,32 +1004,17 @@ class RunCommand(
     }
 
     /**
-     * The `--once` summary; the identifier and the state come from the tracker, so they are redacted.
+     * Prints the `--once` summary, see [onceSummaryLines].
      * Returns the number of attempts that broke on an internal error, which makes `--once` exit nonzero.
      */
     private fun printSummary(
         result: TickResult,
+        workflow: WorkflowFile,
+        parked: Set<String>?,
         redactor: Redactor,
     ): Int {
-        val attempts = result.attempts
-        val broken = result.brokenAttempts
-        if (broken > 0) {
-            echo("$broken ${if (broken == 1) "attempt" else "attempts"} broke on an internal error, see the log above.")
-        }
-        if (attempts.isEmpty()) {
-            if (broken == 0) echo("No eligible issue.")
-            return broken
-        }
-        attempts.forEach { attempt ->
-            val outcome = attempt.outcome.name.lowercase()
-            val state = attempt.issueState?.let(redactor::redact) ?: "unknown"
-            echo("${redactor.redact(attempt.issueIdentifier)}  $outcome  $state  ${attempt.duration.inWholeSeconds}s")
-        }
-        val succeeded = attempts.count { it.outcome == AttemptOutcome.Succeeded }
-        val failed = attempts.size - succeeded
-        val noun = if (attempts.size == 1) "attempt" else "attempts"
-        echo("${attempts.size} $noun, $succeeded succeeded, $failed failed.")
-        return broken
+        onceSummaryLines(result, workflow.trackers, parked, redactor::redact).forEach { echo(it) }
+        return result.brokenAttempts
     }
 
     /** A startup warning, [message] without its final period. */
