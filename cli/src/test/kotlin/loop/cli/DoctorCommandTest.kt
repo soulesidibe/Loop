@@ -639,6 +639,43 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `Loop-518 a required label missing on the repository warns with the label and the fix, exit 0`() {
+        RecordedGitHubIssue(repoLabels = emptySet()).use { github ->
+            withRecordedGitHubTracker(github)
+
+            val result = doctor(env = mapOf("LOOP_GH_TOKEN" to value))
+
+            assertEquals(0, result.statusCode, result.output)
+            assertEquals(
+                "warn  tracker gh labels: the label gh-ready of trackers[0].required_labels does not exist on " +
+                    "octocat/Hello-World, so loop run picks up no issue of this tracker. Fix: create gh-ready on the " +
+                    "repository, then put it on the issues Loop should work.",
+                result.line("tracker gh labels"),
+            )
+            assertEquals(
+                "ok    tracker gh: the github tracker answered, 1 issue in its active states",
+                result.line("tracker gh"),
+            )
+        }
+    }
+
+    @Test
+    fun `Loop-518 with every required label on the repository the labels line is ok`() {
+        RecordedGitHubIssue().use { github ->
+            withRecordedGitHubTracker(github)
+
+            val result = doctor(env = mapOf("LOOP_GH_TOKEN" to value))
+
+            assertEquals(0, result.statusCode, result.output)
+            assertEquals(
+                "ok    tracker gh labels: every label of trackers[0].required_labels exists on octocat/Hello-World: gh-ready",
+                result.line("tracker gh labels"),
+            )
+            assertFalse(result.output.contains("does not exist"), result.output)
+        }
+    }
+
+    @Test
     fun `Loop-497 only an issue blocked for its author is counted, with the association its reason names`() {
         fun issue(
             number: Int,

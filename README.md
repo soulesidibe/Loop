@@ -167,7 +167,9 @@ On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<t
 
 ### 3. Add a sample issue and run one tick
 
-With the `files` tracker, create `.loop/issues/demo-1-hello.md` (with `github`, open an issue labeled `ready-for-agent` instead):
+With the `github` tracker, a new repository has no `ready-for-agent` label yet, and Loop does not create it. Create it first, on the Labels page of the repository or with `gh label create ready-for-agent`, then open your first issue and put the label on it. `loop doctor` warns while a label of `tracker.required_labels` is missing on the repository.
+
+With the `files` tracker, create `.loop/issues/demo-1-hello.md`:
 
 ```markdown
 ---
@@ -226,7 +228,7 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
 | `loop init [--yes] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, asking for the tracker, the runner, the check command and the delivery with defaults read from the folder (`--yes` takes them all), then run `loop doctor` on it. Never writes auto merge; refuses to replace an existing `WORKFLOW.md` without `--force`. |
-| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow (the startup checks of `loop run` and one read only request per tracker), the free disk and `caffeinate`, printing `ok`, `warn` or `fail` per check with the fix. Changes nothing; exits 1 when a check fails. |
+| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow (the startup checks of `loop run` and one read only request per tracker, and for a `github` tracker that each label of its `required_labels` exists on the repository), the free disk and `caffeinate`, printing `ok`, `warn` or `fail` per check with the fix. Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
 ### Human actions

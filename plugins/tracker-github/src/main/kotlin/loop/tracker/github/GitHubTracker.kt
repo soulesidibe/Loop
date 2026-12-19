@@ -385,6 +385,19 @@ class GitHubTracker(
         }
     }
 
+    /**
+     * Loop-518: the labels of [names] the repository does not have, in their order, blanks and repeats dropped. One
+     * read only request per label, a 404 meaning it does not exist; GitHub matches label names case insensitively.
+     */
+    suspend fun missingLabels(names: List<String>): Result<List<String>> =
+        catching {
+            names
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .filter { name -> send(URI("$repoPath/labels/${pathSegment(name)}"), absent = LABEL_ABSENT) == null }
+        }
+
     private suspend fun list(state: String): List<Issue> {
         val labels =
             if (settings.scopeLabels.isEmpty()) {
