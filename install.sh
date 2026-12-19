@@ -23,6 +23,8 @@ LATEST_URL="https://github.com/$REPO/releases/latest"
 # Written as is, so the profile line reads $HOME when the shell starts.
 # shellcheck disable=SC2016
 PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+# shellcheck disable=SC2016
+CSH_PATH_LINE='setenv PATH "$HOME/.local/bin:$PATH"'
 PATH_COMMENT="# Added by the Loop installer"
 
 # The temporary paths, removed on any exit.
@@ -232,10 +234,19 @@ add_to_path() {
             say "$bin_dir is not on your PATH. In fish, run: fish_add_path $bin_dir"
             return
             ;;
+        csh | tcsh)
+            # csh and tcsh never read ~/.profile, so nothing is written: the user adds the line to their own file.
+            rc="$HOME/.cshrc"
+            if [ "$(basename "$SHELL")" = tcsh ] && [ -f "$HOME/.tcshrc" ]; then rc="$HOME/.tcshrc"; fi
+            say "$bin_dir is not on your PATH. To use loop in this terminal, run: $CSH_PATH_LINE"
+            say "To keep it on your PATH, add that line to $rc."
+            return
+            ;;
         *) profile="$HOME/.profile" ;;
     esac
     if [ -f "$profile" ] && grep -Fqx "$PATH_LINE" "$profile"; then
         say "$profile already adds $bin_dir to the PATH. Open a new terminal to use loop."
+        say "To use loop in this terminal, run: $PATH_LINE"
         return
     fi
     # A profile whose last line has no newline gets one first, so the comment starts a line of its own.
