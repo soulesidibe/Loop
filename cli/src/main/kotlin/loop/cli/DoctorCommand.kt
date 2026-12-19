@@ -19,6 +19,7 @@ import loop.core.workflow.ConfigValue
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workspace.CloneGitVersion
+import loop.tracker.github.GitHubTracker
 import loop.tracker.github.GitHubTrackerSettings
 import java.io.File
 import java.io.IOException
@@ -469,11 +470,12 @@ class DoctorCommand(
             } catch (e: Exception) {
                 return listOf(DoctorLine(Status.FAIL, "tracker", e.sentence(), "check the tracker settings of ${workflow.path}"))
             }
-        return workflow.trackers.all.mapIndexed { index, entry ->
+        return workflow.trackers.all.flatMapIndexed { index, entry ->
             val name = "tracker ${entry.id}"
+            val adapter = registry.adapter(entry.id)
             val read =
                 try {
-                    registry.adapter(entry.id)?.let { runBlocking { it.fetchIssuesByStates(entry.activeStates) } }
+                    adapter?.let { runBlocking { it.fetchIssuesByStates(entry.activeStates) } }
                         ?: Result.failure(IllegalStateException("no tracker was built for ${entry.id}"))
                 } catch (e: Exception) {
                     Result.failure(e)
@@ -482,19 +484,73 @@ class DoctorCommand(
                 onSuccess = { issues ->
                     val noun = if (issues.size == 1) "issue" else "issues"
                     val answered = "the ${entry.kind} tracker answered, ${issues.size} $noun in its active states"
-                    untrustedAuthorLine(name, answered, issues, entry, index)
-                        ?: DoctorLine(Status.OK, name, answered)
+                    val line =
+                        untrustedAuthorLine(name, answered, issues, entry, index)
+                            ?: DoctorLine(Status.OK, name, answered)
+                    val github = adapter?.native as? GitHubTracker
+                    listOfNotNull(line, github?.let { requiredLabelsLine(name, it, entry, index) })
                 },
                 onFailure = {
-                    DoctorLine(
-                        Status.FAIL,
-                        name,
-                        "the ${entry.kind} tracker did not answer: ${it.sentence()}",
-                        "check its token, its settings and the network, then run loop doctor again",
+                    listOf(
+                        DoctorLine(
+                            Status.FAIL,
+                            name,
+                            "the ${entry.kind} tracker did not answer: ${it.sentence()}",
+                            "check its token, its settings and the network, then run loop doctor again",
+                        ),
                     )
                 },
             )
         }
+    }
+
+    /**
+     * Loop-518: the line of the `required_labels` of [entry], the [index]th tracker of the workflow, a GitHub tracker
+     * that answered: a warning naming each label its repository does not have and the fix, since `loop run` picks up no
+     * issue without them and Loop never creates them. Null when it has no required label.
+     */
+    private fun requiredLabelsLine(
+        tracker: String,
+        adapter: GitHubTracker,
+        entry: TrackerEntry,
+        index: Int,
+    ): DoctorLine? {
+        val required = entry.requiredLabels.map { it.trim() }.filter { it.isNotEmpty() }
+        if (required.isEmpty()) return null
+        val name = "$tracker labels"
+        val field = if (index == 0) "tracker.required_labels" else "trackers[${index - 1}].required_labels"
+        val repo = (entry.settings as? GitHubTrackerSettings)?.let { "${it.owner}/${it.repo}" } ?: "the repository"
+        val missing =
+            try {
+                runBlocking { adapter.missingLabels(required) }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        return missing.fold(
+            onSuccess = { absent ->
+                if (absent.isEmpty()) {
+                    DoctorLine(Status.OK, name, "every label of $field exists on $repo: ${required.joinToString(", ")}")
+                } else {
+                    val shown = absent.joinToString(", ")
+                    val one = absent.size == 1
+                    DoctorLine(
+                        Status.WARN,
+                        name,
+                        (if (one) "the label $shown of $field does not" else "the labels $shown of $field do not") +
+                            " exist on $repo, so loop run picks up no issue of this tracker",
+                        "create $shown on the repository, then put ${if (one) "it" else "them"} on the issues Loop should work",
+                    )
+                }
+            },
+            onFailure = {
+                DoctorLine(
+                    Status.WARN,
+                    name,
+                    "cannot check that the labels of $field exist on $repo: ${it.sentence()}",
+                    "check that each label of $field exists on the repository",
+                )
+            },
+        )
     }
 
     /**

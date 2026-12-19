@@ -41,7 +41,7 @@ Written 2026-11-12 in issue m2-22, the read side, and wired into the host on 202
 | `tracker.provider.trusted_associations` | list of GitHub author associations | `OWNER`, `MEMBER`, `COLLABORATOR` | Whose issues are dispatched and whose comments reach the agent, see [trusted authors](#trusted-authors). Compared case insensitively. Each value is one of `OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN` and `NONE`; an empty list is refused. |
 | `tracker.active_states` | list of states | `open` | Profile default, see [states](#states). Preflight refuses a handoff state here. |
 | `tracker.terminal_states` | list of states | `closed` | Profile default, see [states](#states). Preflight refuses a handoff state here. |
-| `tracker.required_labels` | list of labels | empty | Applied by the orchestrator after normalization, compared case insensitively. A move to a handoff state removes every one, so it must not be empty: preflight refuses an empty list (bl-46), see [states](#states). |
+| `tracker.required_labels` | list of labels | empty | Applied by the orchestrator after normalization, compared case insensitively. A move to a handoff state removes every one, so it must not be empty: preflight refuses an empty list (bl-46), see [states](#states). Loop never creates these labels: `loop doctor` asks for each one, `GET /repos/{owner}/{repo}/labels/{name}`, and warns for a label the repository does not have, naming the fix (Loop-518). |
 
 Unknown `tracker.provider` keys are ignored, with a startup warning naming each (m3-05), see [profile](#profile).
 

@@ -164,7 +164,14 @@ class InitCommand(
             }
         }
         if (isMac(host)) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
-        steps += "Then label an issue ready-for-agent and run loop run --once."
+        steps +=
+            if (choices.tracker == StarterTracker.GITHUB) {
+                // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
+                "Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run " +
+                    "loop run --once."
+            } else {
+                "Then label an issue ready-for-agent and run loop run --once."
+            }
         return steps
     }
 
