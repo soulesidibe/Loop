@@ -134,7 +134,7 @@ class InitRunCommandTest {
         // The oldest open issue goes first, in a clone beside the project, as loop init set the workspace root. The stub
         // never hands off, so its one attempt runs every turn of max_turns.
         assertEquals(setOf("26"), fixture.agentCallsFile.readLines().toSet(), result.toString())
-        assertContains(result.stdout, "1 attempt, 1 succeeded, 0 failed.")
+        assertContains(result.stdout, "1 attempt, 0 succeeded, 1 with no handoff, 0 failed.")
         val hello = root.resolve("project-workspaces/Hello-World-26/hello.txt")
         assertEquals("hello from Hello-World-26", hello.readText().trim(), result.toString())
         val dispatched = fixture.query("SELECT issue_id FROM events WHERE kind = 'attempt_started'")

@@ -431,6 +431,28 @@ class InitCommandTest {
     }
 
     @Test
+    fun `on macOS a missing token says where to make it and with which permissions`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+
+        val result = init("--yes", security = security(itemExists = false))
+
+        KeychainSetCommand.TOKEN_HELP.forEach { assertContains(result.stdout, it) }
+        assertTrue(result.stdout.indexOf("loop keychain set") < result.stdout.indexOf("personal-access-tokens/new"), result.output)
+    }
+
+    @Test
+    fun `on Linux a missing token says where to make it and with which permissions`() {
+        gitRepository("git@github.com:acme/widgets.git")
+
+        val result = init("--yes", osName = LINUX)
+
+        assertContains(result.stdout, "https://github.com/settings/personal-access-tokens/new")
+        assertContains(result.stdout, "Issues read and write")
+        assertContains(result.stdout, "Contents read and write, Pull requests read and write, and Actions read")
+    }
+
+    @Test
     fun `on Linux a missing token names the variable to export`() {
         gitRepository("git@github.com:acme/widgets.git")
 
@@ -448,6 +470,7 @@ class InitCommandTest {
         val result = init("--yes")
 
         assertFalse("loop keychain set" in result.stdout, result.output)
+        assertFalse("personal-access-tokens" in result.stdout, result.output)
     }
 
     @Test

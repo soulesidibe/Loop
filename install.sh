@@ -246,6 +246,7 @@ add_to_path() {
     printf '%s%s\n%s\n' "$lead" "$PATH_COMMENT" "$PATH_LINE" >>"$profile" ||
         die "cannot write $profile. Add $bin_dir to your PATH yourself"
     say "Added $bin_dir to the PATH in $profile. Open a new terminal to use loop."
+    say "To use loop in this terminal, run: $PATH_LINE"
 }
 
 main() {
