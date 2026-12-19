@@ -156,6 +156,15 @@ It writes a commented `WORKFLOW.md`: its front matter configures Loop, and its b
 
 It ends by running `loop doctor` on the new file, then prints what is left: on macOS `loop keychain set github-token` (after `loop keychain init` the first time) when the token is not stored yet, on Linux the variable to export.
 
+With the `github` tracker, Loop needs a GitHub token. Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>, limited to the repository, with Issues read and write. For pull request delivery, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
+
+```sh
+loop keychain init        # the first time only
+loop keychain set github-token
+```
+
+On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<token>`.
+
 ### 3. Add a sample issue and run one tick
 
 With the `files` tracker, create `.loop/issues/demo-1-hello.md` (with `github`, open an issue labeled `ready-for-agent` instead):
