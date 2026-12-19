@@ -38,7 +38,7 @@ What works today:
 
 - macOS (for `sandbox.kind: seatbelt` and `loop keychain`) or Linux (`sandbox.kind: none`).
 - No Java for the one line installer, Homebrew or a platform release archive: the archives carry their own Java runtime. Building from source needs a JDK 21 or later, and the platform independent archive needs Java 21 or later. `bin/loop` uses `runtime/bin/java` inside the install when there is one, then `JAVA_HOME`, then `java` on the `PATH`, and never sets `JAVA_HOME` for your agents. It stops with a message naming the Java it found when that Java is older than 21.
-- git, 2.45 or later for clone workspaces (`workspace.git: clone`, the default on a git repository). `loop run` and `loop doctor` refuse an older git there.
+- git, 2.45 or later for clone workspaces (`workspace.git: clone`, the default on a git repository). `loop run` and `loop doctor` refuse an older git there, and `loop init` names it. Ubuntu 24.04 LTS ships git 2.43: get a newer one from the git-core PPA with `sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git`.
 - At least one agent CLI: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), or the Antigravity CLI (`agy`) for Gemini via the `acp` runner.
 
 Agents run unattended with their permission prompts off. On macOS, `sandbox.kind: seatbelt` isolates agents, checks, holdout checks, and workspace hooks with per-runtime agent homes, an unreadable token keychain, and a network allow-list proxy (see [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) and [`SECURITY.md`](SECURITY.md)). Under `sandbox.kind: none` (required on Linux or with the `command` runner), agents run unsandboxed with your user's access.
@@ -169,7 +169,9 @@ On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<t
 
 If `loop init` wrote the placeholder check, replace it in `WORKFLOW.md` with the command that builds and tests your project before the first run, else the run ends in a failed check.
 
-With the `files` tracker, create `.loop/issues/demo-1-hello.md` (with `github`, open an issue labeled `ready-for-agent` instead):
+With the `github` tracker, a new repository has no `ready-for-agent` label yet, and Loop does not create it. Create it first, on the Labels page of the repository or with `gh label create ready-for-agent`, then open your first issue and put the label on it. `loop doctor` warns while a label of `tracker.required_labels` is missing on the repository.
+
+With the `files` tracker, create `.loop/issues/demo-1-hello.md`:
 
 ```markdown
 ---
@@ -228,7 +230,7 @@ For more, add guards and holdout checks to `kinds:`, list the hosts your build r
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
 | `loop init [--yes] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, asking for the tracker, the runner, the check command and the delivery with defaults read from the folder (`--yes` takes them all), then run `loop doctor` on it. Never writes auto merge; refuses to replace an existing `WORKFLOW.md` without `--force`. |
-| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow (the startup checks of `loop run` and one read only request per tracker), the free disk and `caffeinate`, printing `ok`, `warn` or `fail` per check with the fix. Changes nothing; exits 1 when a check fails. |
+| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow (the startup checks of `loop run` and one read only request per tracker, and for a `github` tracker that each label of its `required_labels` exists on the repository), the free disk and `caffeinate`, printing `ok`, `warn` or `fail` per check with the fix. Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
 ### Human actions
