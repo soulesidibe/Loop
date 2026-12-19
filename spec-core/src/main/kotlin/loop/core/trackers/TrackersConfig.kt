@@ -36,9 +36,12 @@ data class TrackerEntry(
     fun isTerminal(state: String): Boolean = terminalStates.any { it.normalized() == state.normalized() }
 
     /** True when [labels] hold every one of [requiredLabels] (m4-13: this tracker's own, never the primary's). */
-    fun hasRequiredLabels(labels: List<String>): Boolean {
+    fun hasRequiredLabels(labels: List<String>): Boolean = missingLabels(labels).isEmpty()
+
+    /** The [requiredLabels] that [labels] lack, as written (Loop-517 names them when no issue is eligible). */
+    fun missingLabels(labels: List<String>): List<String> {
         val held = labels.map { it.normalized() }.toSet()
-        return requiredLabels.map { it.normalized() }.all { it.isNotEmpty() && it in held }
+        return requiredLabels.filter { it.normalized().let { label -> label.isEmpty() || label !in held } }
     }
 
     private fun String.normalized(): String = trim().lowercase()
