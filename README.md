@@ -156,6 +156,15 @@ It writes a commented `WORKFLOW.md`: its front matter configures Loop, and its b
 
 It ends by running `loop doctor` on the new file, then prints what is left: on macOS `loop keychain set github-token` (after `loop keychain init` the first time) when the token is not stored yet, on Linux the variable to export, and the check command to set when the check is the placeholder.
 
+With the `github` tracker, Loop needs a GitHub token. Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>, limited to the repository, with Issues read and write. For pull request delivery, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
+
+```sh
+loop keychain init        # the first time only
+loop keychain set github-token
+```
+
+On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<token>`.
+
 ### 3. Add a sample issue and run one tick
 
 If `loop init` wrote the placeholder check, replace it in `WORKFLOW.md` with the command that builds and tests your project before the first run, else the run ends in a failed check.
@@ -185,6 +194,16 @@ loop trace demo-1
 ```
 
 The agent works in `../<folder>-workspaces/demo-1/`, creates `hello.txt`, commits it and hands the issue off. Loop then runs the check command in the workspace. A verified result waits for your approval: `loop approve demo-1` moves the issue to `review`, or opens the pull request first under pull request delivery. Loop keeps its own store in `~/.loop`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection (for example a registry not in `sandbox.network.allow`) in `loop trace demo-1`.
+
+Under human delivery, the default, Loop pushes nothing. The approved result is a commit on the branch `loop/demo-1` of the workspace `../<folder>-workspaces/demo-1`, as `loop approve` and the verification comment on the issue say. To see the change and bring it into your checkout:
+
+```sh
+git fetch ../<folder>-workspaces/demo-1 loop/demo-1
+git log -p HEAD..FETCH_HEAD
+git merge FETCH_HEAD
+```
+
+With the `github` tracker the issue gets `needs-review`, but GitHub has no branch to look at until you push one, for example `git push origin FETCH_HEAD:refs/heads/loop/demo-1`.
 
 For more, add guards and holdout checks to `kinds:`, list the hosts your build reaches in `sandbox.network.allow`, and see [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) for sandbox and token setup, and Loop's own [`WORKFLOW.md`](WORKFLOW.md) for a complete production example.
 

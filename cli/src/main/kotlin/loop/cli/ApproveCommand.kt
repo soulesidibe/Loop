@@ -7,8 +7,11 @@ import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.option
 import kotlinx.coroutines.runBlocking
 import loop.api.Issue
+import loop.core.delivery.EvidenceSummary
 import loop.core.kinds.KindLookup
+import loop.core.kinds.KindWorkspaces
 import loop.core.kinds.PinnedKind
+import loop.core.trackers.NamespacedId
 import loop.core.waiting.Approvals
 import loop.core.waiting.Wait
 import loop.core.waiting.Waits
@@ -140,7 +143,28 @@ class ApproveCommand(
             }
             val since = approved.since.toString().take(SECONDS_PREFIX) + "Z"
             echo("Approved ${ids.name(approved.issueId, approved.identifier)}, waiting since $since. ${outcome(to, mergeTo)}.")
+            location(workflow, approved, found)?.let { echo(it) }
         }
+    }
+
+    /**
+     * Loop-513: where the approved result of [wait] is, its branch `loop/<key>` and its workspace, since the human
+     * delivery pushes nothing, from [issue] as the tracker gave it. Null under pull request delivery, whose pull request shows the work. The kind is the one
+     * the wait was dispatched under; one that left the workflow counts as a git kind.
+     */
+    private fun location(
+        workflow: WorkflowFile,
+        wait: Wait,
+        issue: Issue?,
+    ): String? {
+        val kind = (KindLookup.pinned(workflow, wait.kind, issue) as? PinnedKind.Found)?.kind
+        val key = NamespacedId.workspaceKey(wait.issueId, wait.identifier, workflow.trackerId).value
+        return EvidenceSummary.location(
+            workflow.workspaceRoot,
+            key,
+            plain = KindWorkspaces.isPlain(kind),
+            pullRequest = kind?.config?.delivery?.pullRequest != null,
+        )
     }
 
     /**

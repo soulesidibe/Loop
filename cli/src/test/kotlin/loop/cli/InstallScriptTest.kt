@@ -192,6 +192,7 @@ class InstallScriptTest {
             profile.readText().trimEnd().lines(),
         )
         assertContains(first.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile.")
+        assertContains(first.stdout, "To use loop in this terminal, run: export PATH=\"\$HOME/.local/bin:\$PATH\"")
         assertContains(second.stdout, "$profile already adds ${home.resolve(".local/bin")} to the PATH.")
         assertContains(second.stdout, "loop $OLD was already in ${loopHome.resolve("releases/$OLD")}.")
     }

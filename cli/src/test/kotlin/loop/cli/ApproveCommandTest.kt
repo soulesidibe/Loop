@@ -229,6 +229,8 @@ class ApproveCommandTest {
         assertContains(text, "Loop verified the result of attempt ${attempt.take(8)}: every check passed.")
         assertContains(text, "- check 0, test -f hello.txt: passed with exit code 0 in ")
         assertContains(text, "evidence $attempt.evidence-1.log")
+        // Loop-513: the summary says where the result is.
+        assertContains(text, "The result is on the branch loop/t-1 in the workspace ${fixture.workspace("t-1")}.")
         assertContains(text, "The delivery policy is human: t-1 moves to review once an operator approves it.")
         assertFalse("loop approve" in text, text)
         assertContains(events("issue_commented").single()["data"].orEmpty(), "\"reason\":\"evidence_summary\"")
@@ -272,6 +274,11 @@ class ApproveCommandTest {
         assertEquals("todo", fixture.stateOf("t-1"))
         assertEquals("approval", waits().single()["reason"])
         assertContains(fixture.issueFile("t-1").readText(), "t-1 moves to review once an operator approves it.")
+        // Loop-513: the summary of human delivery names the branch and the workspace.
+        assertContains(
+            fixture.issueFile("t-1").readText(),
+            "The result is on the branch loop/t-1 in the workspace ${fixture.workspace("t-1")}.",
+        )
         assertContains(events("attempt_finished").single()["data"].orEmpty(), "\"exit_reason\":\"waiting_approval\"")
     }
 
@@ -304,10 +311,13 @@ class ApproveCommandTest {
         val approved = approve()
 
         assertEquals(0, approved.exitCode, approved.toString())
+        val (line, location) = approved.stdout.trim().lines()
         assertTrue(
-            Regex("""^Approved t-1, waiting since \S+Z\. Loop moves it to review on its next tick\.$""").matches(approved.stdout.trim()),
+            Regex("""^Approved t-1, waiting since \S+Z\. Loop moves it to review on its next tick\.$""").matches(line),
             approved.toString(),
         )
+        // Loop-513: where the approved work is, the branch and the workspace.
+        assertEquals("The result is on the branch loop/t-1 in the workspace ${fixture.workspace("t-1")}.", location)
         val given = events("approval_given").single()
         assertEquals(attempt, given["attempt_id"])
         assertContains(given["data"].orEmpty(), "\"by\":\"soule\"")
@@ -392,8 +402,15 @@ class ApproveCommandTest {
             assertEquals(0, approved.exitCode, approved.toString())
             assertTrue(
                 Regex("""^Approved Hello-World-26, waiting since \S+Z\. Loop moves it to review on its next tick\.$""")
-                    .matches(approved.stdout.trim()),
+                    .matches(approved.stdout.lines().first()),
                 approved.toString(),
+            )
+            assertEquals(
+                "The result is on the branch loop/Hello-World-26 in the workspace ${fixture.workspace("Hello-World-26")}.",
+                approved.stdout
+                    .trim()
+                    .lines()
+                    .last(),
             )
             assertNotNull(api.paths.firstOrNull { it.endsWith("/issues/26") }, "the tracker was never read: ${api.paths}")
             val given = events("approval_given").single()

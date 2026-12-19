@@ -1,5 +1,6 @@
 package loop.core.delivery
 
+import java.nio.file.Path
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -31,7 +32,7 @@ object EvidenceSummary {
     /**
      * The summary of the verified result of [attemptId] on [identifier], waiting to move to [to]. [notes] are lines on
      * the delivery shown before the approval line (m4-22), and [policy] names the delivery policy that waits, `auto`
-     * when an attach delivery fell back to the approval.
+     * when an attach delivery fell back to the approval. [location], built by the other [location], says where the result is (Loop-513).
      */
     fun text(
         identifier: String,
@@ -41,6 +42,7 @@ object EvidenceSummary {
         checks: List<Check>,
         notes: List<String> = emptyList(),
         policy: String = HUMAN,
+        location: String? = null,
     ): String =
         buildString {
             appendLine("Loop verified the result of attempt ${attemptId.take(SHORT_ID)}: every check passed.")
@@ -50,9 +52,36 @@ object EvidenceSummary {
             lines(checks).forEach { appendLine(it) }
             appendLine()
             notes.forEach { appendLine(it) }
+            location?.let { appendLine(it) }
             // Addressed to the operator, with no command to run: an agent reads this comment on its issue (m2-24).
             appendLine("The delivery policy is $policy: $identifier moves to $to once an operator approves it.")
             append("`loop show $attemptId --evidence --check <n>` prints the evidence of check n.")
+        }
+
+    /**
+     * Where the verified result of the workspace [key] under [root] is (Loop-513): the branch `loop/<key>` and the
+     * workspace, only the workspace for a [plain] kind, which has no git. Null under [pullRequest] delivery, whose pull
+     * request shows the work. The human delivery leaves the branch unpushed, so this sentence is all that says where it is.
+     */
+    fun location(
+        root: Path,
+        key: String,
+        plain: Boolean,
+        pullRequest: Boolean,
+    ): String? {
+        if (pullRequest) return null
+        return location(root.resolve(key), PullRequestDelivery.branch(key).takeUnless { plain })
+    }
+
+    /** The sentence that names the [workspace] of a result, and its [branch] when it has one. */
+    fun location(
+        workspace: Path,
+        branch: String?,
+    ): String =
+        if (branch == null) {
+            "The result is in the workspace $workspace."
+        } else {
+            "The result is on the branch $branch in the workspace $workspace."
         }
 
     /** One line per check, as the summary and the pull request body show them (m2-25), stored with an approval wait. */
