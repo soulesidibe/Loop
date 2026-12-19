@@ -8,14 +8,19 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.Path
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.io.path.readText
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * `loop init` (r1-08): writes a commented starter `WORKFLOW.md` in the working folder, then runs `loop doctor` on it.
@@ -32,6 +37,8 @@ class InitCommand(
     private val tool: (name: String) -> Path? = { name -> DoctorMachine.of(host).tool(name) },
     /** The `loop doctor` that checks the new file, given its path as its one argument; tests give a stand in. */
     private val doctor: () -> CliktCommand = { DoctorCommand(host) },
+    /** How long each read only git command of init may run before it is killed (Loop-511); tests give a short one. */
+    private val gitTimeout: Duration = GIT_TIMEOUT,
 ) : GuardedCommand("init", host) {
     private val yes by option("--yes", "-y", help = "Take every default, ask nothing").flag()
 
@@ -44,7 +51,7 @@ class InitCommand(
         val folder = host.workingDir
         val path = folder.resolve(WORKFLOW)
         if (Files.exists(path) && !force) fail("$path exists, give --force to replace it")
-        val found = StarterFound.read(folder, host, tool)
+        val found = StarterFound.read(folder, host, tool, gitTimeout)
         val choices = ask(found)
         val text = StarterWorkflow(choices, found, host).render()
         try {
@@ -59,9 +66,27 @@ class InitCommand(
             echo("$folder is not a git repository with a commit, which the clone workspaces need.")
             echo("Run git init and commit, then run loop doctor.")
         }
+        olderGitLines(found.gitVersion).forEach { echo(it) }
         echo("Running loop doctor on it.")
         runDoctor(path)
         nextSteps(choices).forEach { echo(it) }
+    }
+
+    /**
+     * Loop-511: the lines that name a git older than [CloneGitVersion.MINIMUM], which `loop run` refuses in the clone
+     * workspaces the starter file writes, and how to get a newer one, so the user learns it before the first run. Empty
+     * when git is recent enough, absent, or prints a version init cannot read: the doctor's git line covers the last two.
+     */
+    private fun olderGitLines(version: String?): List<String> {
+        val found = version?.let(CloneGitVersion::parse) ?: return emptyList()
+        if (CloneGitVersion.problem(version) == null) return emptyList()
+        val minimum = CloneGitVersion.MINIMUM
+        return listOf(
+            "Clone workspaces need git $minimum or later, and found git ${found.joinToString(".")}, so loop run would refuse it.",
+            "On Ubuntu 24.04, whose git is 2.43, get a newer one from the git-core PPA: " +
+                "sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git.",
+            "Elsewhere, install git $minimum or later and put it first on the PATH of the shell that starts loop run.",
+        )
     }
 
     private fun fail(sentence: String): Nothing {
@@ -145,7 +170,10 @@ class InitCommand(
         }
     }
 
-    /** The token to store or export when it is missing, then the sign in of a sandboxed runner, then the run. */
+    /**
+     * The token to store or export when it is missing, with where to make it and its permissions (Loop-516), then the
+     * sign in of a sandboxed runner, then the run.
+     */
     private fun nextSteps(choices: StarterChoices): List<String> {
         val steps = mutableListOf<String>()
         if (choices.needsToken()) {
@@ -158,13 +186,22 @@ class InitCommand(
                             "loop keychain init, then loop keychain set $TOKEN_SERVICE"
                         }
                     steps += "The GitHub token is not stored yet. Store it with $command."
+                    steps += KeychainSetCommand.TOKEN_HELP
                 }
             } else if (host.env(TOKEN_VARIABLE) == null) {
                 steps += "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>."
+                steps += KeychainSetCommand.TOKEN_HELP
             }
         }
         if (isMac(host)) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
-        steps += "Then label an issue ready-for-agent and run loop run --once."
+        steps +=
+            if (choices.tracker == StarterTracker.GITHUB) {
+                // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
+                "Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run " +
+                    "loop run --once."
+            } else {
+                "Then label an issue ready-for-agent and run loop run --once."
+            }
         return steps
     }
 
@@ -173,6 +210,9 @@ class InitCommand(
         const val ISSUES_DIR = ".loop/issues"
         const val TOKEN_SERVICE = "github-token"
         const val TOKEN_VARIABLE = "GITHUB_TOKEN"
+
+        /** The longest a read only git command of init runs before it is killed. */
+        val GIT_TIMEOUT = 10.seconds
 
         fun isMac(host: Host): Boolean = host.osName.startsWith("Mac")
 
@@ -249,14 +289,17 @@ internal class StarterFound(
     /** The path of each agent CLI found on the `PATH`. */
     val cli: Map<StarterRunner, Path?>,
     val check: StarterCheck,
+    /** What `git version` printed, or null when git fails or cannot start. */
+    val gitVersion: String? = null,
 ) {
     companion object {
         fun read(
             folder: Path,
             host: Host,
             tool: (String) -> Path?,
+            gitTimeout: Duration = InitCommand.GIT_TIMEOUT,
         ): StarterFound {
-            val git = GitReader(folder, host.rawEnv)
+            val git = GitReader(folder, host.rawEnv, gitTimeout)
             val top = git.run("rev-parse", "--show-toplevel")?.let { runCatching { Path(it).toRealPath() }.getOrNull() }
             val isTop = top != null && top == runCatching { folder.toRealPath() }.getOrNull()
             val hasCommit = isTop && git.run("rev-parse", "--verify", "--quiet", "HEAD") != null
@@ -265,6 +308,7 @@ internal class StarterFound(
                 gitRepository = hasCommit,
                 cli = StarterRunner.entries.associateWith { tool(it.cli) },
                 check = checkOf(folder),
+                gitVersion = git.run("version"),
             )
         }
 
@@ -313,35 +357,62 @@ internal class StarterFound(
 private class GitReader(
     private val folder: Path,
     env: Map<String, String>,
+    private val timeout: Duration,
 ) {
     private val env = env.filterKeys { it in GIT_ENV || it.startsWith("LC_") }
 
-    /** The trimmed standard output, or null when git fails or cannot start. */
-    fun run(vararg args: String): String? =
-        try {
+    /**
+     * The first `git` on the `PATH` of [env], the one `loop run` would start (Loop-511), else plain `git`, which the
+     * process lookup resolves on Loop's own `PATH`.
+     */
+    private val git: String =
+        env["PATH"]
+            .orEmpty()
+            .split(':')
+            .filter { it.isNotBlank() }
+            .map { Path(it, "git") }
+            .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
+            ?.toString() ?: "git"
+
+    /**
+     * The trimmed standard output, or null when git fails, cannot start or runs past [timeout]. The output goes to a
+     * file, not a pipe, so a git that never exits, or leaves a child holding its output, cannot block the read
+     * (Loop-511): the wait alone is bounded, and on expiry the process and its descendants are killed.
+     */
+    fun run(vararg args: String): String? {
+        val output =
+            try {
+                Files.createTempFile("git-output", ".txt")
+            } catch (e: IOException) {
+                return null
+            }
+        return try {
             val process =
-                ProcessBuilder(listOf("git") + args)
+                ProcessBuilder(listOf(git) + args)
                     .directory(folder.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                    .redirectOutput(output.toFile())
                     .apply {
                         environment().clear()
                         environment().putAll(env)
                         environment()["GIT_TERMINAL_PROMPT"] = "0"
                     }.start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            if (!process.waitFor(SECONDS, TimeUnit.SECONDS)) {
+            if (!process.waitFor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)) {
+                process.descendants().forEach { it.destroyForcibly() }
                 process.destroyForcibly()
                 null
             } else {
-                output.trim().takeIf { process.exitValue() == 0 }
+                output.readText().trim().takeIf { process.exitValue() == 0 }
             }
         } catch (e: IOException) {
             null
+        } finally {
+            output.deleteIfExists()
         }
+    }
 
     private companion object {
-        const val SECONDS = 10L
         val GIT_ENV = setOf("PATH", "HOME", "LANG", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
     }
 }

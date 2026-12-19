@@ -26,6 +26,8 @@ class RecordedGitHubIssue(
     private val label: String = "gh-ready",
     /** The `author_association` GitHub gives issue 26 (Loop-497), its owner's by default. */
     private val association: String = "OWNER",
+    /** The labels the repository has (Loop-518), [label] alone by default, compared case insensitively. */
+    private val repoLabels: Set<String> = setOf(label),
 ) : AutoCloseable {
     private val recorded: Path =
         Path.of(System.getProperty("loop.githubRecorded") ?: fail("system property loop.githubRecorded is not set"))
@@ -102,6 +104,15 @@ class RecordedGitHubIssue(
             path == "$repo/issues/26" -> 200 to labelled().toString()
             path == "$repo/issues/26/comments" -> 200 to JsonArray(emptyList()).toString()
             path == repo -> 200 to recorded.resolve("repository.json").readText()
+            // Loop-518: one label of the repository, found when it is in repoLabels.
+            path.startsWith("$repo/labels/") -> {
+                val name = java.net.URLDecoder.decode(path.substringAfter("$repo/labels/"), Charsets.UTF_8)
+                if (repoLabels.any { it.equals(name, ignoreCase = true) }) {
+                    200 to JsonObject(mapOf("name" to JsonPrimitive(name))).toString()
+                } else {
+                    404 to recorded.resolve("issue-not-found.json").readText()
+                }
+            }
             // Loop-497: the installation of a GitHub App on the repository, for a tracker that posts as one.
             path == "$repo/installation" -> 200 to """{"id":42}"""
             path == "/api/app" -> 200 to """{"slug":"loop-playground"}"""
