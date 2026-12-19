@@ -145,7 +145,10 @@ class InitCommand(
         }
     }
 
-    /** The token to store or export when it is missing, then the sign in of a sandboxed runner, then the run. */
+    /**
+     * The token to store or export when it is missing, with where to make it and its permissions (Loop-516), then the
+     * sign in of a sandboxed runner, then the run.
+     */
     private fun nextSteps(choices: StarterChoices): List<String> {
         val steps = mutableListOf<String>()
         if (choices.needsToken()) {
@@ -158,9 +161,11 @@ class InitCommand(
                             "loop keychain init, then loop keychain set $TOKEN_SERVICE"
                         }
                     steps += "The GitHub token is not stored yet. Store it with $command."
+                    steps += KeychainSetCommand.TOKEN_HELP
                 }
             } else if (host.env(TOKEN_VARIABLE) == null) {
                 steps += "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>."
+                steps += KeychainSetCommand.TOKEN_HELP
             }
         }
         if (isMac(host)) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
