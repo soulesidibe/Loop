@@ -3,6 +3,7 @@ package loop.cli
 import loop.api.Issue
 import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.AttemptSummary
+import loop.core.orchestrator.LeftOut
 import loop.core.orchestrator.TickResult
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackersConfig
@@ -92,5 +93,31 @@ class OnceSummaryTest {
             ),
             lines(attempt("todo", outcome = AttemptOutcome.Failed, exitReason = null), attempt("todo"), attempt("review")),
         )
+    }
+
+    private fun idle(
+        candidates: Int,
+        leftOut: Map<String, Int>?,
+    ) = onceSummaryLines(TickResult(candidates = candidates, attempts = emptyList(), leftOut = leftOut), trackers, null) { it }
+
+    @Test
+    fun `a poll with no issue in the tracker says the tracker returned none`() {
+        assertEquals(listOf("No eligible issue: the tracker returned no issue in its active states."), idle(0, emptyMap()))
+    }
+
+    @Test
+    fun `a poll that left issues out counts each reason and names the missing label`() {
+        assertEquals(
+            listOf(
+                "No eligible issue: the tracker returned 3 issues in its active states, " +
+                    "left out: 2 without the required label ready-for-agent, 1 blocked.",
+            ),
+            idle(3, linkedMapOf(LeftOut.missingLabel(listOf("ready-for-agent")) to 2, LeftOut.BLOCKED to 1)),
+        )
+    }
+
+    @Test
+    fun `a poll with no left out reasons keeps the plain line`() {
+        assertEquals(listOf("No eligible issue."), idle(0, null))
     }
 }

@@ -176,7 +176,7 @@ class ReconciliationCommandTest {
         val second = fixture.loop("run", "--once")
 
         assertEquals(0, second.exitCode, second.toString())
-        assertContains(second.stdout, "No eligible issue.")
+        assertContains(second.stdout, "No eligible issue: the tracker returned no issue in its active states.")
         assertFalse(fixture.workspace("t-1").exists(), "the workspace of a done issue survived the startup\n$second")
         assertTrue(repo.hasBranch("loop/t-1"), "the branch of a done issue was deleted")
         assertFalse(repo.worktrees().any { it.endsWith("/t-1") }, repo.worktrees().toString())
