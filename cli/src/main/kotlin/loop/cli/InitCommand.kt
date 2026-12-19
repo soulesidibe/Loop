@@ -15,8 +15,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.Path
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.io.path.readText
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * `loop init` (r1-08): writes a commented starter `WORKFLOW.md` in the working folder, then runs `loop doctor` on it.
@@ -33,6 +37,8 @@ class InitCommand(
     private val tool: (name: String) -> Path? = { name -> DoctorMachine.of(host).tool(name) },
     /** The `loop doctor` that checks the new file, given its path as its one argument; tests give a stand in. */
     private val doctor: () -> CliktCommand = { DoctorCommand(host) },
+    /** How long each read only git command of init may run before it is killed (Loop-511); tests give a short one. */
+    private val gitTimeout: Duration = GIT_TIMEOUT,
 ) : GuardedCommand("init", host) {
     private val yes by option("--yes", "-y", help = "Take every default, ask nothing").flag()
 
@@ -45,7 +51,7 @@ class InitCommand(
         val folder = host.workingDir
         val path = folder.resolve(WORKFLOW)
         if (Files.exists(path) && !force) fail("$path exists, give --force to replace it")
-        val found = StarterFound.read(folder, host, tool)
+        val found = StarterFound.read(folder, host, tool, gitTimeout)
         val choices = ask(found)
         val text = StarterWorkflow(choices, found, host).render()
         try {
@@ -193,6 +199,9 @@ class InitCommand(
         const val TOKEN_SERVICE = "github-token"
         const val TOKEN_VARIABLE = "GITHUB_TOKEN"
 
+        /** The longest a read only git command of init runs before it is killed. */
+        val GIT_TIMEOUT = 10.seconds
+
         fun isMac(host: Host): Boolean = host.osName.startsWith("Mac")
 
         private fun List<String>.joinedWithOr(): String =
@@ -276,8 +285,9 @@ internal class StarterFound(
             folder: Path,
             host: Host,
             tool: (String) -> Path?,
+            gitTimeout: Duration = InitCommand.GIT_TIMEOUT,
         ): StarterFound {
-            val git = GitReader(folder, host.rawEnv)
+            val git = GitReader(folder, host.rawEnv, gitTimeout)
             val top = git.run("rev-parse", "--show-toplevel")?.let { runCatching { Path(it).toRealPath() }.getOrNull() }
             val isTop = top != null && top == runCatching { folder.toRealPath() }.getOrNull()
             val hasCommit = isTop && git.run("rev-parse", "--verify", "--quiet", "HEAD") != null
@@ -335,6 +345,7 @@ internal class StarterFound(
 private class GitReader(
     private val folder: Path,
     env: Map<String, String>,
+    private val timeout: Duration,
 ) {
     private val env = env.filterKeys { it in GIT_ENV || it.startsWith("LC_") }
 
@@ -351,32 +362,45 @@ private class GitReader(
             .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
             ?.toString() ?: "git"
 
-    /** The trimmed standard output, or null when git fails or cannot start. */
-    fun run(vararg args: String): String? =
-        try {
+    /**
+     * The trimmed standard output, or null when git fails, cannot start or runs past [timeout]. The output goes to a
+     * file, not a pipe, so a git that never exits, or leaves a child holding its output, cannot block the read
+     * (Loop-511): the wait alone is bounded, and on expiry the process and its descendants are killed.
+     */
+    fun run(vararg args: String): String? {
+        val output =
+            try {
+                Files.createTempFile("git-output", ".txt")
+            } catch (e: IOException) {
+                return null
+            }
+        return try {
             val process =
                 ProcessBuilder(listOf(git) + args)
                     .directory(folder.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                    .redirectOutput(output.toFile())
                     .apply {
                         environment().clear()
                         environment().putAll(env)
                         environment()["GIT_TERMINAL_PROMPT"] = "0"
                     }.start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            if (!process.waitFor(SECONDS, TimeUnit.SECONDS)) {
+            if (!process.waitFor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)) {
+                process.descendants().forEach { it.destroyForcibly() }
                 process.destroyForcibly()
                 null
             } else {
-                output.trim().takeIf { process.exitValue() == 0 }
+                output.readText().trim().takeIf { process.exitValue() == 0 }
             }
         } catch (e: IOException) {
             null
+        } finally {
+            output.deleteIfExists()
         }
+    }
 
     private companion object {
-        const val SECONDS = 10L
         val GIT_ENV = setOf("PATH", "HOME", "LANG", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
     }
 }

@@ -6,9 +6,11 @@ import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
 import loop.core.secrets.KeychainSecrets
 import loop.core.template.TemplateEngine
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
 import kotlin.io.path.isDirectory
@@ -21,6 +23,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Duration.Companion.seconds
 import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
@@ -106,6 +109,7 @@ class InitCommandTest {
         stdin: String = "",
         security: Path = security(),
         doctor: ((Host) -> CliktCommand)? = null,
+        gitTimeout: kotlin.time.Duration = 10.seconds,
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
@@ -113,6 +117,7 @@ class InitCommandTest {
                 host,
                 tool = { name -> if (name in tools) Path.of("/usr/local/bin/$name") else null },
                 doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
+                gitTimeout = gitTimeout,
             )
         return command.test(args.toList(), stdin = stdin)
     }
@@ -510,6 +515,25 @@ class InitCommandTest {
         assertEquals(0, result.statusCode, result.output)
         assertFalse("Clone workspaces need git" in result.stdout, result.output)
         assertFalse("ppa:git-core" in result.stdout, result.output)
+    }
+
+    @Test
+    fun `Loop-511 a git on the PATH that never exits does not block loop init past the timeout`() {
+        // A child keeps the standard output open after the stub itself is killed, as a hung git would.
+        val bin = root.resolve("stub-git-hangs").createDirectories()
+        bin.resolve("git").also { script ->
+            script.writeText("#!/bin/sh\nsleep 600 &\nwait\n")
+            script.setPosixFilePermissions(permissions("rwx------"))
+        }
+
+        val result =
+            assertTimeoutPreemptively<CliktCommandTestResult>(Duration.ofSeconds(30)) {
+                init("--yes", osName = LINUX, env = mapOf("PATH" to "$bin:/usr/bin:/bin"), gitTimeout = 1.seconds)
+            }
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(written(), "  git: clone\n")
+        assertFalse("Clone workspaces need git" in result.stdout, result.output)
     }
 
     private companion object {
