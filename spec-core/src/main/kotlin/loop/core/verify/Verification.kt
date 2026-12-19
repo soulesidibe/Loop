@@ -1025,7 +1025,16 @@ class Verification(
         facts: String? = null,
     ): PostedComment? {
         val attempt = attemptId?.value ?: return null
-        val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy)
+        // Loop-513: under human delivery the branch stays unpushed, so the summary says where the result is.
+        val location =
+            EvidenceSummary
+                .location(
+                    workflow.workspaceRoot,
+                    NamespacedId.workspaceKey(issueId, identifier, workflow.trackerId).value,
+                    plain = plain,
+                    pullRequest = kind?.config?.delivery?.pullRequest != null,
+                ).takeIf { policy == DeliveryPolicy.Human.wire }
+        val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy, location)
         val anchored =
             if (anchor != null) {
                 summary + "\n\n" +

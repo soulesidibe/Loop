@@ -1,5 +1,6 @@
 package loop.core.delivery
 
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -43,6 +44,41 @@ class EvidenceSummaryTest {
             """.trimMargin(),
             text,
         )
+    }
+
+    @Test
+    fun `the summary names where the result is before the approval line (Loop-513)`() {
+        val location = EvidenceSummary.location(Path.of("/ws/t-1"), "loop/t-1")
+        val text =
+            EvidenceSummary.text(
+                "t-1",
+                attempt,
+                "review",
+                "unknown",
+                listOf(EvidenceSummary.Check(0, "true", 0, 1, false, null)),
+                location = location,
+            )
+
+        val lines = text.lines()
+        val at = lines.indexOf("The result is on the branch loop/t-1 in the workspace /ws/t-1.")
+        assertEquals(lines.indexOfFirst { it.startsWith("The delivery policy is human") } - 1, at, text)
+    }
+
+    @Test
+    fun `a plain workspace has no branch to name (Loop-513)`() {
+        assertEquals("The result is in the workspace /ws/r-1.", EvidenceSummary.location(Path.of("/ws/r-1"), null))
+    }
+
+    @Test
+    fun `the location names the branch and the workspace of the issue, none under pull request delivery (Loop-513)`() {
+        val root = Path.of("/ws")
+
+        assertEquals(
+            "The result is on the branch loop/t-1 in the workspace /ws/t-1.",
+            EvidenceSummary.location(root, "t-1", plain = false, pullRequest = false),
+        )
+        assertEquals("The result is in the workspace /ws/t-1.", EvidenceSummary.location(root, "t-1", plain = true, pullRequest = false))
+        assertEquals(null, EvidenceSummary.location(root, "t-1", plain = false, pullRequest = true))
     }
 
     @Test
