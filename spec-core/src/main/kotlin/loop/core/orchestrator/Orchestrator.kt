@@ -342,6 +342,11 @@ data class TickResult(
     val attempts: List<AttemptSummary>,
     /** Attempts that ended in an unexpected exception (logged, not in [attempts]); the caller decides the exit code. */
     val brokenAttempts: Int = 0,
+    /**
+     * Loop-517: how many of the [candidates] the poll left out, by [LeftOut] key, in the order the tracker returned
+     * them. Null when the poll stopped before it filtered them: a failed preflight, no tracker answered, a hold.
+     */
+    val leftOut: Map<String, Int>? = null,
 )
 
 /**
@@ -1136,7 +1141,12 @@ class Orchestrator(
             dispatched.verifications.awaitAll()
             val results = dispatched.attempts.awaitAll()
             val attempts = results.filterNotNull()
-            TickResult(candidates = dispatched.candidates, attempts = attempts, brokenAttempts = results.size - attempts.size)
+            TickResult(
+                candidates = dispatched.candidates,
+                attempts = attempts,
+                brokenAttempts = results.size - attempts.size,
+                leftOut = dispatched.leftOut,
+            )
         }
 
     /** What [dispatch] did: the candidates the tracker returned and the attempts it launched (null for a broken one). */
@@ -1145,6 +1155,8 @@ class Orchestrator(
         val attempts: List<Deferred<AttemptSummary?>>,
         /** The checks of waits a previous process left, run again on the first tick (m2-04). */
         val verifications: List<Deferred<Unit>> = emptyList(),
+        /** See [TickResult.leftOut]. */
+        val leftOut: Map<String, Int>? = null,
     )
 
     /**
@@ -1269,7 +1281,8 @@ class Orchestrator(
                 log.log(LogLevel.INFO, "poll", LogOutcome.IDLE, pollContext, fields = mapOf("candidates" to 0))
             }
             observer.polled(emptyList(), running.size, effective.config.agent.maxConcurrentAgents)
-            return Dispatched(candidates = issues.size, attempts = emptyList(), verifications)
+            val leftOut = leftOut(issues, routable.filterNot { it.dispatchable }, parkedIds, skips, launched = emptySet())
+            return Dispatched(candidates = issues.size, attempts = emptyList(), verifications, leftOut)
         }
         log.log(
             LogLevel.INFO,
@@ -1291,6 +1304,7 @@ class Orchestrator(
                 held = areas::heldBy,
             )
         val attempts = mutableListOf<Deferred<AttemptSummary?>>()
+        val launched = mutableSetOf<String>()
         // Due retries with no slot, each with the error its `retry_scheduled` gives, null for the orchestrator's own.
         val noSlotRetries = mutableListOf<Pair<Issue, String?>>()
         // A due retry is requeued, its `retry_scheduled` says why; a plain candidate is a skip.
@@ -1355,6 +1369,7 @@ class Orchestrator(
             @OptIn(DelicateCoroutinesApi::class)
             val attempt = scope.async(start = CoroutineStart.ATOMIC) { attemptAndRelease(issue) }
             attempts += attempt
+            launched += issue.id
         }
         noSlotRetries.forEach { (issue, error) ->
             if (error == null) retries.requeueNoSlot(issue, effective) else retries.requeueNoSlot(issue, effective, error)
@@ -1363,7 +1378,42 @@ class Orchestrator(
         // bl-101: a skip of the launch loop was added after the slot plan's own, so they are recorded in slot order.
         val slotOrder = routable.withIndex().associate { (index, issue) -> issue.id to index }
         recordSkips(skips.entries.sortedBy { slotOrder[it.key.id] }.associate { it.toPair() })
-        return Dispatched(candidates = issues.size, attempts = attempts, verifications)
+        val leftOut = leftOut(issues, routable.filterNot { it.dispatchable }, parkedIds, skips, launched)
+        return Dispatched(candidates = issues.size, attempts = attempts, verifications, leftOut)
+    }
+
+    /**
+     * Loop-517: why each of the polled [issues] not [launched] was left out, counted by [LeftOut] key in the order of
+     * [issues]: its blocker, its `candidate_skipped` reason in [skips], else why [isEligible] dropped it, else its
+     * park in [parkedIds], else the drain or the rest of the candidate filter of [dispatch].
+     */
+    private fun leftOut(
+        issues: List<Issue>,
+        blocked: List<Issue>,
+        parkedIds: Set<String>,
+        skips: Map<Issue, String>,
+        launched: Set<String>,
+    ): Map<String, Int> {
+        val blockedIds = blocked.map { it.id }.toSet()
+        val skipped = skips.entries.associate { (issue, reason) -> issue.id to reason }
+        val counts = linkedMapOf<String, Int>()
+        for (issue in issues.distinctBy { it.id }) {
+            if (issue.id in launched) continue
+            val own = effective.trackers.trackerOf(issue.id) ?: continue
+            val missing = own.missingLabels(issue.labels)
+            val key =
+                when {
+                    issue.id in blockedIds -> LeftOut.BLOCKED
+                    issue.id in skipped -> LeftOut.kindOf(skipped.getValue(issue.id))
+                    !own.isActive(issue.state) || own.isTerminal(issue.state) -> LeftOut.NOT_ACTIVE
+                    missing.isNotEmpty() -> LeftOut.missingLabel(missing)
+                    issue.id in parkedIds -> LeftOut.PARKED
+                    drain.draining -> LeftOut.DRAINING
+                    else -> LeftOut.BUSY
+                }
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        return counts
     }
 
     /** What the [drain] reads to know what still runs (m4-10). */

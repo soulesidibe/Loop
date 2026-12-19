@@ -405,6 +405,32 @@ class OrchestratorDispatchTest {
         }
 
     @Test
+    fun `Loop-517 the tick result counts why each polled issue was left out`() =
+        runTest {
+            val tracker =
+                FakeTracker(
+                    listOf(
+                        issue("m1-01", blockedReason = "blocked_by m1-00 (todo)"),
+                        issue("m1-02", labels = listOf("needs-triage")),
+                        issue("m1-03", labels = emptyList()),
+                    ),
+                )
+            val orchestrator = orchestrator(tracker, FakeRunner())
+
+            val idle = orchestrator.tick()
+
+            assertEquals(emptyList(), idle.attempts)
+            assertEquals(3, idle.candidates)
+            assertEquals(mapOf("blocked" to 1, "missing_label ready-for-agent" to 2), idle.leftOut)
+
+            tracker.issues += issue("m1-04")
+            val busy = orchestrator.tick()
+
+            assertEquals(listOf("m1-04"), busy.attempts.map { it.issueIdentifier })
+            assertEquals(mapOf("blocked" to 1, "missing_label ready-for-agent" to 2), busy.leftOut)
+        }
+
+    @Test
     fun `a non dispatchable issue is not dispatched and its skip reason is recorded once`() =
         runTest {
             val tracker = FakeTracker(listOf(issue("m1-01", blockedReason = "blocked_by m1-00 (todo)"), issue("m1-02")))

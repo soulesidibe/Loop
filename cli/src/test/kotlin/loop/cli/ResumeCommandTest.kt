@@ -61,7 +61,7 @@ class ResumeCommandTest {
 
         assertEquals(1, fixture.agentCalls(), second.toString())
         assertEquals(1, touchedLines().size)
-        assertContains(second.stdout, "No eligible issue.")
+        assertContains(second.stdout, "No eligible issue: the tracker returned 1 issue in its active states, left out: 1 parked.")
 
         val parkedAt =
             fixture
@@ -237,7 +237,7 @@ class ResumeCommandTest {
             fixture.query("SELECT reason FROM parked_issues WHERE issue_id = 'default:t-1'").single()["reason"],
         )
         val parkedRun = runOnce()
-        assertContains(parkedRun.stdout, "No eligible issue.")
+        assertContains(parkedRun.stdout, "No eligible issue: the tracker returned 1 issue in its active states, left out: 1 parked.")
         assertEquals(1, attemptsStarted())
 
         val resume = fixture.inProcess("resume", "t-1", cwd = fixture.projectDir)

@@ -97,7 +97,7 @@ class RunCommandTest {
         val second = fixture.loop("run", fixture.workflow.toString(), "--once")
 
         assertEquals(0, second.exitCode, second.toString())
-        assertEquals("No eligible issue.", second.stdout.trim())
+        assertEquals("No eligible issue: the tracker returned no issue in its active states.", second.stdout.trim())
         assertEquals(1, attemptsStarted("t-1"))
 
         file.writeText(
@@ -222,7 +222,7 @@ class RunCommandTest {
         val second = fixture.loop("run", fixture.workflow.toString(), "--once")
 
         assertEquals(0, second.exitCode, second.toString())
-        assertEquals("No eligible issue.", second.stdout.trim())
+        assertEquals("No eligible issue: the tracker returned no issue in its active states.", second.stdout.trim())
         assertEquals(1, attemptsStarted("t-1"))
 
         setState(file, "review", "todo")
@@ -375,8 +375,20 @@ class RunCommandTest {
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
 
         assertEquals(0, result.exitCode, result.toString())
-        assertEquals("No eligible issue.", result.stdout.trim())
+        assertEquals(
+            "No eligible issue: the tracker returned 1 issue in its active states, " +
+                "left out: 1 without the required label ready-for-agent.",
+            result.stdout.trim(),
+        )
         assertContains(result.stderr, "event=poll outcome=idle")
+    }
+
+    @Test
+    fun `stdout says when the tracker returned no issue`() {
+        val result = fixture.loop("run", fixture.workflow.toString(), "--once")
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals("No eligible issue: the tracker returned no issue in its active states.", result.stdout.trim())
     }
 
     @Test

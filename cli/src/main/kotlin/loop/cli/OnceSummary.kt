@@ -2,6 +2,7 @@ package loop.cli
 
 import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.AttemptSummary
+import loop.core.orchestrator.LeftOut
 import loop.core.orchestrator.TickResult
 import loop.core.trackers.TrackersConfig
 
@@ -32,7 +33,7 @@ internal fun onceSummaryLines(
         lines += "$broken ${if (broken == 1) "attempt" else "attempts"} broke on an internal error, see the log above."
     }
     if (attempts.isEmpty()) {
-        if (broken == 0) lines += "No eligible issue."
+        if (broken == 0) lines += noEligibleIssue(result, redact)
         return lines
     }
     var noHandoff = 0
@@ -83,3 +84,38 @@ private fun noHandoffNext(
         attempt.dispatchedIssue.id in parked -> "no result was handed off, it is parked"
         else -> "no result was handed off, it is tried again on a later tick"
     }
+
+/**
+ * Loop-517: the line of a poll that ran no attempt, with how many issues the tracker returned and why each was left out,
+ * so a missing issue and a missing label read apart.
+ */
+private fun noEligibleIssue(
+    result: TickResult,
+    redact: (String) -> String,
+): String {
+    val leftOut = result.leftOut ?: return "No eligible issue."
+    if (result.candidates == 0) return "No eligible issue: the tracker returned no issue in its active states."
+    val noun = if (result.candidates == 1) "issue" else "issues"
+    val returned = "No eligible issue: the tracker returned ${result.candidates} $noun in its active states"
+    if (leftOut.isEmpty()) return "$returned."
+    val reasons = leftOut.entries.joinToString(", ") { (key, count) -> "$count ${leftOutReason(redact(key))}" }
+    return "$returned, left out: $reasons."
+}
+
+/** How the `--once` summary says a [LeftOut] key or a `candidate_skipped` reason kind. */
+private fun leftOutReason(key: String): String {
+    val kind = LeftOut.kindOf(key)
+    return when (kind) {
+        LeftOut.MISSING_LABEL -> {
+            val labels = key.removePrefix(kind).trim()
+            val noun = if (',' in labels) "labels" else "label"
+            "without the required $noun $labels"
+        }
+        LeftOut.BLOCKED -> "blocked"
+        LeftOut.NOT_ACTIVE -> "not in an active state"
+        LeftOut.PARKED -> "parked"
+        LeftOut.BUSY -> "already running, waiting or retrying"
+        LeftOut.DRAINING -> "held by the drain"
+        else -> kind.replace('_', ' ')
+    }
+}

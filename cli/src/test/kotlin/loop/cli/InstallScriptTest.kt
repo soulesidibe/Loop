@@ -81,19 +81,20 @@ class InstallScriptTest {
     /**
      * Runs `install.sh` for [version] from the release at [base], with `PATH` holding the stub `gh`, then the system
      * folders only, so `~/.local/bin` is not on it. With [piped] the script reaches `sh` on its standard input through a
-     * pipe, as `curl ... | sh` gives it.
+     * pipe, as `curl ... | sh` gives it. [shell] is the `SHELL` the installer picks the profile from.
      */
     private fun install(
         version: String,
         base: Path = release,
         piped: Boolean = false,
+        shell: String = "/bin/zsh",
     ): LoopResult {
         val script = System.getProperty("loop.installScript") ?: fail("system property loop.installScript is not set")
         val command = if (piped) listOf("sh", "-c", "cat \"\$1\" | sh", "sh", script) else listOf("sh", script)
         val builder = ProcessBuilder(command).directory(root.toFile())
         isolate(builder.environment())
         builder.environment()["PATH"] = "$stubBin:/usr/bin:/bin"
-        builder.environment()["SHELL"] = "/bin/zsh"
+        builder.environment()["SHELL"] = shell
         builder.environment()["LOOP_VERSION"] = version
         builder.environment()["LOOP_RELEASE_BASE_URL"] = base.toUri().toString()
         return run(builder, "install.sh $version")
@@ -194,7 +195,39 @@ class InstallScriptTest {
         assertContains(first.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile.")
         assertContains(first.stdout, "To use loop in this terminal, run: export PATH=\"\$HOME/.local/bin:\$PATH\"")
         assertContains(second.stdout, "$profile already adds ${home.resolve(".local/bin")} to the PATH.")
+        assertContains(second.stdout, "To use loop in this terminal, run: export PATH=\"\$HOME/.local/bin:\$PATH\"")
         assertContains(second.stdout, "loop $OLD was already in ${loopHome.resolve("releases/$OLD")}.")
+    }
+
+    @Test
+    fun `under csh it writes no profile and prints the setenv line and the cshrc to add it to`() {
+        stubGh()
+
+        val result = install(OLD, shell = "/bin/csh")
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(listOf(".local"), home.listDirectoryEntries().map { it.fileName.toString() }, "a profile was written")
+        assertContains(result.stdout, "To use loop in this terminal, run: setenv PATH \"\$HOME/.local/bin:\$PATH\"")
+        assertContains(result.stdout, "To keep it on your PATH, add that line to ${home.resolve(".cshrc")}.")
+        assertFalse(result.stdout.contains("export PATH"), result.toString())
+    }
+
+    @Test
+    fun `under tcsh it names the tcshrc when there is one, else the cshrc, and writes neither`() {
+        stubGh()
+
+        val bare = install(OLD, shell = "/bin/tcsh")
+        home.resolve(".tcshrc").writeText("set prompt='> '\n")
+        val withRc = install(OLD, shell = "/bin/tcsh")
+
+        assertEquals(0, bare.exitCode, bare.toString())
+        assertEquals(0, withRc.exitCode, withRc.toString())
+        assertContains(bare.stdout, "add that line to ${home.resolve(".cshrc")}.")
+        assertContains(withRc.stdout, "To use loop in this terminal, run: setenv PATH \"\$HOME/.local/bin:\$PATH\"")
+        assertContains(withRc.stdout, "add that line to ${home.resolve(".tcshrc")}.")
+        assertEquals("set prompt='> '\n", home.resolve(".tcshrc").readText())
+        assertFalse(home.resolve(".cshrc").exists(), "the cshrc was written")
+        assertFalse(home.resolve(".profile").exists(), "the profile was written")
     }
 
     @Test
