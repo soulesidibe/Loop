@@ -87,6 +87,16 @@ jobs:
               for sha in $commits; do
                 pulls_json=""
                 matched=""
+                # A rewritten history gives merge commits new ids that GitHub's pull request records no
+                # longer match. Their "Merge pull request #N from owner/branch" subject still names the
+                # pull request, so that one is accepted when it merged into main from that same branch.
+                subject=$(git log -1 --format=%s "$sha")
+                pr_number=""
+                pr_branch=""
+                if [[ "$subject" =~ ^Merge\ pull\ request\ \#([0-9]+)\ from\ [^/]+/(.+)$ ]]; then
+                  pr_number="${BASH_REMATCH[1]}"
+                  pr_branch="${BASH_REMATCH[2]}"
+                fi
                 for attempt in 1 2 3 4; do
                   : > "$err_file"
                   if pulls_json=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" 2>"$err_file") && \
@@ -94,6 +104,15 @@ jobs:
                        [.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "main")]
                      ' <<< "$pulls_json" 2>>"$err_file") && \
                      [ "$(jq 'length' <<< "$matched" 2>>"$err_file")" -gt 0 ]; then
+                    break
+                  fi
+                  if [ -n "$pr_number" ] && \
+                     pulls_json=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" 2>>"$err_file") && \
+                     matched=$(jq -c --arg branch "$pr_branch" '
+                       [select(.merged_at != null and .base.ref == "main" and .head.ref == $branch)]
+                     ' <<< "$pulls_json" 2>>"$err_file") && \
+                     [ "$(jq 'length' <<< "$matched" 2>>"$err_file")" -gt 0 ]; then
+                    echo "Commit ${sha} matched pull request #${pr_number} by its merge subject"
                     break
                   fi
                   if [ "$attempt" -eq 4 ]; then
