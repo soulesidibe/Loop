@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" width="880" height="430" role="img" aria-labelledby="title desc">
   <title id="title">The layers of Loop's sandbox on macOS</title>
-  <desc id="desc">Loop runs on the host, keeps the tokens in its own keychain file and does tracker writes and pushes itself. Agents, checks, holdout checks and hooks run in Seatbelt profiles. The agent has its own agent home, writes its workspace clone, and cannot read Loop's keychain file, your secret folders, the holdout folder or your own logins. Its only way out to the network is a proxy for the attempt, which lets through the model API and the hosts you allow and refuses and records any other host. The agent can ask you for a host or a command in the middle of a run. After each attempt an audit parks the issue on a violation.</desc>
+  <desc id="desc">Loop runs on the host, keeps the tokens in its own keychain file and does tracker writes and pushes itself. Agents, checks, holdout checks and hooks run in Seatbelt profiles. The agent has its own agent home, writes its workspace clone, and cannot read Loop's keychain file, your secret folders, the holdout folder or your own logins. Its only way out to the network is a proxy for the attempt, which lets through the model API, the hosts you allow and the hosts you approve, and refuses and records any other host. The agent can ask you for a host or a command in the middle of a run. After each attempt an audit parks the issue on a violation.</desc>
   <style>
     .bg { fill: #ffffff; }
     .host { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
@@ -11,8 +11,8 @@
     .human { fill: #fbefff; stroke: #8250df; stroke-width: 1.5; }
     .audit { fill: #ffebe9; stroke: #cf222e; stroke-width: 1.5; }
     .title { fill: #1f2328; font: 600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
-    .label { fill: #0969da; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing: 0.5px; }
-    .hostlabel { fill: #59636e; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing: 0.5px; }
+    .label { fill: #0969da; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .hostlabel { fill: #59636e; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .sub { fill: #59636e; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .text { fill: #1f2328; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .no { fill: #cf222e; font: 600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -54,13 +54,13 @@
 
   <!-- the host -->
   <rect class="host" x="16" y="16" width="848" height="398" rx="12"/>
-  <text class="hostlabel" x="36" y="42">LOOP, ON THE HOST</text>
+  <text class="hostlabel" x="36" y="42">Loop, on the host</text>
   <text class="text" x="36" y="64">Keeps the tokens in its own keychain file, writes to the tracker and pushes with its own token.</text>
 
   <!-- the seatbelt profile -->
   <rect class="sandbox" x="36" y="84" width="520" height="222" rx="10"/>
-  <text class="label" x="56" y="108">SEATBELT PROFILE</text>
-  <text class="sub" x="190" y="108">for agents, checks, holdout checks and hooks</text>
+  <text class="label" x="56" y="108">Seatbelt profile</text>
+  <text class="sub" x="164" y="108">for agents, checks, holdout checks and hooks</text>
 
   <rect class="agent" x="56" y="124" width="190" height="74" rx="8"/>
   <text class="title" x="151" y="150" text-anchor="middle">Agent</text>
@@ -87,8 +87,8 @@
 
   <rect class="net" x="688" y="124" width="156" height="74" rx="8"/>
   <text class="title" x="766" y="150" text-anchor="middle">Allowed hosts</text>
-  <text class="sub" x="766" y="171" text-anchor="middle">the model API and</text>
-  <text class="sub" x="766" y="188" text-anchor="middle">network.allow</text>
+  <text class="sub" x="766" y="171" text-anchor="middle">model API, allow list</text>
+  <text class="sub" x="766" y="188" text-anchor="middle">and hosts you approve</text>
 
   <path class="refused" d="M600,198 V230 H640" marker-end="url(#arrowno)"/>
   <text class="no" x="648" y="234">Any other host</text>

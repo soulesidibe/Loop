@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 270" width="880" height="270" role="img" aria-labelledby="title desc">
   <title id="title">How Loop works</title>
-  <desc id="desc">An issue from the tracker gets its own workspace. The agent works in it inside the sandbox. Loop runs checks the agent did not write, and a refuted result goes back to the agent with the findings. A verified result is delivered after your approval or as a pull request. The store records every attempt, event, check, token and dollar.</desc>
+  <desc id="desc">An issue from the tracker gets its own workspace. The agent works in it, inside the sandbox on macOS. Loop runs checks the agent did not write, and a refuted result goes back to the agent with the findings. A verified result is delivered after your approval or as a pull request. The store records every attempt, event, check, token and dollar.</desc>
   <style>
     .bg { fill: #ffffff; }
     .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
@@ -9,7 +9,7 @@
     .checks { fill: #dafbe1; stroke: #1a7f37; stroke-width: 1.5; }
     .store { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
     .title { fill: #1f2328; font: 600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
-    .label { fill: #0969da; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing: 0.5px; }
+    .label { fill: #0969da; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .sub { fill: #59636e; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .note { fill: #59636e; font: italic 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .line { stroke: #59636e; stroke-width: 1.5; fill: none; }
@@ -59,11 +59,11 @@
 
   <!-- sandbox with the agent -->
   <rect class="sandbox" x="366" y="46" width="170" height="124" rx="10"/>
-  <text class="label" x="451" y="64" text-anchor="middle">SANDBOX</text>
+  <text class="label" x="451" y="64" text-anchor="middle">Sandbox on macOS</text>
   <rect class="agent" x="378" y="74" width="146" height="84" rx="8"/>
   <text class="title" x="451" y="100" text-anchor="middle">Agent</text>
-  <text class="sub" x="451" y="122" text-anchor="middle">Claude Code, Codex,</text>
-  <text class="sub" x="451" y="140" text-anchor="middle">Gemini, any command</text>
+  <text class="sub" x="451" y="122" text-anchor="middle">Claude Code, Codex</text>
+  <text class="sub" x="451" y="140" text-anchor="middle">or Gemini</text>
 
   <path class="line" d="M536,108 H562" marker-end="url(#arrow)"/>
 
