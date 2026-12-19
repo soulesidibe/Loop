@@ -475,6 +475,43 @@ class InitCommandTest {
         assertContains(line, "passes the startup checks of loop run")
     }
 
+    /** A folder holding a stub `git` that prints `git version [version]` and fails any other command. */
+    private fun stubGit(version: String): Path {
+        val bin = root.resolve("stub-git-$version").createDirectories()
+        bin.resolve("git").also { script ->
+            script.writeText(
+                """
+                |#!/bin/sh
+                |if [ "${'$'}1" = version ] || [ "${'$'}1" = --version ]; then echo "git version $version"; exit 0; fi
+                |exit 1
+                |
+                """.trimMargin(),
+            )
+            script.setPosixFilePermissions(permissions("rwx------"))
+        }
+        return bin
+    }
+
+    @Test
+    fun `Loop-511 a git older than 2_45_0 is named with the fix before the first run`() {
+        val result = init("--yes", osName = LINUX, env = mapOf("PATH" to "${stubGit("2.43.0")}:/usr/bin:/bin"))
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(written(), "  git: clone\n")
+        assertContains(result.stdout, "Clone workspaces need git 2.45.0 or later, and found git 2.43.0, so loop run would refuse it.")
+        assertContains(result.stdout, "sudo add-apt-repository ppa:git-core/ppa")
+        assertContains(result.stdout, "sudo apt install git")
+    }
+
+    @Test
+    fun `Loop-511 a git of 2_45_0 or later says nothing of the version`() {
+        val result = init("--yes", osName = LINUX, env = mapOf("PATH" to "${stubGit("2.45.0")}:/usr/bin:/bin"))
+
+        assertEquals(0, result.statusCode, result.output)
+        assertFalse("Clone workspaces need git" in result.stdout, result.output)
+        assertFalse("ppa:git-core" in result.stdout, result.output)
+    }
+
     private companion object {
         const val MAC = "Mac OS X"
         const val LINUX = "Linux"

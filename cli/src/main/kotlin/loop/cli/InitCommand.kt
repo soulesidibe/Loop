@@ -8,6 +8,7 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -59,9 +60,27 @@ class InitCommand(
             echo("$folder is not a git repository with a commit, which the clone workspaces need.")
             echo("Run git init and commit, then run loop doctor.")
         }
+        olderGitLines(found.gitVersion).forEach { echo(it) }
         echo("Running loop doctor on it.")
         runDoctor(path)
         nextSteps(choices).forEach { echo(it) }
+    }
+
+    /**
+     * Loop-511: the lines that name a git older than [CloneGitVersion.MINIMUM], which `loop run` refuses in the clone
+     * workspaces the starter file writes, and how to get a newer one, so the user learns it before the first run. Empty
+     * when git is recent enough, absent, or prints a version init cannot read: the doctor's git line covers the last two.
+     */
+    private fun olderGitLines(version: String?): List<String> {
+        val found = version?.let(CloneGitVersion::parse) ?: return emptyList()
+        if (CloneGitVersion.problem(version) == null) return emptyList()
+        val minimum = CloneGitVersion.MINIMUM
+        return listOf(
+            "Clone workspaces need git $minimum or later, and found git ${found.joinToString(".")}, so loop run would refuse it.",
+            "On Ubuntu 24.04, whose git is 2.43, get a newer one from the git-core PPA: " +
+                "sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git.",
+            "Elsewhere, install git $minimum or later and put it first on the PATH of the shell that starts loop run.",
+        )
     }
 
     private fun fail(sentence: String): Nothing {
@@ -249,6 +268,8 @@ internal class StarterFound(
     /** The path of each agent CLI found on the `PATH`. */
     val cli: Map<StarterRunner, Path?>,
     val check: StarterCheck,
+    /** What `git version` printed, or null when git fails or cannot start. */
+    val gitVersion: String? = null,
 ) {
     companion object {
         fun read(
@@ -265,6 +286,7 @@ internal class StarterFound(
                 gitRepository = hasCommit,
                 cli = StarterRunner.entries.associateWith { tool(it.cli) },
                 check = checkOf(folder),
+                gitVersion = git.run("version"),
             )
         }
 
@@ -316,11 +338,24 @@ private class GitReader(
 ) {
     private val env = env.filterKeys { it in GIT_ENV || it.startsWith("LC_") }
 
+    /**
+     * The first `git` on the `PATH` of [env], the one `loop run` would start (Loop-511), else plain `git`, which the
+     * process lookup resolves on Loop's own `PATH`.
+     */
+    private val git: String =
+        env["PATH"]
+            .orEmpty()
+            .split(':')
+            .filter { it.isNotBlank() }
+            .map { Path(it, "git") }
+            .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
+            ?.toString() ?: "git"
+
     /** The trimmed standard output, or null when git fails or cannot start. */
     fun run(vararg args: String): String? =
         try {
             val process =
-                ProcessBuilder(listOf("git") + args)
+                ProcessBuilder(listOf(git) + args)
                     .directory(folder.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
