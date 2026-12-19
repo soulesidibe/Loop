@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 270" width="880" height="270" role="img" aria-labelledby="title desc">
+  <title id="title">How Loop works</title>
+  <desc id="desc">An issue from the tracker gets its own workspace. The agent works in it, inside the sandbox on macOS. Loop runs checks the agent did not write, and a refuted result goes back to the agent with the findings. A verified result is delivered after your approval or as a pull request. The store records every attempt, event, check, token and dollar.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
+    .sandbox { fill: #ddf4ff; stroke: #0969da; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .agent { fill: #ffffff; stroke: #0969da; stroke-width: 1.5; }
+    .checks { fill: #dafbe1; stroke: #1a7f37; stroke-width: 1.5; }
+    .store { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
+    .title { fill: #1f2328; font: 600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .label { fill: #0969da; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .sub { fill: #59636e; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .note { fill: #59636e; font: italic 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .line { stroke: #59636e; stroke-width: 1.5; fill: none; }
+    .tick { stroke: #8c959f; stroke-width: 1.2; stroke-dasharray: 3 3; fill: none; }
+    .head { fill: #59636e; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; }
+      .box, .store { fill: #161b22; stroke: #3d444d; }
+      .sandbox { fill: #0d2240; stroke: #4493f8; }
+      .agent { fill: #0d1117; stroke: #4493f8; }
+      .checks { fill: #0f2a1a; stroke: #3fb950; }
+      .title { fill: #f0f6fc; }
+      .label { fill: #4493f8; }
+      .sub, .note { fill: #9198a1; }
+      .line { stroke: #9198a1; }
+      .tick { stroke: #656c76; }
+      .head { fill: #9198a1; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="880" height="270" rx="12"/>
+
+  <!-- refuted loop: checks back to the agent -->
+  <path class="line" d="M634,62 V30 H451 V54" marker-end="url(#arrow)"/>
+  <text class="note" x="542" y="22" text-anchor="middle">refuted: another attempt, with the findings</text>
+
+  <!-- tracker -->
+  <rect class="box" x="20" y="62" width="140" height="92" rx="8"/>
+  <text class="title" x="90" y="94" text-anchor="middle">Tracker</text>
+  <text class="sub" x="90" y="116" text-anchor="middle">GitHub issues</text>
+  <text class="sub" x="90" y="134" text-anchor="middle">or Markdown files</text>
+
+  <path class="line" d="M160,108 H186" marker-end="url(#arrow)"/>
+
+  <!-- workspace -->
+  <rect class="box" x="188" y="62" width="150" height="92" rx="8"/>
+  <text class="title" x="263" y="94" text-anchor="middle">Workspace</text>
+  <text class="sub" x="263" y="116" text-anchor="middle">a clone per issue,</text>
+  <text class="sub" x="263" y="134" text-anchor="middle">on its own branch</text>
+
+  <path class="line" d="M338,108 H364" marker-end="url(#arrow)"/>
+
+  <!-- sandbox with the agent -->
+  <rect class="sandbox" x="366" y="46" width="170" height="124" rx="10"/>
+  <text class="label" x="451" y="64" text-anchor="middle">Sandbox on macOS</text>
+  <rect class="agent" x="378" y="74" width="146" height="84" rx="8"/>
+  <text class="title" x="451" y="100" text-anchor="middle">Agent</text>
+  <text class="sub" x="451" y="122" text-anchor="middle">Claude Code, Codex</text>
+  <text class="sub" x="451" y="140" text-anchor="middle">or Gemini</text>
+
+  <path class="line" d="M536,108 H562" marker-end="url(#arrow)"/>
+
+  <!-- checks -->
+  <rect class="checks" x="564" y="62" width="140" height="92" rx="8"/>
+  <text class="title" x="634" y="94" text-anchor="middle">Checks</text>
+  <text class="sub" x="634" y="116" text-anchor="middle">yours, never</text>
+  <text class="sub" x="634" y="134" text-anchor="middle">the agent's</text>
+
+  <path class="line" d="M704,108 H730" marker-end="url(#arrow)"/>
+
+  <!-- delivery -->
+  <rect class="box" x="732" y="62" width="128" height="92" rx="8"/>
+  <text class="title" x="796" y="94" text-anchor="middle">Delivery</text>
+  <text class="sub" x="796" y="116" text-anchor="middle">your approval</text>
+  <text class="sub" x="796" y="134" text-anchor="middle">or a pull request</text>
+
+  <!-- ties to the store -->
+  <path class="tick" d="M90,154 V206"/>
+  <path class="tick" d="M263,154 V206"/>
+  <path class="tick" d="M451,170 V206"/>
+  <path class="tick" d="M634,154 V206"/>
+  <path class="tick" d="M796,154 V206"/>
+
+  <!-- store -->
+  <rect class="store" x="20" y="206" width="840" height="46" rx="8"/>
+  <text class="title" x="40" y="235">Store</text>
+  <text class="sub" x="94" y="234">every attempt, event, check, token and dollar, so loop trace and loop report can say what happened</text>
+</svg>

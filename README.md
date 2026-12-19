@@ -2,37 +2,103 @@
 
 Loop runs coding agents such as Claude Code, Codex, and Gemini on your GitHub issues, checks each result with checks the agent did not write, and delivers it only when the evidence holds, as a pull request or after your approval.
 
-Loop is an issue execution harness written in Kotlin. It takes issues that are ready for an agent from one or more trackers (GitHub issues, or Markdown files in your repository), runs one agent per issue in its own workspace, and records every attempt, event, token, and dollar in a local store.
+![An issue from the tracker gets its own workspace, the agent works in it inside the sandbox, Loop runs your checks, and a verified result is delivered. The store records everything.](docs/images/loop-pipeline.svg)
 
-Loop is not a coding agent. It drives those agents (Gemini via the Antigravity CLI, `agy`), and never does the work of an issue itself.
-
-The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff state) are defined in [`CONTEXT.md`](CONTEXT.md).
+Loop is not a coding agent. It drives those agents, one issue at a time, each in its own workspace and sandbox, and never does the work of an issue itself. It is written in Kotlin and keeps every attempt, event, token, and dollar in a local store.
 
 Loop builds itself. Since the end of its first milestone, Loop works its own `ready-for-agent` issues: an agent does the work, Loop verifies it, and Loop delivers it as a pull request. Its primary backlog lives on [GitHub issues](https://github.com/soulesidibe/Loop/issues), with remaining legacy backlog files in [`.loop/issues/`](.loop/issues/).
+
+The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff state) are defined in [`CONTEXT.md`](CONTEXT.md).
 
 ## How it works
 
 1. **Poll.** Loop reads issues from one or more trackers and keeps those in an active state with the required labels, such as `ready-for-agent`, and whose blockers are done.
-2. **Workspace.** Each issue gets its own workspace, a git clone on its own branch by default (`workspace.git: clone`), or a folder prepared by your hooks (`workspace.git: hooks`).
-3. **Agent.** Loop runs an agent with a prompt rendered from your `WORKFLOW.md`, inside the macOS Seatbelt sandbox when configured. The agent comments, asks questions, requests approvals, or hands off through Loop's tools, never through the tracker directly.
-4. **Verify.** When the agent hands off, Loop runs the checks you declared: the build, the issue's acceptance commands, a diff policy, guards against deleted tests, and optional holdout checks. Every attempt ends with a verdict: `verified`, `refuted`, or `unverified`.
-5. **Deliver.** A verified result can wait for your approval, or be delivered as a pull request that Loop merges after a merge check on the current base branch, its CI, and a merge risk assessment.
-6. **Record.** Every attempt, event, token, and dollar is kept in a local SQLite store, so `loop trace`, `loop show`, `loop report`, and `loop query` can explain what happened and why.
+2. **Workspace.** Each issue gets its own workspace, a git clone of your repository on its own branch, so the agent never works in your checkout.
+3. **Agent.** Loop runs an agent with a prompt rendered from your `WORKFLOW.md`. The agent comments, asks questions, requests approvals, or hands off through Loop's tools, never through the tracker directly.
+4. **Sandbox.** On macOS, the agent runs in a Seatbelt sandbox. It can write its workspace, cannot read your tokens or your own logins, and reaches the network only through a proxy that lets through the hosts you allow or approve. After the attempt, an audit looks for anything it should not have done.
+5. **Verify.** When the agent hands off, Loop runs the checks you declared, never ones the agent wrote. Every attempt ends with a verdict: `verified`, `refuted`, or `unverified`.
+6. **Deliver.** A verified result waits for your approval, or is delivered as a pull request that Loop can merge after a merge check, its CI, and a merge risk assessment.
+7. **Record.** Every attempt, event, token, and dollar is kept in a local SQLite store, so `loop trace`, `loop show`, `loop report`, and `loop query` can explain what happened and why.
 
 Loop implements the [Symphony service specification](docs/symphony/README.md) and aims for its core conformance. Verification, delivery, budgets, context limits, sandboxing, and multiple trackers are Loop's own additions, described in [`docs/spec-decisions.md`](docs/spec-decisions.md).
+
+## Main concepts
+
+### Issues and trackers
+
+An issue is one unit of work, read from a tracker. The `github` tracker reads the issues and labels of a repository. The `files` tracker reads one Markdown file per issue under `.loop/issues/`. Loop picks an issue when it is in an active state, has the required labels, and its blockers are done.
+
+A workflow can read several trackers at once (`trackers:`). An issue can name a blocker in another tracker with a line such as `Blocked by gh:12`. Each issue has a kind: `code`, `content`, `research` or one of your own. The kind decides how the issue is worked, checked and delivered. A kind can also require sections before dispatch, such as `## Acceptance criteria`. See the [github](docs/plugins/tracker-github.md) and [files](docs/plugins/tracker-files.md) tracker profiles.
+
+### Workspaces
+
+Each issue works in its own folder under `workspace.root`, which `loop init` puts next to your repository, in `../<folder>-workspaces`. With `workspace.git: clone`, the default on a git repository and the only mode the sandbox accepts, that folder is a full clone on its own branch, `loop/<issue>`. A git mistake of the agent there, such as a moved branch, a deleted tag or a changed git config, stays in the clone. Under `sandbox.kind: seatbelt` your repository is also unwritable to the agent. Without the sandbox, a clone guards against mistakes, not against a hostile agent. Loop pushes only a verified commit, with its own token, and under human delivery it pushes nothing. See [`docs/workspaces.md`](docs/workspaces.md).
+
+### Runners
+
+A runner starts the agent of an attempt: `claude-code` for Claude Code, `codex-app-server` for Codex, `acp` for any Agent Client Protocol agent (with `preset: agy` for Gemini through the Antigravity CLI), and `command` for any other program. On macOS, all but `command` can run in the sandbox. For every runner but `command`, Loop watches how full the context is and moves a long session to a fresh one, with a brief of the work so far, before it grows past a share of the model's window. See [the runners](docs/plugins/README.md#runners).
+
+### The sandbox
+
+Agents run unattended with their permission prompts off, so Loop puts layers around them. On macOS, with `sandbox.kind: seatbelt`:
+
+![The layers of the sandbox: Loop on the host holds the tokens, the Seatbelt profile keeps the agent to its workspace, a network proxy lets through only allowed hosts, approvals let the agent ask you mid-run, and an audit after each attempt parks the issue on a violation.](docs/images/loop-sandbox.svg)
+
+- **Seatbelt profiles.** Agents, checks, holdout checks and workspace hooks each run in a macOS Seatbelt profile. An agent writes its workspace and the folders you list in `sandbox.writable`, and cannot read Loop's keychain file, the holdout folder or secret folders such as `~/.ssh`.
+- **Agent homes.** Each runtime has its own agent home under `~/.loop`, signed in once with `loop sign-in`. Agents never read your own `~/.claude`, `~/.codex`, `~/.gemini` or login keychain.
+- **Loop's keychain.** Tracker and pull request tokens live in Loop's own keychain file, set with `loop keychain`, which every profile denies. Loop reads it on the host and writes to the tracker and pushes itself.
+- **Network proxy.** Each attempt reaches the network only through a proxy of its own. It lets through the runner's model API, the hosts of `sandbox.network.allow`, and the hosts you approve. It refuses and records any other host.
+- **Approvals in the middle of a run.** An agent can ask for a host, or for a command listed in `approvals.commands`. You answer with `loop approve` or `loop deny`, and a request with no answer in 30 minutes is denied. An optional guard model can settle the low risk requests for you.
+- **The audit.** After each attempt, Loop checks its own refs, the protected paths, the commands it blocked, the sandbox denials and the refused hosts. A violation parks the issue, even when every check passed.
+
+On Linux, or with the `command` runner, `sandbox.kind: none` runs agents with your user's access. Loop still keeps tracker tokens out of the agent's environment and blocks some commands, a guardrail rather than isolation. See [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) and [`SECURITY.md`](SECURITY.md).
+
+### Verification
+
+When the agent hands off, Loop runs the checks of the issue's kind itself. The agent never writes them or runs them for Loop.
+
+- **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
+- **Acceptance commands** are read from the issue's acceptance criteria and frozen at its first dispatch. A criterion with no command is a judgment call, left to you.
+- **The diff policy** refutes a change to a protected path. Its guards refute deleted tests, added skips and weaker assertions.
+- **Holdout checks** live outside every workspace, in `~/.loop/holdout/`. The agent never sees them, and a failure tells it only that a hidden check failed.
+
+Every attempt ends with a verdict: `verified` (every check passed, the only verdict Loop delivers), `refuted` (a check failed, so the agent gets another attempt with the findings), or `unverified` (no check, or a check could not run, so the issue is parked). Each verdict names the saved output it rests on, which `loop show --evidence` prints.
+
+### Delivery
+
+A verified result is delivered by the delivery policy of its kind.
+
+- **Human approval,** the default. Loop posts an evidence summary on the issue, built from the checks and never from the agent's words, and waits for `loop approve`. `loop send-back` returns it to the agent with your reason.
+- **Pull requests** (`delivery.pull_request`). Loop pushes the verified commit to `loop/<issue>` with its own token and opens or updates the pull request. With `merge`, a merge check merges the current base into the branch, runs every check again, waits for GitHub Actions under `ci: actions`, and merges only if the base has not moved since.
+- **Auto merge,** opt in with `delivery.auto_merge.enabled`. A read only reviewer rates the change on alignment, impact, verification, rollback cost and error detection. From those ratings, Loop computes a merge risk band: low, medium or high. Loop merges on its own only when every auto merge condition holds and the band is low. Otherwise it waits for your approval.
+- **Reactions** (`reactions:`) watch a pull request Loop opened while it waits: a merge conflict, a failed CI, a change request or an approval with green checks can send the issue back to its agent or notify you.
+
+### When Loop needs you
+
+![The states a human sees: a verified result waits for approval until loop approve or loop send-back, a question waits for loop answer, and a parked issue waits for loop resume.](docs/images/loop-states.svg)
+
+- **Waiting for approval.** A verified result waits for `loop approve` or `loop send-back`.
+- **Waiting for an answer.** The agent asked a question with its `ask` tool. Loop posts it on the issue and waits for `loop answer`. The next attempt gets the answer in its prompt, in the same workspace.
+- **Parked.** Loop does not dispatch the issue again until you run `loop resume` or its tracker state changes. Loop parks an issue after too many failed attempts, too many attempts without progress, a spend budget, an `unverified` verdict, or an audit violation.
+- **needs-info.** An issue that misses a section its kind requires is not dispatched: Loop comments once and adds the `needs-info` label. An agent can also hand an issue back as `needs_info`, which adds the same label on GitHub.
+- **Review.** A delivered issue moves to its handoff state. On GitHub, it gets the `needs-review` label.
+
+### Watching Loop
+
+- **`loop status`** lists the running, retrying, waiting and parked issues, the requests that wait for you, and the sandbox mode. `loop status --line` prints one line for the [Claude Code status line](docs/status-line.md), such as `Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today`.
+- **`loop trace`** and **`loop show`** print every attempt and event of an issue, with the output of each check. `loop log` follows the plain sentence log.
+- **`loop report`** prints what the project delivered and spent over a window.
+- **`loop operator mcp`** serves a read only view of the project (status, waits, an issue's timeline, spend today) to Claude Code, Codex, Cursor or any MCP host. See [`docs/operator-mcp.md`](docs/operator-mcp.md).
+- **Notifications.** Loop prints a line on the `loop run` terminal and runs `hooks.on_human_needed` when it needs you. Posting as a [GitHub App of your own](docs/github-app.md) (`loop github-app create`), its comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
+- **Budgets** are opt in limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). At 80 percent Loop warns, and past the limit it parks the issue.
 
 ## Status
 
 Loop is pre 1.0 and changes quickly.
 
-What works today:
-
-- **Trackers:** `files` (one Markdown file per issue in your repository) and `github` (GitHub issues and labels), single or multiple trackers at once (`trackers:`).
-- **Runners:** `claude-code`, `codex-app-server`, `acp` (Agent Client Protocol, including `preset: agy` for Gemini via the Antigravity CLI), and `command` for any program.
-- **Sandboxing and auth (macOS):** `seatbelt` profiles for agents, checks, holdout checks, and workspace hooks; isolated per-runtime agent homes (`loop sign-in`); Loop's own unreadable Keychain file for tokens (`loop keychain`); a per-attempt network allow-list proxy; mid-run approval requests; and post-attempt audits. On Linux, or when opting out, use `sandbox.kind: none`.
-- **Kinds and verification:** `code`, `content`, and `research` kinds; command checks, acceptance commands read from the issue, diff policies, guards against deleted tests, holdout checks, and file checks.
-- **Delivery and reactions:** human approval, or pull requests with a merge check, CI wait, merge risk assessment, conditional auto merge, and reactions on pull request updates.
-- **Resources, limits, and observability:** iOS simulator and Android resource providers, turn and retry limits, token and dollar spend budgets, context rotation before a session grows past a share of the model's window, and OpenTelemetry trace export (`otel`).
+- **Platforms:** macOS, with the Seatbelt sandbox and Loop's keychain, and Linux, with `sandbox.kind: none`.
+- **What works today:** everything in [main concepts](#main-concepts), with the `code`, `content`, and `research` kinds.
+- **Also:** iOS simulator and Android resource providers, turn and retry limits, and OpenTelemetry trace export (`otel`).
 
 ## Requirements
 

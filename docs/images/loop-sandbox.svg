@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" width="880" height="430" role="img" aria-labelledby="title desc">
+  <title id="title">The layers of Loop's sandbox on macOS</title>
+  <desc id="desc">Loop runs on the host, keeps the tokens in its own keychain file and does tracker writes and pushes itself. Agents, checks, holdout checks and hooks run in Seatbelt profiles. The agent has its own agent home, writes its workspace clone, and cannot read Loop's keychain file, your secret folders, the holdout folder or your own logins. Its only way out to the network is a proxy for the attempt, which lets through the model API, the hosts you allow and the hosts you approve, and refuses and records any other host. The agent can ask you for a host or a command in the middle of a run. After each attempt an audit parks the issue on a violation.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .host { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
+    .sandbox { fill: #ddf4ff; stroke: #0969da; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .agent { fill: #ffffff; stroke: #0969da; stroke-width: 1.5; }
+    .proxy { fill: #fff8c5; stroke: #9a6700; stroke-width: 1.5; }
+    .net { fill: #ffffff; stroke: #d0d7de; stroke-width: 1.5; }
+    .human { fill: #fbefff; stroke: #8250df; stroke-width: 1.5; }
+    .audit { fill: #ffebe9; stroke: #cf222e; stroke-width: 1.5; }
+    .title { fill: #1f2328; font: 600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .label { fill: #0969da; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .hostlabel { fill: #59636e; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .sub { fill: #59636e; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .text { fill: #1f2328; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .no { fill: #cf222e; font: 600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .yes { fill: #1a7f37; font: 600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .line { stroke: #59636e; stroke-width: 1.5; fill: none; }
+    .refused { stroke: #cf222e; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    .head { fill: #59636e; }
+    .headno { fill: #cf222e; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; }
+      .host { fill: #161b22; stroke: #3d444d; }
+      .sandbox { fill: #0d2240; stroke: #4493f8; }
+      .agent { fill: #0d1117; stroke: #4493f8; }
+      .proxy { fill: #2e2410; stroke: #d29922; }
+      .net { fill: #0d1117; stroke: #3d444d; }
+      .human { fill: #231536; stroke: #ab7df8; }
+      .audit { fill: #2d1214; stroke: #f85149; }
+      .title, .text { fill: #f0f6fc; }
+      .label { fill: #4493f8; }
+      .hostlabel, .sub { fill: #9198a1; }
+      .no { fill: #ff7b72; }
+      .yes { fill: #3fb950; }
+      .line { stroke: #9198a1; }
+      .refused { stroke: #f85149; }
+      .head { fill: #9198a1; }
+      .headno { fill: #f85149; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <marker id="arrowno" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="headno" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="880" height="430" rx="12"/>
+
+  <!-- the host -->
+  <rect class="host" x="16" y="16" width="848" height="398" rx="12"/>
+  <text class="hostlabel" x="36" y="42">Loop, on the host</text>
+  <text class="text" x="36" y="64">Keeps the tokens in its own keychain file, writes to the tracker and pushes with its own token.</text>
+
+  <!-- the seatbelt profile -->
+  <rect class="sandbox" x="36" y="84" width="520" height="222" rx="10"/>
+  <text class="label" x="56" y="108">Seatbelt profile</text>
+  <text class="sub" x="164" y="108">for agents, checks, holdout checks and hooks</text>
+
+  <rect class="agent" x="56" y="124" width="190" height="74" rx="8"/>
+  <text class="title" x="151" y="150" text-anchor="middle">Agent</text>
+  <text class="sub" x="151" y="171" text-anchor="middle">its own agent home,</text>
+  <text class="sub" x="151" y="188" text-anchor="middle">set up with loop sign-in</text>
+
+  <text class="yes" x="56" y="230">Writes</text>
+  <text class="text" x="112" y="230">its workspace clone and the folders you list</text>
+  <text class="no" x="56" y="256">Never reads</text>
+  <text class="text" x="140" y="256">Loop's keychain file, ~/.ssh, the holdout folder,</text>
+  <text class="text" x="140" y="276">your own ~/.claude, ~/.codex, ~/.gemini</text>
+  <text class="text" x="140" y="296">or your login keychain</text>
+
+  <!-- the network path -->
+  <path class="line" d="M246,161 H458" marker-end="url(#arrow)"/>
+  <text class="sub" x="352" y="152" text-anchor="middle">the only way out</text>
+
+  <rect class="proxy" x="460" y="124" width="180" height="74" rx="8"/>
+  <text class="title" x="550" y="150" text-anchor="middle">Network proxy</text>
+  <text class="sub" x="550" y="171" text-anchor="middle">one per attempt,</text>
+  <text class="sub" x="550" y="188" text-anchor="middle">with your allow list</text>
+
+  <path class="line" d="M640,161 H686" marker-end="url(#arrow)"/>
+
+  <rect class="net" x="688" y="124" width="156" height="74" rx="8"/>
+  <text class="title" x="766" y="150" text-anchor="middle">Allowed hosts</text>
+  <text class="sub" x="766" y="171" text-anchor="middle">model API, allow list</text>
+  <text class="sub" x="766" y="188" text-anchor="middle">and hosts you approve</text>
+
+  <path class="refused" d="M600,198 V230 H640" marker-end="url(#arrowno)"/>
+  <text class="no" x="648" y="234">Any other host</text>
+  <text class="text" x="648" y="254">refused and recorded</text>
+
+  <!-- around the attempt -->
+  <rect class="human" x="36" y="324" width="400" height="72" rx="8"/>
+  <text class="title" x="56" y="349">Approvals in the middle of a run</text>
+  <text class="text" x="56" y="370">The agent asks for a host or a listed command.</text>
+  <text class="text" x="56" y="388">You answer with loop approve or loop deny.</text>
+
+  <rect class="audit" x="452" y="324" width="392" height="72" rx="8"/>
+  <text class="title" x="472" y="349">Audit after each attempt</text>
+  <text class="text" x="472" y="370">Refs, protected paths, denials, network.</text>
+  <text class="text" x="472" y="388">A violation parks the issue, even if checks pass.</text>
+</svg>
