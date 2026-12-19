@@ -184,6 +184,16 @@ loop trace demo-1
 
 The agent works in `../<folder>-workspaces/demo-1/`, creates `hello.txt`, commits it and hands the issue off. Loop then runs the check command in the workspace. A verified result waits for your approval: `loop approve demo-1` moves the issue to `review`, or opens the pull request first under pull request delivery. Loop keeps its own store in `~/.loop`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection (for example a registry not in `sandbox.network.allow`) in `loop trace demo-1`.
 
+Under human delivery, the default, Loop pushes nothing. The approved result is a commit on the branch `loop/demo-1` of the workspace `../<folder>-workspaces/demo-1`, as `loop approve` and the verification comment on the issue say. To see the change and bring it into your checkout:
+
+```sh
+git fetch ../<folder>-workspaces/demo-1 loop/demo-1
+git log -p HEAD..FETCH_HEAD
+git merge FETCH_HEAD
+```
+
+With the `github` tracker the issue gets `needs-review`, but GitHub has no branch to look at until you push one, for example `git push origin FETCH_HEAD:refs/heads/loop/demo-1`.
+
 For more, add guards and holdout checks to `kinds:`, list the hosts your build reaches in `sandbox.network.allow`, and see [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) for sandbox and token setup, and Loop's own [`WORKFLOW.md`](WORKFLOW.md) for a complete production example.
 
 ## Commands
