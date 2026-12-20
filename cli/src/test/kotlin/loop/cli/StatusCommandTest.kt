@@ -474,6 +474,68 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `Loop-535 status lists an issue whose agent asked a question by moving it to needs_info, after the run ended`() {
+        // The --once run that moved t-8 to needs_info is over: no run is live when status reads the store.
+        seedAsked("t-8", A1)
+        fixture.issue("t-8", state = "needs_info", labels = emptyList())
+
+        val result = fixture.inProcess("status", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            listOf(
+                "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
+                "No run in progress.",
+                SANDBOX_NONE,
+                "",
+                "asked     t-8  attempt 1  a1000000  state=needs_info since=2026-11-11T09:05:00Z",
+                "          the agent asked a question on the issue, answer it there, then move the issue back to an active state",
+            ),
+            result.stdout.trimEnd().lines(),
+        )
+    }
+
+    /** The events of an attempt [attempt] of [issue], in a run that is over, that moved it to needs_info. */
+    private fun seedAsked(
+        issue: String,
+        attempt: String,
+    ) = fixture.seed(
+        event("attempt_started", issue, attempt, "2026-11-11T09:00:00Z", run = OLD_RUN),
+        event(
+            "issue_moved",
+            issue,
+            attempt,
+            "2026-11-11T09:05:00Z",
+            run = OLD_RUN,
+            data = mapOf("from" to "todo", "to" to "needs_info", "by" to "agent"),
+        ),
+        event("attempt_finished", issue, attempt, "2026-11-11T09:06:00Z", run = OLD_RUN),
+    )
+
+    @Test
+    fun `Loop-535 an asked issue the owner moved on the tracker, closed, to review, sent back or deleted, is not listed`() {
+        seedAsked("t-8", A1)
+        seedAsked("t-9", A2)
+        seedAsked("t-10", "a3000000-0000-4000-8000-000000000000")
+        seedAsked("t-11", "a4000000-0000-4000-8000-000000000000")
+        fixture.issue("t-8", state = "done", labels = emptyList())
+        fixture.issue("t-9", state = "review", labels = emptyList())
+        fixture.issue("t-10", state = "todo")
+
+        val result = fixture.inProcess("status", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "Nothing running, retrying, waiting or parked.",
+            result.stdout
+                .trimEnd()
+                .lines()
+                .last(),
+            result.toString(),
+        )
+    }
+
+    @Test
     fun `m4-10 a draining run says so and prints what still runs, without a retry of another issue or an approval to give`() {
         seedThreeIssues()
         // t-7 waits for a human's approval, which does not hold the drain.

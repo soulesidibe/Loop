@@ -68,8 +68,8 @@ class InitCommand(
         }
         olderGitLines(found.gitVersion).forEach { echo(it) }
         echo("Running loop doctor on it.")
-        runDoctor(path)
-        nextSteps(choices).forEach { echo(it) }
+        val signedIn = runDoctor(path)
+        nextSteps(choices, signedIn).forEach { echo(it) }
     }
 
     /**
@@ -162,8 +162,12 @@ class InitCommand(
         return line
     }
 
-    /** Runs the doctor on [path] on this command's terminal. Its exit code is its own: init has done its part. */
-    private fun runDoctor(path: Path) {
+    /**
+     * Runs the doctor on [path] on this command's terminal. Its exit code is its own: init has done its part. Gives
+     * true when the doctor found the runner signed in (Loop-545), from the check it already ran, so init makes no
+     * second probe.
+     */
+    private fun runDoctor(path: Path): Boolean {
         val command = doctor()
         command.context { terminal = this@InitCommand.terminal }
         try {
@@ -171,13 +175,18 @@ class InitCommand(
         } catch (e: ProgramResult) {
             // The doctor's lines already say what failed and how to fix it.
         }
+        return (command as? RunnerSignInReport)?.runnerSignedIn == true
     }
 
     /**
      * The token to store or export when it is missing, with where to make it and its permissions (Loop-516), then the
-     * check command to set when the check is the placeholder, then the sign in of a sandboxed runner, then the run.
+     * check command to set when the check is the placeholder, then the sign in of a sandboxed runner unless the doctor
+     * found it [signedIn] (Loop-545), then the run.
      */
-    private fun nextSteps(choices: StarterChoices): List<String> {
+    private fun nextSteps(
+        choices: StarterChoices,
+        signedIn: Boolean,
+    ): List<String> {
         val steps = mutableListOf<String>()
         if (choices.needsToken()) {
             if (isMac(host)) {
@@ -199,7 +208,7 @@ class InitCommand(
         if (choices.check.command == null) {
             steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
         }
-        if (isMac(host)) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
+        if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
         steps +=
             if (choices.tracker == StarterTracker.GITHUB) {
                 // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
