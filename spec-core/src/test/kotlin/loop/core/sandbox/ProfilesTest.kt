@@ -1174,7 +1174,7 @@ class ProfilesTest {
         val options = proxied.getValue("GRADLE_OPTS").split(' ')
         assertEquals("-Xmx2g", options.first())
         assertEquals(registry, options.last())
-        assertTrue("-Dhttps.proxyHost=127.0.0.1" in options && "-Dhttps.proxyPort=41234" in options, "$options")
+        assertTrue("-Dhttps.proxyHost=::1" in options && "-Dhttps.proxyPort=41234" in options, "$options")
     }
 
     @Test
@@ -1203,8 +1203,8 @@ class ProfilesTest {
         val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
         val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
         val options =
-            "-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=41234 -Dhttps.proxyUser=loop -Dhttps.proxyPassword=s3cr3t " +
-                "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=41234 -Dhttp.proxyUser=loop -Dhttp.proxyPassword=s3cr3t"
+            "-Dhttps.proxyHost=::1 -Dhttps.proxyPort=41234 -Dhttps.proxyUser=loop -Dhttps.proxyPassword=s3cr3t " +
+                "-Dhttp.proxyHost=::1 -Dhttp.proxyPort=41234 -Dhttp.proxyUser=loop -Dhttp.proxyPassword=s3cr3t"
 
         val merged = Profiles.environment(sandbox, proxy + ("GRADLE_OPTS" to "-Xmx2g"), workspace, attemptTemp)
 

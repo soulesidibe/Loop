@@ -89,6 +89,7 @@ class TraceCommand(
             }
         // Loop-498: the store recorded nothing for the issue, by its id or its identifier.
         if (events == null) {
+            runIdGiven(project)?.let { fail(it, EXIT_ISSUE) }
             val form = "read as an issue id or as an issue identifier"
             val why = storeOnly?.let { " Only the store was searched, not the tracker: $it." }.orEmpty()
             echo(redact("No attempt recorded for \"$issue\" in project ${projectId.value}, $form.$why"))
@@ -118,8 +119,12 @@ class TraceCommand(
         return runBlocking { project.tracker().fetchIssuesByIds(listOf(id)) }
             .getOrElse { fail("cannot read \"$issue\" in ${trackerLocation(workflow)}: ${it.sentence()}", EXIT_ISSUE) }
             .firstOrNull()
-            ?: fail("no issue \"$issue\" in ${trackerLocation(workflow)}", EXIT_ISSUE)
+            ?: fail(runIdGiven(project) ?: "no issue \"$issue\" in ${trackerLocation(workflow)}", EXIT_ISSUE)
     }
+
+    /** Loop-536: the sentence of [runIdGiven] when the issue given is a run id of the project, read from its store. */
+    private fun runIdGiven(project: OpenedProject): String? =
+        project.readOnlyStore().getOrNull()?.use { store -> runIdGiven(store, project.projectId, project.ids, issue, "trace") }
 
     private fun render(
         heading: String,

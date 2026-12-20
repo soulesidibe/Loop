@@ -51,6 +51,7 @@ class OnceSummaryTest {
             listOf(
                 "t-1  no handoff  todo  3s  no result was handed off, it is tried again on a later tick",
                 "1 attempt, 0 succeeded, 1 with no handoff, 0 failed.",
+                "Next: loop trace t-1",
             ),
             lines(attempt("todo")),
         )
@@ -71,13 +72,16 @@ class OnceSummaryTest {
 
     @Test
     fun `an attempt that moved its issue out of the active states prints as succeeded, as before`() {
-        assertEquals(listOf("t-1  succeeded  review  3s", "1 attempt, 1 succeeded, 0 failed."), lines(attempt("review")))
+        assertEquals(
+            listOf("t-1  succeeded  review  3s", "1 attempt, 1 succeeded, 0 failed.", "Next: loop trace t-1"),
+            lines(attempt("review")),
+        )
     }
 
     @Test
     fun `an attempt that handed off on a label tracker, its issue still active, prints as succeeded`() {
         assertEquals(
-            listOf("t-1  succeeded  todo  3s", "1 attempt, 1 succeeded, 0 failed."),
+            listOf("t-1  succeeded  todo  3s", "1 attempt, 1 succeeded, 0 failed.", "Next: loop trace t-1"),
             lines(attempt("todo", handedOff = true)),
         )
     }
@@ -89,6 +93,7 @@ class OnceSummaryTest {
                 "t-1  asked  todo  3s  the agent asked a question at https://github.com/o/r/issues/1, " +
                     "answer it there, then move the issue back to an active state",
                 "1 attempt, 0 succeeded, 1 asked a question, 0 failed.",
+                "Next: loop trace t-1",
             ),
             lines(attempt("todo", handedOff = true, movedTo = "needs_info", url = "https://github.com/o/r/issues/1")),
         )
@@ -112,7 +117,7 @@ class OnceSummaryTest {
                 attempt("todo"),
                 attempt("review", handedOff = true, movedTo = "review"),
                 attempt("todo", handedOff = true, movedTo = "Needs_Info"),
-            ).last(),
+            ).dropLast(1).last(),
         )
     }
 
@@ -130,9 +135,46 @@ class OnceSummaryTest {
                 "t-1  no handoff  todo  3s  no result was handed off, it is tried again on a later tick",
                 "t-1  succeeded  review  3s",
                 "3 attempts, 1 succeeded, 1 with no handoff, 1 failed.",
+                "Next: loop trace t-1",
             ),
             lines(attempt("todo", outcome = AttemptOutcome.Failed, exitReason = null), attempt("todo"), attempt("review")),
         )
+    }
+
+    @Test
+    fun `an attempt waiting for approval is followed by the approve command, one waiting for an answer by the trace command`() {
+        assertEquals("Next: loop approve t-1", lines(attempt("todo", exitReason = "waiting_approval")).last())
+        assertEquals("Next: loop trace t-1", lines(attempt("todo", exitReason = "waiting_ask")).last())
+    }
+
+    @Test
+    fun `each issue of the run gets one next line after the totals, in the order of its attempts`() {
+        val waiting =
+            attempt("todo", exitReason = "waiting_approval").copy(issueIdentifier = "t-2", dispatchedIssue = issue("todo").copy(id = "t-2"))
+        assertEquals(
+            listOf("2 attempts, 2 succeeded, 0 failed.", "Next: loop trace t-1", "Next: loop approve t-2"),
+            lines(attempt("review"), waiting).takeLast(3),
+        )
+    }
+
+    @Test
+    fun `a next line names the workflow file when the run was given another one`() {
+        val summary = onceSummaryLines(TickResult(1, listOf(attempt("review"))), trackers, emptySet(), "ops/WORKFLOW.md") { it }
+        assertEquals("Next: loop trace t-1 --workflow ops/WORKFLOW.md", summary.last())
+    }
+
+    @Test
+    fun `a next line names an issue of a project with extra trackers with its tracker id`() {
+        val extra = TrackerEntry("gh", "github", Path("."), null, listOf("todo"), listOf("done"), emptyList())
+        val summary =
+            onceSummaryLines(TickResult(1, listOf(attempt("review"))), TrackersConfig(trackers.primary, listOf(extra)), emptySet()) { it }
+        assertEquals("Next: loop trace default:t-1", summary.last())
+    }
+
+    @Test
+    fun `a next line goes through the redactor`() {
+        val summary = onceSummaryLines(TickResult(1, listOf(attempt("review"))), trackers, emptySet()) { it.replace("t-1", "[redacted]") }
+        assertEquals("Next: loop trace [redacted]", summary.last())
     }
 
     private fun idle(

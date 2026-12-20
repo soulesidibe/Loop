@@ -94,7 +94,12 @@ class ApproveCommand(
                     records.firstOrNull { it.issueId == found.id }
                 } else {
                     records.firstOrNull { ids.matches(typed, it.issueId, it.identifier) }
-                        ?: fail("no issue \"$issue\" in ${trackerLocation(workflow)}", EXIT_ISSUE)
+                        ?: fail(
+                            // Loop-536: a run id given for the issue names the issues of that run.
+                            runIdGiven(store, projectId, ids, issue, "approve")?.let { "$it. Nothing changed" }
+                                ?: "no issue \"$issue\" in ${trackerLocation(workflow)}",
+                            EXIT_ISSUE,
+                        )
                 }
             val identifier = found?.let { ids.name(it.id, it.identifier) } ?: issue
             val waiting = record ?: fail("$identifier is not waiting for approval. Nothing changed", EXIT_NOT_WAITING)
