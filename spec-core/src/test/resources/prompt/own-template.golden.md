@@ -51,6 +51,7 @@ A description long enough to matter, with a list:
 
 - Sentence case for headings, titles and messages.
 - No em dashes and no en dashes anywhere. Use periods or commas.
+- When you write or edit the docs (`README.md`, `docs/`, `CONTEXT.md`, `CONTRIBUTING.md`, `SECURITY.md`), follow `docs/agents/writing.md`. It does not apply to CLI messages, code comments or commit messages. Do not rewrite text you did not need to change only for style.
 - No co author line and no Claude or AI attribution in commits.
 
 # Committing and handing off
