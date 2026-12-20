@@ -20,6 +20,7 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
 import loop.core.events.EventDefinitions
+import loop.core.events.HumanTouched
 import loop.core.events.IssueMoved
 import loop.core.events.IssueParked
 import loop.core.events.PrintableText
@@ -213,6 +214,8 @@ class OperatorView(
             buildJsonObject {
                 put("project", projectId.value)
                 put("run", liveRun?.value)
+                // Loop-535: an asked issue is listed under asked but not counted. Its answer is on the tracker, which this
+                // view does not read, so a count could stay after the owner answered, and the line reads no older run.
                 put("waiting_for_you", waits.count(::forYou) + open.count(::forYou))
                 put(
                     "hold",
@@ -391,9 +394,9 @@ class OperatorView(
     ): List<SequencedEvent> = store.eventsOfKindsInRun(projectId, run, kinds).getOrThrow()
 
     /**
-     * The snapshot of [runtimeSnapshot], from the kinds it reads over every run, the attempt starts that number the
-     * attempts, the parks and the moves that ask a question (Loop-535), and every other kind of the live run only (op-15): the turns, usage and context reports
-     * of the older runs, most of a large store, are never loaded. Both reads are merged in recording order.
+     * The snapshot of [runtimeSnapshot], from the kinds it reads over every run, [ACROSS_RUNS_KINDS], and every other
+     * kind of the live run only (op-15): the turns, usage and context reports of the older runs, most of a large store,
+     * are never loaded. Both reads are merged in recording order.
      */
     private suspend fun snapshot(waits: List<Wait>): RuntimeSnapshot {
         val acrossRuns = store.eventsOfKinds(projectId, ACROSS_RUNS_KINDS).getOrThrow()
@@ -909,9 +912,12 @@ class OperatorView(
 
         /**
          * The kinds the runtime snapshot reads over every run (op-15): the attempt starts, which number each issue's
-         * attempts, and the parks, which name the attempt that parked an issue. Every other kind it reads only of the live run.
+         * attempts, the parks, which name the attempt that parked an issue, and since Loop-535 the moves and the human
+         * touches, which start and end the question of an asked issue, since the run that asked is often over. A move or
+         * a touch is a few events per attempt at most, as many as the starts, so the read stays of the same size. Every
+         * other kind it reads only of the live run.
          */
-        val ACROSS_RUNS_KINDS = setOf(AttemptStarted.name, IssueParked.name, IssueMoved.name)
+        val ACROSS_RUNS_KINDS = setOf(AttemptStarted.name, IssueParked.name, IssueMoved.name, HumanTouched.name)
 
         /** The window of the day budgets, the project's and the machine's. */
         val DAY = 24.hours

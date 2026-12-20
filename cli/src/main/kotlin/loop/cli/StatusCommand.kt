@@ -17,10 +17,12 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.PrintableText
 import loop.core.machine.MachineConfig
 import loop.core.machine.MachineLimits
+import loop.core.operator.AskedRow
 import loop.core.operator.AttemptRef
 import loop.core.operator.MachineView
 import loop.core.operator.OperatorView
 import loop.core.operator.RuntimeSnapshot
+import loop.core.operator.stillAsks
 import loop.core.sandbox.SandboxConfig
 import loop.core.trackers.IssueIdDisplay
 import loop.core.workflow.DeferredSecret
@@ -55,8 +57,8 @@ import kotlin.time.Instant
  * Since m5-20 one line names the sandbox kind the workers run under, with a warning for `none` and for no `sandbox:`
  * block. Since r1-04 `--live-runs` reads no workflow and only checks every project under `LOOP_HOME` for a live run.
  * Since op-06 `--line` prints only the one line of the operator's read model for the Claude Code status line.
- * Since Loop-535 one `asked` line per issue whose latest attempt moved it to `needs_info`, a question that waits on the
- * owner's answer on the issue.
+ * Since Loop-535 one `asked` line per issue an attempt moved to `needs_info`, a question that waits on the owner's answer
+ * on the issue, as long as the store records nothing after the move and the tracker still shows it in `needs_info`.
  */
 class StatusCommand(
     private val host: Host,
@@ -115,7 +117,7 @@ class StatusCommand(
         var machine = emptyList<String>()
         var resources = emptyList<String>()
         var approvals = emptyList<String>()
-        val snapshot =
+        val stored =
             store.use {
                 runBlocking {
                     machine = machineLines(store, storeFile.toString())
@@ -146,7 +148,7 @@ class StatusCommand(
                 }
             }
         echo("Project ${projectId.value}   ${workflow.path}")
-        val draining = if (snapshot.drain != null) "  draining" else ""
+        val draining = if (stored.drain != null) "  draining" else ""
         echo(live?.let { "Run ${id(it.runId)}  pid ${it.pid}$draining" } ?: "No run in progress.")
         echo(sandboxLine(workflow.config.sandbox))
         machine.forEach { echo(redact(it)) }
@@ -154,6 +156,10 @@ class StatusCommand(
         approvals.forEach { echo(redact(it)) }
         // Loop-201: the lines above are printed before the rules are read, a read that may wait on GitHub or the Keychain.
         rulesetLines(project).forEach { echo(redact(it)) }
+        // Loop-535: the asked issues as the tracker reads them now, the rows of those that left needs_info dropped.
+        val asked = askedOnTracker(project, stored.asked)
+        asked.warning?.let { echo(redact(it)) }
+        val snapshot = stored.copy(asked = asked.rows)
         echo("")
         // bl-39: one line while the runner hold of the live run stops every dispatch.
         snapshot.hold?.let { hold ->
@@ -177,7 +183,7 @@ class StatusCommand(
             val line = listOf("run", details, "$next, loop stop stops it at once").filter { it.isNotEmpty() }.joinToString("  ")
             echo("${DRAINING.padEnd(STATE_WIDTH)}$line")
         }
-        val rows = rows(snapshot, project.ids)
+        val rows = rows(snapshot, project.ids, asked.urls)
         if (rows.isEmpty()) {
             if (snapshot.hold == null && snapshot.queuePause == null && snapshot.drain == null) {
                 echo("Nothing running, retrying, waiting or parked.")
@@ -194,6 +200,47 @@ class StatusCommand(
             row.notes.forEach { echo(" ".repeat(STATE_WIDTH) + it) }
         }
     }
+
+    /** The asked rows the tracker still shows asking, the issue URL of each it gives, and a warning when it was not read. */
+    private class Asked(
+        val rows: List<AskedRow>,
+        val urls: Map<String, String> = emptyMap(),
+        val warning: String? = null,
+    )
+
+    /**
+     * Loop-535: [rows], the asked issues of the store, read by id from their trackers: a row whose issue left needs_info
+     * there, gone, closed, sent back or moved by hand, is dropped ([stillAsks]). The rows of a tracker that cannot be read
+     * stay as the store has them, with a warning.
+     */
+    private fun askedOnTracker(
+        project: OpenedProject,
+        rows: List<AskedRow>,
+    ): Asked {
+        if (rows.isEmpty()) return Asked(rows)
+        val ids = rows.mapNotNull { it.issueId }.distinct()
+        val read =
+            try {
+                runBlocking { project.trackerPoll().readByIds(ids) }
+            } catch (e: StartupFailure) {
+                return Asked(rows, warning = unreadTracker(e))
+            }
+        val issues = read.issues.associateBy { it.id }
+        val trackers = project.workflow.trackers
+        val kept =
+            rows.filter { row ->
+                val id = row.issueId ?: return@filter true
+                !read.answered(id) || stillAsks(issues[id], trackers.entryOf(id))
+            }
+        val urls = kept.mapNotNull { row -> row.issueId?.let { id -> issues[id]?.nativeRef?.get(ISSUE_URL)?.let { id to it } } }.toMap()
+        val failure = read.failures.values.firstOrNull()
+        return Asked(kept, urls, failure?.let(::unreadTracker))
+    }
+
+    /** The warning of asked rows shown as the store has them, the tracker unread for [error]. */
+    private fun unreadTracker(error: Throwable): String =
+        "${ASKED.padEnd(STATE_WIDTH)}warning: the tracker could not be read, the asked issues are as the store recorded them: " +
+            PrintableText.oneLine(error.sentence())
 
     /**
      * `loop status` before any run (op-17): the project, its sandbox and its rules, then one line saying no run recorded
@@ -563,10 +610,14 @@ class StatusCommand(
         val notes: List<String> = emptyList(),
     )
 
-    /** The lines of [snapshot], each issue shown by [ids] (m4-47): bare with no `trackers:`, namespaced with it. */
+    /**
+     * The lines of [snapshot], each issue shown by [ids] (m4-47): bare with no `trackers:`, namespaced with it. An asked
+     * line names the issue URL of [urls] when its tracker gave one (Loop-535).
+     */
     private fun rows(
         snapshot: RuntimeSnapshot,
         ids: IssueIdDisplay,
+        urls: Map<String, String> = emptyMap(),
     ): List<Line> =
         snapshot.running.map { row ->
             val occupancy = row.occupancy
@@ -632,12 +683,13 @@ class StatusCommand(
             } +
             // Loop-535: an issue whose agent asked a question by moving it to needs_info waits on the owner's answer.
             snapshot.asked.map { row ->
+                val at = row.issueId?.let(urls::get)?.let { "at $it" } ?: "on the issue"
                 Line(
                     ASKED,
                     ids.name(row.issueId, row.identifier),
                     attempt(row.attempt),
                     details("state" to "needs_info", "since" to seconds(row.since)),
-                    notes = listOf("the agent asked a question on the issue, $AFTER_ANSWER"),
+                    notes = listOf("the agent asked a question $at, $AFTER_ANSWER"),
                 )
             }
 

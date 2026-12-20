@@ -19,7 +19,7 @@ internal const val AFTER_ANSWER = "answer it there, then move the issue back to 
 private const val NEEDS_INFO = "needs_info"
 
 /** The `nativeRef` key of the issue's web address, as a tracker like GitHub's sets it. */
-private const val ISSUE_URL = "url"
+internal const val ISSUE_URL = "url"
 
 /** The exit reasons of an attempt that waits for a human, as spec-core's internal `ExitReason` writes them. */
 private const val WAITING_APPROVAL = "waiting_approval"

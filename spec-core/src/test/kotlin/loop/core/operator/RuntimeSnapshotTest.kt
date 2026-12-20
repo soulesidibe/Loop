@@ -1,6 +1,7 @@
 package loop.core.operator
 
 import loop.api.AttemptId
+import loop.api.Issue
 import loop.api.ParkReason
 import loop.api.ParkedIssue
 import loop.api.ProjectId
@@ -8,9 +9,13 @@ import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
+import loop.core.trackers.TrackerEntry
 import loop.core.waiting.Wait
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /** The rules that turn stored events, waiting and parked records into `loop status` rows (m1-14, m2-04). */
@@ -352,5 +357,75 @@ class RuntimeSnapshotTest {
 
         assertEquals(emptyList(), snapshot.asked)
         assertEquals(listOf("AGAIN", "RUN"), snapshot.running.map { it.identifier }.sorted())
+    }
+
+    @Test
+    fun `Loop-535 a later move or human touch of an asked issue, by anyone, ends its asked row`() {
+        fun asked(issue: String) =
+            listOf(
+                event("attempt_started", issue, "$issue-1", run = old),
+                event("issue_moved", issue, "$issue-1", run = old, data = mapOf("to" to "needs_info")),
+                event("attempt_finished", issue, "$issue-1", run = old),
+            )
+        val events =
+            asked("moved") + event("issue_moved", "moved", run = old, data = mapOf("to" to "review", "by" to "host")) +
+                asked("touched") + event("human_touch", "touched", data = mapOf("touch" to "move", "to_state" to "done")) +
+                asked("still")
+
+        val snapshot = runtimeSnapshot(events, live, emptyList())
+
+        assertEquals(listOf("STILL"), snapshot.asked.map { it.identifier })
+    }
+
+    @Test
+    fun `Loop-535 the latest attempt asked while an older attempt handed off a result, the row names the latest`() {
+        val events =
+            listOf(
+                event("attempt_started", "q", "q-1", run = old),
+                event("issue_moved", "q", "q-1", run = old, data = mapOf("to" to "review")),
+                event("attempt_finished", "q", "q-1", run = old),
+                event("attempt_started", "q", "q-2", run = old),
+                event("issue_moved", "q", "q-2", run = old, data = mapOf("to" to "needs_info")),
+                event("attempt_finished", "q", "q-2", run = old),
+            )
+
+        val row = runtimeSnapshot(events, live, emptyList()).asked.single()
+
+        assertEquals(AttemptRef(2, AttemptId("q-2")), row.attempt)
+        assertEquals(events[4].ts, row.since)
+    }
+
+    private val files =
+        TrackerEntry(
+            "default",
+            "files",
+            Path.of("."),
+            null,
+            listOf("todo"),
+            listOf("done", "canceled"),
+            listOf("ready-for-agent"),
+        )
+    private val github = files.copy(kind = "github", activeStates = listOf("open"), terminalStates = listOf("closed"))
+
+    private fun tracked(
+        state: String,
+        vararg labels: String,
+    ) = Issue("q", "Q", "Q", state, null, labels.toList(), emptyList(), null, null)
+
+    @Test
+    fun `Loop-535 an asked issue still asks while its tracker shows it in needs_info, by state or by label`() {
+        assertTrue(stillAsks(tracked("needs_info"), files))
+        assertTrue(stillAsks(tracked("open", "needs-info", "bug"), github))
+    }
+
+    @Test
+    fun `Loop-535 an asked issue gone, closed, sent back or moved by hand to another state no longer asks`() {
+        assertFalse(stillAsks(null, files), "gone")
+        assertFalse(stillAsks(tracked("done"), files), "terminal")
+        assertFalse(stillAsks(tracked("closed", "needs-info"), github), "closed")
+        assertFalse(stillAsks(tracked("review"), files), "moved to review by hand")
+        assertFalse(stillAsks(tracked("open", "needs-review"), github), "label moved to review by hand")
+        assertFalse(stillAsks(tracked("todo", "ready-for-agent"), files), "sent back, Loop dispatches it again")
+        assertFalse(stillAsks(tracked("open", "ready-for-agent", "needs-info"), github), "sent back with the label left")
     }
 }
