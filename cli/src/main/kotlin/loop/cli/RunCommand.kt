@@ -675,7 +675,7 @@ class RunCommand(
                     approvalTransaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
                     audits = audits,
                     // Loop-551: the wrapper's Gradle distribution, fetched on the host into the sandbox's own Gradle home.
-                    gradleDistributions = GradleDistributions(),
+                    gradleDistributions = gradleDistributionsOf(host),
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                     channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
@@ -1056,6 +1056,12 @@ internal fun attemptAuditsOf(
         reviewedOpen = reviewedOpen,
         guards = guards,
     )
+
+/**
+ * Loop-551: what `loop run`'s attempts fetch the wrapper's Gradle distribution with, on the host, into the sandbox's own
+ * Gradle home: the download of [host], the JDK's client bounded to Gradle's hosts unless a test fakes it.
+ */
+internal fun gradleDistributionsOf(host: Host): GradleDistributions = GradleDistributions(host.gradleDownload)
 
 /** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
 private const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"
