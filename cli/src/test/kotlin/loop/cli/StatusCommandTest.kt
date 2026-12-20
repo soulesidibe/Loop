@@ -860,8 +860,10 @@ class StatusCommandTest {
         )
     }
 
+    // Loop-553: the name is the one m5-28 gave. Since Loop-553 the free plan answer says the rules are not available on
+    // this plan, with no warning; a token that may not read the rules keeps the warning, see the test after this one.
     @Test
-    fun `Loop-553 status says the rules are not available on this plan, with no warning, for a private project on a free plan`() {
+    fun `m5-28 status warns that protection is unknown when the token may not read the rules, a private project on a free plan`() {
         pullRequestWorkflow()
         rules = "rules-branch-unavailable"
 

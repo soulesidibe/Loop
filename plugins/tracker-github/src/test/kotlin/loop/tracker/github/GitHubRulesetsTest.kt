@@ -67,8 +67,9 @@ class GitHubRulesetsTest {
             assertFalse(rules.protected)
         }
 
+    // Loop-553: the name is the one m5-28 gave. Since Loop-553 this answer is NotOnPlan, not Unreadable.
     @Test
-    fun `Loop-553 a private repository on a free plan refuses the read, so the rules are not on this plan`() =
+    fun `a private repository on a free plan refuses the read, so protection is unknown`() =
         runTest {
             github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-unavailable"))
 
