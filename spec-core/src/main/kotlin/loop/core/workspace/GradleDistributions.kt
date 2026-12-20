@@ -26,7 +26,9 @@ import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.time.TimeMark
@@ -174,7 +176,7 @@ class GradleDistributions(
                 }
                 return end(Outcome.FAILED, e.message ?: e.toString())
             } finally {
-                runCatching { folder.toFile().deleteRecursively() }
+                runCatching { deleteFolder(folder) }
             }
         } finally {
             lock.unlock()
@@ -236,6 +238,13 @@ class GradleDistributions(
     }
 
     private fun fileKey(file: Path): Any? = Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+
+    /** Deletes the staging [folder] and what it holds, links not followed; nothing to do when it is not there. */
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteFolder(folder: Path) {
+        if (!Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) return
+        folder.deleteRecursively()
+    }
 
     /** The SHA-256 [HOST] publishes beside [uri], read in memory. */
     private fun published(uri: URI): String {
