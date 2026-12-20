@@ -378,6 +378,24 @@ class ApproveCommandTest {
     }
 
     @Test
+    fun `Loop-536 a run id says approve takes an issue id, names the issues of that run and changes nothing`() {
+        fixture.issue("t-1")
+        loopMode()
+        val started = fixture.attemptStarted("a-1", "default:t-1").copy(issueIdentifier = "t-1")
+        fixture.seed(started, fixture.attemptStarted("a-2", "default:t-2").copy(issueIdentifier = "t-2"))
+
+        val result = approve(LoopFixture.RUN_ID)
+
+        assertEquals(2, result.exitCode, result.toString())
+        assertEquals(
+            "loop approve: \"${LoopFixture.RUN_ID}\" is the id of a run, loop approve takes an issue id. " +
+                "The issues of that run: t-1, t-2. Nothing changed.",
+            result.stderr.trim(),
+        )
+        assertEquals(emptyList(), events("approval_given"))
+    }
+
+    @Test
     fun `bl-65 approve loads a github workflow with the host's tracker kinds and reads the tracker`() {
         github().use { api ->
             githubWorkflow(api.url)
