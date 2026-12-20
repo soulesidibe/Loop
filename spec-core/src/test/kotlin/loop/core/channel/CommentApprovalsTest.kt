@@ -1065,4 +1065,93 @@ class CommentApprovalsTest {
             assertEquals(2, posted.size, posted.toString())
             assertEquals(PostedComment("1001", github + 1.hours), current().anchor)
         }
+
+    /** Loop-560: the merge wait that follows an anchored approval wait approved by octocat, its merge [called] or not. */
+    private suspend fun merging(called: Boolean = false): Wait.Merge {
+        val approved =
+            Wait
+                .approval(
+                    project,
+                    "27",
+                    "#27",
+                    AttemptId("a1"),
+                    RunId("r1"),
+                    github,
+                    to = "review",
+                    fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
+                    pullRequest = PULL_REQUEST,
+                    approvedBy = "octocat",
+                    approvedAt = github,
+                ).anchored(anchor)
+        val merge = approved.merging(31, PULL_REQUEST, github).let { if (called) it.callingMerge() else it }
+        waits.save(merge).getOrThrow()
+        return merge
+    }
+
+    @Test
+    fun `Loop-560 a send back comment on a merge wait whose merge is not called sends it back as loop send-back does`() =
+        runTest {
+            val merge = merging()
+            assertEquals(anchor, merge.anchor)
+
+            val after = approvals.readMerge(merge, thread(comment(106, "loop: rename the button first")), null, approvers = null)
+
+            val wait = current()
+            assertEquals(wait, after)
+            assertEquals(WaitReason.Approval, wait.reason)
+            assertTrue(wait.sentBack)
+            assertFalse(wait.approved)
+            assertEquals("rename the button first", wait.sentBackReason)
+            assertEquals(
+                listOf(
+                    mapOf(
+                        Delivery.BY to "octocat",
+                        Delivery.REASON to "rename the button first",
+                        Comments.VIA to Comments.VIA_COMMENT,
+                        Comments.COMMENT_ID to "106",
+                    ),
+                ),
+                events(SentBack),
+            )
+            assertEquals(1, events(HumanTouched).size, recorded.toString())
+            assertTrue(posted.single().contains("sent the result back"), posted.single())
+        }
+
+    @Test
+    fun `Loop-560 a merge wait whose merge is called reads no comment`() =
+        runTest {
+            val merge = merging(called = true)
+
+            approvals.readMerge(merge, thread(comment(106, "loop: rename the button first")), null, approvers = null)
+
+            assertTrue(asked.isEmpty())
+            assertEquals(
+                WaitReason.Merge,
+                waits
+                    .read()
+                    .getOrThrow()
+                    .single()
+                    .reason,
+            )
+            assertTrue(recorded.isEmpty() && posted.isEmpty(), "$recorded $posted")
+        }
+
+    @Test
+    fun `Loop-560 a merge wait takes only a send back, reads every other comment once and writes nothing for it`() =
+        runTest {
+            val merge = merging()
+            val issue =
+                thread(
+                    comment(105, "loop: looks good, merge it"),
+                    comment(106, "loop: let me check tonight"),
+                    comment(107, "loop: rename the button first", author = "mallory"),
+                )
+
+            assertEquals(merge, approvals.readMerge(merge, issue, null, approvers = null))
+            assertEquals(merge, approvals.readMerge(merge, issue, null, approvers = null))
+
+            assertEquals(listOf("looks good, merge it", "let me check tonight"), asked)
+            assertEquals(merge, waits.read().getOrThrow().single())
+            assertTrue(recorded.isEmpty() && posted.isEmpty(), "$recorded $posted")
+        }
 }

@@ -941,7 +941,13 @@ class WaitsTest {
 
             store.records[project.value to "id-1"] = record(WaitReason.Merge, mergeData).sentBack("soule", "Hold.", later)
             assertFalse(waits.endMerge(merge).getOrThrow())
-            assertEquals(WaitReason.Approval, store.records.values.single().reason, "the send back is kept")
+            assertEquals(
+                WaitReason.Approval,
+                store.records.values
+                    .single()
+                    .reason,
+                "the send back is kept",
+            )
             assertIs<Wait.Approval>(waits.storedOf("id-1"))
             assertFalse(waits.isBusy("id-1"), "a sent back wait lets its issue go")
 

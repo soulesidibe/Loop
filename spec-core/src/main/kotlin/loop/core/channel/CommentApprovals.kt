@@ -50,18 +50,26 @@ class CommentApprovals(
     private val post: suspend (Wait.Approval, String) -> Result<PostedComment?>,
     /** Redacts a text before it is posted or recorded. */
     private val redact: (String) -> String,
-    /** Reads one comment, its prefix dropped, as a decision; a failure is tried again on the next tick. */
-    private val read: suspend (Wait.Approval, ThreadComment, String) -> Result<ApprovalReading.Decision>,
+    /**
+     * Reads one comment, its prefix dropped, as a decision; a failure is tried again on the next tick. The wait is an
+     * approval wait, or a merge wait whose merge Loop has not called (Loop-560).
+     */
+    private val read: suspend (Wait, ThreadComment, String) -> Result<ApprovalReading.Decision>,
     /** The state an approved wait ends in, for `approval_given`. */
     private val to: (Wait.Approval) -> String,
     /** Logs one warning of the wait, such as a thread that cannot be read. */
-    private val warn: (Wait.Approval, String) -> Unit = { _, _ -> },
+    private val warn: (Wait, String) -> Unit = { _, _ -> },
     /** `channel.approvers`, mentioned in the anchor so GitHub notifies them (op-07); null for the token's owner. */
     private val approvers: List<String>? = null,
     /** The replies whose post failed, posted again on the next ticks (op-11), held for the run by the caller. */
     private val replies: UnsentReplies = UnsentReplies(),
     /** The anchors posted and not recorded (op-12), recorded again on the next ticks, held for the run by the caller. */
     private val unrecorded: UnrecordedAnchors = UnrecordedAnchors(),
+    /**
+     * Loop-560: the comments [readMerge] read on merge waits and took as no send back, by issue and comment id, held for
+     * the run by the caller, so the reader reads each of them once per run with nothing written to the merge wait.
+     */
+    private val seenOnMerge: MutableSet<ReaderJobs.Key> = mutableSetOf(),
 ) {
     /**
      * Posts the anchor of [wait], which has none (op-03): [anchorText], why it waits again when it fell back, else the
@@ -160,32 +168,7 @@ class CommentApprovals(
                     return null
                 },
             )
-        val since = CommentAnswers.since(anchor)
-        val onIssue =
-            guarded { issue.comments(since) }.getOrElse {
-                warn(wait, "cannot read the issue comments: ${describe(it)}")
-                return null
-            }
-        // op-16: a pull request on another origin than the issue numbers its comments apart, so each of its ids names its
-        // host, and the comments of both are ordered and compared with the anchor by GitHub's created_at alone.
-        val apart = pullRequest?.origin?.takeIf { issue.origin != null && it != issue.origin }
-        val onPullRequest =
-            pullRequest
-                ?.let { thread ->
-                    guarded { thread.comments(since) }.getOrElse {
-                        warn(wait, "cannot read the pull request conversation: ${describe(it)}")
-                        return null
-                    }
-                }.orEmpty()
-                .map { comment -> apart?.let { comment.copy(id = "${comment.id}@$it") } ?: comment }
-        val issueIds = onIssue.mapTo(mutableSetOf()) { it.id }
-        val order =
-            if (apart != null) {
-                compareBy<ThreadComment>({ it.createdAt }, { it.id !in issueIds }, { it.id.substringBefore('@').toLongOrNull() })
-            } else {
-                compareBy<ThreadComment>({ it.id.toLongOrNull() ?: Long.MAX_VALUE }, { it.createdAt })
-            }
-        val comments = (onIssue + onPullRequest).distinctBy { it.id }.sortedWith(order)
+        val (comments, issueIds) = gather(wait, anchor, issue, pullRequest) ?: return null
         var current = wait
         for (comment in comments) {
             if (!counts(comment, anchor, current)) continue
@@ -240,6 +223,136 @@ class CommentApprovals(
         }
         return current
     }
+
+    /**
+     * Loop-560: reads the comments of the merge wait [wait] whose merge Loop has not called, after the anchor of the
+     * approval wait it came from, for a send back only, as [read] reads an approval wait: the same threads, approvers,
+     * claims of the mid run requests and reader. The first send back it takes goes through [SendBacks.give], the core of
+     * `loop send-back`, the comment read in the same store write (op-11): the wait becomes a sent back approval wait, so
+     * its merge work stops before the merge call, and Loop replies. Nothing else is written to the merge wait, which its
+     * merge work owns: a comment the reader takes as no send back, a stranger's, an edited one or one a closed request
+     * claims is kept in [seenOnMerge], so the reader reads it once per run, and gets no reply. The wait as it is now; null
+     * when a thread or the token's owner cannot be read, logged through [warn], or when the store refused the send back.
+     */
+    suspend fun readMerge(
+        wait: Wait.Merge,
+        issue: CommentThread,
+        pullRequest: CommentThread?,
+        approvers: List<String>?,
+        claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { _, _ -> RequestClaim.None },
+    ): Wait? {
+        val anchor = wait.anchor ?: return wait
+        if (wait.mergeCalled) return wait
+        val allowed =
+            approvers ?: listOf(
+                guarded { issue.tokenOwner() }.getOrElse {
+                    warn(wait, "cannot read the tracker token's owner, the default approver: ${describe(it)}")
+                    return null
+                },
+            )
+        val (comments, issueIds) = gather(wait, anchor, issue, pullRequest) ?: return null
+        for (comment in comments) {
+            val key = ReaderJobs.Key(wait.issueId, comment.id)
+            if (key in seenOnMerge || !counts(comment, anchor, wait)) continue
+            val text = CommentAnswers.addressed(comment.text) ?: continue
+            if (!CommentAnswers.isApprover(comment.author, allowed) || comment.edited) {
+                seenOnMerge += key
+                continue
+            }
+            when (claimed(comment, comment.id in issueIds)) {
+                RequestClaim.None -> Unit
+                RequestClaim.Skip -> continue
+                is RequestClaim.Closed -> {
+                    seenOnMerge += key
+                    continue
+                }
+            }
+            val decision =
+                guarded { read(wait, comment, text) }.getOrElse {
+                    when {
+                        it !is ReaderJobs.Pending ->
+                            warn(wait, "cannot read comment ${comment.id} with the comment reader, Loop tries again: ${describe(it)}")
+                        !it.quiet -> warn(wait, it.message.orEmpty())
+                    }
+                    return wait
+                }
+            if (decision != ApprovalReading.Decision.SendBack) {
+                seenOnMerge += key
+                continue
+            }
+            val given =
+                SendBacks
+                    .give(
+                        waits,
+                        wait.issueId,
+                        comment.author,
+                        redact(text),
+                        clock.now(),
+                        via(comment),
+                        comment = ReadComment(comment.id, wait.since, wait.attemptId),
+                        record = { w, definition, data -> record(w, definition, data) },
+                    ).getOrElse {
+                        warn(wait, "cannot write the send back of comment ${comment.id} to the store: ${describe(it)}")
+                        return null
+                    }
+            when (given) {
+                is SendBacks.Given.Sent -> {
+                    reply(given.wait, sentBackReply(comment))
+                    return given.wait
+                }
+                is SendBacks.Given.Refused -> {
+                    seenOnMerge += key
+                    warn(wait, "Loop did not take comment ${comment.id} by ${comment.author} as a send back: ${given.refusal.message}")
+                    if (given.lost) return null
+                }
+            }
+        }
+        return wait
+    }
+
+    /**
+     * The comments of the [issue] thread, and of the [pullRequest] conversation when there is one, for [wait], oldest
+     * first, each read since a minute before [anchor] (op-16), with the ids of the issue's; null when a thread cannot be
+     * read, logged through [warn]. See [read] for the order.
+     */
+    private suspend fun gather(
+        wait: Wait,
+        anchor: PostedComment,
+        issue: CommentThread,
+        pullRequest: CommentThread?,
+    ): Pair<List<ThreadComment>, Set<String>>? {
+        val since = CommentAnswers.since(anchor)
+        val onIssue =
+            guarded { issue.comments(since) }.getOrElse {
+                warn(wait, "cannot read the issue comments: ${describe(it)}")
+                return null
+            }
+        // op-16: a pull request on another origin than the issue numbers its comments apart, so each of its ids names its
+        // host, and the comments of both are ordered and compared with the anchor by GitHub's created_at alone.
+        val apart = pullRequest?.origin?.takeIf { issue.origin != null && it != issue.origin }
+        val onPullRequest =
+            pullRequest
+                ?.let { thread ->
+                    guarded { thread.comments(since) }.getOrElse {
+                        warn(wait, "cannot read the pull request conversation: ${describe(it)}")
+                        return null
+                    }
+                }.orEmpty()
+                .map { comment -> apart?.let { comment.copy(id = "${comment.id}@$it") } ?: comment }
+        val issueIds = onIssue.mapTo(mutableSetOf()) { it.id }
+        val order =
+            if (apart != null) {
+                compareBy<ThreadComment>({ it.createdAt }, { it.id !in issueIds }, { it.id.substringBefore('@').toLongOrNull() })
+            } else {
+                compareBy<ThreadComment>({ it.id.toLongOrNull() ?: Long.MAX_VALUE }, { it.createdAt })
+            }
+        return (onIssue + onPullRequest).distinctBy { it.id }.sortedWith(order) to issueIds
+    }
+
+    /** The reply to [comment], which sent the result back (op-03, Loop-560). */
+    private fun sentBackReply(comment: ThreadComment): String =
+        "Loop sent the result back with comment ${comment.id} by ${comment.author} as the reason, " +
+            "and dispatches the issue again with it."
 
     /**
      * Marks [comment] read in [wait] as a remark, records it as `comment_ignored` with `remark`, so the channel of the
@@ -329,11 +442,7 @@ class CommentApprovals(
                 }
         return when (given) {
             is SendBacks.Given.Sent -> {
-                reply(
-                    given.wait,
-                    "Loop sent the result back with comment ${comment.id} by ${comment.author} as the reason, " +
-                        "and dispatches the issue again with it.",
-                )
+                reply(given.wait, sentBackReply(comment))
                 given.wait
             }
             is SendBacks.Given.Refused -> {
@@ -428,7 +537,7 @@ class CommentApprovals(
     private fun counts(
         comment: ThreadComment,
         anchor: PostedComment,
-        wait: Wait.Approval,
+        wait: Wait,
     ): Boolean =
         !comment.byLoop &&
             !LoopMarker.carries(comment.text) &&

@@ -173,7 +173,9 @@ internal class Merges(
      * write of [storeWait] or an end of [endMerge] lost to the store, so the work stops. Cleared when a new run or poll
      * of the issue starts.
      */
-    private val lost: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val lost: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet()
 
     /** True when a CI poll or an early conflict check of the issue [issueId] is held in memory (bl-182). */
     fun remembers(issueId: String): Boolean = issueId in ciPolls || issueId in earlyChecked

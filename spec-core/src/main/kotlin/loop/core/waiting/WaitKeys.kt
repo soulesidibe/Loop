@@ -178,6 +178,12 @@ object WaitKeys {
     internal val CHANNEL_KEYS: Set<String> =
         setOf(ANCHOR_ID, ANCHOR_AT, ANCHOR_FAILED, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS, ANCHOR_REASON, ANCHOR_KEY, ANCHOR_TEXT)
 
+    /**
+     * The [CHANNEL_KEYS] a merge wait keeps from its approval wait (Loop-560): the anchor and the comments read and
+     * posted, so the comment channel reads the send backs written after them until the merge is called.
+     */
+    internal val MERGE_CHANNEL_KEYS: Set<String> = setOf(ANCHOR_ID, ANCHOR_AT, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS)
+
     /** The merge check runs: fetch the base, merge it, run the checks again (m2-26). */
     const val PHASE_CHECK: String = "check"
 
