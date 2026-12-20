@@ -8,7 +8,7 @@ Use these rules when you write or edit:
 
 - `README.md`, `CONTRIBUTING.md` and `SECURITY.md`.
 - `CONTEXT.md` and the ADRs in `docs/adr/`.
-- The other files in `docs/`, except `docs/symphony/`, which is a copy of the Symphony specification.
+- The other files in `docs/`, `docs/agents/` included, except `docs/symphony/`, which is a copy of the Symphony specification.
 
 Do not use them for CLI messages, code comments or commit messages. Keep those short.
 
@@ -44,4 +44,4 @@ A sentence with no verb:
 
 > **Before:** No Java for the one line installer, Homebrew or a platform release archive: the archives carry their own Java runtime.
 >
-> **After:** You do not need Java for the one line installer, Homebrew or a platform archive. These archives contain their own Java runtime.
+> **After:** You do not need Java for the one line installer, Homebrew or a platform release archive. These archives contain their own Java runtime.
