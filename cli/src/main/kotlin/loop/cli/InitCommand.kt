@@ -149,7 +149,10 @@ class InitCommand(
         val shown = default.command ?: "none found, a placeholder that fails until you set it"
         echo("Check command, which builds and tests the project [$shown]: ", trailingNewline = false)
         val answer = readAnswer()
-        return if (answer.isNullOrEmpty()) default else StarterCheck.Given(answer)
+        return when {
+            answer.isNullOrEmpty() || answer == default.command -> default
+            else -> StarterCheck.Given(answer, tool = default.takeIf { it.runs(answer) })
+        }
     }
 
     /** One line of standard input, trimmed, or null at its end. A terminal shows the typed line and its Return, a pipe does not. */
@@ -257,9 +260,13 @@ internal sealed class StarterCheck(
     /** The command, or null for the placeholder. */
     val command: String?,
 ) {
-    data object Gradle : StarterCheck("./gradlew build")
+    data object Gradle : StarterCheck("./gradlew build") {
+        override fun runs(command: String): Boolean = command.isRunOf("./gradlew")
+    }
 
-    data object Npm : StarterCheck("npm test")
+    data object Npm : StarterCheck("npm test") {
+        override fun runs(command: String): Boolean = command.isRunOf("npm")
+    }
 
     data object Swift : StarterCheck("swift test")
 
@@ -267,9 +274,21 @@ internal sealed class StarterCheck(
 
     data object Unknown : StarterCheck(null)
 
+    /** A typed command. [tool] is the check found when the command runs the same tool: it keeps that check's sandbox setup. */
     class Given(
         command: String,
-    ) : StarterCheck(command)
+        val tool: StarterCheck? = null,
+    ) : StarterCheck(command) {
+        override val setup: StarterCheck get() = tool ?: this
+    }
+
+    /** The check whose sandbox setup the workflow gets: this one, or the tool of a typed command. */
+    open val setup: StarterCheck get() = this
+
+    /** Whether a typed [command] runs the tool of this check, so it needs the same sandbox setup. */
+    open fun runs(command: String): Boolean = false
+
+    protected fun String.isRunOf(tool: String): Boolean = this == tool || startsWith("$tool ")
 }
 
 internal class StarterChoices(
@@ -508,7 +527,7 @@ internal class StarterWorkflow(
         lines += "  kind: seatbelt"
         val readHome = mutableListOf<String>()
         cliFolders().forEach { readHome += it }
-        if (choices.check == StarterCheck.Gradle) {
+        if (choices.check.setup == StarterCheck.Gradle) {
             lines += "  # The sandboxed builds get a Gradle home of their own, so no agent writes ~/.gradle, which your own builds run."
             lines += "  env:"
             lines += "    GRADLE_USER_HOME: ~/.gradle-loop"
@@ -524,7 +543,7 @@ internal class StarterWorkflow(
             lines += readHome.distinct().map { "    - $it" }
         }
         val allow =
-            when (choices.check) {
+            when (choices.check.setup) {
                 StarterCheck.Gradle -> listOf("repo.maven.apache.org:443", "\"*.gradle.org\"")
                 StarterCheck.Npm -> listOf("registry.npmjs.org:443")
                 else -> emptyList()
