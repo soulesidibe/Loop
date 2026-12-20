@@ -21,12 +21,13 @@ import kotlin.time.Clock
  * Loop calls the merge (Loop-560). It marks the wait sent back in the store, which drops its approval and makes a merge
  * wait an approval wait, records `sent_back` and a `human_touch` `send_back`, then comments the reason on the issue.
  * A merge check that runs meanwhile stops before the merge call. Removing one of the tracker's `required_labels` from
- * the issue holds a queued merge too, and ends its wait. The running Loop, or the next one to start, dispatches the issue again in its kept workspace with no
- * `max_attempts` slot, and that attempt's prompt carries the reason as `loop.verify_findings` with `loop.retry_kind` =
- * `sent_back`. An open pull request stays open, and the next delivery updates it. The project and the issue are resolved
- * like `loop approve`: a bare id is the primary tracker's, a namespaced one names its tracker. It refuses to run inside
- * an attempt, see [insideAttempt]. Exit codes: 1 startup, 2 unknown issue, 3 store, 4 not waiting for approval, 5 inside
- * an attempt, 6 empty reason, 7 waiting for a merge already called, 8 waiting for an answer.
+ * the issue holds a queued merge too, and ends its wait. The running Loop, or the next one to start, dispatches the
+ * issue again in its kept workspace with no `max_attempts` slot, and that attempt's prompt carries the reason as
+ * `loop.verify_findings` with `loop.retry_kind` = `sent_back`. An open pull request stays open, and the next delivery
+ * updates it. The project and the issue are resolved like `loop approve`: a bare id is the primary tracker's, a
+ * namespaced one names its tracker. It refuses to run inside an attempt, see [insideAttempt]. Exit codes: 1 startup,
+ * 2 unknown issue, 3 store, 4 not waiting for approval, 5 inside an attempt, 6 empty reason, 7 waiting for a merge
+ * already called, 8 waiting for an answer.
  */
 class SendBackCommand(
     private val host: Host,
