@@ -1,6 +1,7 @@
 package loop.core.operator
 
 import loop.api.AttemptId
+import loop.api.Issue
 import loop.api.ParkedIssue
 import loop.api.RecordedEvent
 import loop.api.RunId
@@ -13,15 +14,19 @@ import loop.core.events.ContextUsage
 import loop.core.events.ContextWindowUnknown
 import loop.core.events.Delivery
 import loop.core.events.DeliveryQueuePaused
+import loop.core.events.HumanTouched
+import loop.core.events.IssueMoved
 import loop.core.events.IssueParked
 import loop.core.events.RetryDropped
 import loop.core.events.RetryScheduled
 import loop.core.events.RunDraining
 import loop.core.events.RunnerHoldLifted
 import loop.core.events.RunnerHoldStarted
+import loop.core.events.Tracker
 import loop.core.events.TurnStarted
 import loop.core.events.Usage
 import loop.core.orchestrator.holdsDrain
+import loop.core.trackers.TrackerEntry
 import loop.core.waiting.MergeQueue
 import loop.core.waiting.Wait
 import kotlin.time.Instant
@@ -44,6 +49,8 @@ data class RuntimeSnapshot(
     val drain: DrainRow? = null,
     /** The issues the live run does not dispatch for their base (Loop-221), such as a missing release branch. */
     val skipped: List<SkippedRow> = emptyList(),
+    /** The issues whose agent asked a question by moving them to `needs_info` (Loop-535), oldest move first. */
+    val asked: List<AskedRow> = emptyList(),
 )
 
 /**
@@ -152,6 +159,21 @@ data class WaitingRow(
     val issueId: String? = null,
 )
 
+/**
+ * An issue that waits on a human's answer (Loop-535): an attempt of the issue moved it to `needs_info`, and nothing
+ * dispatched, moved, touched, waited for or parked it since, as the store recorded. The question is on the issue in its
+ * tracker, which the store does not read: `loop status` reads the tracker and drops a row whose issue left `needs_info`
+ * there ([stillAsks]).
+ */
+data class AskedRow(
+    val identifier: String,
+    val attempt: AttemptRef?,
+    /** When the attempt moved the issue to `needs_info`. */
+    val since: Instant,
+    /** The core id of the issue, which `loop status` shows the identifier by. */
+    val issueId: String? = null,
+)
+
 /** The event kinds [runtimeSnapshot] reads. */
 val SNAPSHOT_KINDS: Set<String> =
     setOf(
@@ -164,6 +186,8 @@ val SNAPSHOT_KINDS: Set<String> =
         RetryScheduled.name,
         RetryDropped.name,
         IssueParked.name,
+        IssueMoved.name,
+        HumanTouched.name,
         RunnerHoldStarted.name,
         RunnerHoldLifted.name,
         RunDraining.name,
@@ -255,6 +279,8 @@ fun runtimeSnapshot(
                 val attempt = (parkedBy?.attemptId ?: latest?.attemptId)?.let(numbers::get)
                 ParkedRow(record.identifier, attempt, record.reason.wire, record.state, record.parkedAt, record.issueId)
             }
+    val busy = running.map { it.issueId }.toSet() + waitingIds + parked.map { it.issueId }
+    val askedRows = askedOf(events, numbers).filter { it.issueId !in busy }
     val queuePause = liveRun?.let { queuePauseOf(events, it) }
     return RuntimeSnapshot(
         running.sortedBy { it.startedAt },
@@ -265,7 +291,58 @@ fun runtimeSnapshot(
         queuePause,
         liveRun?.let { drainOf(events, it, drainAsked, running, retrying, waiting, queuePause != null) },
         liveRun?.let { skippedOf(events, it) }.orEmpty(),
+        askedRows,
     )
+}
+
+/** The state an agent moves its issue to when it asks a question (Loop-535). */
+private const val NEEDS_INFO = "needs_info"
+
+/** The kinds that start or end the question of an issue (Loop-535): a dispatch, a move and a human's touch. */
+private val ASKED_KINDS: Set<String> = setOf(AttemptStarted.name, IssueMoved.name, HumanTouched.name)
+
+/**
+ * The issues whose last dispatch, move or human touch, over every run, is an attempt's move to [NEEDS_INFO] (Loop-535),
+ * oldest move first. Any later event of those kinds ends the question: a later attempt, a move by the attempt, by Loop or
+ * by a human, and a human's touch Loop saw, such as a move it noticed while the issue waited.
+ */
+private fun askedOf(
+    ordered: List<RecordedEvent>,
+    numbers: Map<AttemptId, AttemptRef>,
+): List<AskedRow> =
+    ordered
+        .filter { it.issueId != null && it.kind in ASKED_KINDS }
+        .groupBy { it.issueId }
+        .values
+        .mapNotNull { events ->
+            val move = events.last()
+            if (move.kind != IssueMoved.name || move.attemptId == null || !isNeedsInfo(move.data[Tracker.TO])) return@mapNotNull null
+            AskedRow(move.issueIdentifier ?: move.issueId.orEmpty(), numbers[move.attemptId], move.ts, move.issueId)
+        }.sortedBy { it.since }
+
+/** True when [name], a state or a label, reads `needs_info`, `needs-info` and `Needs info` included. */
+private fun isNeedsInfo(name: String?): Boolean =
+    name != null &&
+        name
+            .trim()
+            .lowercase()
+            .replace('-', '_')
+            .replace(' ', '_') == NEEDS_INFO
+
+/**
+ * True when [issue], as its tracker [entry] reads it now, still waits on the answer to the question of an [AskedRow]
+ * (Loop-535). It does not when the issue is gone (null), in a terminal state, back in an active state with every
+ * required label, so Loop dispatches it again, or in another state out of the active ones, such as `review`. A tracker
+ * that keeps the issue in an active state and tells the question by a label, like GitHub's, asks while a label reads
+ * `needs-info`.
+ */
+fun stillAsks(
+    issue: Issue?,
+    entry: TrackerEntry,
+): Boolean {
+    if (issue == null || entry.isTerminal(issue.state)) return false
+    if (!entry.isActive(issue.state)) return isNeedsInfo(issue.state)
+    return !entry.hasRequiredLabels(issue.labels) && issue.labels.any(::isNeedsInfo)
 }
 
 /** The kinds that start or end a base skip of an issue (Loop-221). */
