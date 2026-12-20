@@ -99,11 +99,14 @@ class SendBackCommandTest {
         reason: WaitReason = WaitReason.Approval,
         issueId: String = "default:t-1",
         identifier: String = "t-1",
+        mergeCalled: Boolean = false,
     ) = store {
         val data =
             when (reason) {
                 WaitReason.Approval -> mapOf("to" to "review", "fingerprint" to "git:abc:e:e")
-                WaitReason.Merge -> mapOf("to" to "review", "phase" to "check", "round" to "1", "pull_request_number" to "7")
+                WaitReason.Merge ->
+                    mapOf("to" to "review", "phase" to "check", "round" to "1", "pull_request_number" to "7") +
+                        (if (mergeCalled) mapOf("phase" to "merge", "merge_called" to "true") else emptyMap())
                 WaitReason.Ask -> mapOf("state" to "todo", "question_kind" to "product", "question" to "Question?")
                 else -> mapOf("to" to "review")
             }
@@ -309,9 +312,38 @@ class SendBackCommandTest {
     }
 
     @Test
-    fun `loop send-back on a Waiting(merge) fails with its own code, names the right command and changes nothing`() {
+    fun `Loop-560 loop send-back on a Waiting(merge) not called sends it back, comments the reason, and the next prompt carries it`() {
+        UnixSockets.assumeConnect()
+        loopMode()
         fixture.issue("t-1")
+        savingAgent()
         waitFor(WaitReason.Merge)
+
+        val sent = sendBack("t-1", "--reason", "The risk review found a high, hold it.")
+
+        assertEquals(0, sent.exitCode, sent.toString())
+        assertEquals("Sent back t-1. Loop dispatches it again with the reason on its next tick.", sent.stdout.trim())
+        assertContains(comments(), "Sent back by soule: The risk review found a high, hold it.")
+        val wait = waits().single()
+        assertEquals("approval", wait["reason"], "the merge wait is now a sent back approval wait")
+        assertContains(wait["data"].orEmpty(), "\"sent_back_reason\":\"The risk review found a high, hold it.\"")
+        val event = events("sent_back").single()
+        assertContains(event, "\"by\":\"soule\"")
+        assertContains(event, "\"reason\":\"The risk review found a high, hold it.\"")
+        assertContains(events("human_touch").single(), "\"touch\":\"send_back\"")
+
+        runOnce()
+
+        assertEquals(1, fixture.agentCalls())
+        val text = prompt(1).readText()
+        assertContains(text, "Retry kind: sent_back")
+        assertContains(text, "Findings:\nSent back by soule: The risk review found a high, hold it.")
+    }
+
+    @Test
+    fun `loop send-back on a Waiting(merge) whose merge was called fails with its own code, says why and changes nothing`() {
+        fixture.issue("t-1")
+        waitFor(WaitReason.Merge, mergeCalled = true)
         val before = waits()
 
         val merging = sendBack("t-1", "--reason", "No.")
@@ -319,8 +351,8 @@ class SendBackCommandTest {
         assertRefused(
             merging,
             7,
-            "loop send-back: t-1 is waiting for its merge, not for approval, loop status shows its phase, " +
-                "and a refused merge waits for approval again, which loop send-back ends. Nothing changed.",
+            "loop send-back: t-1 is waiting for its merge and Loop already called it, so it cannot be sent back, " +
+                "loop status shows its phase. Nothing changed.",
             before,
         )
     }

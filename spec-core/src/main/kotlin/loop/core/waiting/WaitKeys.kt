@@ -86,9 +86,10 @@ object WaitKeys {
     /**
      * The data key set to `true` right before Loop calls the merge of the pull request in phase [PHASE_MERGE] (bl-181),
      * so a pull request found merged afterwards, after a stop or a failed move, is Loop's own merge, and one found merged
-     * without it is a human merge. Dropped by every new round of the merge check.
+     * without it is a human merge. Dropped by every new round of the merge check. Once set, `loop send-back` no longer
+     * takes the wait (Loop-560).
      */
-    const val MERGE_CALLED: String = "merge_called"
+    const val MERGE_CALLED: String = WaitingIssue.MERGE_CALLED
 
     /** The data key of the time the merged head was pushed for the CI wait, phase [PHASE_CI] (m3-15). */
     const val CI_STARTED_AT: String = "ci_started_at"

@@ -917,6 +917,105 @@ class MergesTest {
             assertTrue(setup.waiting.records.isEmpty())
         }
 
+    // Loop-560: a required label removed holds a queued merge, and a send back stops a running one.
+
+    /** Asserts the merge wait of [setup] ended as for an issue a human moved, nothing merged, the pull request open. */
+    private fun assertHeld(setup: Setup) {
+        assertTrue(setup.remote.merges.isEmpty(), "nothing is merged")
+        assertEquals(
+            PullRequestState.Open,
+            setup.remote.pulls
+                .getValue("loop/t-1")
+                .state,
+        )
+        assertEquals("move", setup.one(HumanTouched.name)["touch"])
+        assertTrue(setup.tracker.moves.isEmpty(), "the issue is not moved")
+        assertTrue(setup.waiting.records.isEmpty(), "the wait ends, so the issue dispatches again once it has the label")
+    }
+
+    @Test
+    fun `Loop-560 an issue whose required label was removed before the merge is not merged and its wait ends`() =
+        runTest {
+            val setup = Setup()
+            setup.tracker.issues[0] = issue("t-1", labels = emptyList())
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertHeld(setup)
+        }
+
+    @Test
+    fun `Loop-560 an issue whose required label is removed while the reviewer runs is not merged and its wait ends`() =
+        runTest {
+            lateinit var setup: Setup
+            setup = autoSetup(FakeReviewer(answer()) { setup.tracker.issues[0] = issue("t-1", labels = listOf("bug")) })
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(1, setup.all(MergeRiskAssessed.name).size, "the gate ran with the label")
+            assertHeld(setup)
+        }
+
+    @Test
+    fun `Loop-560 a tracker with no required labels merges an issue with no label as before`() =
+        runTest {
+            val setup = Setup(workflow = workflow().copy(requiredLabels = emptyList()))
+            setup.tracker.issues[0] = issue("t-1", labels = emptyList())
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(listOf(7L to MERGED), setup.remote.merges)
+            assertEquals(listOf("id-t-1" to "done"), setup.tracker.moves)
+        }
+
+    /** Sends back the merge wait of [setup] in its store, as `loop send-back` in another process does. */
+    private fun sendBackStored(setup: Setup) {
+        val sent = setup.stored.sentBack("soule", "Hold the merge.", FIXED_NOW)
+        setup.waiting.records[PROJECT.value to "id-t-1"] = sent
+    }
+
+    @Test
+    fun `Loop-560 a send back that lands while the merge check runs stops it before the merge, the send back kept`() =
+        runTest {
+            val setup = Setup()
+            setup.recheck.during = { sendBackStored(setup) }
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertTrue(setup.remote.merges.isEmpty(), "the merge is not called")
+            assertTrue(setup.kinds.none { it == PullRequestMerged.name })
+            assertEquals(
+                PullRequestState.Open,
+                setup.remote.pulls
+                    .getValue("loop/t-1")
+                    .state,
+            )
+            assertEquals(WaitReason.Approval, setup.stored.reason)
+            assertTrue(setup.stored.sentBack, "the send back is never written over")
+            assertNull(setup.stored.data[WaitKeys.MERGE_CALLED])
+        }
+
+    @Test
+    fun `Loop-560 a send back that lands while the reviewer runs stops the merge right before its call`() =
+        runTest {
+            lateinit var setup: Setup
+            setup = autoSetup(FakeReviewer(answer()) { sendBackStored(setup) })
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(1, setup.all(MergeRiskAssessed.name).size)
+            assertTrue(setup.remote.merges.isEmpty(), "the merge is not called")
+            assertEquals(
+                PullRequestState.Open,
+                setup.remote.pulls
+                    .getValue("loop/t-1")
+                    .state,
+            )
+            assertEquals(WaitReason.Approval, setup.stored.reason)
+            assertTrue(setup.stored.sentBack, "the send back is never written over")
+            assertNull(setup.stored.data[WaitKeys.MERGE_CALLED])
+        }
+
     // m3-15's CI phase.
 
     // bl-265: a standing change request by a trusted reviewer vetoes the auto merge, on any head.

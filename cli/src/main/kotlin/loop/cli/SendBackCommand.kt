@@ -17,14 +17,16 @@ import kotlin.time.Clock
 
 /**
  * `loop send-back <issue> --reason "<text>" [--workflow WORKFLOW.md]`: sends back an issue waiting as
- * `Waiting(approval)`, approved or not (m4-32, story 129, bl-89's `loop reject`, bl-99). It marks the wait sent back in
- * the store, which drops its approval, records `sent_back` and a `human_touch` `send_back`, then comments the reason on
- * the issue. The running Loop, or the next one to start, dispatches the issue again in its kept workspace with no
+ * `Waiting(approval)`, approved or not (m4-32, story 129, bl-89's `loop reject`, bl-99), or as `Waiting(merge)` until
+ * Loop calls the merge (Loop-560). It marks the wait sent back in the store, which drops its approval and makes a merge
+ * wait an approval wait, records `sent_back` and a `human_touch` `send_back`, then comments the reason on the issue.
+ * A merge check that runs meanwhile stops before the merge call. Removing one of the tracker's `required_labels` from
+ * the issue holds a queued merge too, and ends its wait. The running Loop, or the next one to start, dispatches the issue again in its kept workspace with no
  * `max_attempts` slot, and that attempt's prompt carries the reason as `loop.verify_findings` with `loop.retry_kind` =
  * `sent_back`. An open pull request stays open, and the next delivery updates it. The project and the issue are resolved
  * like `loop approve`: a bare id is the primary tracker's, a namespaced one names its tracker. It refuses to run inside
  * an attempt, see [insideAttempt]. Exit codes: 1 startup, 2 unknown issue, 3 store, 4 not waiting for approval, 5 inside
- * an attempt, 6 empty reason, 7 waiting for its merge, 8 waiting for an answer.
+ * an attempt, 6 empty reason, 7 waiting for a merge already called, 8 waiting for an answer.
  */
 class SendBackCommand(
     private val host: Host,
@@ -33,7 +35,9 @@ class SendBackCommand(
     private val text by option("--reason", help = "Why the work goes back, shown to the next attempt").default("")
     private val workflowPath by option("--workflow", help = "The workflow file, default ./WORKFLOW.md").default("WORKFLOW.md")
 
-    override fun help(context: Context): String = "Send back an issue waiting for approval, with a reason for the next attempt"
+    override fun help(context: Context): String =
+        "Send back an issue waiting for approval, or for its merge until Loop calls the merge, with a reason for the next " +
+            "attempt. Removing a required label from the issue also holds a queued merge"
 
     override fun body(scope: RedactorScope) {
         // Before anything is read: an agent must not send its own work back, whatever path reached this command.
@@ -90,7 +94,7 @@ class SendBackCommand(
                 }
             val identifier = found?.let { ids.name(it.id, it.identifier) } ?: issue
             val waiting = record ?: fail("$identifier ${SendBacks.NOT_WAITING}. Nothing changed", EXIT_NOT_WAITING)
-            checkApproval(identifier, waiting)
+            checkSendBack(identifier, waiting)
             val by = operator()
             val now = Clock.System.now()
             var unrecorded: Throwable? = null
@@ -157,13 +161,15 @@ class SendBackCommand(
             .firstNotNullOfOrNull { name -> host.rawEnv[name]?.takeIf { it.isNotBlank() } }
             ?: UNKNOWN_HUMAN
 
-    /** Fails unless [wait] is an approval wait not sent back yet, with the exit code of its refusal. */
-    private fun checkApproval(
+    /**
+     * Fails unless [wait] can be sent back, an approval wait not sent back yet or a merge wait whose merge Loop has not
+     * called, with the exit code of its refusal.
+     */
+    private fun checkSendBack(
         identifier: String,
         wait: Wait,
-    ): Wait.Approval {
+    ) {
         SendBacks.refusal(wait)?.let { fail("$identifier ${it.message}. Nothing changed", exitOf(it)) }
-        return wait as Wait.Approval
     }
 
     /** The exit code of [refusal]. */

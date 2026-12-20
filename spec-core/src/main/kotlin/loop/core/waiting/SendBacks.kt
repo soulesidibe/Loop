@@ -12,7 +12,9 @@ import kotlin.time.Instant
  * m4-32: what `loop send-back` writes for the reason a human sends a waiting delivery back, what it refuses, and what
  * the attempt after it is shown. The reason is kept in the approval wait ([Wait.Approval.sentBackReason]); a sent back
  * wait is never delivered and no longer holds its issue, which dispatches again in its kept workspace with no
- * `max_attempts` slot, and the attempt that renders the reason as its verify findings ends the wait.
+ * `max_attempts` slot, and the attempt that renders the reason as its verify findings ends the wait. Loop-560: a merge
+ * wait is sent back too until Loop called its merge, in the same store write turned into a sent back approval wait, so
+ * the rest goes as for one; its pull request stays open.
  */
 object SendBacks {
     /** What a refusal names, each with its own exit code in `loop send-back`. */
@@ -20,7 +22,7 @@ object SendBacks {
         /** The issue waits for nothing a send back ends: no wait, a verify wait, or one already sent back. */
         NotWaiting,
 
-        /** The issue waits for its merge, `Waiting(merge)`. */
+        /** The issue waits for its merge, `Waiting(merge)`, and Loop already called it (Loop-560). */
         Merge,
 
         /** The issue waits for an answer, `Waiting(ask)`, which `loop answer` ends. */
@@ -42,18 +44,21 @@ object SendBacks {
     /** The refusal of an issue that does not wait at all. */
     const val NOT_WAITING: String = "is not waiting for approval, loop status shows where it stands"
 
-    /** Why [wait] cannot be sent back, null when it can: only an approval wait not sent back yet, approved or not. */
+    /**
+     * Why [wait] cannot be sent back, null when it can: an approval wait not sent back yet, approved or not, or a merge
+     * wait whose merge Loop has not called (Loop-560), which the send back turns into a sent back approval wait.
+     */
     fun refusal(wait: Wait): Refusal? =
         when {
             wait is Wait.Approval && wait.sentBack ->
                 Refusal(Kind.NotWaiting, "is already sent back, Loop dispatches it with the first reason")
             wait is Wait.Approval -> null
-            wait is Wait.Merge ->
+            wait is Wait.Merge && wait.mergeCalled ->
                 Refusal(
                     Kind.Merge,
-                    "is waiting for its merge, not for approval, loop status shows its phase, " +
-                        "and a refused merge waits for approval again, which loop send-back ends",
+                    "is waiting for its merge and Loop already called it, so it cannot be sent back, loop status shows its phase",
                 )
+            wait is Wait.Merge -> null
             wait is Wait.Ask -> Refusal(Kind.Ask, "is waiting for an answer, not for approval, answer it with loop answer")
             else ->
                 Refusal(

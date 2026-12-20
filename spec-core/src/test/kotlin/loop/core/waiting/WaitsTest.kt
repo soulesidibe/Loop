@@ -887,4 +887,48 @@ class WaitsTest {
             store.readFailure = IllegalStateException("locked")
             assertTrue(waits.stillApproved(read).isFailure)
         }
+
+    @Test
+    fun `Loop-560 a merge wait sent back while its merge work runs holds its issue until the work ended`() =
+        runTest {
+            val store = FakeWaitingIssues(record(WaitReason.Merge, mergeData - "merge_retry"))
+            val waits = Waits(store, project)
+            waits.read().getOrThrow()
+            waits.checkStarted("id-1")
+
+            val sent = waits.sendBack("id-1", "soule", "Hold the merge.", later).getOrThrow()
+
+            assertIs<Wait.Approval>(sent.wait)
+            assertTrue(waits.isBusy("id-1"), "no attempt runs while the merge work runs")
+            waits.read().getOrThrow()
+            assertTrue(waits.isBusy("id-1"))
+            waits.checkEnded("id-1")
+            assertFalse(waits.isBusy("id-1"), "the issue dispatches with the reason once the work ended")
+        }
+
+    @Test
+    fun `Loop-560 the merge path writes its wait only while the store still holds the merge wait`() =
+        runTest {
+            val store = FakeWaitingIssues(record(WaitReason.Merge, mergeData))
+            val waits = Waits(store, project)
+            val merge = waits.read().getOrThrow().single() as Wait.Merge
+
+            assertTrue(waits.replaceMerge(merge.callingMerge()).getOrThrow())
+            assertEquals(
+                "true",
+                store.records.values
+                    .single()
+                    .data["merge_called"],
+            )
+
+            store.records[project.value to "id-1"] = record(WaitReason.Merge, mergeData).sentBack("soule", "Hold.", later)
+            assertFalse(waits.replaceMerge(merge.callingMerge()).getOrThrow())
+            assertEquals(
+                WaitReason.Approval,
+                store.records.values
+                    .single()
+                    .reason,
+            )
+            assertIs<Wait.Approval>(waits.storedOf("id-1"))
+        }
 }

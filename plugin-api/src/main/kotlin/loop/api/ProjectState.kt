@@ -261,11 +261,28 @@ public interface WaitingIssues {
         }
 
     /**
-     * Marks the [WaitReason.Approval] wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32):
-     * its approval keys go, so it is never delivered, and its data holds [WaitingIssue.SENT_BACK_REASON],
-     * [WaitingIssue.SENT_BACK_BY] and [WaitingIssue.SENT_BACK_AT]. A wait already sent back, or a wait for another reason,
-     * is left as it is. The record as it is after the call, null when [issueId] does not wait. It goes through the
-     * version that takes the id of a comment read, with none.
+     * Replaces the [WaitReason.Merge] wait of [replacement]'s issue by [replacement] only while the store still holds a
+     * merge wait of that issue started by the same attempt (Loop-560, [WaitingIssue.holdsMergeOf]). So what the merge
+     * path writes of a wait it read earlier, the `merge_called` stored right before the merge call included, never
+     * overwrites a `loop send-back` committed since, which turned the row into an approval wait. The record as the store
+     * holds it after the call: [replacement] when it was written, the kept row otherwise, null when there is none. This
+     * default reads then writes; a store that can do it in one transaction overrides it.
+     */
+    public suspend fun replaceMerge(replacement: WaitingIssue): Result<WaitingIssue?> =
+        waitingIssues(replacement.projectId).mapCatching { records ->
+            val found = records.firstOrNull { it.issueId == replacement.issueId } ?: return@mapCatching null
+            if (!found.holdsMergeOf(replacement)) return@mapCatching found
+            startWaiting(replacement).getOrThrow()
+            replacement
+        }
+
+    /**
+     * Marks the wait of [issueId] sent back by [by] at [at] with [reason] when [WaitingIssue.canBeSentBack] holds (m4-32,
+     * Loop-560): a [WaitReason.Approval] wait, approved or not, or a [WaitReason.Merge] wait whose merge Loop has not
+     * called, which becomes an approval wait. Its approval keys go, so it is never delivered, and its data holds
+     * [WaitingIssue.SENT_BACK_REASON], [WaitingIssue.SENT_BACK_BY] and [WaitingIssue.SENT_BACK_AT]. Any other wait is
+     * left as it is. The record as it is after the call, null when [issueId] does not wait. It goes through the version
+     * that takes the id of a comment read, with none.
      */
     public suspend fun sendBack(
         projectId: ProjectId,
@@ -288,7 +305,7 @@ public interface WaitingIssues {
         at: Instant,
         comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack && it.holdsWaitOf(comment) }) { found ->
+        decide(projectId, issueId, { it.canBeSentBack && it.holdsWaitOf(comment) }) { found ->
             found.sentBack(by, reason, at).withCommentRead(comment?.id)
         }
 
@@ -446,12 +463,42 @@ public data class WaitingIssue(
         return copy(data = data + (COMMENTS_READ to (read + id).joinToString(",")))
     }
 
-    /** This record sent back by [by] at [at] with [reason] (m4-32): its approval dropped, the send back keys added. */
+    /**
+     * True when `loop send-back` can send this wait back (m4-32, Loop-560): a [WaitReason.Approval] wait not sent back yet,
+     * approved or not, or a [WaitReason.Merge] wait whose merge Loop has not called, [MERGE_CALLED].
+     */
+    public val canBeSentBack: Boolean
+        get() =
+            when (reason) {
+                WaitReason.Approval -> !sentBack
+                WaitReason.Merge -> data[MERGE_CALLED] != "true"
+                else -> false
+            }
+
+    /**
+     * True when this record, as the store holds it now, is a [WaitReason.Merge] wait of the same project, issue and attempt
+     * as [replacement] (Loop-560): a merge wait sent back since is an approval wait, so it no longer is.
+     */
+    public fun holdsMergeOf(replacement: WaitingIssue): Boolean =
+        reason == WaitReason.Merge &&
+            projectId == replacement.projectId &&
+            issueId == replacement.issueId &&
+            attemptId == replacement.attemptId
+
+    /**
+     * This record sent back by [by] at [at] with [reason] (m4-32): its approval dropped, the send back keys added. A
+     * [WaitReason.Merge] wait becomes a [WaitReason.Approval] wait (Loop-560), sent back like one: its other keys stay,
+     * since a sent back wait is never delivered.
+     */
     public fun sentBack(
         by: String,
         reason: String,
         at: Instant,
-    ): WaitingIssue = copy(data = data - APPROVED_BY - APPROVED_AT + sendBackData(by, reason, at))
+    ): WaitingIssue =
+        copy(
+            reason = if (this.reason == WaitReason.Merge) WaitReason.Approval else this.reason,
+            data = data - APPROVED_BY - APPROVED_AT + sendBackData(by, reason, at),
+        )
 
     public companion object {
         /** The data key of the ids of the comments the comment channel read for the wait, comma separated (op-01, op-11). */
@@ -478,6 +525,12 @@ public data class WaitingIssue(
             answer: String,
             at: Instant,
         ): Map<String, String> = mapOf(ANSWER to answer, ANSWERED_BY to by, ANSWERED_AT to at.toString())
+
+        /**
+         * The data key a merge wait holds as `true` once Loop is about to call the merge of its pull request (bl-181): from
+         * then on, `loop send-back` no longer takes it (Loop-560).
+         */
+        public const val MERGE_CALLED: String = "merge_called"
 
         /** The data key of the reason `loop send-back` gave for an approval wait (m4-32). */
         public const val SENT_BACK_REASON: String = "sent_back_reason"

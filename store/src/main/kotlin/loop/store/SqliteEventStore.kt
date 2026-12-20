@@ -578,6 +578,35 @@ class SqliteEventStore private constructor(
         }
 
     /**
+     * Replaces the merge wait of the issue in one write transaction (Loop-560), only while the row is still a merge wait
+     * of the same attempt, so the merge path and a `loop send-back` at the same time never lose the send back: a send
+     * back and a merge call never both happen for one wait. The replacement is redacted like [startWaiting]. See
+     * [WaitingIssues.replaceMerge].
+     */
+    override suspend fun replaceMerge(replacement: WaitingIssue): Result<WaitingIssue?> =
+        transaction {
+            val found =
+                connection.prepareStatement(SELECT_WAITING_ONE).use { st ->
+                    st.setString(1, replacement.projectId.value)
+                    st.setIssue(2, replacement.issueId)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.toWaitingIssue(ids) else null }
+                }
+            when {
+                found == null -> null
+                !found.holdsMergeOf(replacement) -> found
+                else -> {
+                    connection.prepareStatement(UPSERT_WAITING).use { st ->
+                        st.setString(1, replacement.projectId.value)
+                        st.setString(2, storedId(WAITING_TABLE, replacement.projectId, replacement.issueId))
+                        bindWaiting(st, replacement)
+                        st.executeUpdate()
+                    }
+                    replacement
+                }
+            }
+        }
+
+    /**
      * Marks an approval wait approved in one write transaction (m2-24), so `loop approve` and a running Loop that
      * ends the wait at the same time never leave half of each. The comment read, when given, is written in the same
      * transaction (op-11). See [WaitingIssues.approve].
@@ -621,9 +650,10 @@ class SqliteEventStore private constructor(
         }
 
     /**
-     * Marks an approval wait sent back in one write transaction (m4-32), so `loop send-back` and a running Loop that
-     * delivers or ends the wait at the same time never leave half of each. The reason and who gave it are redacted; the
-     * comment read, when given, is written in the same transaction (op-11). See [WaitingIssues.sendBack].
+     * Marks an approval wait, or a merge wait whose merge was not called, sent back in one write transaction (m4-32,
+     * Loop-560), so `loop send-back` and a running Loop that delivers, merges or ends the wait at the same time never
+     * leave half of each. A merge wait becomes an approval wait. The reason and who gave it are redacted; the comment
+     * read, when given, is written in the same transaction (op-11). See [WaitingIssues.sendBack].
      */
     override suspend fun sendBack(
         projectId: ProjectId,
@@ -633,7 +663,7 @@ class SqliteEventStore private constructor(
         at: Instant,
         comment: ReadComment?,
     ): Result<WaitDecision> =
-        decide(projectId, issueId, { it.reason == WaitReason.Approval && !it.sentBack && it.holdsWaitOf(comment) }) { found ->
+        decide(projectId, issueId, { it.canBeSentBack && it.holdsWaitOf(comment) }) { found ->
             found.sentBack(redactor.redact(by), redactor.redact(reason), at).withCommentRead(comment?.id)
         }
 
@@ -659,10 +689,11 @@ class SqliteEventStore private constructor(
                 !open(found) -> WaitDecision.Unchanged(found)
                 else -> {
                     val written = decided(found)
-                    connection.prepareStatement(UPDATE_WAITING_DATA).use { st ->
-                        st.setNullable(1, encodeData(written.data))
-                        st.setString(2, projectId.value)
-                        st.setIssue(3, issueId)
+                    connection.prepareStatement(UPDATE_WAITING_DECISION).use { st ->
+                        st.setString(1, written.reason.wire)
+                        st.setNullable(2, encodeData(written.data))
+                        st.setString(3, projectId.value)
+                        st.setIssue(4, issueId)
                         st.executeUpdate()
                     }
                     WaitDecision.Written(written)
@@ -1261,7 +1292,8 @@ class SqliteEventStore private constructor(
             "SELECT $WAITING_COLUMNS FROM waiting_issues WHERE project_id = ? ORDER BY since, issue_id"
         private const val DELETE_WAITING = "DELETE FROM waiting_issues WHERE project_id = ? AND issue_id IN (?, ?)"
         private const val SELECT_WAITING_ONE = "SELECT $WAITING_COLUMNS FROM waiting_issues WHERE project_id = ? AND issue_id IN (?, ?)"
-        private const val UPDATE_WAITING_DATA = "UPDATE waiting_issues SET data = ? WHERE project_id = ? AND issue_id IN (?, ?)"
+        private const val UPDATE_WAITING_DECISION =
+            "UPDATE waiting_issues SET reason = ?, data = ? WHERE project_id = ? AND issue_id IN (?, ?)"
 
         private const val ATTEMPT_COLUMNS =
             "attempt_id, project_id, issue_id, identifier, run_id, tracker, kind, runner, model, template_version, " +

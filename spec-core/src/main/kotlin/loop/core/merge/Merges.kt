@@ -735,7 +735,8 @@ internal class Merges(
         }
         val delivered = mergedHead ?: head
         val next = current.checked(checkedBase, delivered)
-        storeWait(next, context)
+        // Loop-560: a send back that landed during the check stops the merge work here, before the merge phase.
+        if (!storeWait(next, context) && waits.sentBack(next.issueId) != null) return null
         return next
     }
 
@@ -961,7 +962,8 @@ internal class Merges(
             }
         val report = audited?.getOrElse { return mergeStepFailed(wait, MergeCheck.STEP_AUDIT, it) }
         if (report?.violated == true) return mergeRefused(wait, MergeCheck.STEP_AUDIT, MergeCheck.auditRefusal(report.parkError()))
-        // bl-181: a wait that cannot say Loop called the merge is not merged now, the next tick tries again.
+        // bl-181: a wait that cannot say Loop called the merge is not merged now, the next tick tries again. Loop-560: the
+        // write reads the stored wait again, so a wait sent back since is kept, and nothing is merged.
         val calling = wait.callingMerge()
         if (!wait.mergeCalled && !storeWait(calling, context)) return null
         val mergeSha =
@@ -1135,6 +1137,8 @@ internal class Merges(
      * The issue of [wait] as the tracker shows it right before the merge (send back 6), null when the merge must not
      * happen now: a read that failed keeps the wait for the next tick; an issue gone or out of the active states was
      * moved by a human, so the wait ends with a human touch, as [settleInactiveMerge] does, the pull request left open.
+     * Loop-560: so does an issue that lost one of its tracker's `required_labels`, as dispatch reads them: removing the
+     * label holds a queued merge, and once the label is back the issue dispatches again as usual.
      */
     private suspend fun stillActive(wait: Wait.Merge): Issue? {
         val read = fetch { withContext(io) { tracker.fetchIssuesByIds(listOf(wait.issueId)) } }
@@ -1145,8 +1149,9 @@ internal class Merges(
                 return null
             }
         val issue = issues.firstOrNull { it.id == wait.issueId }
-        // m4-13: the active states of the issue's own tracker.
-        if (issue != null && workflow().trackers.entryOf(wait.issueId).isActive(issue.state)) return issue
+        // m4-13: the active states and the required labels of the issue's own tracker.
+        val own = workflow().trackers.entryOf(wait.issueId)
+        if (issue != null && own.isActive(issue.state) && own.hasRequiredLabels(issue.labels)) return issue
         settleInactiveMerge(wait, issue)
         return null
     }
@@ -1432,13 +1437,39 @@ internal class Merges(
     /**
      * Writes [wait] to the store, its issue then waiting in memory for the wait's reason, written or not; a failure is
      * logged. True when it was written. A wait that is no longer a merge wait drops what memory holds of it (bl-182).
+     * Loop-560: a write that replaces the merge wait, a merge wait or its first fall back, is written only while the store
+     * still holds that merge wait ([Waits.replaceMerge]). A `loop send-back` that landed since made it a sent back approval
+     * wait: it is kept, logged, and false stops the merge work, so the merge is never called after a send back.
      */
     private suspend fun storeWait(
         wait: Wait,
         context: LogContext,
     ): Boolean {
         if (wait !is Wait.Merge) forget(wait.issueId)
-        val failure = waits.save(wait).exceptionOrNull()
+        if (wait is Wait.Merge || waits.storedOf(wait.issueId) is Wait.Merge) {
+            val replaced = waits.replaceMerge(wait)
+            if (replaced.getOrNull() == false) {
+                forget(wait.issueId)
+                log.log(
+                    LogLevel.INFO,
+                    WAITING,
+                    LogOutcome.RELEASED,
+                    context,
+                    mapOf("wait_reason" to WaitReason.Merge.wire),
+                    "the merge wait was sent back or ended since Loop read it, so Loop stops its merge work and merges nothing",
+                )
+                return false
+            }
+            return written(replaced.exceptionOrNull(), context)
+        }
+        return written(waits.save(wait).exceptionOrNull(), context)
+    }
+
+    /** True when a wait write that gave [failure] was written, [failure] null; a failure is logged. */
+    private fun written(
+        failure: Throwable?,
+        context: LogContext,
+    ): Boolean {
         failure?.let {
             log.log(
                 LogLevel.WARN,
