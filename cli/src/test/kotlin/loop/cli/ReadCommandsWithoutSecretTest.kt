@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
+import loop.core.secrets.KeychainSecrets
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
@@ -73,15 +74,18 @@ class ReadCommandsWithoutSecretTest {
 
     private val unset = mapOf(TOKEN_VAR to null)
 
-    /** A github workflow whose token is `$LOOP_BL70_GITHUB_TOKEN`, with one finished attempt of issue 26 and a log line. */
-    private fun project() {
+    /**
+     * A github workflow whose token is [token], `$LOOP_BL70_GITHUB_TOKEN` by default, with one finished attempt of
+     * issue 26 and a log line.
+     */
+    private fun project(token: String = "\$$TOKEN_VAR") {
         fixture.workflow.writeText(
             "---\n" +
                 "tracker:\n" +
                 "  kind: github\n" +
                 "  provider:\n" +
                 "    repo: octocat/Hello-World\n" +
-                "    token: \$$TOKEN_VAR\n" +
+                "    token: $token\n" +
                 "    api_url: $apiUrl\n" +
                 "  required_labels: [ready-for-agent]\n" +
                 "workspace:\n" +
@@ -134,11 +138,40 @@ class ReadCommandsWithoutSecretTest {
         val lines = result.stdout.lines()
         assertEquals("Issue Hello-World-26", lines.first(), result.toString())
         assertTrue(lines.any { it.startsWith("Attempt 1 ") }, result.toString())
-        assertContains(
-            result.stderr,
-            "loop trace: the tracker is not read, tracker.provider.token uses \$$TOKEN_VAR, which is not set. " +
-                "The issue is looked up by its id or its identifier in the store.",
+        // Loop-537: the issue is in the store, so the tracker it did not read changes nothing and goes unsaid. The why is
+        // said only for an issue the store lacks, see the test of issue 99 below.
+        assertEquals("", result.stderr.trim(), result.toString())
+        assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun `Loop-537 loop trace with the token in the Keychain reads the issue from the store without a word about the token`() {
+        project(token = "keychain:$KEYCHAIN_ITEM")
+
+        val result = fixture.inProcess("trace", "26", "--workflow", fixture.workflow.toString(), keychain = noKeychain)
+
+        assertEquals(0, result.exitCode, result.toString())
+        val lines = result.stdout.lines()
+        assertEquals("Issue Hello-World-26", lines.first(), result.toString())
+        assertTrue(lines.any { it.startsWith("Attempt 1 ") }, result.toString())
+        assertEquals("", result.stderr.trim(), result.toString())
+        assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun `Loop-537 loop trace with the token in the Keychain says only the store was searched, and why, for an issue it lacks`() {
+        project(token = "keychain:$KEYCHAIN_ITEM")
+
+        val result = fixture.inProcess("trace", "99", "--workflow", fixture.workflow.toString(), keychain = noKeychain)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "No attempt recorded for \"99\" in project ${fixture.projectId()}, read as an issue id or as an issue identifier. " +
+                "Only the store was searched, not the tracker: its token is in the Keychain item $KEYCHAIN_ITEM, " +
+                "which loop trace does not read.",
+            result.stdout.trim(),
         )
+        assertEquals("", result.stderr.trim(), result.toString())
         assertEquals(emptyList(), requests.toList())
     }
 
@@ -165,9 +198,11 @@ class ReadCommandsWithoutSecretTest {
 
         assertEquals(0, result.exitCode, result.toString())
         assertEquals(
-            "No attempt recorded for \"99\" in project ${fixture.projectId()}, read as an issue id or as an issue identifier.",
+            "No attempt recorded for \"99\" in project ${fixture.projectId()}, read as an issue id or as an issue identifier. " +
+                "Only the store was searched, not the tracker: its token variable \$$TOKEN_VAR is not set.",
             result.stdout.trim(),
         )
+        assertEquals("", result.stderr.trim(), result.toString())
         assertEquals(emptyList(), requests.toList())
     }
 
@@ -202,7 +237,13 @@ class ReadCommandsWithoutSecretTest {
         assertEquals(emptyList(), fixture.query("SELECT kind FROM events WHERE kind = 'approval_given'"))
     }
 
+    /** Loop-537: a keychain whose `security` does not exist, so a read of any item would fail the command. */
+    private val noKeychain by lazy {
+        KeychainSecrets(security = root.resolve("no-security"), env = emptyMap(), file = root.resolve("loop.keychain-db"))
+    }
+
     private companion object {
         const val TOKEN_VAR = "LOOP_BL70_GITHUB_TOKEN"
+        const val KEYCHAIN_ITEM = "github-token"
     }
 }
