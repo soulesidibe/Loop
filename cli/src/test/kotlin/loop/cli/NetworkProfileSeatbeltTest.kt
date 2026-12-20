@@ -166,7 +166,7 @@ class NetworkProfileSeatbeltTest {
         assertContains(allowed.output, UPSTREAM_BODY)
         assertTrue(other.exit != 0, other.describe())
         assertContains(other.output, "403")
-        assertEquals(listOf("$OTHER:80"), refused.toList())
+        assertEquals(listOf("$OTHER:80"), refused.filter { it.startsWith("$OTHER:") })
     }
 
     @Test
@@ -213,20 +213,36 @@ class NetworkProfileSeatbeltTest {
         // Loop-550: on macOS 26 a dual stack JVM socket to 127.0.0.1 asks for ::ffff:127.0.0.1, which the profiles'
         // localhost rule does not match, so Gradle gets ::1. The probe picks the proxy as the JVM's own proxy selector does
         // from the system properties alone (no preferIPv4Stack), connects on a default socket and fetches the allowed host.
+        // It asks the proxy for a host off the list too, answered 403, and connects directly to an address off loopback,
+        // which the profile denies. On macOS 27 the JVM reaches 127.0.0.1 as well, so only a run on macOS 26, the seatbelt
+        // CI job's on macos-26-intel, shows that ::1 is what makes the difference.
         val source = workspace.resolve("ProxyProbe.java").also { it.writeText(PROXY_PROBE) }
         val options = NetworkProxyEnv.gradleOptions(proxy.port, SECRET).joinToString(" ")
         val jvmEnv = env + ("JAVA_HOME" to System.getProperty("java.home"))
-        val script = "\"${'$'}JAVA_HOME/bin/java\" $options '$source' $ALLOWED"
+        val java = "\"${'$'}JAVA_HOME/bin/java\" $options '$source'"
+        // The macOS 26 failure: a connection to the proxy's port denied. Another denial in the log (Loop-319) is not this one.
+        val toProxy = { denial: SandboxDenial -> denial.operation == "network-outbound" && denial.target.endsWith(":${proxy.port}") }
+        val direct = { denial: SandboxDenial -> denial.operation == "network-outbound" && denial.target.endsWith(":80") }
 
         for ((name, under) in listOf("agent" to profile, "check" to proxiedCheck)) {
-            val run = probe(script, under, jvmEnv)
+            val allowed = probe("$java proxy $ALLOWED", under, jvmEnv)
+            val other = probe("$java proxy $JVM_OTHER", under, jvmEnv)
+            val off = probe("$java direct $OFF_LOOPBACK", under, jvmEnv).withDenial(direct)
 
-            assertEquals(0, run.exit, "$name: ${run.describe()}")
-            assertContains(run.output, "proxy 0:0:0:0:0:0:0:1:${proxy.port}", message = name)
-            assertContains(run.output, "HTTP/1.1 200", message = name)
-            assertContains(run.output, UPSTREAM_BODY, message = name)
-            assertTrue(run.denials.none { it.operation == "network-outbound" }, "$name: ${run.describe()}")
+            assertEquals(0, allowed.exit, "$name: ${allowed.describe()}")
+            assertContains(allowed.output, "proxy 0:0:0:0:0:0:0:1:${proxy.port}", message = name)
+            assertContains(allowed.output, "HTTP/1.1 200", message = name)
+            assertContains(allowed.output, UPSTREAM_BODY, message = name)
+            assertTrue(allowed.denials.none(toProxy), "$name: ${allowed.describe()}")
+            assertTrue(other.exit != 0, "$name: ${other.describe()}")
+            assertContains(other.output, "proxy 0:0:0:0:0:0:0:1:${proxy.port}", message = name)
+            assertContains(other.output, "HTTP/1.1 403", message = name)
+            assertTrue(other.denials.none(toProxy), "$name: ${other.describe()}")
+            assertTrue(off.exit != 0, "$name: ${off.describe()}")
+            assertTrue("direct connected" !in off.output, "$name: ${off.describe()}")
+            assertTrue(off.denials.any(direct), "$name: ${off.describe()}")
         }
+        assertEquals(listOf("$JVM_OTHER:443"), refused.filter { it.startsWith("$JVM_OTHER:") })
     }
 
     @Test
@@ -395,6 +411,9 @@ class NetworkProfileSeatbeltTest {
         const val SECRET = "probe-secret"
         val proxyNames = NetworkProxyEnv.PROXY_NAMES + NetworkProxyEnv.PROXY
         const val OTHER = "exfil.example.org"
+
+        /** The host off the list the JVM probe asks for, apart from [OTHER] so each test reads its own refusal. */
+        const val JVM_OTHER = "jvm-exfil.example.org"
         const val OFF_LOOPBACK = "192.0.2.1"
         const val LOOPBACK_BODY = "loopback-server"
         const val UPSTREAM_BODY = "allowed-upstream"
@@ -429,7 +448,9 @@ class NetworkProfileSeatbeltTest {
         /**
          * Picks the proxy for `https://<host>/` with the JVM's default proxy selector, which reads the system properties,
          * connects to it on a default (dual stack) socket, asks it for a tunnel to the host with `https.proxyUser` and
-         * `https.proxyPassword`, and sends a request through it. Prints the proxy's address, both answers' heads and the body.
+         * `https.proxyPassword`, and sends a request through it: `proxy <host>`. Prints the proxy's address, both answers'
+         * heads and the body, and exits 1 when the tunnel is refused. `direct <address>` connects to port 80 of the address
+         * on a default socket, past the proxy, and prints `direct connected` or the error.
          */
         val PROXY_PROBE =
             """
@@ -439,7 +460,17 @@ class NetworkProfileSeatbeltTest {
             import java.util.Base64;
             public class ProxyProbe {
                 public static void main(String[] args) throws Exception {
-                    String target = args[0];
+                    if (args[0].equals("direct")) {
+                        try (Socket socket = new Socket()) {
+                            socket.connect(new InetSocketAddress(args[1], 80), 5000);
+                            System.out.println("direct connected");
+                        } catch (IOException e) {
+                            System.out.println("direct failed: " + e);
+                            System.exit(1);
+                        }
+                        return;
+                    }
+                    String target = args[1];
                     Proxy proxy = ProxySelector.getDefault().select(URI.create("https://" + target + "/")).get(0);
                     if (proxy.type() != Proxy.Type.HTTP) throw new IllegalStateException("no proxy for " + target);
                     InetSocketAddress named = (InetSocketAddress) proxy.address();
