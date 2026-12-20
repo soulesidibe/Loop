@@ -62,6 +62,10 @@ class MachineLimitsCommandTest {
 
     @Test
     fun `two loop run processes on two projects never run more agents together than the machine cap`() {
+        // The slow agent hands its issue off with `loop tool move`, through the broker's Unix socket. Without one, every
+        // move fails, each issue runs again after its backoff, and whether a retry runs before another issue's first
+        // attempt depends on timing alone (Loop-560).
+        UnixSockets.assumeConnect()
         loopHome.resolve("config.yaml").writeText("machine:\n  max_concurrent_agents: 1\n")
         listOf(first to "a", second to "b").forEach { (fixture, prefix) ->
             useSlowAgent(fixture)
