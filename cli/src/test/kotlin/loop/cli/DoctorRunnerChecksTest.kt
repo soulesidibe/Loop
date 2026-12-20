@@ -147,8 +147,13 @@ class DoctorRunnerChecksTest {
                 osName = "Mac OS X",
                 runners = runners,
             )
-        return DoctorCommand(host, { machine() }, sandboxOf).test(emptyList())
+        val command = DoctorCommand(host, { machine() }, sandboxOf)
+        lastDoctor = command
+        return command.test(emptyList())
     }
+
+    /** The doctor the last [doctor] call ran, for what it reports to `loop init`. */
+    private var lastDoctor: DoctorCommand? = null
 
     private fun CliktCommandTestResult.line(name: String): String =
         stdout.lines().firstOrNull { it.drop(STATUS_WIDTH).startsWith("$name:") } ?: kotlin.test.fail("no line $name in\n$output")
@@ -268,6 +273,37 @@ class DoctorRunnerChecksTest {
             "ok    runner codex-app-server sign in: signed in in the agent home ${home.root}",
             signedIn.line("runner codex-app-server sign in"),
         )
+    }
+
+    @Test
+    fun `Loop-545 the doctor reports the agent home's login to loop init, and changes nothing to check it`() {
+        workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
+        fakeCodex(loggedIn = true)
+        val sandbox = StubRunnerSandbox(fixture.loopHome)
+        val home = CodexAgentHome.of(fixture.loopHome)
+
+        doctor(runnerSandbox = sandbox)
+        assertEquals(false, lastDoctor?.runnerSignedIn, "a missing login is no sign in")
+        assertFalse(Files.exists(home.root), "the check does not make the agent home")
+
+        home.root.createDirectories()
+        Files.writeString(home.login, "{}")
+        doctor(runnerSandbox = sandbox)
+
+        assertEquals(true, lastDoctor?.runnerSignedIn, "the agent home has a login")
+        assertEquals("{}", home.login.readText(), "the check does not change the login")
+        assertEquals(listOf(home.login), Files.list(home.root).use { it.toList() }, "the check adds nothing to the agent home")
+        assertTrue(cliCalls().all { it == "codex --version" }, "the check makes no model request: ${cliCalls()}")
+    }
+
+    @Test
+    fun `Loop-545 a sign in the doctor cannot check is not reported as signed in`() {
+        claudeCode()
+        fakeClaude()
+
+        doctor(sandboxOf = { Result.failure(IllegalStateException("no seatbelt here")) })
+
+        assertEquals(false, lastDoctor?.runnerSignedIn)
     }
 
     @Test
