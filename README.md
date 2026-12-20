@@ -62,6 +62,17 @@ Agents run unattended with their permission prompts off, so Loop puts layers aro
 - **Approvals in the middle of a run.** An agent can ask for a host, or for a command listed in `approvals.commands`. You answer with `loop approve` or `loop deny`. Loop denies a request that has no answer in 30 minutes. An optional guard model can decide the low risk requests for you.
 - **The audit.** After each attempt, Loop checks its own refs, the protected paths, the commands it blocked, the sandbox denials and the refused hosts. A violation parks the issue, even when every check passed.
 
+The Seatbelt profiles keep your home folder closed. Thus the agent and the checks cannot run a tool that you installed under your home folder, for example `node` from nvm, fnm or volta. `loop show` then records a `sandbox_denied` on the path of the tool. To find the folders of a tool, run `command -v node` and `realpath "$(command -v node)"`. List each folder under your home folder in `sandbox.read_home`:
+
+```yaml
+sandbox:
+  kind: seatbelt
+  read_home:
+    - ~/.nvm/versions/node
+```
+
+The profiles also cannot read your `~/.gitconfig`. Thus the Claude Code agent gets a git config of its own in its agent home. This config holds only `user.name` and `user.email` from your global git config, and `loop doctor` warns when one of them is missing. To give the agent another git config, set `GIT_CONFIG_GLOBAL` in `agent.env`, or list `~/.gitconfig` in `sandbox.read_home`.
+
 On Linux, or with the `command` runner, `sandbox.kind: none` runs agents with your user's access. Loop still keeps tracker tokens out of the agent's environment and blocks some commands. This is a guardrail, not isolation. See [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) and [`SECURITY.md`](SECURITY.md).
 
 ### Verification

@@ -58,13 +58,18 @@ class ClaudeCodeDoctor(
         if (owner != null && sandbox.readsHome(owner)) return null
         val missing = ownerGit().missing
         if (missing.isEmpty()) {
-            return RunnerDoctorCheck(Status.OK, GIT_IDENTITY, "the agent's git config gets user.name and user.email from your global git config")
+            return RunnerDoctorCheck(
+                Status.OK,
+                GIT_IDENTITY,
+                "the agent's git config gets user.name and user.email from your global git config",
+            )
         }
         val keys = missing.joinToString(" and ")
         return RunnerDoctorCheck(
             Status.WARN,
             GIT_IDENTITY,
-            "your global git config has no $keys, which agent commits need: under the sandbox the agent's git config holds only your name and email",
+            "your global git config has no $keys, which agent commits need: " +
+                "under the sandbox the agent's git config holds only your name and email",
             missing.joinToString(", then ") { "run git config --global $it <value>" },
         )
     }

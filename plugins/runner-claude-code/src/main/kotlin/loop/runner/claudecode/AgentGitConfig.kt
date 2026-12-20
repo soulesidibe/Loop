@@ -38,6 +38,7 @@ data class AgentGitConfig(
             probe: (List<String>, Map<String, String>) -> RunnerDoctor.Probe? = RunnerDoctor::probe,
         ): AgentGitConfig {
             val git = resolveExecutable("git", hostEnv, Path.of("/")).firstOrNull()?.toString()
+
             fun read(key: String): String? {
                 git ?: return null
                 val ran = probe(listOf(git, "config", "--global", "--includes", "--get", key), hostEnv) ?: return null

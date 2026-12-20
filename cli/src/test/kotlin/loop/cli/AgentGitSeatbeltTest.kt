@@ -157,7 +157,10 @@ class AgentGitSeatbeltTest {
 
         runs.forEach { run ->
             assertEquals(0, run.code, "${run.args}: ${run.output}, denials ${run.denials}")
-            assertTrue(run.denials.none { it.target.startsWith(ownerConfig) }, "${run.args} was denied a read of $ownerConfig: ${run.denials}")
+            assertTrue(
+                run.denials.none { it.target.startsWith(ownerConfig) },
+                "${run.args} was denied a read of $ownerConfig: ${run.denials}",
+            )
         }
         assertEquals("Owner Probe <owner@example.com>", setup("log", "-1", "--format=%an <%ae>"))
     }
