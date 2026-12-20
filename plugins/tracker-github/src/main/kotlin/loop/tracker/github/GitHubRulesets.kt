@@ -35,6 +35,12 @@ sealed interface BranchRules {
         val reason: String,
     ) : BranchRules
 
+    /**
+     * Loop-553: GitHub refused the read because the plan of the repository's owner has no rulesets on a private
+     * repository, a 403 asking to upgrade. The owner cannot change this in Loop, so it is no warning.
+     */
+    data object NotOnPlan : BranchRules
+
     companion object {
         const val PULL_REQUEST: String = "pull_request"
         const val UPDATE: String = "update"
@@ -54,9 +60,10 @@ class GitHubRulesets(
     private val repo: String,
 ) {
     /**
-     * The rules of [branch], never thrown but for cancellation: any failure is [BranchRules.Unreadable]. A 403, such
-     * as a private repository on a plan with no rulesets, and a 404, a token with no access to the repository, say what
-     * GitHub answered; so do an unreachable GitHub, a rate limit and an answer that is not a list of rules. A [branch]
+     * The rules of [branch], never thrown but for cancellation: any failure is [BranchRules.Unreadable], but for a 403
+     * asking to upgrade the plan, a private repository on a plan with no rulesets, which is [BranchRules.NotOnPlan]
+     * (Loop-553). Another 403, such as a token without the permission, and a 404, a token with no access to the
+     * repository, say what GitHub answered; so do an unreachable GitHub, a rate limit and an answer that is not a list of rules. A [branch]
      * that is not a branch name Loop reads ([GitPush.isBaseName]) sends no request. Since Loop-201 a request that cannot
      * be sent, such as a token holding a line ending that no header accepts, is unreadable too, its reason never quoting
      * the request.
@@ -74,7 +81,10 @@ class GitHubRulesets(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: TrackerError.Status) {
-                return BranchRules.Unreadable("GitHub answered ${e.status}: ${e.message.orEmpty().substringAfter("${e.status}: ")}")
+                val message = e.message.orEmpty().substringAfter("${e.status}: ")
+                // Loop-553: GitHub asks to upgrade to Pro (a user) or Team (an organization) on a private repository.
+                if (e.status == 403 && message.startsWith(UPGRADE)) return BranchRules.NotOnPlan
+                return BranchRules.Unreadable("GitHub answered ${e.status}: $message")
             } catch (e: TrackerError.RateLimited) {
                 return BranchRules.Unreadable("GitHub's rate limit is exhausted" + (e.retryAt?.let { ", requests resume at $it" } ?: ""))
             } catch (e: TrackerError.Unavailable) {
@@ -101,6 +111,8 @@ class GitHubRulesets(
     override fun toString(): String = "GitHubRulesets($owner/$repo, ${client.apiUrl})"
 
     private companion object {
+        const val UPGRADE = "Upgrade to GitHub "
+
         const val NOT_RULES = "GitHub answered with something that is not a list of rules"
 
         const val REFUSED_HEADER =

@@ -527,7 +527,8 @@ class StatusCommand(
      * and what the rules that apply to the base on GitHub require and refuse, read with the worker token, with a warning
      * when a pull request is not required or a direct push, a force push or a deletion is not refused. Rules that cannot
      * be read, a token that may not read them or no token at all, give `protection=unknown` and a warning saying why.
-     * The command succeeds either way, whatever the read throws (Loop-201).
+     * Since Loop-553 a private repository on a plan with no rulesets gives `protection=not available on this plan`, with
+     * no warning, since the owner cannot change it in Loop. The command succeeds either way, whatever the read throws (Loop-201).
      */
     private fun rulesetLines(project: OpenedProject): List<String> {
         val (repository, base) = pullRequestBase(project.workflow) ?: return emptyList()
@@ -550,6 +551,7 @@ class StatusCommand(
                         "force_push" to refused(rules.forcePushRefused),
                         "deletion" to refused(rules.deletionRefused),
                     ) + if (rules.protected) "" else "  warning: the base is not protected on GitHub"
+                BranchRules.NotOnPlan -> "protection=not available on this plan"
                 is BranchRules.Unreadable ->
                     "protection=unknown  warning: the rules could not be read, ${PrintableText.oneLine(rules.reason)}"
             }
