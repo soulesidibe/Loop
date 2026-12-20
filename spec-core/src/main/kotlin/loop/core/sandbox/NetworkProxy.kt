@@ -206,6 +206,7 @@ class NetworkProxy(
     /** The connections whose request head is not read yet, oldest first, with when each came, guarded by itself. */
     private val unread = LinkedHashMap<Socket, Long>()
     private val clients = AtomicInteger()
+
     /** The listeners, at 127.0.0.1 and at ::1 on the same port, once [start]ed. */
     @Volatile
     private var listeners: List<ServerSocket> = emptyList()

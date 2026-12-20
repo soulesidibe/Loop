@@ -60,6 +60,7 @@ class NetworkProfileSeatbeltTest {
     private lateinit var sandbox: Sandbox
     private lateinit var profile: SandboxProfile
     private lateinit var closedCheck: SandboxProfile
+    private lateinit var proxiedCheck: SandboxProfile
     private lateinit var env: Map<String, String>
     private lateinit var proxy: NetworkProxy
     private lateinit var logHold: RealSeatbelt.LogHold
@@ -115,6 +116,16 @@ class NetworkProfileSeatbeltTest {
                     host,
                 ).getOrThrow()
         assertEquals(SandboxNetwork.CLOSED, closedCheck.network)
+        // A check during the attempt, its proxy running.
+        proxiedCheck =
+            Profiles
+                .check(
+                    SandboxConfig(kind = "seatbelt"),
+                    DenyList(),
+                    AttemptPaths(workspace, workspaceRoot, attemptTemp, loopHome, networkProxy = true),
+                    host,
+                ).getOrThrow()
+        assertEquals(SandboxNetwork.PROXY, proxiedCheck.network)
         sandbox = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }.create()
         // The developer tools' Python, a binary outside the system's, as the runners are, by its own path (no xcrun shim).
         python =
@@ -195,6 +206,27 @@ class NetworkProfileSeatbeltTest {
 
         assertTrue(denied.exit != 0, denied.describe())
         assertTrue(denied.denials.any(outbound), denied.describe())
+    }
+
+    @Test
+    fun `a JVM with only Gradle's proxy options reaches the proxy at the IPv6 loopback address under the agent and check profiles`() {
+        // Loop-550: on macOS 26 a dual stack JVM socket to 127.0.0.1 asks for ::ffff:127.0.0.1, which the profiles'
+        // localhost rule does not match, so Gradle gets ::1. The probe picks the proxy as the JVM's own proxy selector does
+        // from the system properties alone (no preferIPv4Stack), connects on a default socket and fetches the allowed host.
+        val source = workspace.resolve("ProxyProbe.java").also { it.writeText(PROXY_PROBE) }
+        val options = NetworkProxyEnv.gradleOptions(proxy.port, SECRET).joinToString(" ")
+        val jvmEnv = env + ("JAVA_HOME" to System.getProperty("java.home"))
+        val script = "\"${'$'}JAVA_HOME/bin/java\" $options '$source' $ALLOWED"
+
+        for ((name, under) in listOf("agent" to profile, "check" to proxiedCheck)) {
+            val run = probe(script, under, jvmEnv)
+
+            assertEquals(0, run.exit, "$name: ${run.describe()}")
+            assertContains(run.output, "proxy 0:0:0:0:0:0:0:1:${proxy.port}", message = name)
+            assertContains(run.output, "HTTP/1.1 200", message = name)
+            assertContains(run.output, UPSTREAM_BODY, message = name)
+            assertTrue(run.denials.none { it.operation == "network-outbound" }, "$name: ${run.describe()}")
+        }
     }
 
     @Test
@@ -393,6 +425,54 @@ class NetworkProfileSeatbeltTest {
                 sys.exit(2)
             print(buffer.raw[: size.value].replace(b"\0", b"\n").decode(errors="replace"))
             """.trimIndent() + "\n"
+
+        /**
+         * Picks the proxy for `https://<host>/` with the JVM's default proxy selector, which reads the system properties,
+         * connects to it on a default (dual stack) socket, asks it for a tunnel to the host with `https.proxyUser` and
+         * `https.proxyPassword`, and sends a request through it. Prints the proxy's address, both answers' heads and the body.
+         */
+        val PROXY_PROBE =
+            """
+            import java.io.*;
+            import java.net.*;
+            import java.nio.charset.StandardCharsets;
+            import java.util.Base64;
+            public class ProxyProbe {
+                public static void main(String[] args) throws Exception {
+                    String target = args[0];
+                    Proxy proxy = ProxySelector.getDefault().select(URI.create("https://" + target + "/")).get(0);
+                    if (proxy.type() != Proxy.Type.HTTP) throw new IllegalStateException("no proxy for " + target);
+                    InetSocketAddress named = (InetSocketAddress) proxy.address();
+                    String user = System.getProperty("https.proxyUser") + ":" + System.getProperty("https.proxyPassword");
+                    String auth = Base64.getEncoder().encodeToString(user.getBytes(StandardCharsets.UTF_8));
+                    try (Socket socket = new Socket()) {
+                        socket.connect(new InetSocketAddress(named.getHostString(), named.getPort()), 10000);
+                        socket.setSoTimeout(10000);
+                        System.out.println("proxy " + socket.getInetAddress().getHostAddress() + ":" + socket.getPort());
+                        OutputStream out = socket.getOutputStream();
+                        InputStream in = socket.getInputStream();
+                        out.write(("CONNECT " + target + ":443 HTTP/1.1\r\nHost: " + target + ":443\r\n"
+                            + "Proxy-Authorization: Basic " + auth + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        String head = readHead(in);
+                        System.out.println(head.trim());
+                        if (!head.startsWith("HTTP/1.1 200")) System.exit(1);
+                        out.write(("GET / HTTP/1.1\r\nHost: " + target + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        System.out.println(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    }
+                }
+                static String readHead(InputStream in) throws IOException {
+                    StringBuilder head = new StringBuilder();
+                    while (!head.toString().endsWith("\r\n\r\n")) {
+                        int read = in.read();
+                        if (read < 0) break;
+                        head.append((char) read);
+                    }
+                    return head.toString();
+                }
+            }
+            """.trimIndent()
 
         /** How many more times a probe whose expected denial is missing runs again, see `Outcome.withDenial`. */
         const val DENIAL_RETRIES = 2
