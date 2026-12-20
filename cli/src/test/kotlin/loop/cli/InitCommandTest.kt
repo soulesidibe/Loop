@@ -1,6 +1,7 @@
 package loop.cli
 
 import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
@@ -92,7 +93,10 @@ class InitCommandTest {
     /** What the doctor stand in got, the path of the workflow, once per run. */
     private val doctorRuns = mutableListOf<String>()
 
-    private inner class FakeDoctor : CliktCommand(name = "doctor") {
+    private inner class FakeDoctor(
+        override val runnerSignedIn: Boolean = false,
+    ) : CliktCommand(name = "doctor"),
+        RunnerSignInReport {
         private val path by argument()
 
         override fun run() {
@@ -485,6 +489,72 @@ class InitCommandTest {
         assertContains(result.stdout, "doctor checked $workflow")
         assertContains(result.stdout, "loop keychain set github-token")
         assertTrue(result.stdout.indexOf("doctor checked") < result.stdout.indexOf("loop keychain set"), result.output)
+    }
+
+    @Test
+    fun `Loop-545 on macOS a runner whose agent home has a login gets no sign in step`() {
+        gitRepository()
+
+        val result = init("--yes", doctor = { FakeDoctor(runnerSignedIn = true) })
+
+        assertEquals(0, result.statusCode, result.output)
+        assertFalse("loop sign-in" in result.stdout, result.output)
+        assertContains(result.stdout, "Then label an issue ready-for-agent and run loop run --once.")
+    }
+
+    @Test
+    fun `Loop-545 on macOS a runner whose agent home has no login gets the sign in step`() {
+        gitRepository()
+
+        val result = init("--yes", doctor = { FakeDoctor(runnerSignedIn = false) })
+
+        assertContains(result.stdout, "Sign the agent in for the sandbox with loop sign-in claude-code.")
+    }
+
+    @Test
+    fun `Loop-545 a sign in the doctor cannot check gets the sign in step`() {
+        gitRepository()
+        val failing =
+            object : CliktCommand(name = "doctor") {
+                private val path by argument()
+
+                override fun run() {
+                    echo("doctor failed on $path")
+                    throw ProgramResult(1)
+                }
+            }
+
+        val result = init("--yes", doctor = { failing })
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, "Sign the agent in for the sandbox with loop sign-in claude-code.")
+    }
+
+    @Test
+    fun `Loop-545 the real doctor with no runner plugin to check the sign in keeps the sign in step`() {
+        gitRepository()
+
+        val result =
+            init(
+                "--yes",
+                env = mapOf("PATH" to "/usr/bin:/bin"),
+                doctor = { host ->
+                    val machine =
+                        DoctorMachine(
+                            javaVersion = "25.0.1",
+                            javaFeature = 25,
+                            javaHome = root.resolve("java"),
+                            installHome = null,
+                            tool = { name -> if (name == "git") Path.of("/usr/bin/git") else null },
+                            toolVersion = { "git version 2.50" },
+                            freeBytes = { 100L * 1024 * 1024 * 1024 },
+                        )
+                    DoctorCommand(host, { machine }, { Result.failure(IllegalStateException("no seatbelt here")) })
+                },
+            )
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, "Sign the agent in for the sandbox with loop sign-in claude-code.")
     }
 
     @Test
