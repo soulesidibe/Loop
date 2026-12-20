@@ -324,6 +324,11 @@ data class AttemptSummary(
      */
     val handedOff: Boolean = false,
     /**
+     * The state the attempt last moved its issue to, null when it moved it nowhere (Loop-535). With [handedOff] it tells a
+     * question, a move to `needs_info`, from a result handed off for review.
+     */
+    val movedTo: String? = null,
+    /**
      * Set when the attempt's last turn failed with the category `runner_unavailable` (bl-39): the failure is about the
      * runner, not the issue, so it takes no `max_attempts` slot and holds the run instead.
      */
@@ -2261,6 +2266,7 @@ class Orchestrator(
             parkData = closed.parkData,
             reconciled = closed.reconciled,
             handedOff = attempt.handedOff(),
+            movedTo = attempt.movedTo(),
             runnerUnavailable = closed.unavailable,
         )
     }
@@ -2626,6 +2632,9 @@ class Orchestrator(
 
         /** The state this attempt last moved its issue to, so its own move is never taken for a human's. */
         private var movedTo: String? = null
+
+        /** The state this attempt last moved its issue to, null when it moved it nowhere. */
+        fun movedTo(): String? = movedTo
 
         /** True when [state] is the one this attempt last moved its issue to. */
         fun movedItTo(state: String?): Boolean = state != null && movedTo?.normalized() == state.normalized()

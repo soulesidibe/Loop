@@ -133,6 +133,15 @@ class DoctorMachine(
 }
 
 /**
+ * Loop-545: what a `loop doctor` run tells `loop init` of the sign in of the workflow's runner, so init says to sign the
+ * agent in only when the doctor did not find it signed in.
+ */
+internal interface RunnerSignInReport {
+    /** True only when the doctor found the runner signed in; false when it found no login or could not check it. */
+    val runnerSignedIn: Boolean
+}
+
+/**
  * `loop doctor [path-to-WORKFLOW.md]` (r1-06): read only checks of what `loop run` needs, one line each, `ok`, `warn`
  * or `fail`, the check's name and what it found, with the command or step that fixes each line that is not `ok`. It
  * changes nothing, short of the agent keychain a runner's sign in line unlocks under a sandbox, as `loop run` does; it
@@ -146,7 +155,15 @@ class DoctorCommand(
     private val machine: () -> DoctorMachine = { DoctorMachine.of(host) },
     /** The sandbox the runner of a workflow gets, [runnerSandboxFor] it; tests give one that starts no process. */
     private val runnerSandbox: (WorkflowFile) -> Result<RunnerSandbox?> = { runnerSandboxFor(it, host) },
-) : GuardedCommand("doctor", host) {
+) : GuardedCommand("doctor", host),
+    RunnerSignInReport {
+    /**
+     * Loop-545: true once a run found the sign in line of the workflow's runner `ok`, the login in the agent home of its
+     * sandbox when it has one. False before a run, and when the line is missing, fails, warns or cannot be checked.
+     */
+    override var runnerSignedIn: Boolean = false
+        private set
+
     private val workflowPath by argument(
         name = "path-to-WORKFLOW.md",
         help = "The workflow file, default ./WORKFLOW.md when present",
@@ -192,7 +209,12 @@ class DoctorCommand(
                     secretsFailed = secrets.any { it.status == Status.FAIL },
                 )
         }
-        if (draft != null) lines += runnerLines(draft)
+        if (draft != null) {
+            val runner = runnerLines(draft)
+            lines += runner
+            val signIn = "runner ${draft.runner.kind} sign in"
+            runnerSignedIn = runner.any { it.name == signIn && it.status == Status.OK }
+        }
         if (draft != null) lines += readerLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
