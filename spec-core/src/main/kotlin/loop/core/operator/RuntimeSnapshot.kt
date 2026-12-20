@@ -13,12 +13,14 @@ import loop.core.events.ContextUsage
 import loop.core.events.ContextWindowUnknown
 import loop.core.events.Delivery
 import loop.core.events.DeliveryQueuePaused
+import loop.core.events.IssueMoved
 import loop.core.events.IssueParked
 import loop.core.events.RetryDropped
 import loop.core.events.RetryScheduled
 import loop.core.events.RunDraining
 import loop.core.events.RunnerHoldLifted
 import loop.core.events.RunnerHoldStarted
+import loop.core.events.Tracker
 import loop.core.events.TurnStarted
 import loop.core.events.Usage
 import loop.core.orchestrator.holdsDrain
@@ -44,6 +46,8 @@ data class RuntimeSnapshot(
     val drain: DrainRow? = null,
     /** The issues the live run does not dispatch for their base (Loop-221), such as a missing release branch. */
     val skipped: List<SkippedRow> = emptyList(),
+    /** The issues whose agent asked a question by moving them to `needs_info` (Loop-535), oldest move first. */
+    val asked: List<AskedRow> = emptyList(),
 )
 
 /**
@@ -152,6 +156,20 @@ data class WaitingRow(
     val issueId: String? = null,
 )
 
+/**
+ * An issue that waits on a human's answer (Loop-535): the latest attempt of the issue moved it to `needs_info`, and nothing
+ * dispatched, moved, waited for or parked it since. The question is on the issue in its tracker, which the store does not
+ * read, so a row stays until the issue is dispatched again.
+ */
+data class AskedRow(
+    val identifier: String,
+    val attempt: AttemptRef?,
+    /** When the attempt moved the issue to `needs_info`. */
+    val since: Instant,
+    /** The core id of the issue, which `loop status` shows the identifier by. */
+    val issueId: String? = null,
+)
+
 /** The event kinds [runtimeSnapshot] reads. */
 val SNAPSHOT_KINDS: Set<String> =
     setOf(
@@ -164,6 +182,7 @@ val SNAPSHOT_KINDS: Set<String> =
         RetryScheduled.name,
         RetryDropped.name,
         IssueParked.name,
+        IssueMoved.name,
         RunnerHoldStarted.name,
         RunnerHoldLifted.name,
         RunDraining.name,
@@ -255,6 +274,8 @@ fun runtimeSnapshot(
                 val attempt = (parkedBy?.attemptId ?: latest?.attemptId)?.let(numbers::get)
                 ParkedRow(record.identifier, attempt, record.reason.wire, record.state, record.parkedAt, record.issueId)
             }
+    val busy = running.map { it.issueId }.toSet() + waitingIds + parked.map { it.issueId }
+    val askedRows = askedOf(events, numbers).filter { it.issueId !in busy }
     val queuePause = liveRun?.let { queuePauseOf(events, it) }
     return RuntimeSnapshot(
         running.sortedBy { it.startedAt },
@@ -265,8 +286,32 @@ fun runtimeSnapshot(
         queuePause,
         liveRun?.let { drainOf(events, it, drainAsked, running, retrying, waiting, queuePause != null) },
         liveRun?.let { skippedOf(events, it) }.orEmpty(),
+        askedRows,
     )
 }
+
+/** The state an agent moves its issue to when it asks a question (Loop-535). */
+private const val NEEDS_INFO = "needs_info"
+
+/**
+ * The issues whose latest attempt, over every run, last moved them to [NEEDS_INFO] (Loop-535), oldest move first. A move
+ * the attempt made after that one, such as back to `review`, ends the question, and so does a later attempt.
+ */
+private fun askedOf(
+    ordered: List<RecordedEvent>,
+    numbers: Map<AttemptId, AttemptRef>,
+): List<AskedRow> =
+    ordered
+        .filter { it.issueId != null && (it.kind == AttemptStarted.name || it.kind == IssueMoved.name) }
+        .groupBy { it.issueId }
+        .values
+        .mapNotNull { events ->
+            val latest = events.lastOrNull { it.kind == AttemptStarted.name && it.attemptId != null } ?: return@mapNotNull null
+            val move = events.lastOrNull { it.kind == IssueMoved.name && it.attemptId == latest.attemptId } ?: return@mapNotNull null
+            val to = move.data[Tracker.TO]?.trim()?.lowercase()
+            if (to != NEEDS_INFO) return@mapNotNull null
+            AskedRow(move.issueIdentifier ?: move.issueId.orEmpty(), numbers[latest.attemptId], move.ts, move.issueId)
+        }.sortedBy { it.since }
 
 /** The kinds that start or end a base skip of an issue (Loop-221). */
 private val SKIP_KINDS: Set<String> = setOf(CandidateSkipped.name, CandidateSkipEnded.name, AttemptStarted.name)

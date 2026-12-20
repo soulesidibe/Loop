@@ -20,6 +20,7 @@ import loop.core.approvals.ApprovalRequest
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
 import loop.core.events.EventDefinitions
+import loop.core.events.IssueMoved
 import loop.core.events.IssueParked
 import loop.core.events.PrintableText
 import loop.core.events.RunDrained
@@ -152,7 +153,7 @@ data class LineCounts(
  * the ledger and says what Loop is doing, for `loop operator mcp` and since op-06 `loop status --line`. It answers four
  * reads, each a JSON object, and one line:
  *
- * - [status]: the live run, its hold, pause and drain, and the running, retrying, waiting, parked and skipped issues,
+ * - [status]: the live run, its hold, pause and drain, and the running, retrying, waiting, parked, skipped and asked issues,
  *   as `loop status` shows them ([runtimeSnapshot]), with how many waits and mid-run requests wait for the operator.
  * - [waits]: each wait with its reason, its pull request and whether it waits for the operator, each parked issue with
  *   its reason, each pending mid-run approval request, and apart each request denied at its deadline.
@@ -239,6 +240,7 @@ class OperatorView(
                 put("waiting", JsonArray(snapshot.waiting.map(::waitingOf)))
                 put("parked", JsonArray(snapshot.parked.map(::parkedOf)))
                 put("skipped", JsonArray(snapshot.skipped.map(::skippedOf)))
+                put("asked", JsonArray(snapshot.asked.map(::askedOf)))
                 put("approval_requests", open.size)
                 put("timed_out_requests", requests.size - open.size)
             }
@@ -390,7 +392,7 @@ class OperatorView(
 
     /**
      * The snapshot of [runtimeSnapshot], from the kinds it reads over every run, the attempt starts that number the
-     * attempts and the parks, and every other kind of the live run only (op-15): the turns, usage and context reports
+     * attempts, the parks and the moves that ask a question (Loop-535), and every other kind of the live run only (op-15): the turns, usage and context reports
      * of the older runs, most of a large store, are never loaded. Both reads are merged in recording order.
      */
     private suspend fun snapshot(waits: List<Wait>): RuntimeSnapshot {
@@ -473,6 +475,13 @@ class OperatorView(
         buildJsonObject {
             put("issue", name(row.issueId, row.identifier))
             put("reason", row.reason)
+            put("since", row.since.toString())
+        }
+
+    private fun askedOf(row: AskedRow): JsonObject =
+        buildJsonObject {
+            put("issue", name(row.issueId, row.identifier))
+            put("attempt_id", row.attempt?.id?.value)
             put("since", row.since.toString())
         }
 
@@ -902,7 +911,7 @@ class OperatorView(
          * The kinds the runtime snapshot reads over every run (op-15): the attempt starts, which number each issue's
          * attempts, and the parks, which name the attempt that parked an issue. Every other kind it reads only of the live run.
          */
-        val ACROSS_RUNS_KINDS = setOf(AttemptStarted.name, IssueParked.name)
+        val ACROSS_RUNS_KINDS = setOf(AttemptStarted.name, IssueParked.name, IssueMoved.name)
 
         /** The window of the day budgets, the project's and the machine's. */
         val DAY = 24.hours

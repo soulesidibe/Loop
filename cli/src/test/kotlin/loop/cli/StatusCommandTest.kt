@@ -474,6 +474,38 @@ class StatusCommandTest {
     }
 
     @Test
+    fun `Loop-535 status lists an issue whose agent asked a question by moving it to needs_info, after the run ended`() {
+        // The --once run that moved t-8 to needs_info is over: no run is live when status reads the store.
+        fixture.seed(
+            event("attempt_started", "t-8", A1, "2026-11-11T09:00:00Z", run = OLD_RUN),
+            event(
+                "issue_moved",
+                "t-8",
+                A1,
+                "2026-11-11T09:05:00Z",
+                run = OLD_RUN,
+                data = mapOf("from" to "open", "to" to "needs_info", "by" to "agent"),
+            ),
+            event("attempt_finished", "t-8", A1, "2026-11-11T09:06:00Z", run = OLD_RUN),
+        )
+
+        val result = fixture.inProcess("status", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            listOf(
+                "Project ${fixture.projectId()}   ${fixture.workflow.toRealPath()}",
+                "No run in progress.",
+                SANDBOX_NONE,
+                "",
+                "asked     t-8  attempt 1  a1000000  state=needs_info since=2026-11-11T09:05:00Z",
+                "          the agent asked a question on the issue, answer it there, then move the issue back to an active state",
+            ),
+            result.stdout.trimEnd().lines(),
+        )
+    }
+
+    @Test
     fun `m4-10 a draining run says so and prints what still runs, without a retry of another issue or an approval to give`() {
         seedThreeIssues()
         // t-7 waits for a human's approval, which does not hold the drain.

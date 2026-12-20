@@ -310,4 +310,47 @@ class RuntimeSnapshotTest {
 
         assertEquals(listOf("V" to null, "C" to 1, "A" to 2, "B" to 3), snapshot.waiting.map { it.identifier to it.queue })
     }
+
+    @Test
+    fun `Loop-535 an issue whose latest attempt moved it to needs_info asked a question, in any run`() {
+        val moved = event("issue_moved", "q", "q-1", run = old, data = mapOf("from" to "open", "to" to "needs_info", "by" to "agent"))
+        val events =
+            listOf(
+                event("attempt_started", "q", "q-1", run = old),
+                moved,
+                event("attempt_finished", "q", "q-1", run = old),
+            )
+
+        val snapshot = runtimeSnapshot(events, live, emptyList())
+
+        val row = snapshot.asked.single()
+        assertEquals("Q", row.identifier)
+        assertEquals("q", row.issueId)
+        assertEquals(AttemptRef(1, AttemptId("q-1")), row.attempt)
+        assertEquals(moved.ts, row.since)
+        assertEquals(emptyList(), snapshot.running)
+    }
+
+    @Test
+    fun `Loop-535 an asked issue dispatched again, moved on, running, waiting or parked is not listed as asked`() {
+        fun asked(
+            issue: String,
+            run: RunId = old,
+        ) = listOf(
+            event("attempt_started", issue, "$issue-1", run = run),
+            event("issue_moved", issue, "$issue-1", run = run, data = mapOf("to" to "needs_info")),
+        )
+        val events =
+            asked("again") + event("attempt_finished", "again", "again-1", run = old) + event("attempt_started", "again", "again-2") +
+                asked("on") + event("issue_moved", "on", "on-1", run = old, data = mapOf("to" to "review")) +
+                asked("run", run = live) +
+                asked("wait") + event("attempt_finished", "wait", "wait-1", run = old) +
+                asked("park") + event("attempt_finished", "park", "park-1", run = old) +
+                asked("review").map { if (it.kind == "issue_moved") it.copy(data = mapOf("to" to "review")) else it }
+
+        val snapshot = runtimeSnapshot(events, live, listOf(parked("park")), listOf(waiting("wait", "wait-1")))
+
+        assertEquals(emptyList(), snapshot.asked)
+        assertEquals(listOf("AGAIN", "RUN"), snapshot.running.map { it.identifier }.sorted())
+    }
 }

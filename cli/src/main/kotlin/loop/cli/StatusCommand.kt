@@ -55,6 +55,8 @@ import kotlin.time.Instant
  * Since m5-20 one line names the sandbox kind the workers run under, with a warning for `none` and for no `sandbox:`
  * block. Since r1-04 `--live-runs` reads no workflow and only checks every project under `LOOP_HOME` for a live run.
  * Since op-06 `--line` prints only the one line of the operator's read model for the Claude Code status line.
+ * Since Loop-535 one `asked` line per issue whose latest attempt moved it to `needs_info`, a question that waits on the
+ * owner's answer on the issue.
  */
 class StatusCommand(
     private val host: Host,
@@ -626,6 +628,16 @@ class StatusCommand(
                         "reason" to row.reason,
                         "since" to seconds(row.since),
                     ),
+                )
+            } +
+            // Loop-535: an issue whose agent asked a question by moving it to needs_info waits on the owner's answer.
+            snapshot.asked.map { row ->
+                Line(
+                    ASKED,
+                    ids.name(row.issueId, row.identifier),
+                    attempt(row.attempt),
+                    details("state" to "needs_info", "since" to seconds(row.since)),
+                    notes = listOf("the agent asked a question on the issue, $AFTER_ANSWER"),
                 )
             }
 

@@ -102,7 +102,7 @@ Loop delivers a verified result with the delivery policy of its kind.
 
 ### Watching Loop
 
-- **`loop status`** lists the running, retrying, waiting and parked issues, the requests that wait for you, and the sandbox mode. `loop status --line` prints one line for the [Claude Code status line](docs/status-line.md), such as `Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today`.
+- **`loop status`** lists the running, retrying, waiting and parked issues, the issues with a question from the agent (`asked`), the requests that wait for you, and the sandbox mode. `loop status --line` prints one line for the [Claude Code status line](docs/status-line.md), such as `Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today`.
 - **`loop trace`** and **`loop show`** print every attempt and event of an issue, with the output of each check. `loop log` follows the plain sentence log.
 - **`loop report`** prints what the project delivered and spent over a window.
 - **`loop operator mcp`** serves a read only view of the project to Claude Code, Codex, Cursor or any MCP host. The view has the status, the waits, an issue's timeline and the spend today. See [`docs/operator-mcp.md`](docs/operator-mcp.md).
@@ -325,7 +325,7 @@ For more:
 | `loop run [WORKFLOW.md]` | Poll the tracker and start an attempt for each eligible issue. `--once` runs one tick and exits. |
 | `loop stop [WORKFLOW.md]` | Stop the project's live run, keeping its workspaces. |
 | `loop drain [WORKFLOW.md]` | Let running attempts finish, start nothing new, then stop the run. |
-| `loop status [WORKFLOW.md]` | Show running, retrying, waiting, and parked issues, sandbox mode, and branch protection status. `--full-ids` prints full ids. `--live-runs` only checks every project under `LOOP_HOME` and exits 2 while a run is live. `--line` prints one line for the Claude Code status line: running, waiting for you and spend today. See [`docs/status-line.md`](docs/status-line.md). |
+| `loop status [WORKFLOW.md]` | Show running, retrying, waiting, parked, and asked issues, sandbox mode, and branch protection status. `--full-ids` prints full ids. `--live-runs` only checks every project under `LOOP_HOME` and exits 2 while a run is live. `--line` prints one line for the Claude Code status line: running, waiting for you and spend today. See [`docs/status-line.md`](docs/status-line.md). |
 
 ### Setup and authentication
 
