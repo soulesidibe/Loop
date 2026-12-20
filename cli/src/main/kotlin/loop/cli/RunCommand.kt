@@ -75,6 +75,7 @@ import loop.core.verify.WorkspaceGit
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.WorkflowFile
+import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HookSandbox
 import loop.core.workspace.ShellHookRunner
 import loop.core.workspace.WorkspaceClones
@@ -673,6 +674,8 @@ class RunCommand(
                     },
                     approvalTransaction = { project, decide -> store.recordDecided(project, ApprovalLog.KINDS, decide) },
                     audits = audits,
+                    // Loop-551: the wrapper's Gradle distribution, fetched on the host into the sandbox's own Gradle home.
+                    gradleDistributions = GradleDistributions(),
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                     channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
