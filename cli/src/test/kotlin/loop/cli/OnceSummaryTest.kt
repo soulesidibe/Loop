@@ -16,22 +16,28 @@ class OnceSummaryTest {
     private val trackers =
         TrackersConfig(TrackerEntry("default", "files", Path(".loop/issues"), null, listOf("todo"), listOf("done"), emptyList()))
 
-    private fun issue(state: String) = Issue("t-1", "t-1", "Title", state, null, emptyList(), emptyList(), null, null)
+    private fun issue(
+        state: String,
+        url: String? = null,
+    ) = Issue("t-1", "t-1", "Title", state, null, emptyList(), emptyList(), null, null, nativeRef = url?.let { mapOf("url" to it) })
 
     private fun attempt(
         stateAfter: String,
         outcome: AttemptOutcome = AttemptOutcome.Succeeded,
         exitReason: String? = "max_turns",
         handedOff: Boolean = false,
+        movedTo: String? = null,
+        url: String? = null,
     ) = AttemptSummary(
         issueIdentifier = "t-1",
-        dispatchedIssue = issue("todo"),
+        dispatchedIssue = issue("todo", url),
         outcome = outcome,
         issueState = stateAfter,
         duration = 3.seconds,
         refreshedIssue = issue(stateAfter),
         exitReason = exitReason,
         handedOff = handedOff,
+        movedTo = movedTo,
     )
 
     private fun lines(
@@ -77,6 +83,41 @@ class OnceSummaryTest {
         assertEquals(
             listOf("t-1  succeeded  todo  3s", "1 attempt, 1 succeeded, 0 failed.", "Next: loop trace t-1"),
             lines(attempt("todo", handedOff = true)),
+        )
+    }
+
+    @Test
+    fun `Loop-535 an attempt that moved its issue to needs_info on a label tracker asked a question, with its URL and what to do next`() {
+        assertEquals(
+            listOf(
+                "t-1  asked  todo  3s  the agent asked a question at https://github.com/o/r/issues/1, " +
+                    "answer it there, then move the issue back to an active state",
+                "1 attempt, 0 succeeded, 1 asked a question, 0 failed.",
+                "Next: loop trace t-1",
+            ),
+            lines(attempt("todo", handedOff = true, movedTo = "needs_info", url = "https://github.com/o/r/issues/1")),
+        )
+    }
+
+    @Test
+    fun `Loop-535 an asked attempt of an issue with no URL names its issue and tracker`() {
+        assertEquals(
+            "t-1  asked  needs_info  3s  the agent asked a question in issue t-1 of the files tracker, " +
+                "answer it there, then move the issue back to an active state",
+            lines(attempt("needs_info", handedOff = true, movedTo = "needs_info")).first(),
+        )
+    }
+
+    @Test
+    fun `Loop-535 the totals count each kind with an asked attempt`() {
+        assertEquals(
+            "4 attempts, 1 succeeded, 1 with no handoff, 1 asked a question, 1 failed.",
+            lines(
+                attempt("todo", outcome = AttemptOutcome.Failed, exitReason = null),
+                attempt("todo"),
+                attempt("review", handedOff = true, movedTo = "review"),
+                attempt("todo", handedOff = true, movedTo = "Needs_Info"),
+            ).dropLast(1).last(),
         )
     }
 

@@ -10,6 +10,18 @@ import loop.core.trackers.TrackersConfig
 /** Loop-512: the `--once` summary's word for an attempt that ended cleanly with no handoff. */
 internal const val NO_HANDOFF = "no handoff"
 
+/** Loop-535: the `--once` summary's word for an attempt that ended with a question, a move to `needs_info`. */
+internal const val ASKED = "asked"
+
+/** Loop-535: what the owner does once they answered a question, the end of an asked line in `--once` and `loop status`. */
+internal const val AFTER_ANSWER = "answer it there, then move the issue back to an active state"
+
+/** The state an agent moves its issue to when it asks a question. */
+private const val NEEDS_INFO = "needs_info"
+
+/** The `nativeRef` key of the issue's web address, as a tracker like GitHub's sets it. */
+internal const val ISSUE_URL = "url"
+
 /** The exit reasons of an attempt that waits for a human, as spec-core's internal `ExitReason` writes them. */
 private const val WAITING_APPROVAL = "waiting_approval"
 private const val WAITING_ASK = "waiting_ask"
@@ -20,6 +32,8 @@ private const val WAITING_ASK = "waiting_ask"
  *
  * Loop-512: an attempt that ended cleanly with no handoff is not counted as succeeded. Its line says that no result was
  * handed off and what Loop does next, read from [parked], the ids of the parked issues (null when they could not be read).
+ * Loop-535: an attempt that moved its issue to `needs_info` asked a question. It is not counted as succeeded either, and
+ * its line says where the question is and what to do once it is answered.
  */
 internal fun onceSummaryLines(
     result: TickResult,
@@ -39,23 +53,28 @@ internal fun onceSummaryLines(
         return lines
     }
     var noHandoff = 0
+    var asked = 0
     attempts.forEach { attempt ->
         val state = attempt.issueState?.let(redact) ?: "unknown"
         val duration = "${attempt.duration.inWholeSeconds}s"
         val identifier = redact(attempt.issueIdentifier)
         lines +=
-            if (endedWithNoHandoff(attempt, trackers)) {
+            if (askedQuestion(attempt)) {
+                asked++
+                "$identifier  $ASKED  $state  $duration  the agent asked a question ${questionAt(attempt, trackers, redact)}, $AFTER_ANSWER"
+            } else if (endedWithNoHandoff(attempt, trackers)) {
                 noHandoff++
                 "$identifier  $NO_HANDOFF  $state  $duration  ${noHandoffNext(attempt, parked)}"
             } else {
                 "$identifier  ${attempt.outcome.name.lowercase()}  $state  $duration"
             }
     }
-    val succeeded = attempts.count { it.outcome == AttemptOutcome.Succeeded } - noHandoff
+    val succeeded = attempts.count { it.outcome == AttemptOutcome.Succeeded } - noHandoff - asked
     val failed = attempts.count { it.outcome == AttemptOutcome.Failed }
     val noun = if (attempts.size == 1) "attempt" else "attempts"
     val withNoHandoff = if (noHandoff == 0) "" else " $noHandoff with $NO_HANDOFF,"
-    lines += "${attempts.size} $noun, $succeeded succeeded,$withNoHandoff $failed failed."
+    val withAsked = if (asked == 0) "" else " $asked asked a question,"
+    lines += "${attempts.size} $noun, $succeeded succeeded,$withNoHandoff$withAsked $failed failed."
     lines += nextLines(attempts, trackers, workflow, redact)
     return lines
 }
@@ -99,6 +118,27 @@ private fun endedWithNoHandoff(
     val state = attempt.refreshedIssue?.state ?: attempt.issueState ?: return false
     val own = trackers.entryOf(attempt.dispatchedIssue.id)
     return own.isActive(state) && !own.isTerminal(state)
+}
+
+/**
+ * Loop-535: true when [attempt] ended by moving its issue to `needs_info`, a question for a human. On a label tracker
+ * like GitHub's the issue still reads `open` then, so the move is read, not the state.
+ */
+private fun askedQuestion(attempt: AttemptSummary): Boolean =
+    attempt.outcome == AttemptOutcome.Succeeded &&
+        attempt.handedOff &&
+        attempt.movedTo?.trim()?.lowercase() == NEEDS_INFO
+
+/** Where the question of an asked attempt is: the issue's URL when its tracker gives one, else the issue in its tracker. */
+private fun questionAt(
+    attempt: AttemptSummary,
+    trackers: TrackersConfig,
+    redact: (String) -> String,
+): String {
+    val issue = attempt.dispatchedIssue
+    val url = (attempt.refreshedIssue ?: issue).nativeRef?.get(ISSUE_URL) ?: issue.nativeRef?.get(ISSUE_URL)
+    if (url != null) return "at ${redact(url)}"
+    return "in issue ${redact(attempt.issueIdentifier)} of the ${trackers.entryOf(issue.id).kind} tracker"
 }
 
 /** What Loop does next with an attempt that ended with no handoff, as the end of its summary line. */
