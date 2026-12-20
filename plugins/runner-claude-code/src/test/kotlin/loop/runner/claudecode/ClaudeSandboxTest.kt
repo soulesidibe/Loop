@@ -131,7 +131,7 @@ class ClaudeSandboxTest {
         assertEquals(process.temp.resolve("tmp").toString(), env["TMPDIR"])
         assertEquals("1", env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
         assertEquals(ownerHome.resolve(".gradle").toString(), env["GRADLE_USER_HOME"])
-        assertEquals(ownerHome.resolve(".gitconfig").toString(), env["GIT_CONFIG_GLOBAL"])
+        assertEquals(home.gitConfig.toString(), env["GIT_CONFIG_GLOBAL"], "Loop-534: the agent's own git config")
         assertTrue("--strict-mcp-config" in claude.record.resolve("argv").readLines(), "strict MCP config in the sandbox")
         assertEquals(
             workspace,
@@ -877,5 +877,89 @@ class ClaudeSandboxTest {
             listOf("settings.json", "mcp.json"),
             reviewerProcess.files.filterNot { it.startsWith(reviewerProcess.temp) }.map { it.fileName.toString() },
         )
+    }
+
+    /** The agent env [box] gives a process of the issue for the agent env [base]. */
+    private fun agentEnv(
+        box: ClaudeSandbox,
+        base: Map<String, String> = emptyMap(),
+    ): Map<String, String> = box.environment(context(), base, box.issueSession(context()))
+
+    private fun box(sandbox: RunnerSandbox = FakeRunnerSandbox(loopHome)) =
+        ClaudeSandbox(sandbox, host, { Result.success(Unit) }, root.resolve("tmp-git").createDirectories())
+
+    @Test
+    fun `Loop-534 the agent's git config holds only the owner's user name and email, read from the owner's global config`() {
+        ownerHome.resolve(".gitconfig").writeText(
+            "[user]\n\tname = Ada \\\"The\\\" Owner\n\temail = ada@example.com\n" +
+                "[alias]\n\tco = checkout\n[credential]\n\thelper = osxkeychain\n[include]\n\tpath = more.gitconfig\n",
+        )
+        ownerHome.resolve("more.gitconfig").writeText("[core]\n\tpager = less\n")
+
+        val env = agentEnv(box())
+
+        assertEquals(home.gitConfig.toString(), env["GIT_CONFIG_GLOBAL"])
+        assertEquals("[user]\n\tname = \"Ada \\\"The\\\" Owner\"\n\temail = \"ada@example.com\"\n", home.gitConfig.readText())
+        assertEquals("Ada \"The\" Owner", gitGet(home.gitConfig, "user.name"), "git reads the name back as the owner wrote it")
+        assertEquals("ada@example.com", gitGet(home.gitConfig, "user.email"))
+    }
+
+    @Test
+    fun `Loop-534 an identity in an include of the owner's config is read too`() {
+        ownerHome.resolve(".gitconfig").writeText("[include]\n\tpath = identity.gitconfig\n")
+        ownerHome.resolve("identity.gitconfig").writeText("[user]\n\tname = Included\n\temail = inc@example.com\n")
+
+        agentEnv(box())
+
+        assertEquals("[user]\n\tname = \"Included\"\n\temail = \"inc@example.com\"\n", home.gitConfig.readText())
+    }
+
+    @Test
+    fun `Loop-534 when the owner has neither name nor email the agent's git config holds none`() {
+        ownerHome.resolve(".gitconfig").writeText("[alias]\n\tco = checkout\n")
+
+        val env = agentEnv(box())
+
+        assertEquals(home.gitConfig.toString(), env["GIT_CONFIG_GLOBAL"])
+        assertEquals("", home.gitConfig.readText())
+    }
+
+    @Test
+    fun `Loop-534 a GIT_CONFIG_GLOBAL of the agent env is kept and Loop writes no git config`() {
+        val own = root.resolve("own.gitconfig")
+
+        val env = agentEnv(box(), mapOf("GIT_CONFIG_GLOBAL" to own.toString()))
+
+        assertEquals(own.toString(), env["GIT_CONFIG_GLOBAL"])
+        assertFalse(home.gitConfig.exists(), "no git config of Loop's")
+    }
+
+    @Test
+    fun `Loop-534 when sandbox read_home opens the owner's gitconfig the agent reads it and Loop writes no git config`() {
+        val opening = listOf(ownerHome.resolve(".gitconfig"), ownerHome)
+        opening.forEach { readHome ->
+            val env = agentEnv(box(FakeRunnerSandbox(loopHome, readHome = listOf(readHome))))
+
+            assertEquals(ownerHome.resolve(".gitconfig").toString(), env["GIT_CONFIG_GLOBAL"], "read_home lists $readHome")
+            assertFalse(home.gitConfig.exists(), "no git config of Loop's when read_home lists $readHome")
+        }
+    }
+
+    /** The value of [key] in the git config [file], as git reads it. */
+    private fun gitGet(
+        file: Path,
+        key: String,
+    ): String {
+        val process =
+            ProcessBuilder("git", "config", "--file", file.toString(), "--get", key)
+                .redirectErrorStream(true)
+                .apply {
+                    environment()["HOME"] = ownerHome.toString()
+                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                    environment()["GIT_CONFIG_NOSYSTEM"] = "1"
+                }.start()
+        val out = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), out)
+        return out.trimEnd('\n')
     }
 }

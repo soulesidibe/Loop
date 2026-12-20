@@ -321,6 +321,12 @@ public interface RunnerSandbox {
      * cannot be built.
      */
     public fun agentHome(needs: SandboxNeeds): SandboxProfile
+
+    /**
+     * Whether the agent's profile reads [path] of the home folder because the workflow opens it, `sandbox.read_home`
+     * listing it or a folder above it (Loop-534: `~/.gitconfig`). False by default: the home folder stays closed.
+     */
+    public fun readsHome(path: Path): Boolean = false
 }
 
 /**

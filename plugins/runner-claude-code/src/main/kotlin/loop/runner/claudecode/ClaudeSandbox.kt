@@ -45,9 +45,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * became a link ([agent], [reviewer]).
  *
  * The tool homes (the question left open by the spec): Claude Code's Bash tool inherits its `HOME`, the agent home, so a
- * tool call's `~` is the agent home. Gradle and git still use the owner's: `GRADLE_USER_HOME` is the owner's `~/.gradle`
- * and `GIT_CONFIG_GLOBAL` the owner's `~/.gitconfig`, unless the agent's environment sets them. Whether the profile reads
- * them is the workflow's `sandbox:` block's call, like any path of the home folder.
+ * tool call's `~` is the agent home. Gradle still uses the owner's: `GRADLE_USER_HOME` is the owner's `~/.gradle` unless
+ * the agent's environment sets it, and whether the profile reads it is the workflow's `sandbox:` block's call, like any
+ * path of the home folder. Git gets a config of the agent's own (Loop-534): `GIT_CONFIG_GLOBAL` is the agent home's
+ * `.gitconfig`, which holds only the owner's `user.name` and `user.email` ([AgentGitConfig]), unless the agent's
+ * environment sets it or `sandbox.read_home` opens the owner's `~/.gitconfig`, which git then reads as before. Git stops
+ * on a global config it cannot read, so without this every git command of the agent failed in a closed home folder.
  */
 class ClaudeSandbox(
     private val runnerSandbox: RunnerSandbox,
@@ -56,7 +59,11 @@ class ClaudeSandbox(
     prepareHome: ((ClaudeAgentHome) -> Result<Unit>)? = null,
     /** Where the issues' folders go, the host's temporary folder. */
     private val tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    /** The owner's git name and email, read host side before each process; by default from the owner's global config. */
+    ownerGit: (() -> AgentGitConfig)? = null,
 ) {
+    private val ownerGit: () -> AgentGitConfig = ownerGit ?: { AgentGitConfig.owner(hostEnv) }
+
     val home: ClaudeAgentHome = ClaudeAgentHome.of(runnerSandbox.loopHome)
 
     private val prepareHome: (ClaudeAgentHome) -> Result<Unit> = prepareHome ?: { unlockHome(it, runnerSandbox, hostEnv) }
@@ -156,8 +163,8 @@ class ClaudeSandbox(
      * The environment of a Claude Code process of [ctx], from the agent environment [base]: the agent home's `HOME`, the
      * [session]'s config folder as `CLAUDE_CONFIG_DIR` and the login of the sign in ([ClaudeAgentHome.environment]), its
      * temporary folder as `CLAUDE_CODE_TMPDIR` (without it the Bash tool fails before it starts), auto memory off, since
-     * `projects/<project>/memory` would be loaded as instructions by the next session, and the owner's Gradle and git
-     * homes, then what the host's sandbox adds ([RunnerSandbox.environment]), `TMPDIR` among it. [ctx] is null for the
+     * `projects/<project>/memory` would be loaded as instructions by the next session, the owner's Gradle home and the
+     * git config of [gitConfig], then what the host's sandbox adds ([RunnerSandbox.environment]), `TMPDIR` among it. [ctx] is null for the
      * reviewer, whose environment the sandbox does not change further.
      */
     fun environment(
@@ -169,13 +176,28 @@ class ClaudeSandbox(
         val tools =
             listOfNotNull(
                 owner?.let { GRADLE_USER_HOME to (base[GRADLE_USER_HOME] ?: it.resolve(".gradle").toString()) },
-                owner?.let { GIT_CONFIG_GLOBAL to (base[GIT_CONFIG_GLOBAL] ?: it.resolve(".gitconfig").toString()) },
+                GIT_CONFIG_GLOBAL to gitConfig(base, owner),
             ).toMap()
         val temp = session.temp.toString()
         val env =
             base + tools + home.environment(session.config) +
                 mapOf(TMPDIR to temp, CLAUDE_CODE_TMPDIR to temp, AUTO_MEMORY_OFF to "1")
         return ctx?.let { runnerSandbox.environment(it, env, session.temp) } ?: env
+    }
+
+    /**
+     * The `GIT_CONFIG_GLOBAL` of a process with the agent env [base] (Loop-534): the one of [base] when it sets one, the
+     * owner's `~/.gitconfig` under [owner] when `sandbox.read_home` opens it, else the agent's own git config
+     * ([ClaudeAgentHome.gitConfig]), rewritten first with the owner's name and email ([ownerGit]) and nothing else.
+     */
+    private fun gitConfig(
+        base: Map<String, String>,
+        owner: Path?,
+    ): String {
+        base[GIT_CONFIG_GLOBAL]?.let { return it }
+        owner?.resolve(GIT_CONFIG_FILE)?.takeIf(runnerSandbox::readsHome)?.let { return it.toString() }
+        home.writeGitConfig(ownerGit())
+        return home.gitConfig.toString()
     }
 
     /**
@@ -242,6 +264,7 @@ class ClaudeSandbox(
         const val GRADLE_USER_HOME = "GRADLE_USER_HOME"
         const val GIT_CONFIG_GLOBAL = "GIT_CONFIG_GLOBAL"
         private const val HOME_ENV = "HOME"
+        private const val GIT_CONFIG_FILE = ".gitconfig"
         private const val TMPDIR = "TMPDIR"
         private const val TEMP = "tmp"
         private const val CONFIG = "config"
