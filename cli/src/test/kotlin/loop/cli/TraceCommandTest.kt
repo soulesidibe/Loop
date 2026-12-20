@@ -281,6 +281,23 @@ class TraceCommandTest {
     }
 
     @Test
+    fun `Loop-537 an extra tracker's issue the store lacks says only the store was searched, and why`() {
+        withExtraTracker()
+        fixture.issue("t-1")
+        seedAttemptOf("local:t-1")
+
+        val result = fixture.inProcess("trace", "local:t-9", cwd = fixture.projectDir)
+
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            "No attempt recorded for \"local:t-9\" in project ${fixture.projectId()}, read as an issue id or as an issue identifier. " +
+                "Only the store was searched, not the tracker: loop trace reads only the primary tracker, default.",
+            result.stdout.trim(),
+        )
+        assertEquals("", result.stderr.trim(), result.toString())
+    }
+
+    @Test
     fun `m4-47 a namespaced id whose tracker is not in the registry is refused with exit 2, naming the tracker`() {
         fixture.issue("t-1")
         seedAttemptOf("default:t-1")
