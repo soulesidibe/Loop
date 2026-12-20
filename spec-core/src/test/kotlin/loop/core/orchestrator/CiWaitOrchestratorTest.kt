@@ -1218,6 +1218,36 @@ class CiWaitOrchestratorTest {
             assertTrue(setup.remote.listed.none { it == second }, "a demoted wait is not polled")
         }
 
+    @Test
+    fun `Loop-560 at startup a merge wait behind the head sent back after the read is kept, never requeued`() =
+        runTest {
+            val setup = Setup(identifiers = listOf("t-1", "t-2"))
+            val second = secondWorktree()
+            val base = git(project, "rev-parse", "main")
+            val pushedAt = FIXED_NOW + 5.seconds
+            val head = mergeWait("t-1", 7, setup.verified, FIXED_NOW).checked(base, setup.verified).waitingForCi(pushedAt)
+            val behind = mergeWait("t-2", 8, second, FIXED_NOW + 1.seconds).checked(base, second)
+            setup.store(behind, head)
+            setup.remote.pulls["loop/t-1"] = PullRequest(7, "https://github.com/acme/widgets/pull/7", created = false)
+            setup.remote.answers += pending
+            // A loop send-back in another process, committed after the first read of the waits and before the requeue.
+            setup.waiting.afterRead = { read ->
+                if (read == 1) {
+                    val key = behind.projectId.value to behind.issueId
+                    setup.waiting.records[key] = behind.toRecord().sentBack("soule", "Hold the merge.", FIXED_NOW)
+                }
+            }
+            val orchestrator = orchestrator(setup.tracker, setup.remote, setup.waiting, setup.sink)
+
+            tick(orchestrator)
+
+            assertTrue(
+                setup.waiting.history.none { it.issueId == behind.issueId && it.reason == WaitReason.Merge },
+                "the send back is never written over by a merge wait",
+            )
+            assertTrue(setup.sink.events.none { it.kind == "merge_requeued" })
+        }
+
     /**
      * bl-175: t-1 at the head and t-2 behind it, both approved merge waits in phase `check` with their pull requests
      * open, the Actions listing answering [answers] in turn. Returns the orchestrator.

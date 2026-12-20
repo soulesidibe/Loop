@@ -653,8 +653,10 @@ class Orchestrator(
             reactionsBefore = reactionsBefore,
             record = ::recordWaitEvent,
             sendBack = { wait, issue, findings ->
-                endWaiting(wait)
-                retries.onReaction(issue, wait.attemptId, effective).also { if (it) verifyFindings[wait.issueId] = findings }
+                // Loop-560: a loop send-back that landed since is kept, its reason the next attempt's, and no retry starts.
+                val ended = if (wait is Wait.Merge) endMergeWaiting(wait) else true.also { endWaiting(wait) }
+                ended &&
+                    retries.onReaction(issue, wait.attemptId, effective).also { if (it) verifyFindings[wait.issueId] = findings }
             },
             contextOf = ::waitContext,
             log = log,
@@ -920,6 +922,12 @@ class Orchestrator(
 
     /** op-12: the anchors of the waits (op-01, op-03) GitHub took and the store did not record, recorded again on each tick. */
     private val unrecordedAnchors = UnrecordedAnchors()
+
+    /**
+     * Loop-560: the comments the comment channel read on merge waits and took as no send back, by issue and comment id,
+     * so the reader reads each of them once per run, see [CommentApprovals.readMerge].
+     */
+    private val seenOnMerge = mutableSetOf<ReaderJobs.Key>()
 
     /** op-11: the comment threads this tick read, by issue id, so each is fetched at most once per tick. */
     private val tickThreads = mutableMapOf<String, CommentThread>()
@@ -5385,6 +5393,22 @@ class Orchestrator(
     }
 
     /**
+     * Ends the merge [wait] as [endWaiting] does, but only while the store still holds it as a merge wait of the same
+     * attempt (Loop-560, [Waits.endMerge]). False when a `loop send-back` turned it into a sent back approval wait since
+     * the tick read it: that wait is kept, so the next attempt gets the owner's reason. A failure is logged and counts as
+     * ended, as for [endWaiting].
+     */
+    private suspend fun endMergeWaiting(wait: Wait.Merge): Boolean {
+        val ended =
+            waits.endMerge(wait).getOrElse { error ->
+                log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(wait), reason = error.describe())
+                true
+            }
+        attemptEnded.trySend(Unit)
+        return ended
+    }
+
+    /**
      * Runs one write of the waits for [wait] (m2-04). A failure is logged at warn and never stops anything:
      * the wait in memory decides for this process. A row left behind is checked again by the next start.
      */
@@ -5435,13 +5459,26 @@ class Orchestrator(
      * bl-172: at startup, the merge waits behind the head of the queue found in phase `ci` or `merge`, which a Loop that
      * delivered several pull requests at once may have left, go back to phase `check` at their round, as a new round
      * does, so only the head holds the queue. Each records `merge_requeued` naming the head. A wait that cannot be
-     * written is logged and stays as it is: [syncMerges] never advances it while it is behind the head.
+     * written is logged and stays as it is: [syncMerges] never advances it while it is behind the head. Loop-560: the
+     * write goes through [Waits.replaceMerge], so a wait a `loop send-back` changed since the read is kept as it is.
      */
     private suspend fun requeueBehindHead() {
         val queue = MergeQueue.of(waits.current())
         val head = queue.firstOrNull() ?: return
         for (wait in queue.drop(1).filter { it.phase != MergePhase.Check }) {
-            if (!storeWait(wait.again(wait.round), waitContext(wait))) continue
+            // Loop-560: written only while the store still holds the merge wait, so a send back since is never written over.
+            val written =
+                waits.replaceMerge(wait.again(wait.round)).getOrElse { error ->
+                    log.log(
+                        LogLevel.WARN,
+                        WAITING,
+                        LogOutcome.FAILED,
+                        waitContext(wait),
+                        reason = redactor.redact(error.describe()).take(REASON_MAX),
+                    )
+                    false
+                }
+            if (!written) continue
             val phase = if (wait.phase == MergePhase.Ci) WaitKeys.PHASE_CI else WaitKeys.PHASE_MERGE
             recordWaitEvent(
                 wait,
@@ -5591,7 +5628,15 @@ class Orchestrator(
         // tick's merge waits run.
         resumeOnDecision(approvals)
         // Loop-469: a wait that ended or was decided since leaves no reader session behind.
-        readerJobs.retainOnly(approvals.filter { !it.approved && !it.sentBack }.mapTo(mutableSetOf()) { it.issueId })
+        // Loop-560: a merge wait whose merge is not called reads its comments too.
+        val reading =
+            approvals.filter { !it.approved && !it.sentBack }.map { it.issueId } +
+                waits
+                    .current(WaitReason.Merge)
+                    .filterIsInstance<Wait.Merge>()
+                    .filter { !it.mergeCalled }
+                    .map { it.issueId }
+        readerJobs.retainOnly(reading.toSet())
         val standing = standings(approvals, candidates)
         val delivered = mutableSetOf<String>()
         for (wait in approvals) {
@@ -5792,53 +5837,7 @@ class Orchestrator(
         val channel = workflow.config.channel
         if (!channel.comments) return
         val thread = tickThread(wait.issueId) ?: return
-        val warn = { approval: Wait.Approval, reason: String ->
-            log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(approval), reason = redactor.redact(reason).take(REASON_MAX))
-        }
-        // Loop-469: the reader is built only when a session starts. One that cannot be built, its sandbox for one, fails
-        // that session, which backs off as any failure does.
-        val session: suspend (Wait.Approval, String) -> Result<ApprovalReading.Decision> = { approval, text ->
-            val reviewer = commentReaderFor(workflow, channel.reader)
-            if (reviewer == null) {
-                Result.failure(IllegalStateException(NO_READER))
-            } else {
-                val reader =
-                    CommentReader(reviewer, channel.reader, workflow.workspaceRoot, clock = clock) { started, answer ->
-                        writeReaderSpend(approval, issue, workflow, channel.reader, started, answer)
-                    }
-                // op-11: the reader is a process of its own, run on io; it touches no wait.
-                withContext(io) { reader.read(approval.identifier, approval.issueId, approval.attemptId, text) }.map { it.decision }
-            }
-        }
-        val approvals =
-            CommentApprovals(
-                waits = waits,
-                clock = clock,
-                record = { approval, definition, data -> recordedWaitEvent(approval, definition, data) },
-                post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
-                redact = redactor::redact,
-                // Loop-469: in the background of the run, one job per comment, after the spend budgets, with a backoff.
-                read = { approval, comment, text ->
-                    readerJobs.decision(
-                        ReaderJobs.Key(approval.issueId, comment.id),
-                        readerScope,
-                        budget = { ReviewerBudget(spendReading).passed(workflow, approval.issueId) },
-                    ) {
-                        try {
-                            session(approval, text)
-                        } finally {
-                            // A session done in the background wakes the run, so its decision is taken without a poll.
-                            if (readerScope != null) attemptEnded.trySend(Unit)
-                        }
-                    }
-                },
-                // op-11: under delivery.pull_request.merge the approval names on_delivered.move_to, as loop approve does.
-                to = { approval -> mergeMoveTo(workflow, approval, issue) ?: approval.to.orEmpty() },
-                warn = warn,
-                approvers = channel.approvers.takeIf { thread.postsAsBot },
-                replies = unsentReplies,
-                unrecorded = unrecordedAnchors,
-            )
+        val approvals = commentApprovals(workflow, issue, thread.postsAsBot)
         if (wait.anchor == null) {
             approvals.anchor(wait, thread)
             return
@@ -5857,6 +5856,98 @@ class Orchestrator(
                 else -> return
             }
         log.log(LogLevel.INFO, WAITING, LogOutcome.RELEASED, waitContext(decided), mapOf("wait_reason" to decided.reason.wire), outcome)
+    }
+
+    /**
+     * Loop-560: the comment channel of the merge wait [wait] of the active [issue] whose merge Loop has not called, when
+     * `channel.comments` is on and the wait kept the anchor of its approval wait: the comments after it on the issue and
+     * in the pull request's conversation are read for a send back only, see [CommentApprovals.readMerge], also while its
+     * merge work runs. A send back the channel takes holds in the store as after `loop send-back`: the merge work stops
+     * before the merge call, and the issue dispatches again with the reason once it ended.
+     */
+    private suspend fun readMergeComments(
+        wait: Wait.Merge,
+        issue: Issue,
+    ) {
+        val workflow = effective
+        val channel = workflow.config.channel
+        if (!channel.comments || wait.mergeCalled || wait.anchor == null) return
+        val thread = tickThread(wait.issueId) ?: return
+        val pullRequest = wait.pullRequest?.let { executorFor(workflow).pullRequestThread(it) }?.let { OnceThread(it, io) }
+        val claimed: suspend (ThreadComment, Boolean) -> RequestClaim = { comment, onIssue ->
+            requestComments?.claims(projectId, wait.issueId, comment.text, comment.id, onIssue) ?: RequestClaim.None
+        }
+        val approvals = commentApprovals(workflow, issue, thread.postsAsBot)
+        val sent = approvals.readMerge(wait, thread, pullRequest, channel.approvers, claimed) as? Wait.Approval ?: return
+        if (!sent.sentBack) return
+        log.log(
+            LogLevel.INFO,
+            WAITING,
+            LogOutcome.RELEASED,
+            waitContext(sent),
+            mapOf("wait_reason" to WaitReason.Merge.wire),
+            "an approver sent the result back with a comment before its merge",
+        )
+    }
+
+    /**
+     * The comment channel of the waits of [issue] under [workflow] (op-03): the reader is `channel.reader`, run read only
+     * with no tool ([CommentReader]); a host with no reviewer for it reads nothing and warns. The approvers are mentioned
+     * in the anchors only when the thread [postsAsBot].
+     */
+    private fun commentApprovals(
+        workflow: WorkflowFile,
+        issue: Issue,
+        postsAsBot: Boolean,
+    ): CommentApprovals {
+        val channel = workflow.config.channel
+        val warn = { wait: Wait, reason: String ->
+            log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(wait), reason = redactor.redact(reason).take(REASON_MAX))
+        }
+        // Loop-469: the reader is built only when a session starts. One that cannot be built, its sandbox for one, fails
+        // that session, which backs off as any failure does.
+        val session: suspend (Wait, String) -> Result<ApprovalReading.Decision> = { approval, text ->
+            val reviewer = commentReaderFor(workflow, channel.reader)
+            if (reviewer == null) {
+                Result.failure(IllegalStateException(NO_READER))
+            } else {
+                val reader =
+                    CommentReader(reviewer, channel.reader, workflow.workspaceRoot, clock = clock) { started, answer ->
+                        writeReaderSpend(approval, issue, workflow, channel.reader, started, answer)
+                    }
+                // op-11: the reader is a process of its own, run on io; it touches no wait.
+                withContext(io) { reader.read(approval.identifier, approval.issueId, approval.attemptId, text) }.map { it.decision }
+            }
+        }
+        return CommentApprovals(
+            waits = waits,
+            clock = clock,
+            record = { approval, definition, data -> recordedWaitEvent(approval, definition, data) },
+            post = { _, text -> withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) } },
+            redact = redactor::redact,
+            // Loop-469: in the background of the run, one job per comment, after the spend budgets, with a backoff.
+            read = { approval, comment, text ->
+                readerJobs.decision(
+                    ReaderJobs.Key(approval.issueId, comment.id),
+                    readerScope,
+                    budget = { ReviewerBudget(spendReading).passed(workflow, approval.issueId) },
+                ) {
+                    try {
+                        session(approval, text)
+                    } finally {
+                        // A session done in the background wakes the run, so its decision is taken without a poll.
+                        if (readerScope != null) attemptEnded.trySend(Unit)
+                    }
+                }
+            },
+            // op-11: under delivery.pull_request.merge the approval names on_delivered.move_to, as loop approve does.
+            to = { approval -> mergeMoveTo(workflow, approval, issue) ?: approval.to.orEmpty() },
+            warn = warn,
+            approvers = channel.approvers.takeIf { postsAsBot },
+            replies = unsentReplies,
+            unrecorded = unrecordedAnchors,
+            seenOnMerge = seenOnMerge,
+        )
     }
 
     /**
@@ -5880,7 +5971,7 @@ class Orchestrator(
      * budgets and `loop report` read it like a reviewer's. A write that fails is logged at warn and changes nothing else.
      */
     private suspend fun writeReaderSpend(
-        wait: Wait.Approval,
+        wait: Wait,
         issue: Issue,
         workflow: WorkflowFile,
         model: String,
@@ -6215,6 +6306,12 @@ class Orchestrator(
         scope: CoroutineScope,
         candidates: List<Issue>,
     ): List<Deferred<Unit>> {
+        // op-03, Loop-560: a merge wait whose merge Loop has not called reads its approvers' send backs first, also while its
+        // merge work runs; one sent back leaves the queue at once.
+        for (wait in waits.current(WaitReason.Merge).filterIsInstance<Wait.Merge>()) {
+            if (wait.issueId in running) continue
+            candidates.firstOrNull { it.id == wait.issueId }?.let { readMergeComments(wait, it) }
+        }
         val mergeWaits = MergeQueue.of(waits.current(WaitReason.Merge))
         settledEarly.clear()
         // bl-182: a merge wait that ended since the last tick, by any path, leaves nothing in memory.
@@ -6419,27 +6516,6 @@ class Orchestrator(
         return FallbackAnchor.post(wait, text, OnceThread(thread, io), unrecordedAnchors, post, failed = { why ->
             recordWaitEvent(wait, CommentAnchorFailed, mapOf(Tracker.REASON to redactor.redact(why).take(REASON_MAX)))
         })
-    }
-
-    /**
-     * Writes [wait] to the store, its issue then waiting in memory for the wait's reason, written or not; a failure is
-     * logged. True when it was written.
-     */
-    private suspend fun storeWait(
-        wait: Wait,
-        context: LogContext,
-    ): Boolean {
-        val failure = waits.save(wait).exceptionOrNull()
-        failure?.let {
-            log.log(
-                LogLevel.WARN,
-                WAITING,
-                LogOutcome.FAILED,
-                context,
-                reason = redactor.redact(it.describe()).take(REASON_MAX),
-            )
-        }
-        return failure == null
     }
 
     /**

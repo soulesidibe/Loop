@@ -103,10 +103,12 @@ class Waits(
 
     /**
      * Keeps the issue of [wait] waiting in this process, for the wait's reason, without writing the store. An answered
-     * ask wait (m4-52) and a sent back approval wait (m4-32) let it go instead.
+     * ask wait (m4-52) and a sent back approval wait (m4-32) let it go instead, but for a sent back wait whose merge work
+     * still runs (Loop-560): its issue waits until that work stopped, so no attempt runs in the workspace meanwhile.
      */
     fun hold(wait: Wait) {
-        if ((wait is Wait.Ask && wait.answered) || (wait is Wait.Approval && wait.sentBack)) {
+        val sentBack = wait is Wait.Approval && wait.sentBack && wait.issueId !in checking
+        if ((wait is Wait.Ask && wait.answered) || sentBack) {
             held -= wait.issueId
             return
         }
@@ -204,6 +206,48 @@ class Waits(
         }
 
     /**
+     * Writes [replacement], a wait the merge path made of its merge wait, only while the store still holds a merge wait
+     * of the issue started by the same attempt (Loop-560), through the store's own [WaitingIssues.replaceMerge], one
+     * transaction in a store that has one. True when it was written, memory then following as after [save]. False when
+     * the store holds another wait, such as the sent back approval wait a `loop send-back` made of it since, or none: the
+     * stored wait is adopted as [replaceApproval] does on a loss, and the merge path stops. A failure changes nothing in
+     * the store, and memory follows the write as [save] does.
+     */
+    suspend fun replaceMerge(replacement: Wait): Result<Boolean> {
+        val written = guarded { store.replaceMerge(replacement.toRecord()) }
+        if (written.isFailure) {
+            hold(replacement)
+            return written.map { false }
+        }
+        val found = written.getOrThrow()?.let(Wait::of)
+        adopt(replacement.issueId, found)
+        return Result.success(found == replacement)
+    }
+
+    /**
+     * Ends the merge wait [read] only while the store still holds a merge wait of the issue started by the same attempt
+     * (Loop-560), through the store's own [WaitingIssues.endMerge], one transaction in a store that has one. True when it
+     * ended, or when the store holds no wait of the issue: the issue then goes, as after [end]. False when the store holds
+     * another wait, such as the sent back approval wait a `loop send-back` made of it since: that wait is kept and
+     * adopted, so the next attempt gets the owner's reason. A failure lets the issue go, as [end] does.
+     */
+    suspend fun endMerge(read: Wait.Merge): Result<Boolean> {
+        val ended = guarded { store.endMerge(read.toRecord()) }
+        if (ended.isFailure) {
+            held -= read.issueId
+            return ended.map { true }
+        }
+        val found = ended.getOrThrow()
+        if (found == null || found.holdsMergeOf(read.toRecord())) {
+            drop(read.issueId)
+            held -= read.issueId
+            return Result.success(true)
+        }
+        adopt(read.issueId, Wait.of(found))
+        return Result.success(false)
+    }
+
+    /**
      * Reads the store again for the approval wait [read] (bl-250), right before an external step of its delivery: true
      * while the store still holds it as it was read, approved and not sent back, whatever else Loop wrote to it. False
      * otherwise, the stored wait then adopted as [replaceApproval] does on a loss. A failed read changes nothing.
@@ -294,7 +338,8 @@ class Waits(
     ): Result<Decision> = decided(issueId) { store.answer(projectId, issueId, by, answer, at, comment) }
 
     /**
-     * Marks the approval wait of [issueId], approved or not, sent back by [by] at [at] with [reason] (m4-32), through the
+     * Marks the approval wait of [issueId], approved or not, or its merge wait whose merge was not called (Loop-560), which
+     * becomes an approval wait, sent back by [by] at [at] with [reason] (m4-32), through the
      * store's own [WaitingIssues.sendBack], one transaction in a store that has one, with [comment] read in the same
      * write (op-11). What the store did; [current] and memory follow it at once, so a sent back wait lets its issue go.
      */
@@ -337,9 +382,10 @@ class Waits(
         checking[issueId] = holdsSlot
     }
 
-    /** Counts the merge work of [issueId] as ended. */
+    /** Counts the merge work of [issueId] as ended, which lets go of its issue when its wait was sent back (Loop-560). */
     fun checkEnded(issueId: String) {
         checking -= issueId
+        sentBack(issueId)?.let(::hold)
     }
 
     private suspend fun <T> guarded(call: suspend () -> Result<T>): Result<T> =

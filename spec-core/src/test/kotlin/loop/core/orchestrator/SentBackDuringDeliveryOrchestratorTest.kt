@@ -277,6 +277,32 @@ class SentBackDuringDeliveryOrchestratorTest {
         }
 
     @Test
+    fun `Loop-560 a merge wait sent back before its merge is called dispatches with the reason and nothing merges`() =
+        runTest {
+            val run = Run(workflow(merging), this)
+            val approved = approvedWait()
+            run.waiting.records[key] =
+                approved.copy(
+                    reason = WaitReason.Merge,
+                    data =
+                        approved.data +
+                            mapOf(
+                                WaitKeys.PULL_REQUEST to "https://github.com/acme/widgets/pull/7",
+                                WaitKeys.PULL_REQUEST_NUMBER to "7",
+                                WaitKeys.PHASE to WaitKeys.PHASE_CHECK,
+                                WaitKeys.ROUND to "1",
+                            ),
+                )
+            run.waiting.sendBack()
+
+            run.tick(this)
+
+            run.assertDispatchedWithReason()
+            assertEquals(emptyList(), run.remote.merges, "nothing merges")
+            assertEquals(emptyList(), run.remote.pushes, "no merge check ran")
+        }
+
+    @Test
     fun `bl-250 pull request delivery under merge, a send back after the push starts no merge wait and nothing merges`() =
         runTest {
             val run = Run(workflow(merging), this)

@@ -246,7 +246,8 @@ sealed class Wait(
         /**
          * The `Waiting(merge)` of pull request [number] at [url] that follows this approved delivery (m2-26), since
          * [since]: every key of this wait, its approval included, plus the merge keys, phase `check`, round 1, with no
-         * candidate head (bl-174) and no merge called (bl-181).
+         * candidate head (bl-174) and no merge called (bl-181). Of the comment channel keys, only those the send back of
+         * a merge wait reads stay (Loop-560, [WaitKeys.MERGE_CHANNEL_KEYS]).
          */
         fun merging(
             number: Long,
@@ -257,9 +258,10 @@ sealed class Wait(
                 with(
                     reason = WaitReason.Merge,
                     since = since,
-                    // op-03: the comment channel of the approval ends with it, the merge wait reads no comment.
+                    // op-03: the comment channel of the approval ends with it. Loop-560: the merge wait keeps its anchor and the
+                    // comments read, so it reads the send backs written after them until its merge is called.
                     data =
-                        data - WaitKeys.CANDIDATE_KEYS - WaitKeys.MERGE_CALLED - WaitKeys.CHANNEL_KEYS +
+                        data - WaitKeys.CANDIDATE_KEYS - WaitKeys.MERGE_CALLED - (WaitKeys.CHANNEL_KEYS - WaitKeys.MERGE_CHANNEL_KEYS) +
                             mapOf(
                                 WaitKeys.PULL_REQUEST to url,
                                 WaitKeys.PULL_REQUEST_NUMBER to number.toString(),

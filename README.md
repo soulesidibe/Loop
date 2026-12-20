@@ -371,7 +371,7 @@ For more:
 | `loop approve <issue>` | Approve delivery of a verified result waiting for approval, or pass `--request=<id>` to approve an agent's mid-run approval request. |
 | `loop deny <issue> --request=<id> [reason]` | Deny an agent's mid-run approval request, with an optional reason shown to the agent. |
 | `loop answer <issue> <answer>` | Answer a question from an issue waiting for human input. |
-| `loop send-back <issue> --reason=<text>` | Send back an issue waiting for approval with feedback for the next attempt. |
+| `loop send-back <issue> --reason=<text>` | Send back an issue waiting for approval, or waiting for its merge until Loop calls the merge, with feedback for the next attempt. To hold a queued merge, you can also remove a required label from the issue. |
 | `loop resume <issue>` | Make a parked issue dispatchable again. `--accept-commands=<digest>` accepts changed acceptance commands. |
 
 ### Inspection and reporting

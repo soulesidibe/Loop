@@ -86,9 +86,10 @@ object WaitKeys {
     /**
      * The data key set to `true` right before Loop calls the merge of the pull request in phase [PHASE_MERGE] (bl-181),
      * so a pull request found merged afterwards, after a stop or a failed move, is Loop's own merge, and one found merged
-     * without it is a human merge. Dropped by every new round of the merge check.
+     * without it is a human merge. Dropped by every new round of the merge check. Once set, `loop send-back` no longer
+     * takes the wait (Loop-560).
      */
-    const val MERGE_CALLED: String = "merge_called"
+    const val MERGE_CALLED: String = WaitingIssue.MERGE_CALLED
 
     /** The data key of the time the merged head was pushed for the CI wait, phase [PHASE_CI] (m3-15). */
     const val CI_STARTED_AT: String = "ci_started_at"
@@ -176,6 +177,12 @@ object WaitKeys {
      */
     internal val CHANNEL_KEYS: Set<String> =
         setOf(ANCHOR_ID, ANCHOR_AT, ANCHOR_FAILED, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS, ANCHOR_REASON, ANCHOR_KEY, ANCHOR_TEXT)
+
+    /**
+     * The [CHANNEL_KEYS] a merge wait keeps from its approval wait (Loop-560): the anchor and the comments read and
+     * posted, so the comment channel reads the send backs written after them until the merge is called.
+     */
+    internal val MERGE_CHANNEL_KEYS: Set<String> = setOf(ANCHOR_ID, ANCHOR_AT, COMMENTS_READ, COMMENTS_IGNORED, OWN_COMMENTS)
 
     /** The merge check runs: fetch the base, merge it, run the checks again (m2-26). */
     const val PHASE_CHECK: String = "check"

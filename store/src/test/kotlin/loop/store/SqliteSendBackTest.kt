@@ -17,7 +17,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
-/** m4-32: `loop send-back` marks a `Waiting(approval)` row sent back in the store, approved or not, and only that kind of row. */
+/**
+ * m4-32: `loop send-back` marks a `Waiting(approval)` row sent back in the store, approved or not. Loop-560: a
+ * `Waiting(merge)` row whose merge was not called becomes a sent back `Waiting(approval)` row in the same write.
+ */
 class SqliteSendBackTest {
     @TempDir
     lateinit var tmp: Path
@@ -73,6 +76,70 @@ class SqliteSendBackTest {
                 store.startWaiting(ask).getOrThrow()
                 assertEquals(ask, store.sendBack(project, "1", by = "soule", reason = "No.", at = at).getOrThrow())
                 assertEquals(listOf(ask), store.waitingIssues(project).getOrThrow())
+            }
+        }
+
+    @Test
+    fun `Loop-560 a merge wait whose merge was not called is sent back as a sent back approval wait, one called is kept`() =
+        runTest {
+            val approval = mapOf(WaitingIssue.APPROVED_BY to "a", WaitingIssue.APPROVED_AT to "x")
+            val merge = waiting(WaitReason.Merge, mapOf("to" to "review", "phase" to "merge") + approval)
+            open().use { store ->
+                store.startWaiting(merge).getOrThrow()
+                val sent = store.sendBack(project, "1", by = "soule", reason = "Hold it.", at = at).getOrThrow()
+                assertEquals(
+                    merge.copy(
+                        reason = WaitReason.Approval,
+                        data = mapOf("to" to "review", "phase" to "merge") + WaitingIssue.sendBackData("soule", "Hold it.", at),
+                    ),
+                    sent,
+                )
+                assertEquals(listOf(sent), store.waitingIssues(project).getOrThrow())
+
+                val called = waiting(WaitReason.Merge, mapOf("to" to "review", WaitingIssue.MERGE_CALLED to "true"))
+                store.startWaiting(called).getOrThrow()
+                assertEquals(called, store.sendBack(project, "1", by = "soule", reason = "Too late.", at = at).getOrThrow())
+                assertEquals(listOf(called), store.waitingIssues(project).getOrThrow())
+            }
+        }
+
+    @Test
+    fun `Loop-560 a merge wait is replaced only while the store still holds a merge wait of the issue`() =
+        runTest {
+            val merge = waiting(WaitReason.Merge, mapOf("to" to "review", "phase" to "merge"))
+            val calling = merge.copy(data = merge.data + (WaitingIssue.MERGE_CALLED to "true"))
+            open().use { store ->
+                store.startWaiting(merge).getOrThrow()
+                assertEquals(calling, store.replaceMerge(calling).getOrThrow())
+                assertEquals(listOf(calling), store.waitingIssues(project).getOrThrow())
+
+                store.startWaiting(merge).getOrThrow()
+                val sent = store.sendBack(project, "1", by = "soule", reason = "Hold it.", at = at).getOrThrow()
+                assertEquals(sent, store.replaceMerge(calling).getOrThrow())
+                assertEquals(listOf(sent), store.waitingIssues(project).getOrThrow())
+
+                store.endWaiting(project, "1").getOrThrow()
+                assertNull(store.replaceMerge(calling).getOrThrow())
+                assertEquals(emptyList(), store.waitingIssues(project).getOrThrow())
+            }
+        }
+
+    @Test
+    fun `Loop-560 a merge wait is ended only while the store still holds a merge wait of the issue`() =
+        runTest {
+            val merge = waiting(WaitReason.Merge, mapOf("to" to "review", "phase" to "check"))
+            open().use { store ->
+                store.startWaiting(merge).getOrThrow()
+                assertEquals(merge, store.endMerge(merge).getOrThrow())
+                assertEquals(emptyList(), store.waitingIssues(project).getOrThrow())
+
+                store.startWaiting(merge).getOrThrow()
+                val sent = store.sendBack(project, "1", by = "soule", reason = "Hold it.", at = at).getOrThrow()
+                assertEquals(sent, store.endMerge(merge).getOrThrow())
+                assertEquals(listOf(sent), store.waitingIssues(project).getOrThrow(), "the send back is kept")
+
+                store.endWaiting(project, "1").getOrThrow()
+                assertNull(store.endMerge(merge).getOrThrow())
             }
         }
 

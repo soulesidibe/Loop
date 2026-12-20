@@ -395,7 +395,48 @@ class CommentApprovalOrchestratorTest {
             assertTrue(store.approval()!!.approved)
         }
 
+    @Test
+    fun `Loop-560 an approver's send back comment on a merge wait whose merge is not called sends it back before the merge`() =
+        runTest {
+            val merge =
+                Wait
+                    .approval(
+                        project,
+                        "id-t-1",
+                        "t-1",
+                        AttemptId("a0"),
+                        RunId("r0"),
+                        github,
+                        to = "review",
+                        fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
+                        pullRequest = PULL_REQUEST,
+                        state = "todo",
+                        approvedBy = "octocat",
+                        approvedAt = github,
+                    ).anchored(anchor)
+                    .merging(31, PULL_REQUEST, github)
+            val store = FakeWaitingIssues(merge.toRecord())
+            thread += ThreadComment("101", "octocat", github + 1.hours, github + 1.hours, "loop: rename the button first")
+            answer = Result.success(RiskReview("""{"decision": "send_back"}""", TOKENS, COST))
+            val runner = FakeRunner()
+            val template = "Work on {{ issue.identifier }}.{% if loop.verify_findings %}\nFindings: {{ loop.verify_findings }}{% endif %}"
+            val orchestrator = orchestrator(store, workflow().copy(promptTemplate = template), runner)
+
+            orchestrator.tick()
+
+            // The send back ended the merge wait before the queue ran, and the issue was dispatched with the reason.
+            assertEquals(1, requests.size)
+            assertTrue(store.records.isEmpty(), store.records.toString())
+            assertEquals("Work on t-1.\nFindings: Sent back by octocat: rename the button first", runner.calls.single().second)
+            assertTrue(
+                tracker.comments.any { it.second.text.contains("sent the result back with comment 101") },
+                tracker.comments.toString(),
+            )
+            assertTrue(logged.any { it.contains("sent the result back with a comment before its merge") }, logged.toString())
+        }
+
     private companion object {
+        const val PULL_REQUEST = "https://github.com/octocat/Hello-World/pull/31"
         val TOKENS = LedgerTokens(input = 900, output = 12, cacheRead = 0, cacheCreation = 0)
         const val COST = 0.0011
     }
