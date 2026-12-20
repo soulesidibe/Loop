@@ -12,7 +12,11 @@ public class FakeRunnerSandbox(
     override val loopHome: Path,
     denials: List<SandboxDenial> = emptyList(),
     override val userTemp: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    /** The paths of the home folder the workflow opens, `sandbox.read_home` ([RunnerSandbox.readsHome]). */
+    private val readHome: List<Path> = emptyList(),
 ) : RunnerSandbox {
+    override fun readsHome(path: Path): Boolean = readHome.any { path.startsWith(it) }
+
     override val sandbox: FakeSandbox = FakeSandbox(denials = denials)
 
     private val declared = CopyOnWriteArrayList<RunnerProcess>()

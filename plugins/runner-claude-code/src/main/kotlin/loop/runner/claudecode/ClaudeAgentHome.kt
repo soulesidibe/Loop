@@ -81,6 +81,12 @@ class ClaudeAgentHome(
     /** The user settings Loop writes, `settings.json`. */
     val settings: Path = configDir.resolve(SETTINGS)
 
+    /**
+     * The agent's own git config, `.gitconfig` (Loop-534): its `GIT_CONFIG_GLOBAL` unless the workflow opens the owner's
+     * or sets one ([AgentGitConfig]). Loop rewrites it before each process ([writeGitConfig]); no profile writes it.
+     */
+    val gitConfig: Path = this.root.resolve(GIT_CONFIG)
+
     /** The keychain folder, writable where the login is: `security` makes a lock file there. */
     val keychains: Path = agentKeychain.keychains
 
@@ -344,6 +350,16 @@ class ClaudeAgentHome(
     /** A folder of the agent home, made when missing, mode 0700. */
     private fun ownFolder(folder: Path) = AgentKeychain.ownFolder(folder)
 
+    /**
+     * Writes [config] as the agent's git config [gitConfig], the agent home made first when missing. Through a temporary
+     * file and a rename, so a process that runs git at the same time never reads half a file, and a link an agent could
+     * not have put there is replaced, never followed.
+     */
+    fun writeGitConfig(config: AgentGitConfig) {
+        ownFolder(root)
+        replace(gitConfig, config.text())
+    }
+
     /** Writes [text] to [file] through a temporary file beside it and a rename. */
     private fun replace(
         file: Path,
@@ -415,6 +431,7 @@ class ClaudeAgentHome(
         /** How many times an entry put back at a lock's name is removed again before the start refuses. */
         private const val ATTEMPTS = 3
         private const val CLAUDE_MD = "CLAUDE.md"
+        private const val GIT_CONFIG = ".gitconfig"
         private const val HASH_DIGITS = 8
 
         /** Loop's user settings: none, the attempt's own come with `--settings`. */
