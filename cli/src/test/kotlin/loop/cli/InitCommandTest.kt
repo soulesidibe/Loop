@@ -377,6 +377,67 @@ class InitCommandTest {
         assertLoads(MAC)
     }
 
+    /** The workflow written with [stdin] as the answers, runner then check, on a project with [buildFile] and no remote. */
+    private fun answered(
+        buildFile: String,
+        stdin: String,
+    ): String {
+        project.resolve(buildFile).writeText("{}\n")
+        if (!project.resolve(".git").isDirectory()) gitRepository()
+        val result = init("--force", stdin = stdin)
+        assertEquals(0, result.statusCode, result.output)
+        return written()
+    }
+
+    @Test
+    fun `Loop-544 typing the detected npm check gives the same workflow as Return`() {
+        val returned = answered("package.json", "\n\n")
+        val typed = answered("package.json", "\n  npm test  \n")
+
+        assertEquals(returned, typed)
+        assertContains(typed, "registry.npmjs.org:443")
+    }
+
+    @Test
+    fun `Loop-544 typing the detected Gradle check gives the same workflow as Return`() {
+        val returned = answered("build.gradle.kts", "\n\n")
+        val typed = answered("build.gradle.kts", "\n./gradlew build\n")
+
+        assertEquals(returned, typed)
+        assertContains(typed, "GRADLE_USER_HOME: ~/.gradle-loop")
+    }
+
+    @Test
+    fun `Loop-544 a typed npm variant keeps the npm network allow list`() {
+        val text = answered("package.json", "\nnpm run test\n")
+
+        assertContains(text, """- { type: command, run: "npm run test" }""")
+        assertContains(text, "      - registry.npmjs.org:443\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `Loop-544 a typed gradlew variant keeps the Gradle sandbox setup`() {
+        val returned = answered("build.gradle.kts", "\n\n")
+        val typed = answered("build.gradle.kts", "\n./gradlew check\n")
+
+        assertContains(typed, """- { type: command, run: "./gradlew check" }""")
+        assertEquals(returned.replace("./gradlew build", "./gradlew check"), typed)
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `Loop-544 an unrelated typed command gets no npm or Gradle sandbox setup`() {
+        val npm = answered("package.json", "\nmake check\n")
+        assertContains(npm, """- { type: command, run: "make check" }""")
+        assertFalse("registry.npmjs.org" in npm, npm)
+
+        val gradle = answered("build.gradle.kts", "\nmake check\n")
+        assertFalse("GRADLE_USER_HOME" in gradle, gradle)
+        assertFalse("repo.maven.apache.org" in gradle, gradle)
+        assertLoads(MAC)
+    }
+
     @Test
     fun `an answer that is not an option is asked again`() {
         gitRepository("git@github.com:acme/widgets.git")
