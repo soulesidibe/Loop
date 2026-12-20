@@ -298,11 +298,8 @@ class GradleDistributionsTest {
             assertEquals(GradleDistributions.Outcome.FAILED, fetch.outcome, linked)
             assertContains(assertNotNull(fetch.reason), "link", message = linked)
             assertEquals(emptyList(), download.calls, linked)
-            assertEquals(
-                emptyList(),
-                target.toFile().walk().filter { it.isFile }.toList(),
-                linked,
-            )
+            val written = target.toFile().walk().filter { it.isFile }
+            assertEquals(emptyList(), written.toList(), linked)
         }
     }
 

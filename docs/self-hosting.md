@@ -268,13 +268,19 @@ Only a value that starts with `~/` is resolved, so the Maven one needs the whole
 
 The Gradle wrapper cannot download its distribution in the sandbox. `services.gradle.org` redirects the download to GitHub hosts, and the allow list does not have them. Loop keeps the list narrow, because these hosts serve much more than Gradle. Since Loop-551, Loop fetches the distribution on the host, outside the sandbox.
 
-Loop does this when an attempt prepares its workspace, under a sandbox kind other than `none`, and only when `sandbox.env` sets `GRADLE_USER_HOME`. Loop never writes your own `~/.gradle`. Loop reads `distributionUrl` in `gradle/wrapper/gradle-wrapper.properties` of the workspace:
+Loop does this when an attempt prepares its workspace, under a sandbox kind other than `none`, and only when `sandbox.env` sets `GRADLE_USER_HOME` to an absolute path. Loop never writes your own `~/.gradle`. Loop reads `distributionUrl` in `gradle/wrapper/gradle-wrapper.properties` of the workspace:
 
-- Loop fetches only an `https` URL of `services.gradle.org`, and follows its redirects on the host. Loop leaves any other URL to the wrapper, and writes a log line.
+- Loop fetches only when `sandbox.network.allow` covers `services.gradle.org`, as `*.gradle.org` in Loop's own block does. Remove the host from the list to stop the fetch.
+- Loop fetches only an `https` URL of `services.gradle.org`, with no port, user name, query or fragment. Loop leaves any other URL to the wrapper, and writes a log line.
+- Loop follows the redirects on the host, at most 5, and only to `services.gradle.org`, `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`.
 - Loop puts the zip where the wrapper looks for it, under `wrapper/dists` of the Gradle home of `sandbox.env`. The wrapper then checks the zip and unzips it, with no network.
 - Loop checks the SHA-256 of the zip against `distributionSha256Sum`. When the properties do not give one, Loop uses `<distributionUrl>.sha256` from `services.gradle.org`.
-- On a mismatch or a download error, Loop deletes what it wrote and logs why. The attempt continues, and the wrapper tries the download itself.
+- On a mismatch or a download error, Loop deletes what it wrote and logs why. The attempt continues, and the wrapper tries the download itself. After a mismatch, the same `loop run` does not download that zip again.
 - Loop does not fetch a distribution that is already in the Gradle home.
+
+The sandboxed processes can write the workspace and the Gradle home, so Loop does not trust what they hold. Loop refuses a store path of the properties that is absolute or that goes out of the Gradle home. Loop also refuses a link on the path of the zip, and writes nothing through it. A download stops after 10 minutes or above 512 MB. Loop deletes a part file that a stopped `loop run` left, when the part file is older than 30 minutes.
+
+The fetch is a request of Loop itself, not of a sandboxed process. So it does not go through the proxy, it asks for no approval, and the audit records no `network_refused` for the GitHub hosts.
 
 `loop trace <identifier>` shows each fetch as a `gradle_distribution_fetch` event, with the URL, the outcome and the duration. See [the decisions](spec-decisions.md#the-gradle-distribution-fetched-on-the-host-fix-loop-551).
 
