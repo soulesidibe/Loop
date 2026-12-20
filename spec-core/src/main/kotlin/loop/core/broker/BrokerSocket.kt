@@ -524,10 +524,19 @@ class BrokerSocket private constructor(
          */
         fun removeStale(folder: Path): List<Path> = locked(folder) { sweep(folder) }
 
-        private fun sweep(folder: Path): List<Path> =
+        /** [removeStale] with [startOf] reading a process's start, a test seam. */
+        internal fun removeStale(
+            folder: Path,
+            startOf: (ProcessHandle) -> Long?,
+        ): List<Path> = locked(folder) { sweep(folder, startOf) }
+
+        private fun sweep(
+            folder: Path,
+            startOf: (ProcessHandle) -> Long? = ::startOf,
+        ): List<Path> =
             folder
                 .listDirectoryEntries("*$SUFFIX")
-                .filter { isSocket(it) && !alive(it) }
+                .filter { isSocket(it) && !alive(it, startOf) }
                 .filter { socket ->
                     runCatching {
                         Files.deleteIfExists(pidFile(socket))
@@ -540,9 +549,13 @@ class BrokerSocket private constructor(
         /**
          * True while the `loop run` of [socket] runs: its pid file names a live process, started when the pid file says
          * when it says it (a pid file written before Loop-160 holds the pid only), or, without a pid file, it answers a
-         * connect.
+         * connect. A live process whose start cannot be read, one outside a Seatbelt sandbox Loop runs in, whose
+         * `ProcessHandle.info()` throws `Operation not permitted`, counts as running: its socket stays.
          */
-        private fun alive(socket: Path): Boolean {
+        private fun alive(
+            socket: Path,
+            startOf: (ProcessHandle) -> Long?,
+        ): Boolean {
             val words =
                 try {
                     Files.readString(pidFile(socket)).trim().split(' ')
@@ -552,7 +565,14 @@ class BrokerSocket private constructor(
             val pid = words?.firstOrNull()?.toLongOrNull() ?: return listening(socket)
             val started = words.getOrNull(1)?.toLongOrNull()
             val process = ProcessHandle.of(pid).filter { it.isAlive }.orElse(null) ?: return false
-            return started == null || startOf(process)?.let { it == started } ?: true
+            if (started == null) return true
+            val start =
+                try {
+                    startOf(process)
+                } catch (e: RuntimeException) {
+                    null
+                }
+            return start?.let { it == started } ?: true
         }
 
         /** The start of [process] in epoch milliseconds, null when the platform cannot say. */
