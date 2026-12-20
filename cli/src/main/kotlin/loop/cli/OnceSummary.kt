@@ -4,6 +4,7 @@ import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.AttemptSummary
 import loop.core.orchestrator.LeftOut
 import loop.core.orchestrator.TickResult
+import loop.core.trackers.IssueIdDisplay
 import loop.core.trackers.TrackersConfig
 
 /** Loop-512: the `--once` summary's word for an attempt that ended cleanly with no handoff. */
@@ -24,6 +25,7 @@ internal fun onceSummaryLines(
     result: TickResult,
     trackers: TrackersConfig,
     parked: Set<String>?,
+    workflow: String? = null,
     redact: (String) -> String,
 ): List<String> {
     val attempts = result.attempts
@@ -54,7 +56,32 @@ internal fun onceSummaryLines(
     val noun = if (attempts.size == 1) "attempt" else "attempts"
     val withNoHandoff = if (noHandoff == 0) "" else " $noHandoff with $NO_HANDOFF,"
     lines += "${attempts.size} $noun, $succeeded succeeded,$withNoHandoff $failed failed."
+    lines += nextLines(attempts, trackers, workflow, redact)
     return lines
+}
+
+/**
+ * Loop-536: one `Next:` line per issue of [attempts], in the order of their first attempt, with the command to run on it:
+ * `loop approve` when its last attempt waits for approval, else `loop trace`. The issue is named as the commands read it,
+ * with its tracker id in a project with extra trackers, and the command carries `--workflow` when the run was given
+ * another [workflow] file than the default.
+ */
+private fun nextLines(
+    attempts: List<AttemptSummary>,
+    trackers: TrackersConfig,
+    workflow: String?,
+    redact: (String) -> String,
+): List<String> {
+    val ids = IssueIdDisplay.of(trackers)
+    val option = workflow?.let { " --workflow $it" }.orEmpty()
+    return attempts
+        .groupBy { it.dispatchedIssue.id }
+        .values
+        .map { ofIssue ->
+            val last = ofIssue.last()
+            val command = if (last.exitReason == WAITING_APPROVAL) "approve" else "trace"
+            redact("Next: loop $command ${ids.name(last.dispatchedIssue.id, last.issueIdentifier)}$option")
+        }
 }
 
 /**
