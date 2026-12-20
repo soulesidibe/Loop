@@ -2,18 +2,28 @@
 
 ## Reporting a vulnerability
 
-Please do not open a public issue for a security problem. Report it privately through GitHub's private vulnerability reporting: the **Security** tab of this repository, then **Report a vulnerability**.
+Please do not open a public issue for a security problem. Report it privately with GitHub's private vulnerability reporting. Open the **Security** tab of this repository, then select **Report a vulnerability**.
 
-Include what you found, how to reproduce it, and the impact you expect. You will get an answer as soon as possible. Loop is maintained by one person, so there is no fixed response time.
+Include what you found, how to reproduce it, and the impact you expect. You will get an answer as soon as possible. One person maintains Loop, so there is no fixed response time.
 
 ## Scope
 
-Loop runs coding agents unattended on your machine. Security boundaries depend on the workflow's `sandbox:` configuration. These are known limits, not vulnerabilities:
+Loop runs coding agents unattended on your machine. The security boundaries depend on the `sandbox:` configuration of the workflow. These are known limits, not vulnerabilities:
 
-- Under `sandbox.kind: none` (the opt-out, required on Linux or with the `command` runner), agents run with their permission prompts off and without an operating system sandbox, and can run anything your user can, including through a git filter or merge driver in a workspace's config, which Loop's own git then runs as you. Loop removes tracker credentials from the agent's environment and blocks some commands, which is a guardrail rather than isolation.
-- Under `sandbox.kind: seatbelt` (macOS), agents, checks, holdout checks, workspace hooks, and the git Loop runs for itself in a workspace (so a filter or merge driver an agent writes in its clone's config never runs as you) run in Seatbelt profiles with isolated agent homes, Loop's own unreadable keychain file, and a per-attempt network allow-list proxy. Known limits documented in the sandbox and runner profiles remain out of scope: loopback services you leave running on the host, Apple's deprecation of `sandbox-exec`, host execution via `simctl spawn` during checks granted an iOS simulator resource, and an agent calling its own runner's allowed model API hosts with its agent login.
+- `sandbox.kind: none` is the opt-out, required on Linux or with the `command` runner. Under this mode, agents run with their permission prompts off and without an operating system sandbox. They can run anything that your user can run. This includes a git filter or merge driver in the config of a workspace. Loop's own git then runs that filter or driver as you. Loop removes tracker credentials from the environment of the agent and blocks some commands, but this is a guardrail, not isolation.
+- `sandbox.kind: seatbelt` is for macOS. Under this mode, agents, checks, holdout checks, workspace hooks, and the git that Loop runs for itself in a workspace run in Seatbelt profiles. So a filter or merge driver that an agent writes in the config of its clone never runs as you. The profiles come with isolated agent homes, Loop's own unreadable keychain file, and a network allow-list proxy for each attempt. The sandbox and runner profiles document these known limits. They stay out of scope:
+  - Loopback services that you leave running on the host.
+  - Apple's deprecation of `sandbox-exec`.
+  - Host execution through `simctl spawn` during checks that get an iOS simulator resource.
+  - An agent that calls the allowed model API hosts of its own runner with its agent login.
 
-A way for an agent, an issue or anyone outside the project to get past Loop's guards or Seatbelt sandbox boundaries is in scope: reading a secret Loop hides (such as Loop's keychain file or host credentials), writing to the tracker without Loop's tools, bypassing the network proxy to reach an unlisted host, delivering a result that was not verified, or getting text into an agent's prompt that only maintainers should be able to write.
+A way for an agent, an issue or anyone outside the project to get past Loop's guards or Seatbelt sandbox boundaries is in scope:
+
+- Reading a secret that Loop hides, such as Loop's keychain file or host credentials.
+- Writing to the tracker without Loop's tools.
+- Going around the network proxy to reach a host that is not on the list.
+- Delivering a result that was not verified.
+- Getting text into the prompt of an agent, when only maintainers should be able to write that text.
 
 ## Supported versions
 
