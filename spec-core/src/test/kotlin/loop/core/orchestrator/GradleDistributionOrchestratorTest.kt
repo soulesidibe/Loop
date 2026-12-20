@@ -18,13 +18,13 @@ import loop.core.workspace.GradleDistributions
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
 import java.io.IOException
+import java.io.OutputStream
 import java.net.URI
 import java.nio.file.Path
 import java.security.MessageDigest
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
-import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -106,9 +106,9 @@ class GradleDistributionOrchestratorTest {
     }
 
     private val download =
-        GradleDistributions.Download { uri: URI, to: Path ->
+        GradleDistributions.Download { uri: URI, to: OutputStream ->
             if (uri.toString() != url) throw IOException("404 for $uri")
-            to.writeBytes(zip)
+            to.write(zip)
         }
 
     @Test

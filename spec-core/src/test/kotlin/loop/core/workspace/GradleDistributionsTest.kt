@@ -2,20 +2,27 @@ package loop.core.workspace
 
 import loop.core.sandbox.SandboxConfig
 import java.io.IOException
+import java.io.OutputStream
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readBytes
+import kotlin.io.path.readText
 import kotlin.io.path.setLastModifiedTime
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
@@ -38,22 +45,32 @@ class GradleDistributionsTest {
     private val url = "https://services.gradle.org/distributions/gradle-9.6.1-bin.zip"
     private val zip = "a distribution".toByteArray()
 
-    /** A download from [files], by URL; every URL asked is in [calls]. */
+    /** A download from [files], by URL; every URL asked is in [calls], and [during] runs before the body is written. */
     private inner class FakeDownload(
         private val files: Map<String, ByteArray>,
         private val delayMs: Long = 0,
+        private val during: (URI) -> Unit = {},
     ) : GradleDistributions.Download {
         val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
         override fun get(
             uri: URI,
-            to: Path,
+            to: OutputStream,
         ) {
             calls += uri.toString()
             Thread.sleep(delayMs)
-            to.writeBytes(files[uri.toString()] ?: throw IOException("404 for $uri"))
+            during(uri)
+            to.write(files[uri.toString()] ?: throw IOException("404 for $uri"))
         }
     }
+
+    /** The files under [folder], links included, not followed. */
+    private fun filesUnder(folder: Path): List<Path> =
+        if (!folder.exists(LinkOption.NOFOLLOW_LINKS)) {
+            emptyList()
+        } else {
+            Files.walk(folder).use { paths -> paths.filter { !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.toList() }
+        }
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -285,7 +302,11 @@ class GradleDistributionsTest {
     fun `a link in place of a folder of the zip's path is refused, and nothing is written through it`() {
         properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
         val target = root.resolve("elsewhere").createDirectories()
-        listOf("wrapper/dists", "wrapper/dists/gradle-9.6.1-bin/${GradleDistributions.hash(url)}").forEach { linked ->
+        listOf(
+            "wrapper/dists",
+            "wrapper/dists/gradle-9.6.1-bin",
+            "wrapper/dists/gradle-9.6.1-bin/${GradleDistributions.hash(url)}",
+        ).forEach { linked ->
             home.toFile().deleteRecursively()
             val link = home.resolve(linked)
             link.parent.createDirectories()
@@ -359,5 +380,208 @@ class GradleDistributionsTest {
         assertFalse(fetch.url.any { it.isISOControl() }, fetch.url)
         assertFalse(assertNotNull(fetch.reason).any { it.isISOControl() })
         assertEquals("a b", GradleDistributions.printable("a\nb"))
+    }
+
+    @Test
+    fun `the sum and the zip are downloaded outside the Gradle home, nothing is in it until the checked zip is moved there`() {
+        properties(urlLine())
+        val seen = mutableListOf<Path>()
+        val download =
+            FakeDownload(mapOf(url to zip, "$url.sha256" to sha256(zip).toByteArray()), during = { seen += filesUnder(home) })
+
+        val fetch = assertNotNull(GradleDistributions(download).prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.FETCHED, fetch.outcome, fetch.reason)
+        assertEquals(2, download.calls.size)
+        assertEquals(emptyList(), seen)
+    }
+
+    @Test
+    fun `the staging folder of the download is deleted after the fetch, whatever its outcome`() {
+        val staging = root.resolve("staging")
+        listOf(sha256(zip), sha256("another".toByteArray())).forEach { sum ->
+            properties(urlLine(), "distributionSha256Sum=$sum")
+
+            GradleDistributions(FakeDownload(mapOf(url to zip)), staging = { staging.createDirectories() }).prepare(workspace, home)
+
+            assertFalse(staging.exists(), sum)
+        }
+    }
+
+    /** Refuses every atomic move into the Gradle home, as when the staging folder is on another file system. */
+    private val acrossFileSystems = {
+        from: Path,
+        to: Path,
+        ->
+        throw AtomicMoveNotSupportedException(from.toString(), to.toString(), "test")
+    }
+
+    @Test
+    fun `across file systems, the zip is copied to a part file beside it, then renamed`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+
+        val fetch =
+            assertNotNull(GradleDistributions(FakeDownload(mapOf(url to zip)), atomicMove = acrossFileSystems).prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.FETCHED, fetch.outcome, fetch.reason)
+        assertTrue(zip.contentEquals(wrapperZip().readBytes()))
+        assertEquals(listOf(wrapperZip()), wrapperZip().parent.listDirectoryEntries(), "no part file is left")
+    }
+
+    @Test
+    fun `a link planted at the part name is not written through, and the owner's file is untouched`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+        val owner = root.resolve("owner.txt").also { it.writeText("owner") }
+        val folder = wrapperZip().parent.createDirectories()
+        val link = folder.resolve("gradle-9.6.1-bin.zip.loop-known.part")
+        Files.createSymbolicLink(link, owner)
+        val download = FakeDownload(mapOf(url to zip))
+
+        val fetch =
+            assertNotNull(
+                GradleDistributions(download, partId = { "known" }, atomicMove = acrossFileSystems).prepare(workspace, home),
+            )
+
+        assertEquals(GradleDistributions.Outcome.FAILED, fetch.outcome)
+        assertEquals("owner", owner.readText())
+        assertTrue(Files.isSymbolicLink(link), "the planted link is left as it is")
+        assertFalse(wrapperZip().exists(LinkOption.NOFOLLOW_LINKS))
+        val moved = assertNotNull(GradleDistributions(download, partId = { "known" }).prepare(workspace, home))
+        assertEquals(GradleDistributions.Outcome.FETCHED, moved.outcome, "a rename never uses the part name")
+        assertEquals("owner", owner.readText())
+    }
+
+    @Test
+    fun `a link planted at the zip name is replaced, not written through`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+        val owner = root.resolve("owner.txt").also { it.writeText("owner") }
+        wrapperZip().parent.createDirectories()
+        Files.createSymbolicLink(wrapperZip(), owner)
+
+        val fetch = assertNotNull(GradleDistributions(FakeDownload(mapOf(url to zip))).prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.FETCHED, fetch.outcome, fetch.reason)
+        assertEquals("owner", owner.readText())
+        assertFalse(Files.isSymbolicLink(wrapperZip()))
+        assertTrue(zip.contentEquals(wrapperZip().readBytes()))
+    }
+
+    @Test
+    fun `a hash folder swapped for a link during the download gets no byte through the link`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+        val target = root.resolve("elsewhere").createDirectories()
+        val folder = wrapperZip().parent
+        val download =
+            FakeDownload(mapOf(url to zip), during = {
+                Files.move(folder, folder.resolveSibling("moved"))
+                Files.createSymbolicLink(folder, target)
+            })
+
+        val fetch = assertNotNull(GradleDistributions(download).prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.FAILED, fetch.outcome)
+        assertContains(assertNotNull(fetch.reason), "link")
+        assertEquals(emptyList(), filesUnder(target))
+        assertEquals(emptyList(), filesUnder(folder.resolveSibling("moved")))
+    }
+
+    @Test
+    fun `a Gradle home that is a link is refused, and nothing is written through it`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+        val target = root.resolve("elsewhere").createDirectories()
+        Files.createSymbolicLink(home, target)
+        val download = FakeDownload(mapOf(url to zip))
+
+        val fetch = assertNotNull(GradleDistributions(download).prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.FAILED, fetch.outcome)
+        assertContains(assertNotNull(fetch.reason), "link")
+        assertEquals(emptyList(), download.calls)
+        assertEquals(emptyList(), filesUnder(target))
+    }
+
+    @Test
+    fun `wrapper properties behind a link, or above the size limit, are not read`() {
+        val elsewhere = root.resolve("elsewhere").createDirectories()
+        elsewhere.resolve("gradle-wrapper.properties").writeText(urlLine() + "\ndistributionSha256Sum=${sha256(zip)}\n")
+        val download = FakeDownload(mapOf(url to zip))
+        val distributions = GradleDistributions(download)
+
+        workspace.resolve("gradle").createDirectories()
+        Files.createSymbolicLink(workspace.resolve("gradle/wrapper"), elsewhere)
+        assertNull(distributions.prepare(workspace, home), "a linked wrapper folder")
+
+        Files.delete(workspace.resolve("gradle/wrapper"))
+        workspace.resolve("gradle/wrapper").createDirectories()
+        Files.createSymbolicLink(
+            workspace.resolve("gradle/wrapper/gradle-wrapper.properties"),
+            elsewhere.resolve("gradle-wrapper.properties"),
+        )
+        assertNull(distributions.prepare(workspace, home), "a linked properties file")
+
+        Files.delete(workspace.resolve("gradle/wrapper/gradle-wrapper.properties"))
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}", "#" + "x".repeat(GradleDistributions.MAX_PROPERTIES_BYTES))
+        assertNull(distributions.prepare(workspace, home), "a properties file above the limit")
+        assertEquals(emptyList(), download.calls)
+    }
+
+    @Test
+    fun `a failed fetch is not tried again soon by the same run`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+        val download = FakeDownload(emptyMap())
+        val distributions = GradleDistributions(download)
+
+        assertEquals(GradleDistributions.Outcome.FAILED, distributions.prepare(workspace, home)?.outcome)
+        val again = assertNotNull(distributions.prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.SKIPPED, again.outcome)
+        assertContains(assertNotNull(again.reason), "earlier fetch")
+        assertEquals(listOf(url), download.calls)
+        val retrying = GradleDistributions(download, retryAfter = Duration.ZERO)
+        retrying.prepare(workspace, home)
+        retrying.prepare(workspace, home)
+        assertEquals(listOf(url, url, url), download.calls, "once the delay is over, the fetch is tried again")
+    }
+
+    @Test
+    fun `a URL that is not plain ASCII is left to the wrapper, so Loop's hash is always the wrapper's`() {
+        val other = "https://services.gradle.org/distributions-é/gradle-9.6.1-bin.zip"
+        properties(urlLine(other), "distributionSha256Sum=${sha256(zip)}")
+        val download = FakeDownload(mapOf(other to zip))
+
+        val fetch = assertNotNull(GradleDistributions(download).prepare(workspace, home))
+
+        assertEquals(GradleDistributions.Outcome.SKIPPED, fetch.outcome)
+        assertEquals(emptyList(), download.calls)
+    }
+
+    @Test
+    fun `an attempt waiting for another's fetch of the same zip stops when interrupted`() {
+        properties(urlLine(), "distributionSha256Sum=${sha256(zip)}")
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val distributions =
+            GradleDistributions(
+                FakeDownload(mapOf(url to zip), during = {
+                    started.countDown()
+                    release.await(30, TimeUnit.SECONDS)
+                }),
+            )
+        val pool = Executors.newFixedThreadPool(2)
+        val first = pool.submit(Callable { distributions.prepare(workspace, home) })
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        var failure: Throwable? = null
+        val second = Thread { failure = runCatching { distributions.prepare(workspace, home) }.exceptionOrNull() }
+        second.start()
+        Thread.sleep(200)
+
+        second.interrupt()
+        second.join(5000)
+
+        assertFalse(second.isAlive, "the waiting attempt ended at once, not after the fetch")
+        assertTrue(failure is InterruptedException, "$failure")
+        release.countDown()
+        assertEquals(GradleDistributions.Outcome.FETCHED, first.get(10, TimeUnit.SECONDS)?.outcome)
+        pool.shutdown()
     }
 }

@@ -2,20 +2,28 @@ package loop.core.workspace
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.Path
+import java.security.KeyStore
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
 import kotlin.io.path.createTempDirectory
-import kotlin.io.path.readBytes
+import kotlin.io.path.inputStream
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -27,7 +35,7 @@ import kotlin.time.TimeSource
  */
 class HttpDownloadTest {
     private val folder: Path = createTempDirectory("loop-http-download").toRealPath()
-    private val to: Path = folder.resolve("zip.part")
+    private val to = ByteArrayOutputStream()
     private val release = CountDownLatch(1)
     private val server: HttpServer =
         HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
@@ -69,7 +77,7 @@ class HttpDownloadTest {
 
         HttpDownload(follows = loopback).get(URI("$base/start"), to)
 
-        assertContains(to.readBytes().decodeToString(), "zip")
+        assertContains(to.toByteArray().decodeToString(), "zip")
     }
 
     @Test
@@ -79,7 +87,7 @@ class HttpDownloadTest {
         val error = assertFailsWith<IOException> { HttpDownload(follows = loopback).get(URI("$base/missing"), to) }
 
         assertContains(error.message.orEmpty(), "404")
-        assertFalse(to.toFile().exists())
+        assertEquals(0, to.size())
     }
 
     @Test
@@ -148,5 +156,103 @@ class HttpDownloadTest {
         assertFalse(HttpDownload.gradleHost(URI("https://u:p@github.com/x.zip")))
         assertFalse(HttpDownload.gradleHost(URI("https://github.com:8443/x.zip")))
         assertFailsWith<IOException> { HttpDownload().get(URI("$base/start"), to) }
+    }
+
+    @Test
+    fun `a server that sends no byte for the idle time ends the download long before the deadline`() {
+        route("/headers") { release.await(30, TimeUnit.SECONDS) }
+        route("/body") {
+            it.sendResponseHeaders(200, 1000)
+            it.responseBody.write(ByteArray(10))
+            it.responseBody.flush()
+            release.await(30, TimeUnit.SECONDS)
+        }
+        val download = HttpDownload(deadline = Duration.ofMinutes(5), idle = Duration.ofSeconds(1), follows = loopback)
+
+        listOf("/headers", "/body").forEach { path ->
+            val started = TimeSource.Monotonic.markNow()
+            val error = assertFailsWith<IOException>(path) { download.get(URI("$base$path"), to) }
+
+            assertTrue(started.elapsedNow().inWholeSeconds < 10, "$path ended after ${started.elapsedNow()}")
+            assertContains(error.message.orEmpty() + error.cause?.message.orEmpty(), Regex("no byte|timed out"), path)
+        }
+    }
+
+    @Test
+    fun `through a real HTTPS server, the redirect is followed and the body written`() {
+        val (serverContext, clientContext) = tls()
+        val https =
+            HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+                httpsConfigurator = HttpsConfigurator(serverContext)
+                executor = Executors.newCachedThreadPool()
+                start()
+            }
+        try {
+            val origin = "https://${https.address.address.hostAddress}:${https.address.port}"
+            https.createContext("/distributions/gradle-bin.zip") { exchange ->
+                exchange.use {
+                    it.responseHeaders.add("Location", "$origin/assets/gradle-bin.zip")
+                    it.sendResponseHeaders(307, -1)
+                }
+            }
+            https.createContext("/assets/gradle-bin.zip") { exchange ->
+                exchange.use {
+                    val body = "a distribution".toByteArray()
+                    it.sendResponseHeaders(200, body.size.toLong())
+                    it.responseBody.write(body)
+                }
+            }
+            val local = { uri: URI -> uri.scheme == "https" && uri.host == https.address.address.hostAddress }
+
+            HttpDownload(follows = local, sslContext = clientContext).get(URI("$origin/distributions/gradle-bin.zip"), to)
+
+            assertEquals("a distribution", to.toByteArray().decodeToString())
+        } finally {
+            https.stop(0)
+        }
+    }
+
+    /** A server context with a fresh self-signed certificate for the loopback address, and a client context trusting it. */
+    private fun tls(): Pair<SSLContext, SSLContext> {
+        val store = folder.resolve("server.p12")
+        val password = "changeit"
+        val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
+        val process =
+            ProcessBuilder(
+                keytool,
+                "-genkeypair",
+                "-alias",
+                "server",
+                "-keyalg",
+                "EC",
+                "-dname",
+                "CN=localhost",
+                "-ext",
+                "san=ip:${InetAddress.getLoopbackAddress().hostAddress}",
+                "-validity",
+                "2",
+                "-storetype",
+                "PKCS12",
+                "-keystore",
+                store.toString(),
+                "-storepass",
+                password,
+                "-keypass",
+                password,
+            ).redirectErrorStream(true).start()
+        val output = process.inputStream.readBytes().decodeToString()
+        assertEquals(0, process.waitFor(), output)
+        val keys = KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, password.toCharArray()) } }
+        val server =
+            SSLContext.getInstance("TLS").apply {
+                init(KeyManagerFactory.getInstance("PKIX").apply { init(keys, password.toCharArray()) }.keyManagers, null, null)
+            }
+        val trusted = KeyStore.getInstance("PKCS12").apply { load(null, null) }
+        trusted.setCertificateEntry("server", keys.getCertificate("server"))
+        val client =
+            SSLContext.getInstance("TLS").apply {
+                init(null, TrustManagerFactory.getInstance("PKIX").apply { init(trusted) }.trustManagers, null)
+            }
+        return server to client
     }
 }

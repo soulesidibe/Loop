@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
@@ -3629,13 +3630,18 @@ class Orchestrator(
             val sandbox = workflow.config.sandbox ?: return
             val home = GradleDistributions.gradleHome(sandbox) ?: return
             val allowed = { host: String, port: Int -> sandbox.network.allow.any { it.matches(host, port) } }
+            // Interruptible: a cancelled attempt stops waiting for another's fetch and ends its own download at once.
             val fetch =
-                withContext(io) {
-                    runCatching { distributions.prepare(path, home, allowed) }.getOrElse { e ->
-                        if (e is CancellationException) throw e
+                runInterruptible(io) {
+                    try {
+                        distributions.prepare(path, home, allowed)
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (e: Exception) {
                         GradleDistributions.Fetch("", GradleDistributions.Outcome.FAILED, GradleDistributions.printable(e.describe()), 0)
                     }
                 } ?: return
+            currentCoroutineContext().ensureActive()
             val data =
                 mapOf(
                     GradleDistributionFetch.URL to fetch.url,

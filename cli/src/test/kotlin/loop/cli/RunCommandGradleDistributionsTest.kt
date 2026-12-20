@@ -3,12 +3,12 @@ package loop.cli
 import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HttpDownload
 import org.junit.jupiter.api.io.TempDir
+import java.io.OutputStream
 import java.net.URI
 import java.nio.file.Path
 import java.security.MessageDigest
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readBytes
-import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -48,9 +48,9 @@ class RunCommandGradleDistributionsTest {
                 env = mapOf("HOME" to root.toString()),
                 launcherProperty = null,
                 userHome = "/unused",
-                gradleDownload = { uri: URI, to: Path ->
+                gradleDownload = { uri: URI, to: OutputStream ->
                     calls += uri.toString()
-                    to.writeBytes(zip)
+                    to.write(zip)
                 },
             )
         val home = root.resolve("gradle-loop")
