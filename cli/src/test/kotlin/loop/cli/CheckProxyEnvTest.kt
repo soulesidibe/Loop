@@ -127,9 +127,9 @@ class CheckProxyEnvTest {
         val options = checkEnv()["GRADLE_OPTS"].orEmpty().split(' ')
         val port = address.substringAfterLast(':')
 
-        assertTrue("-Dhttps.proxyHost=127.0.0.1" in options, "$options")
+        assertTrue("-Dhttps.proxyHost=::1" in options, "$options")
         assertTrue("-Dhttps.proxyPort=$port" in options, "$options")
-        assertTrue("-Dhttp.proxyHost=127.0.0.1" in options && "-Dhttp.proxyPort=$port" in options, "$options")
+        assertTrue("-Dhttp.proxyHost=::1" in options && "-Dhttp.proxyPort=$port" in options, "$options")
         assertTrue("-Dhttps.proxyUser=loop" in options && "-Dhttps.proxyPassword=$secret" in options, "$options")
     }
 

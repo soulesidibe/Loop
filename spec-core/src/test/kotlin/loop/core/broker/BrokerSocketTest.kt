@@ -504,6 +504,21 @@ class BrokerSocketTest {
     }
 
     @Test
+    fun `a socket whose pid file names a live process the sandbox hides is kept, and the sweep does not throw`() {
+        // Under a Seatbelt profile ProcessHandle.info() of a process outside the sandbox throws a RuntimeException,
+        // "Operation not permitted", which stopped loop run with an internal error in a check of Loop-550.
+        val folder = Files.createDirectories(tmp.resolve("loop"))
+        val hidden = folder.resolve("hidden01.sock")
+        ServerSocketChannel.open(StandardProtocolFamily.UNIX).use { it.bind(UnixDomainSocketAddress.of(hidden)) }
+        Files.writeString(folder.resolve("hidden01.pid"), "${ProcessHandle.current().pid()} 1000")
+
+        val removed = BrokerSocket.removeStale(folder) { throw RuntimeException("Operation not permitted") }
+
+        assertEquals(emptyList(), removed)
+        assertTrue(hidden.exists(), "a run whose start cannot be read is taken as alive")
+    }
+
+    @Test
     fun `a socket whose pid file names its own live process with its start time stays`() {
         val socket = open(tmp, BrokerSocket.Options(fallbackBase = tmp))
 
