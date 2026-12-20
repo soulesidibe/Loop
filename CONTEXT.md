@@ -89,7 +89,7 @@ _Avoid_: Token cap (the old name of the per attempt token budget), context limit
 **Delivery policy**:
 How a kind delivers a `verified` result. The key `delivery.policy` sets the delivery policy. With `human`, the default, Loop posts the evidence summary on the issue and waits as `Waiting(approval)` for `loop approve`. With `auto`, Loop delivers at once. To deliver is to move the issue to the handoff state. When the kind sets `delivery.pull_request`, a pull request delivery comes before this move.
 
-Since m2-28, `auto` needs the opt in `delivery.auto_merge.enabled`. With a merge, `auto` is conditional auto merge. It needs every auto merge condition and a low merge risk band. Otherwise, it falls back to `human`.
+Since m2-28, `auto` needs the opt in `delivery.auto_merge.enabled`. With a merge, `auto` is conditional auto merge. Conditional auto merge needs every auto merge condition and a low merge risk band. Otherwise, Loop falls back to `human`.
 _Avoid_: Merge policy, approval mode
 
 **Pull request delivery**:
@@ -189,7 +189,14 @@ The measure of the work of a Project. The ledger has one JSONL line per turn in 
 _Avoid_: Metrics, usage log, report (the report reads the ledger)
 
 **Human touch**:
-A moment when a human had to act on an issue. It is `loop resume`, `loop approve`, or a change of the issue in the tracker that Loop sees. Such a change is a move that unparks the issue or stops its attempt. The move can also win over a verified move, or send the issue back to the active states. Loop records a human touch as a `human_touch` event. Loop counts it once, in the next ledger row of the issue.
+A moment when a human had to act on an issue. It is `loop resume`, `loop approve`, or a change of the issue in the tracker that Loop sees. Such a change is a move that does one of these things:
+
+- Unparks the issue.
+- Stops its attempt.
+- Wins over a verified move.
+- Sends the issue back to the active states.
+
+Loop records a human touch as a `human_touch` event. Loop counts it once, in the next ledger row of the issue.
 _Avoid_: Intervention, manual step
 
 **Result file**:
