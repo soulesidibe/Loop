@@ -57,6 +57,12 @@ class Waits(
     /** True while [issueId] waits in this process, for any reason. */
     fun isBusy(issueId: String): Boolean = issueId in held
 
+    /** What [issueId] waits for in this process, null when it does not wait (Loop-538). */
+    fun reasonOf(issueId: String): WaitReason? = held[issueId]
+
+    /** The stored wait of [issueId], null when the last read and the writes since have none (Loop-538). */
+    fun storedOf(issueId: String): Wait? = stored[issueId]
+
     /** True while [issueId] waits for approval in this process (m2-24). */
     fun awaitsApproval(issueId: String): Boolean = held[issueId] == WaitReason.Approval
 

@@ -49,7 +49,7 @@ internal fun onceSummaryLines(
         lines += "$broken ${if (broken == 1) "attempt" else "attempts"} broke on an internal error, see the log above."
     }
     if (attempts.isEmpty()) {
-        if (broken == 0) lines += noEligibleIssue(result, redact)
+        if (broken == 0) lines += noEligibleIssue(result, trackers, redact)
         return lines
     }
     var noHandoff = 0
@@ -154,10 +154,12 @@ private fun noHandoffNext(
 
 /**
  * Loop-517: the line of a poll that ran no attempt, with how many issues the tracker returned and why each was left out,
- * so a missing issue and a missing label read apart.
+ * so a missing issue and a missing label read apart. Loop-538: a reason a human acts on issue by issue, such as a
+ * question in `needs_info` or a wait for a merge, names its issues as the commands read them.
  */
 private fun noEligibleIssue(
     result: TickResult,
+    trackers: TrackersConfig,
     redact: (String) -> String,
 ): String {
     val leftOut = result.leftOut ?: return "No eligible issue."
@@ -165,24 +167,46 @@ private fun noEligibleIssue(
     val noun = if (result.candidates == 1) "issue" else "issues"
     val returned = "No eligible issue: the tracker returned ${result.candidates} $noun in its active states"
     if (leftOut.isEmpty()) return "$returned."
-    val reasons = leftOut.entries.joinToString(", ") { (key, count) -> "$count ${leftOutReason(redact(key))}" }
+    val ids = IssueIdDisplay.of(trackers)
+    val reasons =
+        leftOut.entries.joinToString(", ") { (key, issues) ->
+            val named =
+                if (LeftOut.kindOf(key) !in LeftOut.NAMED) {
+                    ""
+                } else {
+                    issues.joinToString(", ", " (", ")") { redact(ids.name(it.id, it.identifier)) }
+                }
+            "${issues.size} ${leftOutReason(redact(key), issues.size)}$named"
+        }
     return "$returned, left out: $reasons."
 }
 
-/** How the `--once` summary says a [LeftOut] key or a `candidate_skipped` reason kind. */
-private fun leftOutReason(key: String): String {
+/** How the `--once` summary says a [LeftOut] key or a `candidate_skipped` reason kind, for [count] issues. */
+private fun leftOutReason(
+    key: String,
+    count: Int,
+): String {
     val kind = LeftOut.kindOf(key)
+    val named = key.removePrefix(kind).trim()
     return when (kind) {
         LeftOut.MISSING_LABEL -> {
-            val labels = key.removePrefix(kind).trim()
-            val noun = if (',' in labels) "labels" else "label"
-            "without the required $noun $labels"
+            val noun = if (',' in named) "labels" else "label"
+            "without the required $noun $named"
         }
         LeftOut.BLOCKED -> "blocked"
         LeftOut.NOT_ACTIVE -> "not in an active state"
         LeftOut.PARKED -> "parked"
         LeftOut.BUSY -> "already running, waiting or retrying"
         LeftOut.DRAINING -> "held by the drain"
+        LeftOut.RUNNING -> "running"
+        LeftOut.VERIFYING -> "being verified"
+        LeftOut.WAITING_APPROVAL -> "waiting for approval"
+        LeftOut.WAITING_MERGE -> "waiting for ${if (count == 1) "its" else "their"} merge"
+        LeftOut.WAITING_CI -> "waiting for CI"
+        LeftOut.WAITING_ANSWER -> "waiting for your answer"
+        LeftOut.RETRYING -> "waiting for a retry"
+        LeftOut.NEEDS_INFO -> "waiting for your answer in $named"
+        LeftOut.IN_REVIEW -> "waiting for your review in $named"
         else -> kind.replace('_', ' ')
     }
 }

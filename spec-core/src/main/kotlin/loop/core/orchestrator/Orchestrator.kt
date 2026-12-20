@@ -354,7 +354,7 @@ data class TickResult(
      * Loop-517: how many of the [candidates] the poll left out, by [LeftOut] key, in the order the tracker returned
      * them. Null when the poll stopped before it filtered them: a failed preflight, no tracker answered, a hold.
      */
-    val leftOut: Map<String, Int>? = null,
+    val leftOut: Map<String, List<LeftOutIssue>>? = null,
 )
 
 /**
@@ -1169,7 +1169,7 @@ class Orchestrator(
         /** The checks of waits a previous process left, run again on the first tick (m2-04). */
         val verifications: List<Deferred<Unit>> = emptyList(),
         /** See [TickResult.leftOut]. */
-        val leftOut: Map<String, Int>? = null,
+        val leftOut: Map<String, List<LeftOutIssue>>? = null,
     )
 
     /**
@@ -1294,7 +1294,7 @@ class Orchestrator(
                 log.log(LogLevel.INFO, "poll", LogOutcome.IDLE, pollContext, fields = mapOf("candidates" to 0))
             }
             observer.polled(emptyList(), running.size, effective.config.agent.maxConcurrentAgents)
-            val leftOut = leftOut(issues, routable.filterNot { it.dispatchable }, parkedIds, skips, launched = emptySet())
+            val leftOut = leftOut(issues, routable.filterNot { it.dispatchable }, parkedIds, skips, delivered, launched = emptySet())
             return Dispatched(candidates = issues.size, attempts = emptyList(), verifications, leftOut)
         }
         log.log(
@@ -1391,25 +1391,28 @@ class Orchestrator(
         // bl-101: a skip of the launch loop was added after the slot plan's own, so they are recorded in slot order.
         val slotOrder = routable.withIndex().associate { (index, issue) -> issue.id to index }
         recordSkips(skips.entries.sortedBy { slotOrder[it.key.id] }.associate { it.toPair() })
-        val leftOut = leftOut(issues, routable.filterNot { it.dispatchable }, parkedIds, skips, launched)
+        val leftOut = leftOut(issues, routable.filterNot { it.dispatchable }, parkedIds, skips, delivered, launched)
         return Dispatched(candidates = issues.size, attempts = attempts, verifications, leftOut)
     }
 
     /**
-     * Loop-517: why each of the polled [issues] not [launched] was left out, counted by [LeftOut] key in the order of
-     * [issues]: its blocker, its `candidate_skipped` reason in [skips], else why [isEligible] dropped it, else its
-     * park in [parkedIds], else the drain or the rest of the candidate filter of [dispatch].
+     * Loop-517: why each of the polled [issues] not [launched] was left out, by [LeftOut] key in the order of [issues]:
+     * its blocker, its `candidate_skipped` reason in [skips], else what it waits for (Loop-538), else why [isEligible]
+     * dropped it, a handoff Loop made before a missing label, else its park in [parkedIds], else the drain, its queued
+     * retry or the rest of the candidate filter of [dispatch]. [delivered] are the issues an approval sent to delivery.
      */
     private fun leftOut(
         issues: List<Issue>,
         blocked: List<Issue>,
         parkedIds: Set<String>,
         skips: Map<Issue, String>,
+        delivered: Set<String>,
         launched: Set<String>,
-    ): Map<String, Int> {
+    ): Map<String, List<LeftOutIssue>> {
         val blockedIds = blocked.map { it.id }.toSet()
         val skipped = skips.entries.associate { (issue, reason) -> issue.id to reason }
-        val counts = linkedMapOf<String, Int>()
+        val queued = retries.queued().keys
+        val left = linkedMapOf<String, MutableList<LeftOutIssue>>()
         for (issue in issues.distinctBy { it.id }) {
             if (issue.id in launched) continue
             val own = effective.trackers.trackerOf(issue.id) ?: continue
@@ -1418,16 +1421,43 @@ class Orchestrator(
                 when {
                     issue.id in blockedIds -> LeftOut.BLOCKED
                     issue.id in skipped -> LeftOut.kindOf(skipped.getValue(issue.id))
-                    !own.isActive(issue.state) || own.isTerminal(issue.state) -> LeftOut.NOT_ACTIVE
-                    missing.isNotEmpty() -> LeftOut.missingLabel(missing)
+                    else -> waitingFor(issue.id, delivered)
+                } ?: when {
+                    !own.isActive(issue.state) || own.isTerminal(issue.state) ->
+                        LeftOut.handoff(listOf(issue.state))?.takeUnless { own.isTerminal(issue.state) } ?: LeftOut.NOT_ACTIVE
+                    missing.isNotEmpty() -> LeftOut.handoff(issue.labels) ?: LeftOut.missingLabel(missing)
                     issue.id in parkedIds -> LeftOut.PARKED
                     drain.draining -> LeftOut.DRAINING
+                    issue.id in queued -> LeftOut.RETRYING
                     else -> LeftOut.BUSY
                 }
-            counts[key] = (counts[key] ?: 0) + 1
+            left.getOrPut(key) { mutableListOf() } += LeftOutIssue(issue.id, issue.identifier)
         }
-        return counts
+        return left
     }
+
+    /**
+     * Loop-538: the [LeftOut] key of what the issue [issueId] waits for in this process: its running attempt, its wait,
+     * or its delivery sent by an approval in [delivered] or settled early this tick. Null when it waits for none of them.
+     */
+    private fun waitingFor(
+        issueId: String,
+        delivered: Set<String>,
+    ): String? =
+        when {
+            issueId in claimed || issueId in running || issueId in endedSincePoll -> LeftOut.RUNNING
+            issueId in delivered || issueId in settledEarly -> LeftOut.WAITING_MERGE
+            else ->
+                when (waits.reasonOf(issueId)) {
+                    null -> null
+                    WaitReason.Verify -> LeftOut.VERIFYING
+                    WaitReason.Approval -> LeftOut.WAITING_APPROVAL
+                    WaitReason.Ask -> LeftOut.WAITING_ANSWER
+                    WaitReason.Merge ->
+                        if ((waits.storedOf(issueId) as? Wait.Merge)?.phase == MergePhase.Ci) LeftOut.WAITING_CI else LeftOut.WAITING_MERGE
+                    else -> LeftOut.BUSY
+                }
+        }
 
     /** What the [drain] reads to know what still runs (m4-10). */
     private fun drainFacts(): DrainFacts =
