@@ -46,14 +46,15 @@ class TraceCommand(
         // m4-47: so is an extra tracker's issue, since a command reads only the primary tracker until the routed reads of m4-14.
         val secret = project.trackerSecret
         val found =
-            if (typed.tracker != workflow.trackerId) {
-                null
-            } else if (secret == null) {
-                fetch(project, typed.value)
-            } else {
-                val why = "the tracker is not read, ${secret.sentence}. The issue is looked up by its id or its identifier in the store"
-                echo(redact("loop trace: $why."), err = true)
-                null
+            if (typed.tracker == workflow.trackerId && secret == null) fetch(project, typed.value) else null
+        // Loop-537: why the tracker was not read, said only when the store has nothing for the issue either.
+        val storeOnly =
+            when {
+                typed.tracker != workflow.trackerId -> "loop trace reads only the primary tracker, ${workflow.trackerId}"
+                secret?.keychainService != null ->
+                    "its token is in the Keychain item ${secret.keychainService}, which loop trace does not read"
+                secret != null -> "its token variable \$${secret.name} is ${if (secret.empty) "empty" else "not set"}"
+                else -> null
             }
         val projectId = project.projectId
         val storeFile = project.storeFile
@@ -87,7 +88,8 @@ class TraceCommand(
         // Loop-498: the store recorded nothing for the issue, by its id or its identifier.
         if (events == null) {
             val form = "read as an issue id or as an issue identifier"
-            echo(redact("No attempt recorded for \"$issue\" in project ${projectId.value}, $form."))
+            val why = storeOnly?.let { " Only the store was searched, not the tracker: $it." }.orEmpty()
+            echo(redact("No attempt recorded for \"$issue\" in project ${projectId.value}, $form.$why"))
             return
         }
         val blocks = blocksOf(events)
