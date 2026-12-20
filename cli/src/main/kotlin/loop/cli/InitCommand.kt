@@ -12,7 +12,10 @@ import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.FileVisitResult
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.Path
 import kotlin.io.path.deleteIfExists
@@ -273,6 +276,14 @@ internal sealed class StarterCheck(
         override fun runs(command: String): Boolean = command.isRunOf("./gradlew")
     }
 
+    /**
+     * Loop-552: a Gradle project with an Android module. The unit tests of the debug variant, not `build`, which also
+     * runs lint on code an issue does not touch and signs with the debug keystore of `~/.android`.
+     */
+    data object Android : StarterCheck("./gradlew --no-daemon testDebugUnitTest") {
+        override fun runs(command: String): Boolean = command.isRunOf("./gradlew")
+    }
+
     data object Npm : StarterCheck("npm test") {
         override fun runs(command: String): Boolean = command.isRunOf("npm")
     }
@@ -372,7 +383,7 @@ internal class StarterFound(
         fun checkOf(folder: Path): StarterCheck {
             val names = runCatching { folder.listDirectoryEntries().map { it.name }.toSet() }.getOrDefault(emptySet())
             return when {
-                GRADLE_FILES.any { it in names } -> StarterCheck.Gradle
+                GRADLE_FILES.any { it in names } -> if (AndroidProject.detect(folder)) StarterCheck.Android else StarterCheck.Gradle
                 "package.json" in names -> StarterCheck.Npm
                 "Package.swift" in names -> StarterCheck.Swift
                 names.any { it.endsWith(".xcodeproj") || it.endsWith(".xcworkspace") } -> StarterCheck.Xcode
@@ -382,6 +393,110 @@ internal class StarterFound(
 
         private val GRADLE_FILES = setOf("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
     }
+}
+
+/**
+ * Loop-552: whether a Gradle project is an Android one. A build file of the project applies `com.android.application`
+ * or `com.android.library`, by its id or by a version catalog alias of `gradle/` that resolves to one of them, or a
+ * module holds `src/main/AndroidManifest.xml`. Only the first [MAX_DEPTH] levels are read, and no output, hidden or
+ * dependency folder.
+ */
+internal object AndroidProject {
+    private val PLUGIN_IDS = setOf("com.android.application", "com.android.library")
+    private val BUILD_FILES = setOf("build.gradle", "build.gradle.kts")
+    private val SKIPPED = setOf("build", "node_modules", "out")
+    private const val MAX_DEPTH = 6
+    private const val CATALOG_SUFFIX = ".versions.toml"
+
+    private val ALIAS = Regex("""alias\(\s*([A-Za-z0-9_]+)\.plugins\.([A-Za-z0-9_.]+)\s*\)""")
+    private val SECTION = Regex("""^\s*\[([^\]]+)]\s*$""")
+    private val ENTRY = Regex("""^\s*([A-Za-z0-9_.-]+)\s*=\s*(.+)$""")
+    private val TABLE_ID = Regex("""\bid\s*=\s*["']([^"']+)["']""")
+    private val STRING_ID = Regex("""^["']([^"':]+)(?::[^"']*)?["']""")
+
+    fun detect(folder: Path): Boolean {
+        val buildFiles = mutableListOf<Path>()
+        var manifest = false
+        try {
+            Files.walkFileTree(
+                folder,
+                emptySet(),
+                MAX_DEPTH,
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(
+                        dir: Path,
+                        attrs: BasicFileAttributes,
+                    ): FileVisitResult {
+                        val name = dir.fileName?.toString().orEmpty()
+                        return if (dir != folder && (name.startsWith(".") || name in SKIPPED)) {
+                            FileVisitResult.SKIP_SUBTREE
+                        } else {
+                            FileVisitResult.CONTINUE
+                        }
+                    }
+
+                    override fun visitFile(
+                        file: Path,
+                        attrs: BasicFileAttributes,
+                    ): FileVisitResult {
+                        val name = file.fileName.toString()
+                        if (name in BUILD_FILES) buildFiles.add(file)
+                        if (name == "AndroidManifest.xml" && file.parent.endsWith(Path("src", "main"))) manifest = true
+                        return if (manifest) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFileFailed(
+                        file: Path,
+                        exc: IOException,
+                    ): FileVisitResult = FileVisitResult.CONTINUE
+                },
+            )
+        } catch (e: IOException) {
+            return false
+        }
+        if (manifest) return true
+        val aliases by lazy { catalogAliases(folder) }
+        return buildFiles.any { file ->
+            val text = runCatching { file.readText() }.getOrDefault("")
+            PLUGIN_IDS.any { it in text } ||
+                ALIAS.findAll(text).any { match ->
+                    val (catalog, accessor) = match.destructured
+                    aliases[catalog]?.contains(accessor.normalized()) == true
+                }
+        }
+    }
+
+    /** The plugin aliases of each catalog under `gradle/` that resolve to an Android plugin, by catalog name, normalized. */
+    private fun catalogAliases(folder: Path): Map<String, Set<String>> {
+        val catalogs =
+            runCatching {
+                folder.resolve("gradle").listDirectoryEntries().filter { it.name.endsWith(CATALOG_SUFFIX) }
+            }.getOrDefault(emptyList())
+        return catalogs.associate { catalog ->
+            val text = runCatching { catalog.readText() }.getOrDefault("")
+            catalog.name.removeSuffix(CATALOG_SUFFIX) to androidAliases(text)
+        }
+    }
+
+    private fun androidAliases(toml: String): Set<String> {
+        var section = ""
+        val aliases = mutableSetOf<String>()
+        toml.lines().forEach { line ->
+            SECTION.matchEntire(line)?.let {
+                section = it.groupValues[1].trim()
+                return@forEach
+            }
+            if (section != "plugins") return@forEach
+            val entry = ENTRY.matchEntire(line) ?: return@forEach
+            val (key, value) = entry.destructured
+            val id = TABLE_ID.find(value)?.groupValues?.get(1) ?: STRING_ID.find(value.trim())?.groupValues?.get(1)
+            if (id in PLUGIN_IDS) aliases += key.normalized()
+        }
+        return aliases
+    }
+
+    /** A catalog alias as its accessor: Gradle turns `-` and `_` into `.`. */
+    private fun String.normalized(): String = replace('-', '.').replace('_', '.')
 }
 
 /** Read only git commands in a folder, with a few names of the host env, no prompt and a timeout. */
@@ -536,24 +651,37 @@ internal class StarterWorkflow(
         lines += "  kind: seatbelt"
         val readHome = mutableListOf<String>()
         cliFolders().forEach { readHome += it }
-        if (choices.check.setup == StarterCheck.Gradle) {
+        val android = choices.check.setup == StarterCheck.Android
+        val sdk = if (android) androidSdk() else null
+        if (choices.check.setup == StarterCheck.Gradle || android) {
             lines += "  # The sandboxed builds get a Gradle home of their own, so no agent writes ~/.gradle, which your own builds run."
             lines += "  env:"
             lines += "    GRADLE_USER_HOME: ~/.gradle-loop"
+            if (sdk != null) {
+                lines += "    # The Android SDK: the sandboxed builds do not get your own ANDROID_HOME."
+                lines += "    ANDROID_HOME: $sdk"
+                lines += "    # An Android home of their own, so no agent writes ~/.android, where the debug keystore is."
+                lines += "    ANDROID_USER_HOME: ~/.android-loop"
+            }
             lines += "  writable:"
             lines += "    - ~/.gradle-loop"
+            if (android) lines += "    - ~/.android-loop"
             lines += "  read_only:"
             lines += GRADLE_READ_ONLY.map { "    - $it" }
             readHome += "~/Library/Java/JavaVirtualMachines"
+            if (sdk != null) readHome += sdk
         }
         if (readHome.isNotEmpty()) {
-            lines += "  # Folders of your home the sandboxed processes may read: the agent CLI and the JDKs."
+            val what = if (android) "the agent CLI, the JDKs and the Android SDK" else "the agent CLI and the JDKs"
+            lines += "  # Folders of your home the sandboxed processes may read: $what."
             lines += "  read_home:"
             lines += readHome.distinct().map { "    - $it" }
         }
         val allow =
             when (choices.check.setup) {
-                StarterCheck.Gradle -> listOf("repo.maven.apache.org:443", "\"*.gradle.org\"")
+                StarterCheck.Gradle -> GRADLE_HOSTS
+                StarterCheck.Android ->
+                    GRADLE_HOSTS + "# Google's Maven, for the Android Gradle Plugin and the AndroidX libraries." + GOOGLE_HOSTS
                 StarterCheck.Npm -> listOf("registry.npmjs.org:443")
                 else -> emptyList()
             }
@@ -563,9 +691,20 @@ internal class StarterWorkflow(
         } else {
             lines += "  network:"
             lines += "    allow:"
-            lines += allow.map { "      - $it" }
+            lines += allow.map { if (it.startsWith("#")) "      $it" else "      - $it" }
         }
         return lines.joinToString("\n", postfix = "\n")
+    }
+
+    /**
+     * Loop-552: the Android SDK folder, from `ANDROID_HOME`, else `ANDROID_SDK_ROOT`, else the default of Android Studio
+     * on macOS, as `~/...` when it is under the home folder, quoted when YAML would not read it plain.
+     */
+    private fun androidSdk(): String {
+        val given = host.env("ANDROID_HOME") ?: host.env("ANDROID_SDK_ROOT") ?: return DEFAULT_ANDROID_SDK
+        val absolute = runCatching { Path(given).toAbsolutePath().normalize() }.getOrNull() ?: return DEFAULT_ANDROID_SDK
+        val shown = if (absolute.startsWith(host.home) && absolute != host.home) "~/${host.home.relativize(absolute)}" else "$absolute"
+        return if (PLAIN_YAML.matches(shown)) shown else "\"${yamlEscaped(shown)}\""
     }
 
     /** The folders of the chosen agent CLI under the home folder, as `~/...`, its own and its real file's. */
@@ -616,6 +755,10 @@ internal class StarterWorkflow(
                     "        # Set the check command, the one that builds and tests this project.\n" +
                         "        # Until then this check fails, so a first run never passes by accident.\n" +
                         "        - { type: command, run: \"$PLACEHOLDER\" }\n"
+                StarterCheck.Android ->
+                    "        # The unit tests of the debug variant. ./gradlew build also runs lint, which can fail on code\n" +
+                        "        # an issue does not touch.\n" +
+                        "        - { type: command, run: \"${c.command}\" }\n"
                 else -> "        - { type: command, run: \"${yamlEscaped(c.command!!)}\" }\n"
             }
         val pullRequest =
@@ -660,6 +803,10 @@ internal class StarterWorkflow(
     private companion object {
         const val PLACEHOLDER = "echo 'set the check command' >&2; exit 1"
         const val AGY_MODEL = "gemini-4-neon-high"
+        const val DEFAULT_ANDROID_SDK = "~/Library/Android/sdk"
+        val PLAIN_YAML = Regex("[A-Za-z0-9_./~+-]+")
+        val GRADLE_HOSTS = listOf("repo.maven.apache.org:443", "\"*.gradle.org\"")
+        val GOOGLE_HOSTS = listOf("dl.google.com:443", "maven.google.com:443")
         val GRADLE_READ_ONLY =
             listOf(
                 "~/.gradle/init.d",

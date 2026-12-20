@@ -752,6 +752,31 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `Loop-552 an ANDROID_HOME of sandbox_env that names no folder warns with the fix, and one that exists is ok`() {
+        fixture.writeWorkflow(sandbox = "seatbelt\n  env:\n    ANDROID_HOME: ~/Library/Android/sdk")
+
+        val missing = doctor()
+
+        val sdk = fixture.homeDir.resolve("Library/Android/sdk")
+        val line = missing.line("android sdk")
+        assertTrue(line.startsWith("warn  android sdk: "), missing.output)
+        assertContains(line, "ANDROID_HOME of sandbox.env is $sdk, which does not exist")
+        assertContains(line, "Fix: ")
+        assertContains(line, "ANDROID_HOME")
+
+        sdk.createDirectories()
+        val found = doctor()
+        assertEquals("ok    android sdk: ANDROID_HOME of sandbox.env is $sdk", found.line("android sdk"))
+    }
+
+    @Test
+    fun `Loop-552 a workflow with no ANDROID_HOME in sandbox_env gets no android sdk line`() {
+        val result = doctor()
+
+        assertFalse(result.stdout.contains("android sdk"), result.output)
+    }
+
+    @Test
     fun `a keychain reference in a tracker provider gets a secret line`() {
         keychainFileExists()
         withGitHubTracker("keychain:$service")
