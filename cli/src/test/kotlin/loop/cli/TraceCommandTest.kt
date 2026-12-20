@@ -132,6 +132,49 @@ class TraceCommandTest {
         assertEquals("", result.stdout.trim())
     }
 
+    // Loop-536: a run id given for an issue id says what the command takes and names the issues of that run.
+
+    /** Seeds an attempt of `t-1` and two of `t-2` in the run [LoopFixture.RUN_ID], and one of `t-3` in another run. */
+    private fun seedRunOfTwoIssues() {
+        fun started(
+            attempt: String,
+            issue: String,
+            run: String = LoopFixture.RUN_ID,
+        ) = fixture.attemptStarted(attempt, "default:$issue", run).copy(issueIdentifier = issue)
+        fixture.seed(started("a-1", "t-1"), started("a-2", "t-2"), started("a-3", "t-2"), started("a-4", "t-3", "other-run"))
+    }
+
+    @Test
+    fun `Loop-536 a run id says trace takes an issue id and names the issues of that run`() {
+        fixture.issue("t-1")
+        seedRunOfTwoIssues()
+
+        val result = fixture.inProcess("trace", LoopFixture.RUN_ID, cwd = fixture.projectDir)
+
+        assertEquals(2, result.exitCode, result.toString())
+        assertEquals(
+            "loop trace: \"${LoopFixture.RUN_ID}\" is the id of a run, loop trace takes an issue id. " +
+                "The issues of that run: t-1, t-2.",
+            result.stderr.trim(),
+        )
+        assertEquals("", result.stdout.trim())
+    }
+
+    @Test
+    fun `Loop-536 a run id read from the store, the tracker secret unset, names the issues of that run too`() {
+        val text = fixture.workflow.readText()
+        fixture.workflow.writeText(text.replace("  kind: files\n", "  kind: files\n  provider:\n    token: \$LOOP_TEST_SECRET\n"))
+        seedRunOfTwoIssues()
+
+        val result = fixture.inProcess("trace", LoopFixture.RUN_ID, cwd = fixture.projectDir)
+
+        assertEquals(2, result.exitCode, result.toString())
+        assertContains(
+            result.stderr,
+            "loop trace: \"${LoopFixture.RUN_ID}\" is the id of a run, loop trace takes an issue id. The issues of that run: t-1, t-2.",
+        )
+    }
+
     // bl-05: the whole rendered trace goes through the startup redactor, so the tracker's title is covered.
 
     @Test

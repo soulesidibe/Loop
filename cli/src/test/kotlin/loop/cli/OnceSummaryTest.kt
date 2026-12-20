@@ -69,7 +69,7 @@ class OnceSummaryTest {
         assertEquals(
             listOf("t-1  succeeded  review  3s", "1 attempt, 1 succeeded, 0 failed.", "Next: loop trace t-1"),
             lines(attempt("review")),
-)
+        )
     }
 
     @Test
@@ -125,7 +125,8 @@ class OnceSummaryTest {
     @Test
     fun `a next line names an issue of a project with extra trackers with its tracker id`() {
         val extra = TrackerEntry("gh", "github", Path("."), null, listOf("todo"), listOf("done"), emptyList())
-        val summary = onceSummaryLines(TickResult(1, listOf(attempt("review"))), TrackersConfig(trackers.primary, listOf(extra)), emptySet()) { it }
+        val summary =
+            onceSummaryLines(TickResult(1, listOf(attempt("review"))), TrackersConfig(trackers.primary, listOf(extra)), emptySet()) { it }
         assertEquals("Next: loop trace default:t-1", summary.last())
     }
 
