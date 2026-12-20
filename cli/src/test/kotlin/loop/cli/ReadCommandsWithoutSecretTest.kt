@@ -129,7 +129,7 @@ class ReadCommandsWithoutSecretTest {
     }
 
     @Test
-    fun `loop trace works with the token variable unset, reading the issue from the store without a word about the tracker`() {
+    fun `loop trace works with the token variable unset, reading the issue from the store and saying why`() {
         project()
 
         val result = fixture.inProcess("trace", "26", "--workflow", fixture.workflow.toString(), env = unset)
@@ -138,7 +138,8 @@ class ReadCommandsWithoutSecretTest {
         val lines = result.stdout.lines()
         assertEquals("Issue Hello-World-26", lines.first(), result.toString())
         assertTrue(lines.any { it.startsWith("Attempt 1 ") }, result.toString())
-        // Loop-537: the issue is in the store, so the tracker it did not read changes nothing and goes unsaid.
+        // Loop-537: the issue is in the store, so the tracker it did not read changes nothing and goes unsaid. The why is
+        // said only for an issue the store lacks, see the test of issue 99 below.
         assertEquals("", result.stderr.trim(), result.toString())
         assertEquals(emptyList(), requests.toList())
     }
