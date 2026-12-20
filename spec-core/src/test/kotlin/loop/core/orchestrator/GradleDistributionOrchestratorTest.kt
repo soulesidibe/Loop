@@ -7,6 +7,8 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
+import loop.core.sandbox.HostPattern
+import loop.core.sandbox.NetworkConfig
 import loop.core.sandbox.SandboxConfig
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowConfig
@@ -40,7 +42,7 @@ class GradleDistributionOrchestratorTest {
     private val zip = "a distribution".toByteArray()
     private val sha = MessageDigest.getInstance("SHA-256").digest(zip).joinToString("") { "%02x".format(it) }
 
-    private fun workflow(): WorkflowFile =
+    private fun workflow(allow: List<HostPattern> = listOf(HostPattern("gradle.org", wildcard = true))): WorkflowFile =
         WorkflowFile(
             path = root.resolve("WORKFLOW.md"),
             trackerKind = "files",
@@ -54,7 +56,12 @@ class GradleDistributionOrchestratorTest {
             promptTemplate = "Do {{ issue.identifier }}.",
             config =
                 WorkflowConfig(
-                    sandbox = SandboxConfig(kind = "seatbelt", env = mapOf("GRADLE_USER_HOME" to home.toString())),
+                    sandbox =
+                        SandboxConfig(
+                            kind = "seatbelt",
+                            env = mapOf("GRADLE_USER_HOME" to home.toString()),
+                            network = NetworkConfig(allow = allow),
+                        ),
                 ),
         )
 
@@ -113,7 +120,7 @@ class GradleDistributionOrchestratorTest {
 
             val summary = orchestrator(workflow, sink, GradleDistributions(download)).tick().attempts.single()
 
-            assertTrue(GradleDistributions.zipPath(home, url).exists())
+            assertTrue(GradleDistributions.zipPath(home, url)!!.exists())
             val fetch = sink.events.single { it.kind == "gradle_distribution_fetch" }
             assertEquals(url, fetch.data["url"])
             assertEquals("fetched", fetch.data["outcome"])
@@ -130,10 +137,26 @@ class GradleDistributionOrchestratorTest {
 
             val summary = orchestrator(workflow, sink, GradleDistributions(download)).tick().attempts.single()
 
-            assertFalse(GradleDistributions.zipPath(home, url).exists())
+            assertFalse(GradleDistributions.zipPath(home, url)!!.exists())
             val fetch = sink.events.single { it.kind == "gradle_distribution_fetch" }
             assertEquals("failed", fetch.data["outcome"])
             assertTrue("SHA-256" in fetch.data.getValue("reason"), fetch.data.toString())
+            assertEquals(AttemptOutcome.Succeeded, summary.outcome)
+        }
+
+    @Test
+    fun `with services gradle org off sandbox network allow, nothing is fetched and the skip is recorded`() =
+        runTest {
+            val workflow = workflow(allow = listOf(HostPattern("repo.maven.apache.org")))
+            wrapper(workflow, sha)
+            val sink = FakeSink()
+
+            val summary = orchestrator(workflow, sink, GradleDistributions(download)).tick().attempts.single()
+
+            assertFalse(GradleDistributions.zipPath(home, url)!!.exists())
+            val fetch = sink.events.single { it.kind == "gradle_distribution_fetch" }
+            assertEquals("skipped", fetch.data["outcome"])
+            assertTrue("sandbox.network.allow" in fetch.data.getValue("reason"), fetch.data.toString())
             assertEquals(AttemptOutcome.Succeeded, summary.outcome)
         }
 }

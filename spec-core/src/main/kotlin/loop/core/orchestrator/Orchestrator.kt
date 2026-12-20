@@ -3621,16 +3621,19 @@ class Orchestrator(
 
         /**
          * Loop-551: puts the distribution of [path]'s Gradle wrapper in the sandbox's own Gradle home when it is not there,
-         * recorded and logged. It never fails the attempt: whatever goes wrong leaves the download to the wrapper.
+         * recorded and logged. It never fails the attempt: whatever goes wrong leaves the download to the wrapper. Loop
+         * fetches only from a host `sandbox.network.allow` covers, as the sandboxed wrapper would.
          */
         private suspend fun fetchGradleDistribution(path: Path) {
             val distributions = gradleDistributions ?: return
-            val home = GradleDistributions.gradleHome(workflow.config.sandbox, path) ?: return
+            val sandbox = workflow.config.sandbox ?: return
+            val home = GradleDistributions.gradleHome(sandbox) ?: return
+            val allowed = { host: String, port: Int -> sandbox.network.allow.any { it.matches(host, port) } }
             val fetch =
                 withContext(io) {
-                    runCatching { distributions.prepare(path, home) }.getOrElse { e ->
+                    runCatching { distributions.prepare(path, home, allowed) }.getOrElse { e ->
                         if (e is CancellationException) throw e
-                        GradleDistributions.Fetch("", GradleDistributions.Outcome.FAILED, e.describe(), 0)
+                        GradleDistributions.Fetch("", GradleDistributions.Outcome.FAILED, GradleDistributions.printable(e.describe()), 0)
                     }
                 } ?: return
             val data =
