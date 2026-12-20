@@ -48,12 +48,14 @@ class TraceCommand(
         val found =
             if (typed.tracker == workflow.trackerId && secret == null) fetch(project, typed.value) else null
         // Loop-537: why the tracker was not read, said only when the store has nothing for the issue either.
+        // The secret is the token, or the private key of a GitHub App.
+        val what = if (secret?.keyPath?.endsWith("token") == false) "key" else "token"
         val storeOnly =
             when {
                 typed.tracker != workflow.trackerId -> "loop trace reads only the primary tracker, ${workflow.trackerId}"
                 secret?.keychainService != null ->
-                    "its token is in the Keychain item ${secret.keychainService}, which loop trace does not read"
-                secret != null -> "its token variable \$${secret.name} is ${if (secret.empty) "empty" else "not set"}"
+                    "its $what is in the Keychain item ${secret.keychainService}, which loop trace does not read"
+                secret != null -> "its $what variable \$${secret.name} is ${if (secret.empty) "empty" else "not set"}"
                 else -> null
             }
         val projectId = project.projectId
