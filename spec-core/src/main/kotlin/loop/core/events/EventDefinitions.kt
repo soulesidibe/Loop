@@ -20,6 +20,8 @@ object EventDefinitions {
             RunnerOutput,
             ContextSourceMissing,
             PromptRecordFailed,
+            // Loop-551: the Gradle distribution fetched on the host for the sandbox.
+            GradleDistributionFetch,
             RunnerOutputRecordFailed,
             HookFinished,
             // m4-30: a human told that a run needs them, and a hook that failed without stopping the run.
