@@ -43,6 +43,22 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
+ * Why the JVM probe's `direct` outcome does not show the sandbox refusing the connect, or null when it does: a non zero
+ * exit, no `direct connected`, and the connect failed with `Operation not permitted`, the sandbox's EPERM.
+ */
+internal fun directRefusalProblem(
+    exit: Int,
+    output: String,
+): String? =
+    when {
+        exit == 0 -> "the direct probe exited 0"
+        "direct connected" in output -> "the direct probe printed direct connected"
+        "direct failed:" !in output || "Operation not permitted" !in output ->
+            "the direct connect did not fail with Operation not permitted"
+        else -> null
+    }
+
+/**
  * m5-33, story 156: probes under the agent profile behind the attempt's network proxy, through a real `sandbox-exec`.
  * The profile is the one `Profiles.agent` builds for an attempt whose proxy runs, wrapped by the Seatbelt provider found
  * through `ServiceLoader`, the path `loop run` takes, and the proxy is Loop's, its upstream a local fake. A probe reaches
@@ -238,9 +254,10 @@ class NetworkProfileSeatbeltTest {
             assertContains(other.output, "proxy 0:0:0:0:0:0:0:1:${proxy.port}", message = name)
             assertContains(other.output, "HTTP/1.1 403", message = name)
             assertTrue(other.denials.none(toProxy), "$name: ${other.describe()}")
-            assertTrue(off.exit != 0, "$name: ${off.describe()}")
-            assertTrue("direct connected" !in off.output, "$name: ${off.describe()}")
-            assertTrue(off.denials.any(direct), "$name: ${off.describe()}")
+            // Loop-568: the probe's own EPERM is the evidence. Off the sandbox a connect to the never routed OFF_LOOPBACK
+            // times out instead, while the denial log is best effort (m5-38) and can miss the line even after the retries.
+            directRefusalProblem(off.exit, off.output)?.let { fail("$name: $it, ${off.describe()}") }
+            if (off.denials.none(direct)) println("probe: $name: the direct connect's denial is not in the log")
         }
         assertEquals(listOf("$JVM_OTHER:443"), refused.filter { it.startsWith("$JVM_OTHER:") })
     }
