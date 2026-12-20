@@ -216,6 +216,7 @@ class DoctorCommand(
             runnerSignedIn = runner.any { it.name == signIn && it.status == Status.OK }
         }
         if (draft != null) lines += readerLines(draft)
+        draft?.let { androidSdkLine(it) }?.let { lines += it }
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -237,6 +238,25 @@ class DoctorCommand(
     }
 
     private fun loopLine(): DoctorLine = DoctorLine(Status.OK, "loop", "version ${host.loopVersion}")
+
+    /**
+     * Loop-552: the `ANDROID_HOME` of `sandbox.env`, which `loop init` writes for an Android project, ok when it names a
+     * folder and a warning with the fix when it does not, since every sandboxed Android build then fails. No line when
+     * the sandbox is off, where `sandbox.env` is not used, or sets no `ANDROID_HOME`.
+     */
+    private fun androidSdkLine(workflow: WorkflowFile): DoctorLine? {
+        val sandbox = workflow.config.sandbox?.takeIf { !it.none } ?: return null
+        val sdk = sandbox.env[ANDROID_HOME] ?: return null
+        val found = "$ANDROID_HOME of sandbox.env is $sdk"
+        if (Files.isDirectory(Path(sdk))) return DoctorLine(Status.OK, ANDROID_SDK, found)
+        return DoctorLine(
+            Status.WARN,
+            ANDROID_SDK,
+            "$found, which does not exist, so the sandboxed Android builds find no SDK",
+            "set $ANDROID_HOME in sandbox.env of ${workflow.path} to the SDK folder Android Studio shows under Settings, " +
+                "Languages & Frameworks, Android SDK, and add that folder to sandbox.read_home, or install the SDK there",
+        )
+    }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
         val source = javaSource(machine.javaHome, machine.installHome, host.env("JAVA_HOME"))
@@ -769,6 +789,8 @@ class DoctorCommand(
         const val DEFAULT_WORKFLOW = "WORKFLOW.md"
         const val GITHUB = "github"
         const val CAFFEINATE = "caffeinate"
+        const val ANDROID_HOME = "ANDROID_HOME"
+        const val ANDROID_SDK = "android sdk"
 
         /** Loop-446: the fix of a git older than clone workspaces need, on the git line or the workflow line. */
         val GIT_FIX = "install git ${CloneGitVersion.MINIMUM} or later and put it first on the PATH of the shell that starts loop run"

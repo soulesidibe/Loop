@@ -254,7 +254,7 @@ loop init
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
-- **The check command:** `./gradlew build` for Gradle, `npm test` for npm, `swift test` for a Swift package. Loop runs this command before it delivers a result. For an Xcode project, or when `loop init` finds no build file, the check is a placeholder. The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
+- **The check command:** `./gradlew build` for Gradle, `./gradlew --no-daemon testDebugUnitTest` for Android (see [Android projects](#android-projects)), `npm test` for npm, `swift test` for a Swift package. Loop runs this command before it delivers a result. For an Xcode project, or when `loop init` finds no build file, the check is a placeholder. The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
 - **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
@@ -275,6 +275,19 @@ loop keychain set github-token
 ```
 
 On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<token>`.
+
+#### Android projects
+
+`loop init` finds an Android project when a Gradle build file applies `com.android.application` or `com.android.library`. The build file can name the plugin by its id or by a version catalog alias. A module with `src/main/AndroidManifest.xml` is also an Android project. For such a project, `loop init` adds these lines to the Gradle setup, each with a comment:
+
+| Line | Why it is there |
+|---|---|
+| `ANDROID_HOME` in `sandbox.env`, and the same folder in `sandbox.read_home` | The sandboxed builds do not get your `ANDROID_HOME`, and cannot read the SDK without `read_home`. `loop init` takes the folder from your `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then `~/Library/Android/sdk`. |
+| `ANDROID_USER_HOME: ~/.android-loop` in `sandbox.env`, and `~/.android-loop` in `sandbox.writable` | The build writes the debug keystore in the Android user home. The sandbox denies writes to your `~/.android`, so the agents get a folder of their own. |
+| `dl.google.com:443` and `maven.google.com:443` in `sandbox.network.allow` | Google's Maven gives the Android Gradle Plugin and the AndroidX libraries. |
+| The check `./gradlew --no-daemon testDebugUnitTest` | `./gradlew build` also runs lint. Lint can fail on code that the issue does not change. |
+
+`loop doctor` warns when the `ANDROID_HOME` of `sandbox.env` names a folder that does not exist.
 
 ### 3. Add a sample issue and run one tick
 
