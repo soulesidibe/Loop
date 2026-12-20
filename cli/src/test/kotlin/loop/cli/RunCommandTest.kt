@@ -335,7 +335,7 @@ class RunCommandTest {
         assertEquals(0, result.exitCode, result.toString())
         val lines = result.stdout.lines().filter { it.isNotBlank() }
         assertTrue(lines.any { SUMMARY_LINE.matches(it) }, "no summary line for t-1\n${result.stdout}")
-        assertEquals("1 attempt, 1 succeeded, 0 failed.", lines.last())
+        assertEquals(listOf("1 attempt, 1 succeeded, 0 failed.", "Next: loop trace t-1 --workflow ${fixture.workflow}"), lines.takeLast(2))
     }
 
     @Test
@@ -350,7 +350,10 @@ class RunCommandTest {
         val line = Regex("""^t-1\s+no handoff\s+todo\s+\d+s\s+no result was handed off, it is tried again on a later tick$""")
         assertTrue(lines.any { line.matches(it) }, "no no handoff line for t-1\n${result.stdout}")
         assertFalse(lines.any { Regex("""^t-1\s+succeeded""").containsMatchIn(it) }, result.stdout)
-        assertEquals("1 attempt, 0 succeeded, 1 with no handoff, 0 failed.", lines.last())
+        assertEquals(
+            listOf("1 attempt, 0 succeeded, 1 with no handoff, 0 failed.", "Next: loop trace t-1 --workflow ${fixture.workflow}"),
+            lines.takeLast(2),
+        )
     }
 
     @Test
@@ -365,7 +368,10 @@ class RunCommandTest {
         val lines = result.stdout.lines().filter { it.isNotBlank() }
         val line = Regex("""^t-1\s+no handoff\s+todo\s+\d+s\s+no result was handed off, it is parked$""")
         assertTrue(lines.any { line.matches(it) }, "no parked line for t-1\n${result.stdout}")
-        assertEquals("1 attempt, 0 succeeded, 1 with no handoff, 0 failed.", lines.last())
+        assertEquals(
+            listOf("1 attempt, 0 succeeded, 1 with no handoff, 0 failed.", "Next: loop trace t-1 --workflow ${fixture.workflow}"),
+            lines.takeLast(2),
+        )
     }
 
     @Test

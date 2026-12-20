@@ -1013,7 +1013,9 @@ class RunCommand(
         parked: Set<String>?,
         redactor: Redactor,
     ): Int {
-        onceSummaryLines(result, workflow.trackers, parked, redactor::redact).forEach { echo(it) }
+        // Loop-536: the next lines name the workflow file only when the run was given one other than the default.
+        val path = workflowPath?.takeIf { it != DEFAULT_WORKFLOW }
+        onceSummaryLines(result, workflow.trackers, parked, path, redactor::redact).forEach { echo(it) }
         return result.brokenAttempts
     }
 
