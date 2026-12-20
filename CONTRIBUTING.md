@@ -31,5 +31,5 @@ It certifies that you wrote the change, or have the right to submit it, under th
 
 - Issues the maintainer and Loop work on live primarily on GitHub (`soulesidibe/Loop`), with remaining legacy backlog files in [`.loop/issues/`](.loop/issues/), described in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 - Terms are defined in [`CONTEXT.md`](CONTEXT.md). Decisions are in [`docs/adr/`](docs/adr/) and [`docs/spec-decisions.md`](docs/spec-decisions.md).
-- Writing rules for code comments, docs and commit messages: sentence case, and no em or en dashes.
+- Writing rules for code comments, docs and commit messages: sentence case, and no em or en dashes. The docs also follow [`docs/agents/writing.md`](docs/agents/writing.md).
 - `./gradlew build` must pass. It is the check CI runs.
