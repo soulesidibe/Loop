@@ -73,7 +73,9 @@ object NetworkProxyEnv {
      * properties into the daemon for each build, a daemon started earlier included (checked with Gradle 9.7 on
      * 2026-12-05), so neither `org.gradle.jvmargs`, which would replace a project's own, nor a `gradle.properties` in a
      * Gradle user home of the attempt is needed. Gradle's own HTTP client answers the proxy's `407` with `proxyUser` and
-     * `proxyPassword`. The JVM keeps the loopback interface off the proxy by default (`http.nonProxyHosts`).
+     * `proxyPassword`, but that is for dependencies only: the wrapper downloads with `HttpURLConnection`, for which the
+     * JDK turns Basic auth off on an HTTPS tunnel by default, so with a secret `jdk.http.auth.tunneling.disabledSchemes`
+     * is set empty too (Loop-551). The JVM keeps the loopback interface off the proxy by default (`http.nonProxyHosts`).
      */
     fun gradleOptions(
         port: Int,
@@ -83,8 +85,11 @@ object NetworkProxyEnv {
         return listOf("https", "http").flatMap { scheme ->
             listOf("-D$scheme.proxyHost=$host", "-D$scheme.proxyPort=$port") +
                 (secret?.let { listOf("-D$scheme.proxyUser=$USER", "-D$scheme.proxyPassword=$it") }.orEmpty())
-        }
+        } + listOfNotNull(secret?.let { "-D$TUNNELING_DISABLED_SCHEMES=" })
     }
 
     private const val MAX_PORT = 65535
+
+    /** The JDK's list of the auth schemes turned off for HTTPS tunnels, `Basic` by default. */
+    private const val TUNNELING_DISABLED_SCHEMES = "jdk.http.auth.tunneling.disabledSchemes"
 }

@@ -539,6 +539,25 @@ object ContextSourceMissing : EventDefinition("context_source_missing") {
     ): String = "the context source ${data[PATH]} of the ${data[KIND]} kind is not in the workspace, the prompt lists it as missing"
 }
 
+/**
+ * Loop-551: Loop fetched, or did not fetch, the Gradle distribution of the workspace's wrapper into the sandbox's own
+ * Gradle home on the host. A failed or skipped fetch leaves the download to the wrapper and never fails the attempt.
+ */
+object GradleDistributionFetch : EventDefinition("gradle_distribution_fetch") {
+    const val URL = "url"
+    const val OUTCOME = "outcome"
+    const val DURATION_MS = "duration_ms"
+    const val REASON = "reason"
+
+    override val trace = TraceShow.TIMELINE
+    override val sample =
+        mapOf(
+            URL to "https://services.gradle.org/distributions/gradle-9.6.1-bin.zip",
+            OUTCOME to "fetched",
+            DURATION_MS to "5120",
+        )
+}
+
 /** The rendered prompt could not be written to the attempt file (m1-17). */
 object PromptRecordFailed : EventDefinition("prompt_record_failed") {
     const val REASON = "reason"

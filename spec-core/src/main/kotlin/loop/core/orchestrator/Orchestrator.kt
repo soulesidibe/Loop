@@ -120,6 +120,7 @@ import loop.core.events.DeliveryQueueResumed
 import loop.core.events.EventDefinition
 import loop.core.events.EvidenceRecordFailed
 import loop.core.events.FollowupFiled
+import loop.core.events.GradleDistributionFetch
 import loop.core.events.HookFinished
 import loop.core.events.HumanTouched
 import loop.core.events.InterruptGraceExpired
@@ -244,6 +245,7 @@ import loop.core.workflow.promptLimitFor
 import loop.core.workflow.withIssueTextTrustBoundBy
 import loop.core.workspace.CloneBase
 import loop.core.workspace.CloneStart
+import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HookListener
 import loop.core.workspace.HookName
 import loop.core.workspace.HookResult
@@ -535,6 +537,11 @@ class Orchestrator(
      * home and keychain file; tests pass [AttemptAudits.ofEmptyHome], whose home holds no secret (Loop-324).
      */
     private val audits: AttemptAudits,
+    /**
+     * Loop-551: fetches on the host the Gradle distribution a workspace's wrapper names, into the sandbox's own Gradle
+     * home, once the workspace is prepared. Null, the default for tests, fetches nothing.
+     */
+    private val gradleDistributions: GradleDistributions? = null,
 ) {
     /**
      * bl-253: the clone workspaces of the workflow in effect, read at each git call: with `workspace.git: clone`, every
@@ -3603,6 +3610,38 @@ class Orchestrator(
             }
         }
 
+        /**
+         * Loop-551: puts the distribution of [path]'s Gradle wrapper in the sandbox's own Gradle home when it is not there,
+         * recorded and logged. It never fails the attempt: whatever goes wrong leaves the download to the wrapper.
+         */
+        private suspend fun fetchGradleDistribution(path: Path) {
+            val distributions = gradleDistributions ?: return
+            val home = GradleDistributions.gradleHome(workflow.config.sandbox, path) ?: return
+            val fetch =
+                withContext(io) {
+                    runCatching { distributions.prepare(path, home) }.getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        GradleDistributions.Fetch("", GradleDistributions.Outcome.FAILED, e.describe(), 0)
+                    }
+                } ?: return
+            val data =
+                mapOf(
+                    GradleDistributionFetch.URL to fetch.url,
+                    GradleDistributionFetch.OUTCOME to fetch.outcome.value,
+                    GradleDistributionFetch.DURATION_MS to fetch.durationMs.toString(),
+                ) + fetch.reason?.let { mapOf(GradleDistributionFetch.REASON to it) }.orEmpty()
+            record(GradleDistributionFetch, data = data)
+            val failed = fetch.outcome == GradleDistributions.Outcome.FAILED
+            log.log(
+                if (failed) LogLevel.WARN else LogLevel.INFO,
+                "gradle_distribution",
+                if (failed) LogOutcome.FAILED else LogOutcome.COMPLETED,
+                logContext(),
+                fields = mapOf("url" to fetch.url, "fetch" to fetch.outcome.value, "duration_ms" to fetch.durationMs),
+                reason = fetch.reason?.let { "$it; the wrapper downloads it itself" },
+            )
+        }
+
         /** Runs the attempt up to its terminal phase: its turns, then the outcome and why it ended. */
         suspend fun execute(): Executed {
             freezeAtDispatch()
@@ -3670,6 +3709,7 @@ class Orchestrator(
             }
             this.workspace = workspace
             this.env = hookEnv
+            fetchGradleDistribution(workspace.path)
             val beforeRun = workspaces.beforeRun(workspace, hookEnv, hooks)
             // Spec 9.4 and spec-decisions answer 2: fatal to this attempt only.
             beforeRun?.reason?.let { return Executed(AttemptOutcome.Failed, it) }
