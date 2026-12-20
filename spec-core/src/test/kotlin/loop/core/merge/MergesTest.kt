@@ -92,6 +92,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -446,6 +447,12 @@ class MergesTest {
         val git = FakeGit(fingerprints)
         val recheck = FakeRecheck()
         val waiting = FakeWaitingIssues(record)
+
+        /** The waits the module runs on, shared so a test sends a wait back through them, its memory included. */
+        val waits = Waits(waiting, PROJECT)
+
+        /** The lines the module logged. */
+        val logs = mutableListOf<String>()
         val sink = FakeSink()
         val ledger = FakeLedger()
         val findings = mutableMapOf<String, String>()
@@ -488,7 +495,7 @@ class MergesTest {
                     runId = RunId("r1"),
                 )
             return Merges(
-                waits = Waits(waiting, PROJECT),
+                waits = waits,
                 tracker = tracker,
                 executorFor = { remote },
                 locate = { _, _ -> located },
@@ -503,7 +510,7 @@ class MergesTest {
                 wake = { woken++ },
                 sink = sink,
                 sinkName = "fake",
-                log = KeyValueLog(out = {}, clock = clock, redactor = Redactor.NONE),
+                log = KeyValueLog(out = { logs += it }, clock = clock, redactor = Redactor.NONE),
                 redactor = redactor,
                 clock = clock,
                 io = EmptyCoroutineContext,
@@ -1014,6 +1021,121 @@ class MergesTest {
             assertEquals(WaitReason.Approval, setup.stored.reason)
             assertTrue(setup.stored.sentBack, "the send back is never written over")
             assertNull(setup.stored.data[WaitKeys.MERGE_CALLED])
+        }
+
+    /** Sends back the merge wait of [setup] through its waits, so the module's memory adopts it, as the comment channel does. */
+    private suspend fun sendBackInMemory(setup: Setup) {
+        val sent = setup.waits.sendBack("id-t-1", "soule", "Hold the merge.", FIXED_NOW).getOrThrow()
+        assertIs<Waits.Decision.Written>(sent)
+    }
+
+    /** Asserts the store of [setup] holds the owner's send back as it was written, and nothing was merged. */
+    private fun assertSentBackKept(setup: Setup) {
+        assertTrue(setup.remote.merges.isEmpty(), "the merge is not called")
+        assertEquals(WaitReason.Approval, setup.stored.reason)
+        assertTrue(setup.stored.sentBack, "the send back is never written over")
+        assertEquals("Hold the merge.", setup.stored.data[WaitingIssue.SENT_BACK_REASON])
+        assertNull(setup.stored.data[WaitKeys.MERGE_CALLED])
+    }
+
+    @Test
+    fun `Loop-560 a send back adopted in memory while the reviewer runs is kept when the auto merge falls back`() =
+        runTest {
+            lateinit var setup: Setup
+            setup = autoSetup(FakeReviewer(answer("impact" to "medium", "verification" to "partial")) { sendBackInMemory(setup) })
+
+            runOnce(setup)
+
+            assertEquals(1, setup.all(MergeRiskAssessed.name).size)
+            assertSentBackKept(setup)
+            assertTrue(setup.logs.any { "the merge wait was sent back or ended since Loop read it" in it })
+        }
+
+    @Test
+    fun `Loop-560 a merge check that fails after a send back keeps the send back, its reason the next attempt's`() =
+        runTest {
+            val setup = Setup()
+            setup.recheck.outcome = RecheckOutcome.Failed("check 0, ./gradlew test failed with exit code 1", "Check 0 failed on the merge.")
+            setup.recheck.during = { sendBackStored(setup) }
+
+            runOnce(setup)
+
+            assertSentBackKept(setup)
+            assertTrue(setup.findings.isEmpty(), "the check findings never replace the owner's reason")
+        }
+
+    @Test
+    fun `Loop-560 settling a merge wait sent back since the read keeps the send back, with no human touch`() =
+        runTest {
+            val setup = Setup()
+            val merges = with(setup) { module() }
+            val read = setup.current()
+            sendBackStored(setup)
+
+            merges.settleInactive(read, issue("t-1", state = "canceled"))
+
+            assertSentBackKept(setup)
+            assertTrue(setup.kinds.none { it == HumanTouched.name })
+        }
+
+    @Test
+    fun `Loop-560 a human approved merge whose required label is removed after the first read is not merged`() =
+        runTest {
+            val setup = Setup()
+            var reads = 0
+            setup.tracker.onFetchByIds = { if (++reads == 2) setup.tracker.issues[0] = issue("t-1", labels = emptyList()) }
+
+            assertEquals(MergeWait.Ended, runOnce(setup))
+
+            assertEquals(2, reads, "the issue is read again right before the merge call")
+            assertHeld(setup)
+            assertTrue(setup.logs.any { "lacks the required label ready-for-agent" in it })
+        }
+
+    @Test
+    fun `Loop-560 a send back that lands as the issue is read right before the merge call stops the merge`() =
+        runTest {
+            val setup = Setup()
+            var reads = 0
+            setup.tracker.onFetchByIds = { if (++reads == 2) sendBackStored(setup) }
+
+            runOnce(setup)
+
+            assertEquals(2, reads)
+            assertSentBackKept(setup)
+            assertTrue(setup.kinds.none { it == PullRequestMerged.name })
+        }
+
+    @Test
+    fun `Loop-560 a send back that lands while the CI wait is polled stops it, the send back kept`() =
+        runTest {
+            val setup = Setup(workflow(ci = CiMode.Actions))
+            val merges = with(setup) { module() }
+            merges.run(setup.current(), issue("t-1"))
+            val read = setup.current()
+            setup.remote.runs = listed(actionsRun("completed", "success"))
+            sendBackInMemory(setup)
+
+            advanceTimeBy(30_000)
+            assertNull(merges.advance(read, issue("t-1")), "the merge phase never starts")
+
+            assertSentBackKept(setup)
+        }
+
+    @Test
+    fun `Loop-560 a send back that lands before a red CI wait is refused is kept, not written over by the fall back`() =
+        runTest {
+            val setup = Setup(workflow(ci = CiMode.Actions))
+            val merges = with(setup) { module() }
+            merges.run(setup.current(), issue("t-1"))
+            val read = setup.current()
+            setup.remote.runs = listed(actionsRun("completed", "failure"))
+            sendBackInMemory(setup)
+
+            advanceTimeBy(30_000)
+            assertNull(merges.advance(read, issue("t-1")))
+
+            assertSentBackKept(setup)
         }
 
     // m3-15's CI phase.

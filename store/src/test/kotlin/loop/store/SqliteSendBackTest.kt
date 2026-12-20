@@ -125,6 +125,25 @@ class SqliteSendBackTest {
         }
 
     @Test
+    fun `Loop-560 a merge wait is ended only while the store still holds a merge wait of the issue`() =
+        runTest {
+            val merge = waiting(WaitReason.Merge, mapOf("to" to "review", "phase" to "check"))
+            open().use { store ->
+                store.startWaiting(merge).getOrThrow()
+                assertEquals(merge, store.endMerge(merge).getOrThrow())
+                assertEquals(emptyList(), store.waitingIssues(project).getOrThrow())
+
+                store.startWaiting(merge).getOrThrow()
+                val sent = store.sendBack(project, "1", by = "soule", reason = "Hold it.", at = at).getOrThrow()
+                assertEquals(sent, store.endMerge(merge).getOrThrow())
+                assertEquals(listOf(sent), store.waitingIssues(project).getOrThrow(), "the send back is kept")
+
+                store.endWaiting(project, "1").getOrThrow()
+                assertNull(store.endMerge(merge).getOrThrow())
+            }
+        }
+
+    @Test
     fun `the reason and who sent it back are redacted before they are written`() =
         runTest {
             val redactor = Redactor { it.replace("hunter2", "[redacted]") }
