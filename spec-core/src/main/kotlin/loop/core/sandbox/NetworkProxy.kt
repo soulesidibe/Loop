@@ -135,7 +135,8 @@ data class ProxyLimits(
 /**
  * The network proxy of one attempt (m5-33, story 156). Seatbelt cannot filter by host name, so the agent's and the
  * checks' profiles allow outbound connections only to the loopback interface, where this proxy listens, at
- * `127.0.0.1:<port>`, and their environment names it ([NetworkProxyEnv]). It takes two kinds of request:
+ * `127.0.0.1:<port>`, and their environment names it ([NetworkProxyEnv]). It listens at `[::1]:<port>` too, the
+ * address the JVM gets (Loop-550). It takes two kinds of request:
  *
  * - `CONNECT host:port`, the tunnel an HTTPS client asks for, answered `200` and then passed both ways, untouched. The
  *   proxy sees the host the client names, never the name inside the TLS handshake (SNI): a client could name an allowed
@@ -205,7 +206,12 @@ class NetworkProxy(
     /** The connections whose request head is not read yet, oldest first, with when each came, guarded by itself. */
     private val unread = LinkedHashMap<Socket, Long>()
     private val clients = AtomicInteger()
-    private val server = ServerSocket()
+    /** The listeners, at 127.0.0.1 and at ::1 on the same port, once [start]ed. */
+    @Volatile
+    private var listeners: List<ServerSocket> = emptyList()
+
+    @Volatile
+    private var closed = false
 
     /** The `Proxy-Authorization` value each request must carry. */
     private val expected = "Basic " + Base64.getEncoder().encodeToString("${NetworkProxyEnv.USER}:$secret".toByteArray(Charsets.UTF_8))
@@ -231,18 +237,56 @@ class NetworkProxy(
     @Volatile
     private var lookupFailed = false
 
-    /** The port the proxy listens on, on 127.0.0.1, once [start]ed. */
-    val port: Int get() = server.localPort
+    /** The port the proxy listens on, at 127.0.0.1 and ::1, once [start]ed; -1 before. */
+    val port: Int get() = listeners.firstOrNull()?.localPort ?: -1
 
     /** Where the proxy listens, `127.0.0.1:<port>`. */
     val address: String get() = "${LOOPBACK.hostAddress}:$port"
 
-    /** Starts listening on a free port of 127.0.0.1. Throws an [IOException] when it cannot. */
+    /**
+     * Starts listening on a free port of 127.0.0.1, and on the same port of ::1, where the JVM connects (Loop-550): a
+     * port taken on ::1 makes it try another, [BIND_TRIES] times in all. Throws an [IOException] when it cannot listen on
+     * 127.0.0.1. On a host where ::1 cannot be bound at all it listens on 127.0.0.1 only, and [warn]s.
+     */
     fun start(): NetworkProxy {
-        server.bind(InetSocketAddress(LOOPBACK, 0), BACKLOG)
+        listeners = bind()
+        if (closed) close()
         started = true
-        Thread.ofVirtual().name("loop-network-proxy-$port").start(::accept)
+        for (listener in listeners) {
+            Thread.ofVirtual().name("loop-network-proxy-$port").start { accept(listener) }
+        }
         return this
+    }
+
+    private fun bind(): List<ServerSocket> {
+        var failure: IOException? = null
+        repeat(BIND_TRIES) {
+            val ipv4 = bindIpv4()
+            val ipv6 = ServerSocket()
+            try {
+                ipv6.bind(InetSocketAddress(IPV6_LOOPBACK, ipv4.localPort), BACKLOG)
+                return listOf(ipv4, ipv6)
+            } catch (e: IOException) {
+                runCatching { ipv6.close() }
+                runCatching { ipv4.close() }
+                failure = e
+            }
+        }
+        val ipv4 = bindIpv4()
+        warn("the network proxy cannot listen on $IPV6_LOOPBACK_HOST, so a JVM cannot reach it: ${failure?.message ?: failure}")
+        return listOf(ipv4)
+    }
+
+    /** A listener on a free port of 127.0.0.1. */
+    private fun bindIpv4(): ServerSocket {
+        val ipv4 = ServerSocket()
+        try {
+            ipv4.bind(InetSocketAddress(LOOPBACK, 0), BACKLOG)
+        } catch (e: IOException) {
+            runCatching { ipv4.close() }
+            throw e
+        }
+        return ipv4
     }
 
     /** Adds [hosts] to the allow list for the rest of the attempt: the hosts a runner's process declares. */
@@ -273,12 +317,13 @@ class NetworkProxy(
     internal fun unreadCount(): Int = synchronized(unread) { unread.size }
 
     override fun close() {
-        runCatching { server.close() }
+        closed = true
+        listeners.forEach { runCatching { it.close() } }
         connections.forEach { runCatching { it.close() } }
     }
 
-    /** Takes connections until [close]; anything else that stops it marks the proxy broken, and stops listening. */
-    private fun accept() {
+    /** Takes connections on [server] until [close]; anything else that stops it marks the proxy broken, and stops listening. */
+    private fun accept(server: ServerSocket) {
         try {
             while (!server.isClosed) {
                 val socket =
@@ -743,6 +788,12 @@ class NetworkProxy(
         /** 127.0.0.1, where every proxy listens. */
         val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
+        /** ::1, where every proxy listens too, at the same port: the address the JVM gets ([NetworkProxyEnv.gradleOptions]). */
+        val IPV6_LOOPBACK: InetAddress = InetAddress.getByAddress(ByteArray(16).also { it[15] = 1 })
+
+        /** How [IPV6_LOOPBACK] is written in a JVM system property. */
+        const val IPV6_LOOPBACK_HOST = "::1"
+
         /** The most refusals one proxy records; the audit needs only the first. */
         const val MAX_RECORDED = 50
 
@@ -750,6 +801,7 @@ class NetworkProxy(
         const val HEAD_MAX = 16 * 1024
 
         private const val BACKLOG = 128
+        private const val BIND_TRIES = 8
         private const val ACCEPT_BACKOFF_MS = 100L
         private const val APPROVAL_LOOKUP_NANOS = 1_000_000_000L
         private const val NANOS_PER_MS = 1_000_000L

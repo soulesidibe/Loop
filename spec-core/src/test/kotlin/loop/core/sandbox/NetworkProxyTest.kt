@@ -3,6 +3,8 @@ package loop.core.sandbox
 import loop.core.events.EventDefinition
 import loop.core.events.NetworkRefused
 import java.io.InputStream
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -269,6 +271,42 @@ class NetworkProxyTest {
         assertEquals(emptyList(), connected.toList(), "nothing went out")
         assertEquals(emptyList(), recorded.toList(), "a request of another attempt is never recorded on this one")
         assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"), "with the secret it passes")
+    }
+
+    @Test
+    fun `the proxy listens on the IPv6 loopback address at the same port as on the IPv4 one, with the same secret check`() {
+        // Loop-550: the JVM gets ::1 as its proxy host, as its dual stack socket to 127.0.0.1 is denied on macOS 26.
+        val proxy = proxy(allow = listOf("registry.example.com"))
+        val ipv6 = NetworkProxy.IPV6_LOOPBACK
+
+        val tunneled = tunnel(proxy, "registry.example.com:443", at = ipv6)
+        val plainAnswer = plain(proxy, "http://registry.example.com/", at = ipv6)
+        val none = tunnel(proxy, "registry.example.com:443", secret = null, at = ipv6)
+        val wrong = plain(proxy, "http://registry.example.com/", secret = "another-attempts", at = ipv6)
+        val refused = tunnel(proxy, "exfil.example.org:443", at = ipv6)
+
+        assertTrue(tunneled.startsWith("HTTP/1.1 200"), tunneled)
+        assertTrue("hello from upstream" in tunneled, tunneled)
+        assertTrue(plainAnswer.startsWith("HTTP/1.1 200"), plainAnswer)
+        listOf(none, wrong).forEach { assertTrue(it.startsWith("HTTP/1.1 407"), it) }
+        assertTrue(refused.startsWith("HTTP/1.1 403"), refused)
+        assertEquals(listOf("registry.example.com:443", "registry.example.com:80"), connected.toList())
+        assertEquals(listOf("exfil.example.org:443"), recorded.map { it.second[NetworkRefused.HOST] })
+        assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"), "127.0.0.1 still takes requests")
+        assertTrue(proxy.ranThroughout())
+    }
+
+    @Test
+    fun `closing the proxy stops both listeners`() {
+        val proxy = proxy(allow = listOf("registry.example.com"))
+        val port = proxy.port
+
+        proxy.close()
+
+        for (address in listOf(loopback, NetworkProxy.IPV6_LOOPBACK)) {
+            val connect = runCatching { clientSocket(address).use { it.connect(InetSocketAddress(address, port), TIMEOUT_MS) } }
+            assertTrue(connect.isFailure, "something still listens on $address:$port")
+        }
     }
 
     @Test
@@ -684,10 +722,11 @@ class NetworkProxyTest {
         proxy: NetworkProxy,
         target: String,
         secret: String? = SECRET,
+        at: InetAddress = loopback,
     ): String =
-        ipv4Socket().use { socket ->
+        clientSocket(at).use { socket ->
             socket.soTimeout = TIMEOUT_MS
-            socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+            socket.connect(InetSocketAddress(at, proxy.port), TIMEOUT_MS)
             val out = socket.getOutputStream()
             out.write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n${auth(secret)}\r\n".toByteArray())
             out.flush()
@@ -702,16 +741,20 @@ class NetworkProxyTest {
             head + String(socket.getInputStream().readAllBytes())
         }
 
+    /** An unconnected client socket for [at]: an IPv4 only one for an IPv4 address (Loop-319), a dual stack one for ::1. */
+    private fun clientSocket(at: InetAddress): Socket = if (at is Inet6Address) Socket() else ipv4Socket()
+
     /** Sends a plain http request for [url] to [proxy], in the absolute form a client of `http_proxy` uses. */
     private fun plain(
         proxy: NetworkProxy,
         url: String,
         secret: String? = SECRET,
         host: String = url.removePrefix("http://").substringBefore('/'),
+        at: InetAddress = loopback,
     ): String =
-        ipv4Socket().use { socket ->
+        clientSocket(at).use { socket ->
             socket.soTimeout = TIMEOUT_MS
-            socket.connect(InetSocketAddress(loopback, proxy.port), TIMEOUT_MS)
+            socket.connect(InetSocketAddress(at, proxy.port), TIMEOUT_MS)
             socket.getOutputStream().write(
                 "GET $url HTTP/1.1\r\nHost: $host\r\nProxy-Connection: keep-alive\r\n${auth(secret)}\r\n".toByteArray(),
             )
