@@ -341,7 +341,8 @@ class SendBackCommandTest {
     }
 
     @Test
-    fun `loop send-back on a Waiting(merge) whose merge was called fails with its own code, says why and changes nothing`() {
+    fun `loop send-back on a Waiting(merge) fails with its own code, names the right command and changes nothing`() {
+        // Loop-560: only a merge wait whose merge Loop already called is refused.
         fixture.issue("t-1")
         waitFor(WaitReason.Merge, mergeCalled = true)
         val before = waits()
