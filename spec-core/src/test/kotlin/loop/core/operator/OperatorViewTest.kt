@@ -249,6 +249,39 @@ class OperatorViewTest {
         }
 
     @Test
+    fun `Loop-535 status lists an issue whose agent asked a question in an older run under asked, not waiting for you`() =
+        runTest {
+            val older = RunId("older-run")
+            val asked =
+                events +
+                    event("attempt_started", "t-6", "a-6", 50).copy(runId = older) +
+                    event("issue_moved", "t-6", "a-6", 45, mapOf("to" to "needs_info", "by" to "host")).copy(runId = older) +
+                    event("attempt_finished", "t-6", "a-6", 44, mapOf("outcome" to "succeeded")).copy(runId = older)
+
+            val status = view(source = storeOf(asked)).status().getOrThrow()
+
+            val row =
+                status
+                    .getValue("asked")
+                    .jsonArray
+                    .single()
+                    .jsonObject
+            assertEquals(setOf("issue", "attempt_id", "since"), row.keys)
+            assertEquals("t-6", row.string("issue"))
+            assertEquals("a-6", row.string("attempt_id"))
+            assertEquals((now - 45.minutes).toString(), row.string("since"))
+            // The question is on the tracker, which this view does not read: it is listed, not counted.
+            assertEquals(3, status.getValue("waiting_for_you").jsonPrimitive.int)
+            assertEquals(
+                view()
+                    .statusRead()
+                    .getOrThrow()
+                    .snapshot.asked,
+                emptyList(),
+            )
+        }
+
+    @Test
     fun `waits give each wait with its pull request, each parked issue and each pending request, what the agent wrote apart`() =
         runTest {
             val waits = view().waits().getOrThrow()
