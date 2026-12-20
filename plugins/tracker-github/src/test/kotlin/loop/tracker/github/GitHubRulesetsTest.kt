@@ -68,16 +68,35 @@ class GitHubRulesetsTest {
         }
 
     @Test
-    fun `a private repository on a free plan refuses the read, so protection is unknown`() =
+    fun `Loop-553 a private repository on a free plan refuses the read, so the rules are not on this plan`() =
         runTest {
             github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-unavailable"))
 
+            assertEquals(BranchRules.NotOnPlan, rulesets().read("main"))
+        }
+
+    @Test
+    fun `Loop-553 an organization on a free plan names GitHub Team, and the rules are not on this plan either`() =
+        runTest {
+            github.on(
+                "$rulesUrl/main",
+                FakeGitHub.response(403, """{"message":"Upgrade to GitHub Team to enable this feature.","status":"403"}"""),
+            )
+
+            assertEquals(BranchRules.NotOnPlan, rulesets().read("main"))
+        }
+
+    @Test
+    fun `Loop-553 a 403 of a token without the permission stays unreadable`() =
+        runTest {
+            github.on(
+                "$rulesUrl/main",
+                FakeGitHub.response(403, """{"message":"Resource not accessible by personal access token","status":"403"}"""),
+            )
+
             val rules = assertIs<BranchRules.Unreadable>(rulesets().read("main"))
 
-            assertEquals(
-                "GitHub answered 403: Upgrade to GitHub Pro or make this repository public to enable this feature.",
-                rules.reason,
-            )
+            assertEquals("GitHub answered 403: Resource not accessible by personal access token", rules.reason)
         }
 
     @Test

@@ -861,16 +861,27 @@ class StatusCommandTest {
     }
 
     @Test
-    fun `m5-28 status warns that protection is unknown when the token may not read the rules, a private project on a free plan`() {
+    fun `Loop-553 status says the rules are not available on this plan, with no warning, for a private project on a free plan`() {
         pullRequestWorkflow()
         rules = "rules-branch-unavailable"
 
         val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
 
         assertEquals(0, result.exitCode, result.toString())
+        assertEquals("Ruleset owner/playground main  protection=not available on this plan", rulesetLine(result))
+    }
+
+    @Test
+    fun `Loop-553 status still warns on a 403 of a token without the permission to read the rules`() {
+        pullRequestWorkflow()
+        answer = 403 to """{"message":"Resource not accessible by personal access token","status":"403"}"""
+
+        val result = fixture.inProcess("status", fixture.workflow.toString(), env = mapOf(PR_TOKEN_VAR to PR_TOKEN))
+
+        assertEquals(0, result.exitCode, result.toString())
         assertEquals(
             "Ruleset owner/playground main  protection=unknown  warning: the rules could not be read, " +
-                "GitHub answered 403: Upgrade to GitHub Pro or make this repository public to enable this feature.",
+                "GitHub answered 403: Resource not accessible by personal access token",
             rulesetLine(result),
         )
     }
