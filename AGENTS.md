@@ -15,3 +15,7 @@ The five default labels plus `deferred`: GitHub labels on `gh`, the `labels` fro
 ### Domain docs
 
 Single-context: `CONTEXT.md` at the root and `docs/adr/`. See `docs/agents/domain.md`.
+
+### Writing the docs
+
+The docs use a light form of Simplified Technical English. CLI messages, code comments and commit messages do not. See `docs/agents/writing.md`.
