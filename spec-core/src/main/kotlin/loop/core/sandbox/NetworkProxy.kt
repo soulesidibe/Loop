@@ -179,6 +179,8 @@ class NetworkProxy(
     private val nanoTime: () -> Long = System::nanoTime,
     private val limits: ProxyLimits = ProxyLimits(),
     private val spawn: (Runnable) -> Unit = { Thread.ofVirtual().start(it) },
+    /** Where the second listener binds, [IPV6_LOOPBACK]; a test gives an address the host does not own. */
+    private val ipv6Loopback: InetAddress = IPV6_LOOPBACK,
 ) : AutoCloseable {
     private val allowed = CopyOnWriteArrayList(allow)
 
@@ -246,8 +248,9 @@ class NetworkProxy(
 
     /**
      * Starts listening on a free port of 127.0.0.1, and on the same port of ::1, where the JVM connects (Loop-550): a
-     * port taken on ::1 makes it try another, [BIND_TRIES] times in all. Throws an [IOException] when it cannot listen on
-     * 127.0.0.1. On a host where ::1 cannot be bound at all it listens on 127.0.0.1 only, and [warn]s.
+     * port taken on ::1 makes it try another, [BIND_TRIES] times in all. Throws an [IOException], listening nowhere, when
+     * it cannot listen on both. It never falls back to 127.0.0.1 alone: the JVM is sent to ::1 whatever happens, so a
+     * process of another attempt holding `[::1]:<port>` would get the JVM's request and its secret (review of #556).
      */
     fun start(): NetworkProxy {
         listeners = bind()
@@ -265,7 +268,7 @@ class NetworkProxy(
             val ipv4 = bindIpv4()
             val ipv6 = ServerSocket()
             try {
-                ipv6.bind(InetSocketAddress(IPV6_LOOPBACK, ipv4.localPort), BACKLOG)
+                ipv6.bind(InetSocketAddress(ipv6Loopback, ipv4.localPort), BACKLOG)
                 return listOf(ipv4, ipv6)
             } catch (e: IOException) {
                 runCatching { ipv6.close() }
@@ -273,9 +276,7 @@ class NetworkProxy(
                 failure = e
             }
         }
-        val ipv4 = bindIpv4()
-        warn("the network proxy cannot listen on $IPV6_LOOPBACK_HOST, so a JVM cannot reach it: ${failure?.message ?: failure}")
-        return listOf(ipv4)
+        throw IOException("cannot listen on [$IPV6_LOOPBACK_HOST], where a JVM reaches the proxy: ${failure?.message ?: failure}", failure)
     }
 
     /** A listener on a free port of 127.0.0.1. */

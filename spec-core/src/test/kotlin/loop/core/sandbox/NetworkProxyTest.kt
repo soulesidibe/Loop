@@ -297,6 +297,24 @@ class NetworkProxyTest {
     }
 
     @Test
+    fun `a proxy that cannot listen on the IPv6 loopback address fails to start and listens nowhere`() {
+        // Review of #556: the JVM is sent to ::1 whatever happens, so a proxy on 127.0.0.1 alone would leave [::1]:<port> to
+        // a process of another attempt, which would take the JVM's secret. 2001:db8::1 is a documentation address no host owns.
+        val proxy =
+            NetworkProxy(
+                allow = emptyList(),
+                secret = SECRET,
+                record = { _, _ -> },
+                ipv6Loopback = InetAddress.getByName("2001:db8::1"),
+            ).also { proxies += it }
+
+        val failure = assertFailsWith<java.io.IOException> { proxy.start() }
+
+        assertTrue("::1" in (failure.message ?: ""), failure.message)
+        assertEquals(-1, proxy.port, "no listener is left on 127.0.0.1")
+    }
+
+    @Test
     fun `closing the proxy stops both listeners`() {
         val proxy = proxy(allow = listOf("registry.example.com"))
         val port = proxy.port
