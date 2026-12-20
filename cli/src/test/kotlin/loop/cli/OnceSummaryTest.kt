@@ -4,6 +4,7 @@ import loop.api.Issue
 import loop.core.orchestrator.AttemptOutcome
 import loop.core.orchestrator.AttemptSummary
 import loop.core.orchestrator.LeftOut
+import loop.core.orchestrator.LeftOutIssue
 import loop.core.orchestrator.TickResult
 import loop.core.trackers.TrackerEntry
 import loop.core.trackers.TrackersConfig
@@ -179,8 +180,11 @@ class OnceSummaryTest {
 
     private fun idle(
         candidates: Int,
-        leftOut: Map<String, Int>?,
+        leftOut: Map<String, List<LeftOutIssue>>?,
     ) = onceSummaryLines(TickResult(candidates = candidates, attempts = emptyList(), leftOut = leftOut), trackers, null) { it }
+
+    /** Issues left out, each with [identifiers] as its core id and its identifier. */
+    private fun left(vararg identifiers: String) = identifiers.map { LeftOutIssue(it, it) }
 
     @Test
     fun `a poll with no issue in the tracker says the tracker returned none`() {
@@ -194,7 +198,72 @@ class OnceSummaryTest {
                 "No eligible issue: the tracker returned 3 issues in its active states, " +
                     "left out: 2 without the required label ready-for-agent, 1 blocked.",
             ),
-            idle(3, linkedMapOf(LeftOut.missingLabel(listOf("ready-for-agent")) to 2, LeftOut.BLOCKED to 1)),
+            idle(3, linkedMapOf(LeftOut.missingLabel(listOf("ready-for-agent")) to left("t-1", "t-2"), LeftOut.BLOCKED to left("t-3"))),
+        )
+    }
+
+    @Test
+    fun `Loop-538 an issue that waits in needs-info is counted apart from a missing label, with its id`() {
+        assertEquals(
+            listOf(
+                "No eligible issue: the tracker returned 2 issues in its active states, left out: " +
+                    "1 waiting for your answer in needs-info (demo-1), 1 waiting for your review in needs-review (demo-2).",
+            ),
+            idle(2, linkedMapOf(LeftOut.needsInfo("needs-info") to left("demo-1"), LeftOut.inReview("needs-review") to left("demo-2"))),
+        )
+    }
+
+    @Test
+    fun `Loop-538 a busy issue is counted by what it waits for, with its ids`() {
+        assertEquals(
+            listOf(
+                "No eligible issue: the tracker returned 9 issues in its active states, left out: " +
+                    "2 running (demo-1, demo-2), 1 being verified (demo-3), 1 waiting for approval (demo-4), " +
+                    "1 waiting for its merge (demo-5), 1 waiting for CI (demo-6), 1 waiting for your answer (demo-7), " +
+                    "1 waiting for a retry (demo-8), 1 already running, waiting or retrying.",
+            ),
+            idle(
+                9,
+                linkedMapOf(
+                    LeftOut.RUNNING to left("demo-1", "demo-2"),
+                    LeftOut.VERIFYING to left("demo-3"),
+                    LeftOut.WAITING_APPROVAL to left("demo-4"),
+                    LeftOut.WAITING_MERGE to left("demo-5"),
+                    LeftOut.WAITING_CI to left("demo-6"),
+                    LeftOut.WAITING_ANSWER to left("demo-7"),
+                    LeftOut.RETRYING to left("demo-8"),
+                    LeftOut.BUSY to left("demo-9"),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `Loop-538 two issues waiting for their merge read in the plural`() {
+        assertEquals(
+            listOf(
+                "No eligible issue: the tracker returned 2 issues in its active states, " +
+                    "left out: 2 waiting for their merge (demo-1, demo-2).",
+            ),
+            idle(2, linkedMapOf(LeftOut.WAITING_MERGE to left("demo-1", "demo-2"))),
+        )
+    }
+
+    @Test
+    fun `Loop-538 a left out issue is named as the commands read it, through the redactor`() {
+        val extra = TrackerEntry("gh", "github", Path("."), null, listOf("open"), listOf("closed"), emptyList())
+        val summary =
+            onceSummaryLines(
+                TickResult(1, emptyList(), leftOut = linkedMapOf(LeftOut.WAITING_MERGE to listOf(LeftOutIssue("gh:9", "demo-9")))),
+                TrackersConfig(trackers.primary, listOf(extra)),
+                null,
+            ) { it.replace("demo-9", "[redacted]") }
+        assertEquals(
+            listOf(
+                "No eligible issue: the tracker returned 1 issue in its active states, " +
+                    "left out: 1 waiting for its merge (gh:[redacted]).",
+            ),
+            summary,
         )
     }
 

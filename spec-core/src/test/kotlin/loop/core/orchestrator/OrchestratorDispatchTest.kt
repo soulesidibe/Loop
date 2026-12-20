@@ -12,13 +12,17 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
 import loop.api.RunnerEvent
 import loop.api.SecretRedactor
+import loop.api.WaitReason
+import loop.api.WaitingIssue
 import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
+import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowConfig
@@ -64,6 +68,7 @@ class OrchestratorDispatchTest {
         sink: FakeSink = FakeSink(),
         workflow: WorkflowFile = workflow(),
         cancelReason: () -> String = { "canceled" },
+        waiting: FakeWaitingIssues = FakeWaitingIssues(),
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -94,6 +99,7 @@ class OrchestratorDispatchTest {
             secretsOf = { emptyMap() },
             cancelReason = cancelReason,
             audits = AttemptAudits.ofEmptyHome(),
+            waiting = waiting,
         )
     }
 
@@ -421,14 +427,81 @@ class OrchestratorDispatchTest {
 
             assertEquals(emptyList(), idle.attempts)
             assertEquals(3, idle.candidates)
-            assertEquals(mapOf("blocked" to 1, "missing_label ready-for-agent" to 2), idle.leftOut)
+            assertEquals(mapOf("blocked" to 1, "missing_label ready-for-agent" to 2), idle.leftOut?.mapValues { it.value.size })
 
             tracker.issues += issue("m1-04")
             val busy = orchestrator.tick()
 
             assertEquals(listOf("m1-04"), busy.attempts.map { it.issueIdentifier })
-            assertEquals(mapOf("blocked" to 1, "missing_label ready-for-agent" to 2), busy.leftOut)
+            assertEquals(mapOf("blocked" to 1, "missing_label ready-for-agent" to 2), busy.leftOut?.mapValues { it.value.size })
         }
+
+    @Test
+    fun `Loop-538 the tick result names an issue in needs-info, a running one and one waiting for a retry`() =
+        runTest {
+            val gated = GatedRunner()
+            val runner = FakeRunner { ctx, _ -> if (ctx.issue.identifier == "m1-02") failingTurn() else gated.turn(ctx.issue.identifier) }
+            val tracker =
+                FakeTracker(
+                    listOf(
+                        issue("m1-01"),
+                        issue("m1-02"),
+                        issue("m1-03", labels = listOf("needs-info")),
+                        issue("m1-04", labels = listOf("needs-review")),
+                    ),
+                )
+            val orchestrator = orchestrator(tracker, runner, workflow = workflow(AgentConfig(maxConcurrentAgents = 2)))
+
+            val first = async { orchestrator.tick() }
+            runCurrent()
+            assertEquals(setOf("m1-01"), gated.inFlight)
+            val second = orchestrator.tick()
+
+            assertEquals(emptyList(), second.attempts)
+            assertEquals(
+                mapOf(
+                    LeftOut.RUNNING to listOf(LeftOutIssue("id-m1-01", "m1-01")),
+                    LeftOut.RETRYING to listOf(LeftOutIssue("id-m1-02", "m1-02")),
+                    LeftOut.needsInfo("needs-info") to listOf(LeftOutIssue("id-m1-03", "m1-03")),
+                    LeftOut.inReview("needs-review") to listOf(LeftOutIssue("id-m1-04", "m1-04")),
+                ),
+                second.leftOut,
+            )
+            gated.releaseAll()
+            first.await()
+        }
+
+    @Test
+    fun `Loop-538 the tick result names an issue by the wait it is in`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m1-01"), issue("m1-02"), issue("m1-03")))
+            val waiting =
+                FakeWaitingIssues(
+                    wait("m1-01", WaitReason.Approval, mapOf("to" to "review")),
+                    wait("m1-02", WaitReason.Ask),
+                    wait("m1-03", WaitReason.Merge, mapOf(WaitKeys.PHASE to WaitKeys.PHASE_MERGE)),
+                )
+            val runner = FakeRunner()
+            val orchestrator = orchestrator(tracker, runner, waiting = waiting)
+
+            val result = orchestrator.tick()
+
+            assertEquals(emptyList(), result.attempts)
+            assertEquals(
+                mapOf(
+                    LeftOut.WAITING_APPROVAL to listOf(LeftOutIssue("id-m1-01", "m1-01")),
+                    LeftOut.WAITING_ANSWER to listOf(LeftOutIssue("id-m1-02", "m1-02")),
+                    LeftOut.WAITING_MERGE to listOf(LeftOutIssue("id-m1-03", "m1-03")),
+                ),
+                result.leftOut,
+            )
+        }
+
+    private fun wait(
+        identifier: String,
+        reason: WaitReason,
+        data: Map<String, String> = emptyMap(),
+    ) = WaitingIssue(ProjectId("p1"), "id-$identifier", identifier, reason, AttemptId("old1"), RunId("r0"), FIXED_NOW, data = data)
 
     @Test
     fun `a non dispatchable issue is not dispatched and its skip reason is recorded once`() =
