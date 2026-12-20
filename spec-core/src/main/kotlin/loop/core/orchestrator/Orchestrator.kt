@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
@@ -120,6 +121,7 @@ import loop.core.events.DeliveryQueueResumed
 import loop.core.events.EventDefinition
 import loop.core.events.EvidenceRecordFailed
 import loop.core.events.FollowupFiled
+import loop.core.events.GradleDistributionFetch
 import loop.core.events.HookFinished
 import loop.core.events.HumanTouched
 import loop.core.events.InterruptGraceExpired
@@ -244,6 +246,7 @@ import loop.core.workflow.promptLimitFor
 import loop.core.workflow.withIssueTextTrustBoundBy
 import loop.core.workspace.CloneBase
 import loop.core.workspace.CloneStart
+import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HookListener
 import loop.core.workspace.HookName
 import loop.core.workspace.HookResult
@@ -540,6 +543,11 @@ class Orchestrator(
      * home and keychain file; tests pass [AttemptAudits.ofEmptyHome], whose home holds no secret (Loop-324).
      */
     private val audits: AttemptAudits,
+    /**
+     * Loop-551: fetches on the host the Gradle distribution a workspace's wrapper names, into the sandbox's own Gradle
+     * home, once the workspace is prepared. Null, the default for tests, fetches nothing.
+     */
+    private val gradleDistributions: GradleDistributions? = null,
 ) {
     /**
      * bl-253: the clone workspaces of the workflow in effect, read at each git call: with `workspace.git: clone`, every
@@ -3612,6 +3620,46 @@ class Orchestrator(
             }
         }
 
+        /**
+         * Loop-551: puts the distribution of [path]'s Gradle wrapper in the sandbox's own Gradle home when it is not there,
+         * recorded and logged. It never fails the attempt: whatever goes wrong leaves the download to the wrapper. Loop
+         * fetches only from a host `sandbox.network.allow` covers, as the sandboxed wrapper would.
+         */
+        private suspend fun fetchGradleDistribution(path: Path) {
+            val distributions = gradleDistributions ?: return
+            val sandbox = workflow.config.sandbox ?: return
+            val home = GradleDistributions.gradleHome(sandbox) ?: return
+            val allowed = { host: String, port: Int -> sandbox.network.allow.any { it.matches(host, port) } }
+            // Interruptible: a cancelled attempt stops waiting for another's fetch and ends its own download at once.
+            val fetch =
+                runInterruptible(io) {
+                    try {
+                        distributions.prepare(path, home, allowed)
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (e: Exception) {
+                        GradleDistributions.Fetch("", GradleDistributions.Outcome.FAILED, GradleDistributions.printable(e.describe()), 0)
+                    }
+                } ?: return
+            currentCoroutineContext().ensureActive()
+            val data =
+                mapOf(
+                    GradleDistributionFetch.URL to fetch.url,
+                    GradleDistributionFetch.OUTCOME to fetch.outcome.value,
+                    GradleDistributionFetch.DURATION_MS to fetch.durationMs.toString(),
+                ) + fetch.reason?.let { mapOf(GradleDistributionFetch.REASON to it) }.orEmpty()
+            record(GradleDistributionFetch, data = data)
+            val failed = fetch.outcome == GradleDistributions.Outcome.FAILED
+            log.log(
+                if (failed) LogLevel.WARN else LogLevel.INFO,
+                "gradle_distribution",
+                if (failed) LogOutcome.FAILED else LogOutcome.COMPLETED,
+                logContext(),
+                fields = mapOf("url" to fetch.url, "fetch" to fetch.outcome.value, "duration_ms" to fetch.durationMs),
+                reason = fetch.reason?.let { "$it; the wrapper downloads it itself" },
+            )
+        }
+
         /** Runs the attempt up to its terminal phase: its turns, then the outcome and why it ended. */
         suspend fun execute(): Executed {
             freezeAtDispatch()
@@ -3679,6 +3727,7 @@ class Orchestrator(
             }
             this.workspace = workspace
             this.env = hookEnv
+            fetchGradleDistribution(workspace.path)
             val beforeRun = workspaces.beforeRun(workspace, hookEnv, hooks)
             // Spec 9.4 and spec-decisions answer 2: fatal to this attempt only.
             beforeRun?.reason?.let { return Executed(AttemptOutcome.Failed, it) }

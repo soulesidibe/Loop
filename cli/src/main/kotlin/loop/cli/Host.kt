@@ -30,6 +30,8 @@ import loop.core.workflow.RunnerCheck
 import loop.core.workflow.TrackerCheck
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkflowLoader
+import loop.core.workspace.GradleDistributions
+import loop.core.workspace.HttpDownload
 import loop.runner.acp.AcpSettings
 import loop.runner.acp.AgyPreflight
 import loop.runner.acp.GeminiRiskReviewer
@@ -107,6 +109,8 @@ class Host(
     private val sandboxes: Result<SandboxPlugins>? = null,
     /** Tests may inject host paths so sign-in tests run off macOS without `getconf DARWIN_USER_TEMP_DIR`. */
     private val hostPathsOverride: Result<HostPaths>? = null,
+    /** Loop-551: what `loop run` downloads a Gradle distribution with on the host; tests fake it, so no test reaches the network. */
+    val gradleDownload: GradleDistributions.Download = HttpDownload(),
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the

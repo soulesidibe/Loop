@@ -1204,7 +1204,8 @@ class ProfilesTest {
         val registry = "-Dorg.gradle.daemon.registry.base=$workspace/.scratch/gradle-daemon"
         val options =
             "-Dhttps.proxyHost=::1 -Dhttps.proxyPort=41234 -Dhttps.proxyUser=loop -Dhttps.proxyPassword=s3cr3t " +
-                "-Dhttp.proxyHost=::1 -Dhttp.proxyPort=41234 -Dhttp.proxyUser=loop -Dhttp.proxyPassword=s3cr3t"
+                "-Dhttp.proxyHost=::1 -Dhttp.proxyPort=41234 -Dhttp.proxyUser=loop -Dhttp.proxyPassword=s3cr3t " +
+                "-Djdk.http.auth.tunneling.disabledSchemes="
 
         val merged = Profiles.environment(sandbox, proxy + ("GRADLE_OPTS" to "-Xmx2g"), workspace, attemptTemp)
 
