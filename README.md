@@ -85,7 +85,7 @@ Each verdict names the saved output that it rests on. `loop show --evidence` pri
 
 Loop delivers a verified result with the delivery policy of its kind.
 
-- **Human approval,** the default. Loop posts an evidence summary on the issue. Loop builds this summary from the checks, never from the agent's words. Then Loop waits for `loop approve`. `loop send-back` returns the issue to the agent with your reason.
+- **Human approval,** the default. Loop posts an evidence summary on the issue. Loop builds this summary from the checks, never from the agent's words. Then Loop waits for `loop approve`. `loop send-back` returns the result to the agent with your reason.
 - **Pull requests** (`delivery.pull_request`). Loop pushes the verified commit to `loop/<issue>` with its own token. Then Loop opens or updates the pull request. With `merge`, a merge check merges the current base into the branch and runs every check again. Under `ci: actions`, the merge check waits for GitHub Actions. It merges only if the base has not moved since.
 - **Auto merge,** opt in with `delivery.auto_merge.enabled`. A read only reviewer rates the change on alignment, impact, verification, rollback cost and error detection. From those ratings, Loop computes a merge risk band: low, medium or high. Loop merges on its own only when every auto merge condition holds and the band is low. Otherwise, Loop waits for your approval.
 - **Reactions** (`reactions:`) watch a pull request that Loop opened while the issue waits. The events are a merge conflict, a failed CI, a change request or an approval with green checks. Each event can send the issue back to its agent or notify you.
@@ -106,7 +106,7 @@ Loop delivers a verified result with the delivery policy of its kind.
 - **`loop trace`** and **`loop show`** print every attempt and event of an issue, with the output of each check. `loop log` follows the plain sentence log.
 - **`loop report`** prints what the project delivered and spent over a window.
 - **`loop operator mcp`** serves a read only view of the project to Claude Code, Codex, Cursor or any MCP host. The view has the status, the waits, an issue's timeline and the spend today. See [`docs/operator-mcp.md`](docs/operator-mcp.md).
-- **Notifications.** When Loop needs you, it prints a line on the `loop run` terminal and runs `hooks.on_human_needed`. Loop can post as a [GitHub App of your own](docs/github-app.md) (`loop github-app create`). Then its comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
+- **Notifications.** When Loop needs you, it prints a line on the `loop run` terminal and runs `hooks.on_human_needed`. Loop can post as a [GitHub App of your own](docs/github-app.md) (`loop github-app create`). Then Loop's comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
 - **Budgets** are opt in limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). At 80 percent, Loop warns. Past the limit, Loop parks the issue.
 
 ## Status
@@ -243,7 +243,7 @@ loop init
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
-- **The check command,** which Loop runs before it delivers a result: `./gradlew build` for Gradle, `npm test` for npm, `swift test` for a Swift package. For an Xcode project, or when `loop init` finds no build file, the check is a placeholder. The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
+- **The check command:** `./gradlew build` for Gradle, `npm test` for npm, `swift test` for a Swift package. Loop runs this command before it delivers a result. For an Xcode project, or when `loop init` finds no build file, the check is a placeholder. The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
 - **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
@@ -295,7 +295,7 @@ loop run --once
 loop trace demo-1
 ```
 
-The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. A verified result waits for your approval. `loop approve demo-1` moves the issue to `review`. Under pull request delivery, `loop approve demo-1` opens the pull request first.
+The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. A verified result waits for your approval. `loop approve demo-1` moves the issue to `review`. Under pull request delivery, `loop approve demo-1` opens the pull request first, then moves the issue to `review`.
 
 Loop keeps its own store in `~/.loop`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection in `loop trace demo-1`. An example is a registry that is not in `sandbox.network.allow`.
 
