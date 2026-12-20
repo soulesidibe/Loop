@@ -10,6 +10,7 @@ import loop.api.RunnerSandbox
 import loop.runner.process.AgentHome
 import loop.runner.process.RunnerDoctor
 import loop.runner.process.SecurityCommand
+import java.nio.file.Path
 
 /**
  * The `loop doctor` checks of the claude-code runner (r1-10), read only, no model request:
@@ -32,14 +33,40 @@ class ClaudeCodeDoctor(
     private val probe: (List<String>, Map<String, String>) -> RunnerDoctor.Probe? = RunnerDoctor::probe,
     private val versionProbe: (List<String>, Map<String, String>) -> VersionProbe = ClaudeCodePreflight::runVersion,
     private val security: ((AgentHome) -> SecurityCommand)? = null,
+    /** The owner's git name and email, as the agent's git config gets them (Loop-534). */
+    private val ownerGit: () -> AgentGitConfig = { AgentGitConfig.owner(hostEnv) },
 ) {
     /** The agent [env] with [ClaudeCodeSettings.LOOP_ENV] over it, as every Claude Code process of Loop gets it. */
     private val env: Map<String, String> = env + ClaudeCodeSettings.LOOP_ENV
 
     fun checks(): List<RunnerDoctorCheck> {
         val (cli, path) = RunnerDoctor.cli(settings.command, env, INSTALL)
-        path ?: return listOf(cli)
-        return listOf(cli, version(path.toString()), signIn(path.toString()))
+        val git = listOfNotNull(gitIdentity())
+        path ?: return listOf(cli) + git
+        return listOf(cli, version(path.toString()), signIn(path.toString())) + git
+    }
+
+    /**
+     * Loop-534: under a [sandbox], the agent's git config holds only the owner's `user.name` and `user.email`, so a
+     * missing one is a warning, since agent commits need both. Null when the agent's git reads a config of the workflow's
+     * choice: no sandbox, `GIT_CONFIG_GLOBAL` in the agent env, or `~/.gitconfig` in `sandbox.read_home`.
+     */
+    private fun gitIdentity(): RunnerDoctorCheck? {
+        val sandbox = sandbox ?: return null
+        if (env.containsKey(ClaudeSandbox.GIT_CONFIG_GLOBAL)) return null
+        val owner = hostEnv[HOME]?.let { Path.of(it).resolve(GIT_CONFIG) }
+        if (owner != null && sandbox.readsHome(owner)) return null
+        val missing = ownerGit().missing
+        if (missing.isEmpty()) {
+            return RunnerDoctorCheck(Status.OK, GIT_IDENTITY, "the agent's git config gets user.name and user.email from your global git config")
+        }
+        val keys = missing.joinToString(" and ")
+        return RunnerDoctorCheck(
+            Status.WARN,
+            GIT_IDENTITY,
+            "your global git config has no $keys, which agent commits need: under the sandbox the agent's git config holds only your name and email",
+            missing.joinToString(", then ") { "run git config --global $it <value>" },
+        )
     }
 
     private fun version(command: String): RunnerDoctorCheck {
@@ -81,8 +108,13 @@ class ClaudeCodeDoctor(
             "run claude auth status and sign in if it says so",
         )
 
-    private companion object {
-        const val INSTALL =
+    companion object {
+        /** The name of the line of the agent's git identity (Loop-534). */
+        const val GIT_IDENTITY = "git identity"
+
+        private const val HOME = "HOME"
+        private const val GIT_CONFIG = ".gitconfig"
+        private const val INSTALL =
             "install Claude Code so claude is on the PATH of the shell that starts loop run, or set runners.claude-code.command"
     }
 }

@@ -45,6 +45,9 @@ class ClaudeCodeDoctorTest {
         sandboxed: Boolean = false,
         authStatus: RunnerDoctor.Probe? = RunnerDoctor.Probe(0, """{"loggedIn": true}""", ""),
         loginFound: Boolean = true,
+        ownerGit: AgentGitConfig = AgentGitConfig("Owner", "owner@example.com"),
+        agentEnv: Map<String, String> = emptyMap(),
+        readHome: List<Path> = emptyList(),
     ): List<RunnerDoctorCheck> {
         val env = mapOf("PATH" to bin.toString(), "HOME" to root.toString())
         val security = { _: loop.runner.process.AgentHome ->
@@ -58,8 +61,8 @@ class ClaudeCodeDoctorTest {
         }
         return ClaudeCodeDoctor(
             ClaudeCodeSettings.of(mapOf("command" to "claude")),
-            env,
-            if (sandboxed) FakeRunnerSandbox(loopHome) else null,
+            env + agentEnv,
+            if (sandboxed) FakeRunnerSandbox(loopHome, readHome = readHome) else null,
             env,
             probe = { _, probeEnv ->
                 probeEnvs += probeEnv
@@ -70,6 +73,7 @@ class ClaudeCodeDoctorTest {
                 VersionProbe.Ran(0, "${ClaudeCodeSettings.PINNED_VERSION} (Claude Code)\n")
             },
             security = security,
+            ownerGit = { ownerGit },
         ).checks()
     }
 
@@ -143,5 +147,48 @@ class ClaudeCodeDoctorTest {
         assertEquals(Status.WARN, noField.status)
         assertEquals("sign in not checked: claude auth status exited 1 with no loggedIn field", noField.found)
         assertEquals("run claude auth status and sign in if it says so", noField.fix)
+    }
+
+    @Test
+    fun `Loop-534 under seatbelt the agent's git identity is OK when the owner's global config has a name and an email`() {
+        claudeOnPath()
+        agentKeychain()
+
+        val git = checks(sandboxed = true).last()
+
+        assertEquals(ClaudeCodeDoctor.GIT_IDENTITY, git.name)
+        assertEquals(Status.OK, git.status, git.toString())
+    }
+
+    @Test
+    fun `Loop-534 under seatbelt doctor warns that agent commits need the owner's user name and email`() {
+        claudeOnPath()
+        agentKeychain()
+
+        val neither = checks(sandboxed = true, ownerGit = AgentGitConfig(null, null)).last()
+        val noEmail = checks(sandboxed = true, ownerGit = AgentGitConfig("Owner", null)).last()
+
+        assertEquals(ClaudeCodeDoctor.GIT_IDENTITY, neither.name)
+        assertEquals(Status.WARN, neither.status, neither.toString())
+        assertTrue("user.name" in neither.found && "user.email" in neither.found, neither.found)
+        assertTrue("agent commits" in neither.found, neither.found)
+        assertEquals(Status.WARN, noEmail.status, noEmail.toString())
+        assertTrue("user.email" in noEmail.found && "user.name" !in noEmail.found, noEmail.found)
+        assertTrue("git config --global user.email" in noEmail.fix.orEmpty(), noEmail.fix)
+    }
+
+    @Test
+    fun `Loop-534 no git identity check without a sandbox, or when the workflow sets GIT_CONFIG_GLOBAL or opens the gitconfig`() {
+        claudeOnPath()
+        agentKeychain()
+        val none = AgentGitConfig(null, null)
+
+        val unsandboxed = checks(ownerGit = none)
+        val ownConfig = checks(sandboxed = true, ownerGit = none, agentEnv = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null"))
+        val opened = checks(sandboxed = true, ownerGit = none, readHome = listOf(root.resolve(".gitconfig")))
+
+        listOf(unsandboxed, ownConfig, opened).forEach { checks ->
+            assertTrue(checks.none { it.name == ClaudeCodeDoctor.GIT_IDENTITY }, checks.toString())
+        }
     }
 }
