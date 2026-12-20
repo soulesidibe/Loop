@@ -1,23 +1,23 @@
 # Loop
 
-Loop is a harness that takes issues that are ready for an agent from one or more trackers, has an agent work each one in isolation, verifies the result with checks the agent did not write, and delivers it only when the evidence holds.
+Loop is a harness for issues that are ready for an agent. Loop takes these issues from one or more trackers. An agent works on each issue in isolation. Loop verifies the result with checks that the agent did not write. Loop delivers the result only when the evidence holds.
 
 ## Language
 
 **Issue**:
-A unit of work read from a tracker, normalized to one shape whatever the tracker. It can be code or any other work an agent can do and someone can check.
+A unit of work that Loop reads from a tracker. Loop normalizes every issue to one shape, whatever the tracker. An issue can be code or any other work that an agent can do and someone can check.
 _Avoid_: Ticket, task, job
 
 **Kind**:
-The category an issue belongs to (`code`, `content`, `research`, `ops`, or a custom one), which decides how it is worked, verified and delivered.
+The category of an issue: `code`, `content`, `research`, `ops`, or a custom one. The kind decides how the issue is worked, verified and delivered.
 _Avoid_: Ticket kind, issue type
 
 **Run**:
-One working period of the Loop service, started by launching Loop. A run can span several process restarts when Loop is relaunched with its id; every attempt belongs to exactly one run. A run only groups what happened for tracing; it holds no issue state.
+One working period of the Loop service. A run starts when Loop is launched. A run can span several process restarts, when Loop is launched again with the id of the run. Every attempt belongs to exactly one run. A run only groups what happened, for tracing. A run holds no issue state.
 _Avoid_: Session (for this meaning), execution
 
 **Project**:
-One `WORKFLOW.md` and the state Loop keeps for it: claims, waiting and parked issues, pending approvals, budgets and the ledger. Project state survives every restart, whatever the run.
+One `WORKFLOW.md` and the state that Loop keeps for it: claims, waiting and parked issues, pending approvals, budgets and the ledger. The project state survives every restart, whatever the run.
 _Avoid_: Repo, workspace (for this meaning)
 
 **Attempt**:
@@ -25,152 +25,207 @@ One execution of an agent on one issue, inside a run. Retries and continuations 
 _Avoid_: Run, run attempt, job
 
 **Attempt directory**:
-The folder Loop keeps for one attempt outside its workspace, `<LOOP_HOME>/attempts/<project_id>/<attempt_id>/`, holding the tool config snapshot and the queued tracker requests. Deleted when the attempt ends.
+The folder that Loop keeps for one attempt, outside its workspace: `<LOOP_HOME>/attempts/<project_id>/<attempt_id>/`. The folder holds the tool config snapshot and the queued tracker requests. Loop deletes the folder when the attempt ends.
 _Avoid_: Attempt folder, attempt workspace
 
 **Attempt file**:
-The gzip compressed JSONL file Loop keeps for one attempt beside its attempt directory, `<LOOP_HOME>/attempts/<project_id>/<attempt_id>.jsonl.gz`, one record per line with its `type`, sequence number and timestamp, redacted before writing. It holds the turn 1 rendered prompt that `loop show --prompt` prints and every runner line in full, which `loop show --events` prints in place of the cut previews of the store. Kept when the attempt ends, until `observability.retention_days` (90 by default) after its last write.
+The gzip compressed JSONL file that Loop keeps for one attempt, beside its attempt directory: `<LOOP_HOME>/attempts/<project_id>/<attempt_id>.jsonl.gz`. The file has one record per line, with its `type`, sequence number and timestamp. Loop redacts each record before writing.
+
+The file holds the rendered prompt of turn 1, which `loop show --prompt` prints. It also holds every runner line in full. `loop show --events` prints these lines in place of the cut previews of the store. Loop keeps the file when the attempt ends, until `observability.retention_days` (90 by default) after its last write.
 _Avoid_: Attempt log, transcript
 
 **Human channel**:
-The way Loop tells an operator that a run needs them. A notice names the issue, the event (parked, approval_waiting, delivery_failed or question), the reason, the pull request URL when there is one, and the next command to type. The terminal channel, the default, prints one line on the `loop run` terminal; `hooks.on_human_needed` runs a host command once per notice. One notice per wait or park, never twice. From the operator surface milestone (Op), the comment channel also takes the answer: a comment on the GitHub issue that starts with `loop:`, by one of the `approvers`, after the comment Loop posted for that wait, never one Loop posted.
+The way that Loop tells an operator that a run needs them. A notice names the issue, the event, the reason, the pull request URL when there is one, and the next command to type. The event is parked, approval_waiting, delivery_failed or question. The terminal channel is the default, and it prints one line on the `loop run` terminal. `hooks.on_human_needed` runs a host command once per notice. Each wait or park gets one notice, never two.
+
+The comment channel also takes the answer. The answer is a comment on the GitHub issue that starts with `loop:`. One of the `approvers` must write this comment, after the comment that Loop posted for that wait. A comment that Loop posted never counts as an answer.
 _Avoid_: Notification channel, alert
 
 **Human log**:
-The plain sentence log of a Project, `<LOOP_HOME>/logs/<project_id>.log`, appended by every run next to the `key=value` operator log on stderr: one line per thing a person wants to follow (run start and end, polls that change something, attempts, turns with tokens and spend, moves, parks, retries, failed hooks, token thresholds, and the agent's reads, edits and commands). Redacted before writing. `loop log` prints it.
+The plain sentence log of a Project: `<LOOP_HOME>/logs/<project_id>.log`. Every run adds to this log, next to the `key=value` operator log on stderr. The log has one line for each thing that a person wants to follow:
+
+- Run start and end, and polls that change something.
+- Attempts, turns with tokens and spend, moves, parks, retries, failed hooks and token thresholds.
+- The reads, edits and commands of the agent.
+
+Loop redacts each line before writing. `loop log` prints the log.
 _Avoid_: Run log (the operator log is a log of the run too), activity log, transcript
 
 **Config version**:
-The SHA-256 of a `WORKFLOW.md` text. Every reload records the new and the previous one, and every attempt records the one it started with, which it keeps to its end. `loop trace` shows its first 8 characters.
+The SHA-256 of a `WORKFLOW.md` text. Every reload records the new and the previous config version. Every attempt records the config version that it started with, and keeps this version to its end. `loop trace` shows the first 8 characters of a config version.
 _Avoid_: Config hash, workflow version
 
 **Tool config snapshot**:
-The secret free config of one attempt that Loop writes in the attempt directory and points to with `LOOP_TOOL_CONFIG`. `loop tool` reads it instead of `WORKFLOW.md`. Its error messages call it the attempt config.
+The secret free config of one attempt. Loop writes the snapshot in the attempt directory and points to it with `LOOP_TOOL_CONFIG`. `loop tool` reads the snapshot instead of `WORKFLOW.md`. The error messages of `loop tool` call it the attempt config.
 _Avoid_: Tool config (on its own), workflow snapshot
 
 **Tracker tools**:
-The two tools an agent writes to its issue with, `move` and `comment`: `loop tool move <state>` and `loop tool comment <text>` on the command line, and since m2-17 the `move` and `comment` tools of Loop's MCP server, which Claude Code names `mcp__loop__move` and `mcp__loop__comment`. Both ways share one validation and queue the same request, with the same `issue_move_requested` or `issue_comment_requested` event and no `source`; Loop applies it host side when the turn ends. The command line stays for runners without MCP.
+The two tools that an agent uses to write to its issue: `move` and `comment`. On the command line, they are `loop tool move <state>` and `loop tool comment <text>`. Since m2-17, they are also the `move` and `comment` tools of Loop's MCP server. Claude Code names these MCP tools `mcp__loop__move` and `mcp__loop__comment`.
+
+Both ways share one validation and queue the same request. The request has the same `issue_move_requested` or `issue_comment_requested` event and no `source`. Loop applies the request host side when the turn ends. The command line stays for runners without MCP.
 _Avoid_: Tracker write (for the request), MCP move (as if it were another request)
 
 **Parked**:
-An issue Loop will not dispatch again until a human resumes it or its tracker state changes, for example after too many failed attempts, after passing a spend budget, after too many attempts without progress, or after an `unverified` verdict.
+An issue that Loop does not dispatch again until a human resumes it or its tracker state changes. For example, Loop parks an issue after too many failed attempts, or after a spend budget is passed. Loop also parks an issue after too many attempts without progress, or after an `unverified` verdict.
 _Avoid_: Stuck, failed, blocked
 
 **Waiting**:
-An issue Loop will not dispatch, whatever its tracker state, while it waits for something, written `Waiting(reason)`. So far the reasons are `verify`, the checks of the result the agent submitted are running, `approval`, a verified result waits for `loop approve` under the `human` delivery policy, and `merge`, an approved pull request waits for its merge check, its CI under `ci: actions` (m3-15) and its merge (m2-26). The wait is kept in the store, so a check interrupted by a restart runs again when Loop starts, an approval wait survives every restart, and a merge wait resumes in the phase it stored, without a second pull request, a second merge or a lost approval.
+An issue that Loop does not dispatch while it waits for something, whatever its tracker state. It is written `Waiting(reason)`. So far there are three reasons. `verify` means that the checks of the result the agent submitted are running. `approval` means that a verified result waits for `loop approve` under the `human` delivery policy. `merge` means that an approved pull request waits for its merge check, its CI under `ci: actions` (m3-15) and its merge (m2-26).
+
+Loop keeps the wait in the store. If a restart interrupts a check, the check runs again when Loop starts. An approval wait survives every restart. A merge wait resumes in the phase it stored, without a second pull request, a second merge or a lost approval.
 _Avoid_: Pending, blocked, in review
 
 **Token threshold**:
-A step of the attempt's tokens, every `budgets.token_threshold_every` (10 million by default), counted like the per attempt token budget. Crossing one records a `token_threshold` event, logs it and runs `hooks.on_token_threshold`; the attempt goes on.
+A step in the tokens of an attempt, every `budgets.token_threshold_every` (10 million by default). Loop counts these tokens as it counts them for the per attempt token budget. When an attempt crosses a threshold, Loop records a `token_threshold` event, logs the event and runs `hooks.on_token_threshold`. The attempt continues.
 _Avoid_: Warning, budget
 
 **Spend budget**:
-An opt in limit on what attempts spend, in tokens (the latest absolute totals, cache reads included) or dollars (the runner's reported cost), per attempt, per issue or per project in the last 24 hours, read from the ledger: `budgets.per_attempt_tokens`, `per_attempt_usd`, `per_issue_tokens`, `per_issue_usd`, `per_day_tokens` and `per_day_usd`, with no default. At 80 percent the attempt warns once per budget (`budget_warning`, a log line, `hooks.on_budget_warning`); past the limit it stops and the issue is parked with `budget`, naming the budget. The per attempt token budget was the token cap until m2-20. Distinct from context occupancy and the prompt budget.
+An opt in limit on what attempts spend. The limit is in tokens or in dollars. Tokens are the latest absolute totals, cache reads included. Dollars are the cost that the runner reports. A budget applies per attempt, per issue, or per project in the last 24 hours. Loop reads the spend from the ledger.
+
+The keys are `budgets.per_attempt_tokens`, `per_attempt_usd`, `per_issue_tokens`, `per_issue_usd`, `per_day_tokens` and `per_day_usd`. They have no default. At 80 percent, the attempt warns once per budget, with a `budget_warning` event, a log line and `hooks.on_budget_warning`. Past the limit, the attempt stops, and Loop parks the issue with `budget` and names the budget.
+
+The per attempt token budget was the token cap until m2-20. A spend budget is different from context occupancy and the prompt budget.
 _Avoid_: Token cap (the old name of the per attempt token budget), context limit
 
 **Delivery policy**:
-How a kind delivers a `verified` result, set by `delivery.policy`: `human` (the default) posts the evidence summary on the issue and waits as `Waiting(approval)` for `loop approve`, `auto` delivers at once. Delivering is the move to the handoff state, preceded by a pull request delivery when the kind sets `delivery.pull_request`. Since m2-28 `auto` needs the opt in `delivery.auto_merge.enabled`, and with a merge it is conditional auto merge: every auto merge condition and a low merge risk band, else it falls back to `human`.
+How a kind delivers a `verified` result. The key `delivery.policy` sets the delivery policy. With `human`, the default, Loop posts the evidence summary on the issue and waits as `Waiting(approval)` for `loop approve`. With `auto`, Loop delivers at once. To deliver is to move the issue to the handoff state. When the kind sets `delivery.pull_request`, a pull request delivery comes before this move.
+
+Since m2-28, `auto` needs the opt in `delivery.auto_merge.enabled`. With a merge, `auto` is conditional auto merge. It needs every auto merge condition and a low merge risk band. Otherwise, it falls back to `human`.
 _Avoid_: Merge policy, approval mode
 
 **Pull request delivery**:
-The delivery of a verified result as a pull request, opt in per kind with `delivery.pull_request` (m2-25): Loop looks up the pull request of `loop/<workspace key>` in every state, pushes the verified commit to that branch host side with its own token, opens or updates the pull request, rewriting its body whole from the delivered attempt with the kind's pull request body template, comments its URL on the issue, then, as a last optional step, moves the issue. Each step is separate and idempotent; a pull request already merged at the verified commit counts as delivered. A step refused for good records `delivery_failed` and the result waits for a new approval. With it, a verified work tree that holds uncommitted or untracked files is refuted at verification, since a push carries only commits, and a work tree clean before the checks is restored to its commit after them, so a file a check writes is never blamed on the agent. The push goes to the explicit https URL of the repository from a temporary repository Loop owns, so no config an agent can write in the project repository steers it. It merges only when the kind also sets `delivery.pull_request.merge`, after a merge check.
+The delivery of a verified result as a pull request. A kind opts in with `delivery.pull_request` (m2-25). Loop does these steps:
+
+1. Loop looks up the pull request of `loop/<workspace key>`, in every state.
+2. Loop pushes the verified commit to that branch, host side, with its own token.
+3. Loop opens or updates the pull request. Loop rewrites the whole body from the delivered attempt, with the pull request body template of the kind.
+4. Loop comments the URL of the pull request on the issue.
+5. As a last optional step, Loop moves the issue.
+
+Each step is separate and idempotent. A pull request that is already merged at the verified commit counts as delivered. When a step is refused for good, Loop records `delivery_failed`, and the result waits for a new approval.
+
+With pull request delivery, verification refutes a work tree that holds uncommitted or untracked files, because a push carries only commits. If the work tree is clean before the checks, Loop restores it to its commit after the checks. So Loop never blames the agent for a file that a check writes.
+
+The push goes from a temporary repository that Loop owns to the explicit https URL of the repository. So no config that an agent can write in the project repository can steer the push. Loop merges the pull request only when the kind also sets `delivery.pull_request.merge`, after a merge check.
 _Avoid_: PR flow, publish, ship
 
 **Merge check**:
-What Loop does before it merges an approved pull request, opt in per kind with `delivery.pull_request.merge` (m2-26): it fetches the tip of the base host side into `refs/loop/base/<base>`, merges that commit into the branch in the issue's own workspace unless it is already there, and reruns every check and holdout on the result, `diff_policy` against the fetched base; when the base is already there, only `diff_policy` reruns, against it (bl-32). The merged head then becomes the delivered commit: it is pushed unforced, its GitHub Actions runs are waited for when the kind sets `ci: actions` (m3-15), and it is merged with a sha guard, once the base tip read right before the merge is still the one checked (at most 3 rounds). A conflict or a failing recheck merges nothing, comments the reason and sends the issue back to its agent with findings, and every verification of a pull request kind bases `diff_policy` on a base it fetched itself (bl-32), so commits that came from it are never the agent's diff and a moved local ref hides nothing. A stop in the middle of the check is resumed from the base it stored before merging. Every git command of the check runs with hooks, fsmonitor, signature checks, gpg programs and automatic maintenance off, a minimal environment, no token and a timeout.
+What Loop does before it merges an approved pull request. A kind opts in with `delivery.pull_request.merge` (m2-26). Loop fetches the tip of the base, host side, into `refs/loop/base/<base>`. If that commit is not already in the branch, Loop merges it into the branch in the issue's own workspace. Then Loop runs every check and holdout again on the result, and runs `diff_policy` against the fetched base. If the base is already in the branch, only `diff_policy` runs again, against the base (bl-32).
+
+The merged head then becomes the delivered commit. Loop pushes this commit without force. When the kind sets `ci: actions` (m3-15), Loop waits for the GitHub Actions runs of this commit. Then Loop merges the commit with a sha guard. The merge happens only if the base tip, read right before the merge, is still the one that Loop checked (at most 3 rounds).
+
+A conflict or a failing recheck merges nothing. Loop comments the reason and sends the issue back to its agent with findings. Every verification of a pull request kind bases `diff_policy` on a base that Loop fetched itself (bl-32). So commits that came from the base are never part of the agent's diff, and a moved local ref hides nothing.
+
+If the check stops in the middle, Loop resumes it from the base that it stored before the merge. Every git command of the check runs with hooks, fsmonitor, signature checks, gpg programs and automatic maintenance off. Each of these commands also runs with a minimal environment, no token and a timeout.
 _Avoid_: Rebase check, pre merge CI
 
 **Base branch**:
-The branch an issue's work starts from, that its pull request targets, and that its merge check merges in and lands on. Every issue has exactly one. It is the release branch its milestone maps to in `WORKFLOW.md`, or the workflow's default base branch when the issue has no milestone or one with no mapping. An issue whose mapped release branch does not exist is not dispatched (decided 2026-12-01; today one base per workflow, `delivery.pull_request.base`, default `main`).
+The branch that the work of an issue starts from. The pull request of the issue targets this branch, and its merge check merges this branch in and lands on it. Every issue has exactly one base branch.
+
+The base branch is the release branch that the milestone of the issue maps to in `WORKFLOW.md`. When the issue has no milestone, or its milestone has no mapping, the base branch is the default base branch of the workflow. Loop does not dispatch an issue whose mapped release branch does not exist (decided 2026-12-01; today one base per workflow, `delivery.pull_request.base`, default `main`).
 _Avoid_: Target branch, trunk, main (for this meaning)
 
 **Milestone**:
-A named group of issues that ships together, read from the tracker's own milestone field. A milestone can map to a release branch, which then becomes the base branch of each of its issues (decided 2026-12-01). Loop's ids such as `m5-12` name the milestone in their prefix, but Loop reads the field, not the id.
+A named group of issues that ships together. Loop reads it from the milestone field of the tracker. A milestone can map to a release branch. This release branch then becomes the base branch of each issue of the milestone (decided 2026-12-01). Loop's ids, such as `m5-12`, name the milestone in their prefix. But Loop reads the field, not the id.
 _Avoid_: Epic, sprint
 
 **Release branch**:
-A long lived branch `release/<name>` where the issues of one milestone land, so the default branch only takes finished milestones and backlog fixes. Its issues have it as their base branch. It reaches the default branch in one pull request, after the milestone's exit review, and agents never push to it (decided 2026-12-01).
+A long lived branch, `release/<name>`, where the issues of one milestone land. So the default branch only takes finished milestones and backlog fixes. The issues of the milestone have this branch as their base branch. The release branch reaches the default branch in one pull request, after the exit review of the milestone. Agents never push to a release branch (decided 2026-12-01).
 _Avoid_: Feature branch, milestone branch
 
 **Auto merge condition**:
-One hard veto of conditional auto merge (m2-28, story 100), read right before the merge of a pull request the `auto` policy approved: `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned` and `no_change_request` (bl-265: no change request of a trusted reviewer stands, on any head, read with `ci` after the merge risk review). Any one failing falls back to the `human` policy, the comment naming it.
+One hard veto of conditional auto merge (m2-28, story 100). Loop reads the conditions right before the merge of a pull request that the `auto` policy approved. The conditions are `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned` and `no_change_request`. `no_change_request` (bl-265) means that no change request of a trusted reviewer stands, on any head. Loop reads it with `ci`, after the merge risk review. If any one condition fails, Loop falls back to the `human` policy, and the comment names the condition.
 _Avoid_: Merge gate (for one condition), rule, check (a check is part of the verify contract)
 
 **Merge risk assessment**:
-What follows the auto merge conditions (m2-28): facts computed in code set floors, a read only reviewer session gives one verdict per dimension (alignment, impact, verification, rollback cost, error detection), and Loop computes the weighted score and its band, low, medium or high. Auto merge needs a low band and no dimension at its worst verdict; a reviewer that fails falls back. Recorded as `merge_risk_assessed`.
+What follows the auto merge conditions (m2-28). Facts that the code computes set floors. A read only reviewer session gives one verdict for each dimension: alignment, impact, verification, rollback cost and error detection. Loop computes the weighted score and its band: low, medium or high.
+
+Auto merge needs a low band and no dimension at its worst verdict. If the reviewer fails, Loop falls back. Loop records the assessment as `merge_risk_assessed`.
 _Avoid_: Risk score (the score is one part), review (for the whole assessment)
 
 **Reaction**:
-What Loop does by itself when a pull request it opened changes while the issue waits for approval: a merge conflict, failed CI, a change request by a trusted reviewer, or an approval with green checks. Each is set under `reactions:` in `WORKFLOW.md` as `send_to_agent`, which ends the wait and sends the issue back to its agent as a retry of kind `reaction` that takes a `max_attempts` slot, or `notify_human`. Without `reactions:` Loop watches nothing.
+What Loop does by itself when a pull request that it opened changes while the issue waits for approval. The changes are a merge conflict, failed CI, a change request by a trusted reviewer, or an approval with green checks. You set a reaction for each change under `reactions:` in `WORKFLOW.md`, as `send_to_agent` or `notify_human`. `send_to_agent` ends the wait and sends the issue back to its agent, as a retry of kind `reaction`. This retry takes a `max_attempts` slot. Without `reactions:`, Loop watches nothing.
 _Avoid_: Trigger, hook (for this meaning), auto fix
 
 **Evidence summary**:
-The comment Loop posts, as `loop`, on an issue whose verified result waits for approval: the attempt, the workspace fingerprint and each check that passed with its exit code, duration and evidence file, a holdout check saying only that it passed. Built from the verification's facts, never from the agent's words.
+The comment that Loop posts, as `loop`, on an issue whose verified result waits for approval. The comment names the attempt and the workspace fingerprint. It lists each check that passed, with its exit code, duration and evidence file. For a holdout check, it says only that the check passed. Loop builds the comment from the facts of the verification, never from the words of the agent.
 _Avoid_: Report, verification comment
 
 **Handoff state**:
-The tracker state an issue moves to when the agent's work is ready for someone else to look at, for example `Human Review`. On the GitHub tracker, `review` and `needs_info` are made of labels: the issue stays `open`, gains its handoff label and loses its required labels.
+The tracker state that an issue moves to when the work of the agent is ready for someone else to look at. An example is `Human Review`. On the GitHub tracker, `review` and `needs_info` are made of labels. The issue stays `open`, gets its handoff label and loses its required labels.
 _Avoid_: Handoff (on its own), review state
 
 **Check**:
-One test of a kind's verify contract that Loop runs itself after the agent submits its result, for example a `command` run in the workspace, which passes on exit 0. The agent never writes or runs it for Loop.
+One test of the verify contract of a kind. Loop runs the check itself after the agent submits its result. An example is a `command` that runs in the workspace and passes on exit 0. The agent never writes a check or runs it for Loop.
 _Avoid_: Test (on its own), validation, gate
 
 **Holdout check**:
-A check of a kind's `holdout:` list that the agent never sees: its script lives in the holdout folder, `<LOOP_HOME>/holdout/`, outside every workspace and the repository, and runs with `LOOP_HOLDOUT` set to that folder. Loop runs it after every visible check passed and counts it in the verdict like them. Its output, exit code and duration are never saved, its records say only that it passed, failed or could not run, a failure tells the agent only that a hidden check failed, and the Claude Code settings Loop generates deny reads and edits under the folder. This is a guardrail, not a sandbox: the agent runs as the same OS user.
+A check that the agent never sees, from the `holdout:` list of a kind. Its script is in the holdout folder, `<LOOP_HOME>/holdout/`, outside every workspace and the repository. The script runs with `LOOP_HOLDOUT` set to that folder. Loop runs a holdout check after every visible check passed. Loop counts it in the verdict like the visible checks.
+
+Loop never saves the output, exit code or duration of a holdout check. Its records say only that it passed, failed or could not run. A failure tells the agent only that a hidden check failed. The Claude Code settings that Loop generates deny reads and edits under the holdout folder. This is a guardrail, not a sandbox: the agent runs as the same OS user.
 _Avoid_: Hidden test, secret check, private check
 
 **Readiness check**:
-The test a kind's `ready:` contract makes in code before dispatch, in Loop mode: the issue's description must have every required section, such as `## Acceptance criteria`, with content. An issue that fails it is not dispatched; Loop comments once and adds the `needs-info` label.
+The test that the `ready:` contract of a kind makes in code before dispatch, in Loop mode. The description of the issue must have every required section, such as `## Acceptance criteria`, with content. Loop does not dispatch an issue that fails this test. Loop comments once and adds the `needs-info` label.
 _Avoid_: Triage (the judgment a triage agent adds on top), validation
 
 **Verdict**:
-What verification concludes about a submitted result from its checks: `verified` (every check passed, the only verdict that is delivered), `refuted` (a check failed) or `unverified` (no check, or a check could not run).
+What verification concludes about a submitted result from its checks: `verified`, `refuted` or `unverified`. `verified` means that every check passed. It is the only verdict that is delivered. `refuted` means that a check failed. `unverified` means that there is no check, or that a check could not run.
 _Avoid_: Result, status, outcome
 
 **Judgment call**:
-An acceptance criterion with no command, which no check can pass. When a kind runs the commands of the acceptance criteria (`acceptance_commands`), Loop lists the judgment calls in the evidence for a human and never counts them as passed.
+An acceptance criterion with no command. No check can pass a judgment call. When a kind runs the commands of the acceptance criteria (`acceptance_commands`), Loop lists the judgment calls in the evidence for a human. Loop never counts them as passed.
 _Avoid_: Manual check, prose criterion
 
 **Frozen command list**:
-The acceptance commands of an Issue as Loop read them at its first dispatch, kept in the store as a digest and a count. Later attempts and restored waits verify against it: criteria that hold other commands are never run, the Issue parks `unverified` until `loop resume` accepts the new list.
+The acceptance commands of an Issue, as Loop read them at its first dispatch. Loop keeps them in the store as a digest and a count. Later attempts and restored waits verify against this list. Loop never runs criteria that hold other commands. The Issue parks `unverified` until `loop resume` accepts the new list.
 _Avoid_: Command cache, snapshot
 
 **Evidence**:
-The saved full output of one check run, stdout and stderr merged as written, in a file beside the attempt file, `<LOOP_HOME>/attempts/<project_id>/<attempt_id>.evidence-<n>.log`. A header stamps it with the check, its command, exit code, duration and the workspace fingerprint, and the whole file is redacted before writing. Each verdict names the evidence it rests on; `loop show --evidence` prints it.
+The saved full output of one check run, with stdout and stderr merged as written. Loop saves it in a file beside the attempt file: `<LOOP_HOME>/attempts/<project_id>/<attempt_id>.evidence-<n>.log`. A header stamps the file with the check, its command, exit code, duration and the workspace fingerprint. Loop redacts the whole file before writing. Each verdict names the evidence it rests on. `loop show --evidence` prints the evidence.
 _Avoid_: Log, check output (for the saved file), proof
 
 **Ledger**:
-The measure of a Project's work: one JSONL line per turn in `<LOOP_HOME>/ledger/<project_id>.jsonl` and one row per finished attempt in the store, each with the tracker, kind, runner, model, template version, tokens, cost and wall time, and for the attempt its checks, guards, verdict and human touches. A measure nobody could report is null, never zero. Tokens come from the runner's absolute totals, never summed twice.
+The measure of the work of a Project. The ledger has one JSONL line per turn in `<LOOP_HOME>/ledger/<project_id>.jsonl`, and one row per finished attempt in the store. Each line and row has the tracker, kind, runner, model, template version, tokens, cost and wall time. The row of an attempt also has its checks, guards, verdict and human touches. A measure that nobody could report is null, never zero. Tokens come from the absolute totals of the runner, and Loop never adds them twice.
 _Avoid_: Metrics, usage log, report (the report reads the ledger)
 
 **Human touch**:
-A moment a human had to act on an issue: `loop resume`, `loop approve`, or a change of the issue in the tracker that Loop sees (a move that unparks it, stops its attempt, wins over a verified move, or sends it back to the active states). Recorded as a `human_touch` event and counted once, in the next ledger row of its issue.
+A moment when a human had to act on an issue. It is `loop resume`, `loop approve`, or a change of the issue in the tracker that Loop sees. Such a change is a move that unparks the issue or stops its attempt. The move can also win over a verified move, or send the issue back to the active states. Loop records a human touch as a `human_touch` event. Loop counts it once, in the next ledger row of the issue.
 _Avoid_: Intervention, manual step
+
 **Result file**:
-The result an agent submits, in the PLAN section 7 shape, written to `.loop/result.json` in its workspace by a runner without tools. In Loop mode Loop removes a stale one at each attempt start, takes it once after a turn, saves it beside the evidence as `<attempt_id>.result-<n>.json` and acts on its `status`: `done` is verified like an intercepted move, `needs_info` asks the question, `blocked` and `failed` fail the attempt. Claude Code submits the same result with the `submit_result` tool of Loop's MCP server (`loop tool mcp`), which Loop queues and takes on the same path, with `source` = `mcp`.
+The result that an agent submits, in the PLAN section 7 shape. Under a runner without tools, the result goes to `.loop/result.json` in the workspace of the agent. In Loop mode, Loop removes a stale result file at the start of each attempt. Loop takes the file once after a turn and saves it beside the evidence as `<attempt_id>.result-<n>.json`. Then Loop acts on its `status`:
+
+- `done`: Loop verifies the result like an intercepted move.
+- `needs_info`: Loop asks the question.
+- `blocked` and `failed`: the attempt fails.
+
+Claude Code submits the same result with the `submit_result` tool of Loop's MCP server (`loop tool mcp`). Loop queues this result and takes it on the same path, with `source` = `mcp`.
 _Avoid_: Output file, result.json (on its own)
 
 **Change description**:
-The agent's own account of a change, written for the pull request in its result file: what changed in plain words a non-developer can read, how it was built, and the decisions made and why. Required in a `done` result when the kind's pull request body template uses it, as the default one does. The pull request shows it under a heading that names it as the agent's words, above the proof Loop builds from facts; the verdict never rests on it.
+The agent's own account of a change, written for the pull request in its result file. It says what changed, in plain words that a non-developer can read. It also says how the change was built, and the decisions that were made and why. A `done` result must have it when the pull request body template of the kind uses it. The default template uses it.
+
+The pull request shows the change description under a heading that names it as the words of the agent. This heading is above the proof that Loop builds from facts. The verdict never rests on the change description.
 _Avoid_: PR summary, release notes, summary
 
 **Pull request body template**:
-The strict template a kind renders into the body of the pull request it delivers, from the change description, the facts of the verification and ready made blocks of them. A kind sets its own; without one, Loop's default shows the change description, then the proof, then the technical facts folded. Whatever the template, Loop redacts the body, quotes every `@name`, caps the change description and keeps the issue link.
+The strict template that a kind renders into the body of the pull request that it delivers. The template uses the change description, the facts of the verification and ready made blocks of these facts. A kind sets its own template. Without one, Loop's default shows the change description, then the proof, then the technical facts, folded. Whatever the template, Loop redacts the body, quotes every `@name`, caps the change description and keeps the issue link.
 _Avoid_: PR template (GitHub's own file), body format
 
 **Workspace fingerprint**:
-A short value that identifies the state of a workspace when a verification starts: for a git work tree, `git:<HEAD>:<diff hash>:<untracked hash>`, the commit, a hash of the uncommitted changes against it and a hash of the untracked files git does not ignore; for any other folder, `tree:<hash>` of every file. The result file `.loop/result.json` at the top of the workspace is never part of it; every other file under `.loop/` is. The same state always gives the same value and one changed file changes it.
+A short value that identifies the state of a workspace when a verification starts. For a git work tree, the value is `git:<HEAD>:<diff hash>:<untracked hash>`. Its parts are the commit and a hash of the uncommitted changes against that commit. The last part is a hash of the untracked files that git does not ignore. For any other folder, the value is `tree:<hash>` of every file.
+
+The result file `.loop/result.json` at the top of the workspace is never part of the fingerprint. Every other file under `.loop/` is part of it. The same state always gives the same value, and one changed file changes the value.
 _Avoid_: Checksum, snapshot, workspace hash
 
 **Prompt slot**:
-One part of a rendered prompt, in the plan's priority order: the template and its rules, the issue, verify findings, the session brief, lessons and context sources. The size of each is recorded with every rendered prompt (m1-17); from M3 the slots fill the prompt budget in that order.
+One part of a rendered prompt. The slots follow the priority order of the plan. They are the template and its rules, the issue, verify findings, the session brief, lessons and context sources. Loop records the size of each slot with every rendered prompt (m1-17). From M3, the slots fill the prompt budget in that order.
 _Avoid_: Prompt section, prompt part
 
 **Session brief**:
-What a new agent session receives when it continues an attempt after a rotation: the goal, the workspace state, check results, counters and the agent's own notes, built from facts.
+What a new agent session receives when it continues an attempt after a rotation. The brief has the goal, the workspace state, check results, counters and the agent's own notes. Loop builds the brief from facts.
 _Avoid_: Handoff, summary
 
 **Secret**:
-A credential value Loop knows from the host environment (a `$NAME` under `tracker.provider.*` other than a path, the `$NAME` of `delivery.pull_request.token`, or an Anthropic key), or a value matching a token pattern. Loop replaces it with a marker before writing anything. Paths are not secrets.
+A credential value that Loop knows from the host environment, or a value that matches a token pattern. From the host environment, Loop knows a `$NAME` under `tracker.provider.*` other than a path, the `$NAME` of `delivery.pull_request.token`, and an Anthropic key. Loop replaces a secret with a marker before it writes anything. Paths are not secrets.
 _Avoid_: Env ref (a `$NAME` reference, which can also be a path)
