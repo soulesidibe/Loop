@@ -152,6 +152,11 @@ class HostRunnerSandbox(
     override fun agentHome(needs: SandboxNeeds): SandboxProfile =
         Profiles.agentHome(SandboxConfig(config.kind), deny, needs, loopHome, null, host).getOrThrow()
 
+    override fun readsHome(path: Path): Boolean {
+        val normalized = path.toAbsolutePath().normalize()
+        return config.readHome.any { normalized.startsWith(it.toAbsolutePath().normalize()) }
+    }
+
     private companion object {
         const val TOOL_CONFIG = "LOOP_TOOL_CONFIG"
     }
