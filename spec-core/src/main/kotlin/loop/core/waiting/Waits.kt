@@ -225,6 +225,29 @@ class Waits(
     }
 
     /**
+     * Ends the merge wait [read] only while the store still holds a merge wait of the issue started by the same attempt
+     * (Loop-560), through the store's own [WaitingIssues.endMerge], one transaction in a store that has one. True when it
+     * ended, or when the store holds no wait of the issue: the issue then goes, as after [end]. False when the store holds
+     * another wait, such as the sent back approval wait a `loop send-back` made of it since: that wait is kept and
+     * adopted, so the next attempt gets the owner's reason. A failure lets the issue go, as [end] does.
+     */
+    suspend fun endMerge(read: Wait.Merge): Result<Boolean> {
+        val ended = guarded { store.endMerge(read.toRecord()) }
+        if (ended.isFailure) {
+            held -= read.issueId
+            return ended.map { true }
+        }
+        val found = ended.getOrThrow()
+        if (found == null || found.holdsMergeOf(read.toRecord())) {
+            drop(read.issueId)
+            held -= read.issueId
+            return Result.success(true)
+        }
+        adopt(read.issueId, Wait.of(found))
+        return Result.success(false)
+    }
+
+    /**
      * Reads the store again for the approval wait [read] (bl-250), right before an external step of its delivery: true
      * while the store still holds it as it was read, approved and not sent back, whatever else Loop wrote to it. False
      * otherwise, the stored wait then adopted as [replaceApproval] does on a loss. A failed read changes nothing.

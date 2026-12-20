@@ -607,6 +607,29 @@ class SqliteEventStore private constructor(
         }
 
     /**
+     * Removes the merge wait of the issue in one write transaction (Loop-560), only while the row is still a merge wait of
+     * the same attempt, so the merge path never ends a wait that a `loop send-back` at the same time turned into a sent
+     * back approval wait. See [WaitingIssues.endMerge].
+     */
+    override suspend fun endMerge(read: WaitingIssue): Result<WaitingIssue?> =
+        transaction {
+            val found =
+                connection.prepareStatement(SELECT_WAITING_ONE).use { st ->
+                    st.setString(1, read.projectId.value)
+                    st.setIssue(2, read.issueId)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.toWaitingIssue(ids) else null }
+                }
+            if (found != null && found.holdsMergeOf(read)) {
+                connection.prepareStatement(DELETE_WAITING).use { st ->
+                    st.setString(1, read.projectId.value)
+                    st.setIssue(2, read.issueId)
+                    st.executeUpdate()
+                }
+            }
+            found
+        }
+
+    /**
      * Marks an approval wait approved in one write transaction (m2-24), so `loop approve` and a running Loop that
      * ends the wait at the same time never leave half of each. The comment read, when given, is written in the same
      * transaction (op-11). See [WaitingIssues.approve].

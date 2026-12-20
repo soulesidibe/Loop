@@ -653,8 +653,10 @@ class Orchestrator(
             reactionsBefore = reactionsBefore,
             record = ::recordWaitEvent,
             sendBack = { wait, issue, findings ->
-                endWaiting(wait)
-                retries.onReaction(issue, wait.attemptId, effective).also { if (it) verifyFindings[wait.issueId] = findings }
+                // Loop-560: a loop send-back that landed since is kept, its reason the next attempt's, and no retry starts.
+                val ended = if (wait is Wait.Merge) endMergeWaiting(wait) else true.also { endWaiting(wait) }
+                ended &&
+                    retries.onReaction(issue, wait.attemptId, effective).also { if (it) verifyFindings[wait.issueId] = findings }
             },
             contextOf = ::waitContext,
             log = log,
@@ -5385,6 +5387,22 @@ class Orchestrator(
     }
 
     /**
+     * Ends the merge [wait] as [endWaiting] does, but only while the store still holds it as a merge wait of the same
+     * attempt (Loop-560, [Waits.endMerge]). False when a `loop send-back` turned it into a sent back approval wait since
+     * the tick read it: that wait is kept, so the next attempt gets the owner's reason. A failure is logged and counts as
+     * ended, as for [endWaiting].
+     */
+    private suspend fun endMergeWaiting(wait: Wait.Merge): Boolean {
+        val ended =
+            waits.endMerge(wait).getOrElse { error ->
+                log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(wait), reason = error.describe())
+                true
+            }
+        attemptEnded.trySend(Unit)
+        return ended
+    }
+
+    /**
      * Runs one write of the waits for [wait] (m2-04). A failure is logged at warn and never stops anything:
      * the wait in memory decides for this process. A row left behind is checked again by the next start.
      */
@@ -5435,13 +5453,20 @@ class Orchestrator(
      * bl-172: at startup, the merge waits behind the head of the queue found in phase `ci` or `merge`, which a Loop that
      * delivered several pull requests at once may have left, go back to phase `check` at their round, as a new round
      * does, so only the head holds the queue. Each records `merge_requeued` naming the head. A wait that cannot be
-     * written is logged and stays as it is: [syncMerges] never advances it while it is behind the head.
+     * written is logged and stays as it is: [syncMerges] never advances it while it is behind the head. Loop-560: the
+     * write goes through [Waits.replaceMerge], so a wait a `loop send-back` changed since the read is kept as it is.
      */
     private suspend fun requeueBehindHead() {
         val queue = MergeQueue.of(waits.current())
         val head = queue.firstOrNull() ?: return
         for (wait in queue.drop(1).filter { it.phase != MergePhase.Check }) {
-            if (!storeWait(wait.again(wait.round), waitContext(wait))) continue
+            // Loop-560: written only while the store still holds the merge wait, so a send back since is never written over.
+            val written =
+                waits.replaceMerge(wait.again(wait.round)).getOrElse { error ->
+                    log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(wait), reason = redactor.redact(error.describe()).take(REASON_MAX))
+                    false
+                }
+            if (!written) continue
             val phase = if (wait.phase == MergePhase.Ci) WaitKeys.PHASE_CI else WaitKeys.PHASE_MERGE
             recordWaitEvent(
                 wait,
@@ -6419,27 +6444,6 @@ class Orchestrator(
         return FallbackAnchor.post(wait, text, OnceThread(thread, io), unrecordedAnchors, post, failed = { why ->
             recordWaitEvent(wait, CommentAnchorFailed, mapOf(Tracker.REASON to redactor.redact(why).take(REASON_MAX)))
         })
-    }
-
-    /**
-     * Writes [wait] to the store, its issue then waiting in memory for the wait's reason, written or not; a failure is
-     * logged. True when it was written.
-     */
-    private suspend fun storeWait(
-        wait: Wait,
-        context: LogContext,
-    ): Boolean {
-        val failure = waits.save(wait).exceptionOrNull()
-        failure?.let {
-            log.log(
-                LogLevel.WARN,
-                WAITING,
-                LogOutcome.FAILED,
-                context,
-                reason = redactor.redact(it.describe()).take(REASON_MAX),
-            )
-        }
-        return failure == null
     }
 
     /**

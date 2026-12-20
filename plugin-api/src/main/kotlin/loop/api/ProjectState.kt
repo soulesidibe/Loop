@@ -277,6 +277,20 @@ public interface WaitingIssues {
         }
 
     /**
+     * Removes the [WaitReason.Merge] wait of [read]'s issue only while the store still holds a merge wait of that issue
+     * started by the same attempt (Loop-560, [WaitingIssue.holdsMergeOf]). So the merge path never ends a wait that a
+     * `loop send-back` committed since turned into a sent back approval wait: the owner's reason stays for the next
+     * attempt. The record as it was before the call, removed or not, null when [read]'s issue does not wait. This default
+     * reads then removes; a store that can do it in one transaction overrides it.
+     */
+    public suspend fun endMerge(read: WaitingIssue): Result<WaitingIssue?> =
+        waitingIssues(read.projectId).mapCatching { records ->
+            val found = records.firstOrNull { it.issueId == read.issueId } ?: return@mapCatching null
+            if (found.holdsMergeOf(read)) endWaiting(read.projectId, read.issueId).getOrThrow()
+            found
+        }
+
+    /**
      * Marks the wait of [issueId] sent back by [by] at [at] with [reason] when [WaitingIssue.canBeSentBack] holds (m4-32,
      * Loop-560): a [WaitReason.Approval] wait, approved or not, or a [WaitReason.Merge] wait whose merge Loop has not
      * called, which becomes an approval wait. Its approval keys go, so it is never delivered, and its data holds

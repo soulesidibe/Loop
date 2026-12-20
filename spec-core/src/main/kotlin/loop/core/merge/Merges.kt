@@ -168,6 +168,13 @@ internal class Merges(
      */
     private val earlyChecked = mutableMapOf<String, Pair<String, String>>()
 
+    /**
+     * The issues whose merge work found its merge wait sent back or ended since it read it (Loop-560), by issue id: a
+     * write of [storeWait] or an end of [endMerge] lost to the store, so the work stops. Cleared when a new run or poll
+     * of the issue starts.
+     */
+    private val lost: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** True when a CI poll or an early conflict check of the issue [issueId] is held in memory (bl-182). */
     fun remembers(issueId: String): Boolean = issueId in ciPolls || issueId in earlyChecked
 
@@ -196,6 +203,7 @@ internal class Merges(
         wait: Wait.Merge,
         issue: Issue?,
     ): MergeWait {
+        lost -= wait.issueId
         settleInactiveMerge(wait, issue)
         return after(wait)
     }
@@ -211,7 +219,10 @@ internal class Merges(
         wait: Wait.Merge,
         issue: Issue,
         onSettled: () -> Unit = {},
-    ): Wait.Merge? = if (wait.phase == MergePhase.Ci) pollCi(wait, issue, onSettled) else wait
+    ): Wait.Merge? {
+        lost -= wait.issueId
+        return if (wait.phase == MergePhase.Ci) pollCi(wait, issue, onSettled) else wait
+    }
 
     /**
      * The early conflict check of [wait], a merge wait queued behind the head of the delivery queue (bl-178), inline in
@@ -228,6 +239,7 @@ internal class Merges(
         wait: Wait.Merge,
         issue: Issue,
     ): Boolean {
+        lost -= wait.issueId
         val workflow = workflowOf(wait)
         val base =
             workflow.config.kinds
@@ -294,6 +306,7 @@ internal class Merges(
         start: Wait.Merge,
         issue: Issue,
     ): MergeWait {
+        lost -= start.issueId
         runMergeCheck(start, issue)
         return after(start)
     }
@@ -335,17 +348,20 @@ internal class Merges(
             finishMerged(wait, issue, humanMerge = !wait.mergeCalled)
             return
         }
-        endWaiting(wait)
-        // Loop-499: the issue left the active states, Loop lets go of it, which ends its host approvals.
+        // Loop-560: a send back that landed since is kept, so the next attempt gets the owner's reason.
+        if (!endMerge(wait)) return
+        // Loop-499: the issue left the active states, Loop lets go of it, which ends its host approvals. Loop-560: so does
+        // an active issue that lost a required label, a human change of its labels.
         recordWaitEvent(wait, HumanTouched, mapOfNotNull(HumanTouched.TOUCH to HumanTouch.MOVE, HumanTouched.released(true)))
-        log.log(
-            LogLevel.INFO,
-            WAITING,
-            LogOutcome.RELEASED,
-            context,
-            mapOf("wait_reason" to wait.reason.wire),
-            "the issue is no longer active",
-        )
+        val own = workflow().trackers.entryOf(wait.issueId)
+        val missing = issue?.takeIf { own.isActive(it.state) }?.let { own.missingLabels(it.labels) }.orEmpty()
+        val why =
+            if (missing.isEmpty()) {
+                "the issue is no longer active"
+            } else {
+                "the issue lacks the required label ${missing.joinToString(", ")}, so Loop holds its merge and lets go of it"
+            }
+        log.log(LogLevel.INFO, WAITING, LogOutcome.RELEASED, context, mapOf("wait_reason" to wait.reason.wire), why)
     }
 
     /**
@@ -697,6 +713,8 @@ internal class Merges(
             }
         // bl-174: CI runs on the merge commit while the checks run.
         if (mergedHead != null) current = pushEarly(current, workflow, mergedHead)
+        // Loop-560: a send back that landed before the early push stops the check, before its checks run.
+        if (released(current)) return null
         if (mergedHead == null) {
             // bl-32: the verdict the approval rests on read a base the agent could move, so diff_policy runs again.
             val findings = recheck(current, issue, workflow, workspace, checkedBase, head, diffPolicyOnly = true)
@@ -736,7 +754,7 @@ internal class Merges(
         val delivered = mergedHead ?: head
         val next = current.checked(checkedBase, delivered)
         // Loop-560: a send back that landed during the check stops the merge work here, before the merge phase.
-        if (!storeWait(next, context) && waits.sentBack(next.issueId) != null) return null
+        if (!storeWait(next, context) && released(next)) return null
         return next
     }
 
@@ -943,10 +961,9 @@ internal class Merges(
                     is GateOutcome.FallBack -> return autoMergeFallBack(wait, outcome)
                     is GateOutcome.Merge -> outcome
                 }
-            // The review can take minutes. Rounds 2 and 3 of PR #75: a human may have stopped the issue meanwhile, or a
-            // change to the workflow file turned the auto merge off, reloaded or rejected; the tick leaves a running
-            // merge check alone, so both are read again here.
-            current = stillActive(wait) ?: return null
+            // The review can take minutes. Round 3 of PR #75: a change to the workflow file may have turned the auto
+            // merge off, reloaded or rejected; the tick leaves a running merge check alone, so it is read again here. The
+            // issue is read again right before the merge call, below.
             autoMergeStopped()?.let { stopped ->
                 return autoMergeFallBack(wait, GateOutcome.FallBack(emptyList(), passed.risk, null, stopped, stopped))
             }
@@ -962,6 +979,9 @@ internal class Merges(
             }
         val report = audited?.getOrElse { return mergeStepFailed(wait, MergeCheck.STEP_AUDIT, it) }
         if (report?.violated == true) return mergeRefused(wait, MergeCheck.STEP_AUDIT, MergeCheck.auditRefusal(report.parkError()))
+        // Round 2 of PR #75 and Loop-560: a human may have moved the issue or removed a required label while the review,
+        // the base read or the audit ran, so the issue is read again right before the merge call, for every wait.
+        current = stillActive(wait) ?: return null
         // bl-181: a wait that cannot say Loop called the merge is not merged now, the next tick tries again. Loop-560: the
         // write reads the stored wait again, so a wait sent back since is kept, and nothing is merged.
         val calling = wait.callingMerge()
@@ -1039,7 +1059,8 @@ internal class Merges(
         }
         log.log(LogLevel.INFO, MergeCheck.MARK, LogOutcome.SCHEDULED, context, mapOf("round" to round), "the base moved to $tip")
         val next = wait.again(round)
-        storeWait(next, context)
+        // Loop-560: a send back that landed since stops the work, no new round runs.
+        if (!storeWait(next, context) && released(wait)) return BaseRead.Moved(null)
         return BaseRead.Moved(next)
     }
 
@@ -1235,10 +1256,12 @@ internal class Merges(
         reason: String,
     ): Boolean {
         if (mergedDuringCheck(wait, issue, workflow)) return false
-        commentMerge(wait, comment)
+        // Loop-560: the wait ends first, and only while the store holds it: a send back that landed since is kept, and
+        // the issue goes back to its agent with the owner's reason instead of these findings.
+        if (!endMerge(wait)) return true
         onFindings(wait.issueId, redactor.redact(findings))
+        commentMerge(wait, comment)
         log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, waitContext(wait), reason = redactor.redact(reason).take(REASON_MAX))
-        endWaiting(wait)
         return true
     }
 
@@ -1425,7 +1448,12 @@ internal class Merges(
         return posted
     }
 
-    /** Ends the wait of [wait]'s issue, in the store and in memory, drops what memory holds of it and wakes the poll sleep. */
+    /**
+     * Ends the wait of [wait]'s issue, in the store and in memory, drops what memory holds of it and wakes the poll sleep.
+     * Only a merged pull request ends it so, whatever the store holds now: the merge is final and the issue moves to its
+     * delivered state, so a send back that landed meanwhile has nothing left to dispatch. Every other end of a merge
+     * wait goes through [endMerge].
+     */
     private suspend fun endWaiting(wait: Wait) {
         forget(wait.issueId)
         val error = waits.end(wait).exceptionOrNull()
@@ -1435,34 +1463,66 @@ internal class Merges(
     }
 
     /**
-     * Writes [wait] to the store, its issue then waiting in memory for the wait's reason, written or not; a failure is
+     * Ends the merge [wait] as [endWaiting] does, but only while the store still holds it as a merge wait of the same
+     * attempt (Loop-560, [Waits.endMerge]). False when a `loop send-back` turned it into a sent back approval wait since
+     * Loop read it: that wait is kept, logged, so the next attempt gets the owner's reason, not what the merge work found.
+     * A store that fails is logged and the wait ends in memory, as [endWaiting] does.
+     */
+    private suspend fun endMerge(wait: Wait.Merge): Boolean {
+        forget(wait.issueId)
+        val ended = waits.endMerge(wait)
+        ended.exceptionOrNull()?.let { error ->
+            log.log(LogLevel.WARN, WAITING, LogOutcome.FAILED, waitContext(wait), reason = error.describe())
+        }
+        wake()
+        if (ended.getOrNull() == false) {
+            lost += wait.issueId
+            kept(waitContext(wait))
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Writes [wait], a wait the merge work made of the merge wait it read, to the store only while the store still holds
+     * that merge wait ([Waits.replaceMerge], Loop-560): every write of the merge work, a merge wait or its fall back to an
+     * approval wait, whatever memory holds. A `loop send-back` that landed since made it a sent back approval wait: it is
+     * kept, logged, and false stops the merge work, so the merge is never called after a send back and the send back is
+     * never written over. Otherwise the issue then waits in memory for the wait's reason, written or not; a failure is
      * logged. True when it was written. A wait that is no longer a merge wait drops what memory holds of it (bl-182).
-     * Loop-560: a write that replaces the merge wait, a merge wait or its first fall back, is written only while the store
-     * still holds that merge wait ([Waits.replaceMerge]). A `loop send-back` that landed since made it a sent back approval
-     * wait: it is kept, logged, and false stops the merge work, so the merge is never called after a send back.
      */
     private suspend fun storeWait(
         wait: Wait,
         context: LogContext,
     ): Boolean {
         if (wait !is Wait.Merge) forget(wait.issueId)
-        if (wait is Wait.Merge || waits.storedOf(wait.issueId) is Wait.Merge) {
-            val replaced = waits.replaceMerge(wait)
-            if (replaced.getOrNull() == false) {
-                forget(wait.issueId)
-                log.log(
-                    LogLevel.INFO,
-                    WAITING,
-                    LogOutcome.RELEASED,
-                    context,
-                    mapOf("wait_reason" to WaitReason.Merge.wire),
-                    "the merge wait was sent back or ended since Loop read it, so Loop stops its merge work and merges nothing",
-                )
-                return false
-            }
-            return written(replaced.exceptionOrNull(), context)
+        val replaced = waits.replaceMerge(wait)
+        if (replaced.getOrNull() == false) {
+            forget(wait.issueId)
+            lost += wait.issueId
+            kept(context)
+            return false
         }
-        return written(waits.save(wait).exceptionOrNull(), context)
+        return written(replaced.exceptionOrNull(), context)
+    }
+
+    /**
+     * True when the merge work of [wait] must stop because the store no longer holds its merge wait (Loop-560): a write
+     * of [storeWait] found a sent back approval wait, or none, and memory adopted it. False after a write that failed,
+     * which keeps the work going as before.
+     */
+    private fun released(wait: Wait.Merge): Boolean = wait.issueId in lost
+
+    /** Logs that the merge wait in [context] was sent back or ended since Loop read it (Loop-560), so its work stops. */
+    private fun kept(context: LogContext) {
+        log.log(
+            LogLevel.INFO,
+            WAITING,
+            LogOutcome.RELEASED,
+            context,
+            mapOf("wait_reason" to WaitReason.Merge.wire),
+            "the merge wait was sent back or ended since Loop read it, so Loop stops its merge work and merges nothing",
+        )
     }
 
     /** True when a wait write that gave [failure] was written, [failure] null; a failure is logged. */
