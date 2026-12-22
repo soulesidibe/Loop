@@ -1,6 +1,6 @@
 # Loop
 
-Loop is an issue execution harness written in Kotlin. The glossary is in `CONTEXT.md`, the decisions in `docs/adr/` and `docs/spec-decisions.md`.
+Loop runs Claude Code, Codex, or Gemini on issues in a sandbox. Loop verifies each result against the issue and the project's rules. It merges only low risk work by itself, and brings the rest to a human. Loop is written in Kotlin. The glossary is in `CONTEXT.md`, the decisions in `docs/adr/` and `docs/spec-decisions.md`.
 
 ## Agent skills
 
