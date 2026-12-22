@@ -219,10 +219,10 @@ class AutoMergeConfigTest {
     }
 
     @Test
-    fun `an extra protected path the list already holds is kept once`() {
+    fun `an extra protected path the list already holds is kept once, whatever its case`() {
         assertEquals(
             AutoMergeConfig.DEFAULT_PROTECTED_PATHS + "Makefile",
-            protectedPaths("extra_protected_paths: [WORKFLOW.md, Makefile, /Makefile]"),
+            protectedPaths("extra_protected_paths: [workflow.md, WORKFLOW.md, Makefile, /makefile]"),
         )
     }
 

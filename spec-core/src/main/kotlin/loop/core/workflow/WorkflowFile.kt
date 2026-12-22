@@ -1229,7 +1229,8 @@ class WorkflowLoader(
         val extraProtectedPaths = autoMerge.paths("$prefix.extra_protected_paths", "extra_protected_paths").orEmpty()
         return AutoMergeConfig(
             enabled = enabled,
-            protectedPaths = (protectedPaths + extraProtectedPaths).distinct(),
+            // The gate folds the case of these globs, so a case variant is a duplicate too.
+            protectedPaths = (protectedPaths + extraProtectedPaths).distinctBy { it.lowercase() },
             maxDiffLines = autoMerge.positiveInt("$prefix.max_diff_lines", "max_diff_lines") ?: AutoMergeConfig.DEFAULT_MAX_DIFF_LINES,
             docPaths = autoMerge.paths("$prefix.doc_paths", "doc_paths") ?: AutoMergeConfig.DEFAULT_DOC_PATHS,
         )
