@@ -483,14 +483,14 @@ class KindsConfigTest {
 
         assertEquals(listOf(TestLanguage.KOTLIN, TestLanguage.SWIFT), languages(""))
         assertEquals(
-            TestLanguage.BUILT_IN + listOf(TestLanguages.PYTHON, TestLanguages.JAVA, TestLanguages.JAVASCRIPT),
+            TestLanguage.BUILT_IN + listOf(NamedTestLanguages.PYTHON, NamedTestLanguages.JAVA, NamedTestLanguages.JAVASCRIPT),
             languages("        languages: [python, Java, javascript]\n"),
         )
-        assertEquals(TestLanguage.BUILT_IN + TestLanguages.JAVASCRIPT, languages("        languages: [kotlin, javascript]\n"))
+        assertEquals(TestLanguage.BUILT_IN + NamedTestLanguages.JAVASCRIPT, languages("        languages: [kotlin, javascript]\n"))
         // A map stays the user's own language, whatever its name.
         val own = TestLanguage(name = "java", files = listOf("checks/**/*.java"), test = "check")
         assertEquals(
-            TestLanguage.BUILT_IN + listOf(own, TestLanguages.PYTHON),
+            TestLanguage.BUILT_IN + listOf(own, NamedTestLanguages.PYTHON),
             languages("        languages: [{ name: java, files: [\"checks/**/*.java\"], test: check }, python]\n"),
         )
     }
@@ -512,14 +512,23 @@ class KindsConfigTest {
         assertEquals("$languages must be a list", guards("{ deny: [added_skips], languages: python }"))
         assertEquals("$languages[0] must be a name or a map", guards("{ deny: [added_skips], languages: [[python]] }"))
         assertEquals(
-            "$languages[0] \"cobol\" is not a language Loop knows, use kotlin, swift, java, javascript (TypeScript included) or " +
-                "python, or describe it in a map",
+            "$languages[0] \"cobol\" is not a language Loop knows, use one of kotlin, swift, java, javascript, python, " +
+                "where javascript reads TypeScript too, or describe it in a map",
             guards("{ deny: [added_skips], languages: [cobol] }"),
         )
         assertEquals("$languages[1].name java is listed twice", guards("{ deny: [added_skips], languages: [java, java] }"))
         assertEquals(
             "$languages[1].name python is listed twice",
             guards("{ deny: [added_skips], languages: [python, { name: python, files: [a], skip: x }] }"),
+        )
+        // A name is read whatever its case, so the map it would shadow is refused whatever the case of its own.
+        assertEquals(
+            "$languages[1].name Java is listed twice",
+            guards("{ deny: [added_skips], languages: [Java, { name: Java, files: [a], skip: x }] }"),
+        )
+        assertEquals(
+            "$languages[1].name java is listed twice",
+            guards("{ deny: [added_skips], languages: [{ name: Java, files: [a], skip: x }, java] }"),
         )
         assertEquals("$languages[0].name is required", guards("{ deny: [added_skips], languages: [{ files: [a] }] }"))
         assertEquals("$languages[0].files is required", guards("{ deny: [added_skips], languages: [{ name: py, skip: x }] }"))

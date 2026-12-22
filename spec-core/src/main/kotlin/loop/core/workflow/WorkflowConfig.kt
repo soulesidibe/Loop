@@ -605,7 +605,7 @@ data class TestLanguage(
             )
 
         /**
-         * The languages every deny guard reads; `guards.languages` adds others, such as those of [TestLanguages], or
+         * The languages every deny guard reads; `guards.languages` adds others, such as those of [NamedTestLanguages], or
          * replaces one by name.
          */
         val BUILT_IN: List<TestLanguage> = listOf(KOTLIN, SWIFT)
