@@ -1420,7 +1420,9 @@ kinds:
 | `kotlin`, JUnit 4 and 5, kotlin.test | `**/src/test/**/*.kt`, `**/src/*Test/**/*.kt`, `**/*Test.kt`, `**/*Tests.kt` | `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` or `@TestTemplate`, other annotations and modifiers, then `fun <name>` | `@Disabled...` (`@Disabled`, `@DisabledOnOs`, ...) and `@Ignore`, qualified or not | a call of `assert...`, `fail`, `verify...` or `coVerify...`, and kotest's `should...` |
 | `swift`, XCTest and Swift Testing | `**/*Tests.swift`, `**/*Test.swift`, `**/*Tests/**/*.swift` | `func test...(` and `@Test` then `func <name>` | `XCTSkip...` (`XCTSkip`, `XCTSkipIf`, `XCTSkipUnless`) and `@Test(.disabled...)` or `@Suite(.disabled...)` on one line | `XCTAssert...(`, `XCTFail(`, `XCTUnwrap(`, `#expect`, `#require` |
 
-`guards.languages` adds a language, or replaces the built in one of the same name. Each entry needs a non blank `name`, a non empty `files` list and at least one of `test`, `skip` and `assertion`, Java regular expressions with `^` and `$` at each line that must compile; group 1 of `test`, when it has one, is the test's name, else the whole match is. A guard whose pattern a language lacks is off for that language: a language without `test` still has deleted test files refuted, one without `assertion` has no `weaker_assertions`. `line_comment` and `block_comment` (a start and an end marker) are optional; both built in languages use `//` and `/* */`. The first language whose globs match a path reads it, on each side of the diff, so a test file renamed out of the test files loses its tests.
+Loop also knows `java`, `javascript` and `python`. It reads each one only when a workflow names it. [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension) describes them.
+
+`guards.languages` adds a language, or replaces the built in one of the same name. An entry is the name of a language that Loop knows, or a map. A map needs a non blank `name`, a non empty `files` list and at least one of `test`, `skip` and `assertion`, Java regular expressions with `^` and `$` at each line that must compile; group 1 of `test`, when it has one, is the test's name, else the whole match is. A guard whose pattern a language lacks is off for that language: a language without `test` still has deleted test files refuted, one without `assertion` has no `weaker_assertions`. `line_comment` and `block_comment` (a start and an end marker) are optional; both built in languages use `//` and `/* */`. The first language whose globs match a path reads it, on each side of the diff, so a test file renamed out of the test files loses its tests.
 
 **Bounded work.** The review of #55 found that a long input could overflow the stack or run for seconds, so the guards bound their work, and whatever stops them means the check could not run and the result is `unverified`, never a pass:
 
@@ -4594,6 +4596,42 @@ Five defaults of `loop init` did not work on some projects. Existing workflows d
 - **The prompt.** The starter prompt prints `loop.verify_findings`. Before, a new attempt did not see why the last one failed, or the reason of a `loop send-back`.
 
 The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt` and `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The second file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
+
+### The languages a workflow names in `guards.languages` (extension)
+
+The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for three more languages, and a workflow turns them on by name:
+
+```yaml
+guards:
+  deny: [deleted_tests, added_skips, weaker_assertions]
+  languages: [java, javascript]
+```
+
+**Only when named.** These languages do not join Kotlin and Swift, which are always on. A new built in language would change existing workflows: it could refute results that pass today. Before, a name in this list was `invalid_config`, so no existing file uses one. A map still describes a language of your own. To replace a language that Loop knows, give the map the same name. An unknown name is `invalid_config`, and the message lists the known names. Loop reads a name in any case. So `Java` and a map with the name `java` are the same language, and Loop refuses the second one as listed twice.
+
+| Language | Test files | Test (its name) | Skip | Assertion |
+|---|---|---|---|---|
+| `java`, JUnit 4 and 5, TestNG | `**/src/test/**/*.java`, `**/src/*Test/**/*.java`, `**/*Test.java`, `**/*Tests.java` | the annotations of `kotlin`, then the method name | `@Disabled...`, `@Ignore`, `@Test(enabled = false)`, `new SkipException` | `assert`, and a call of `assert...`, `fail`, `verify...`, `andExpect...` or `expect...` |
+| `javascript`, TypeScript included, with Jest, Vitest, Mocha, `node:test`, Playwright, Cypress, Deno and QUnit | `*.test.*`, `*.spec.*`, `*.cy.*`, `*-test.*`, `*_test.*` and `test.*` in any folder, and the files under `__tests__/`, `test/` and `tests/`, with the extensions `js`, `jsx`, `mjs`, `cjs`, `ts`, `tsx`, `mts` and `cts` | the text of `it(...)`, `test(...)`, `specify(...)`, `t.test(...)`, `Deno.test(...)` or `QUnit.test(...)`, with `.each`, `.concurrent` and the like. For `Deno.test({ name: ... })`, the `name` | `.skip`, `.only`, `.todo`, `.fixme`, `.failing`, `.skipIf` and the like, `xit`, `fit`, `this.skip()`, `t.skip()`, and the options `skip`, `only`, `todo` and `ignore` of a test call | `expect(...)`, `assert(...)`, `assert.<name>(...)`, `.should`, `deepEqual(...)` and the like, `t.is(...)` and the like |
+| `python`, pytest and unittest | `**/test_*.py`, `**/*_test.py`, `**/tests.py`, `**/tests/**/*.py`, `**/test/**/*.py` | `def test...` | `skip...`, `xfail` and `expectedFailure` as decorators or `pytest` names, `self.skipTest`, `raise SkipTest`, `__test__ = False` | `assert`, a call of `assert...`, `self.fail...`, `pytest.raises`, `pytest.warns` and `pytest.fail` |
+
+- **`.only` is a skip.** It stops every other test of the file.
+- **The name has no quotes.** A formatter that changes `'adds'` to `"adds"` deletes no test.
+- **A Playwright skip is not a test.** An agent can remove `test.skip(isMac, 'later')` from a test, and the guards refute nothing.
+- **More files count as tests.** `diff_size` and the merge risk facts read the same globs. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
+- **More files count as source.** The merge risk facts now also read `mjs`, `cjs`, `mts` and `cts` files as source, in every workflow. When such a file changes and no test changes, `verification` is at least `partial`.
+
+**Known limits,** beside those of the deny guards:
+
+- `java` does not see JUnit 3 methods or a `@Test` on the class alone. In TestNG, that annotation makes every public method a test.
+- `java` does not see `enabled = false` when `@Test(` is on another line.
+- `javascript` sees a skip option only on the line of its test call. An option alone on its line, such as `skip: true,`, looks the same as test data.
+- `javascript` does not see a condition as an option, such as `{ skip: isMac }`.
+- `python` reads a test inside a `"""` string as code, because only `#` opens a comment.
+
+A comparison with Python's own parser on 2026-12-22 used the 779 test files of Python 3.14. The `python` patterns find every one of the 28,968 tests and 88,772 assertion lines that the parser finds.
+
+The tests are in `spec-core/src/test/kotlin/loop/core/verify/NamedTestLanguagesTest.kt` and `KindsConfigTest.kt`.
 
 ## Spec changes log
 

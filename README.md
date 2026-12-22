@@ -81,7 +81,7 @@ When the agent hands off, Loop runs the checks of the issue's kind itself. The a
 
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
 - **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call, and you decide it.
-- **The diff policy** refutes a change to a protected path. Its guards refute deleted tests, added skips and weaker assertions.
+- **The diff policy** refutes a change to a protected path. Its guards refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`: `java`, `javascript` (TypeScript included) or `python`.
 - **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
 
 Every attempt ends with a verdict:
