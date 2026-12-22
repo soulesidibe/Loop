@@ -2,10 +2,12 @@ package loop.core.workflow
 
 import kotlinx.coroutines.runBlocking
 import loop.core.template.TemplateEngine
+import loop.core.verify.ProtectedPaths
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -193,5 +195,49 @@ class AutoMergeConfigTest {
     fun `an empty protected list is allowed, a project can protect nothing more than its guards`() {
         assertEquals(emptyList(), delivery("policy: auto\nauto_merge: { enabled: true, protected_paths: [] }").autoMerge.protectedPaths)
         assertNull(delivery("policy: human").risk.reviewer)
+    }
+
+    private fun protectedPaths(autoMerge: String): List<String> =
+        delivery("policy: auto\nauto_merge: { enabled: true, $autoMerge }").autoMerge.protectedPaths
+
+    @Test
+    fun `extra_protected_paths adds to the default protected paths`() {
+        val paths = protectedPaths("extra_protected_paths: [\"**/package.json\", /Makefile]")
+
+        assertEquals(AutoMergeConfig.DEFAULT_PROTECTED_PATHS + listOf("**/package.json", "Makefile"), paths)
+        val globs = ProtectedPaths(paths, ignoreCase = true)
+        assertEquals("**/package.json", globs.match("app/Package.json"))
+        assertEquals("Makefile", globs.match("Makefile"))
+        assertEquals("WORKFLOW.md", globs.match("WORKFLOW.md"), "a default stays protected")
+        assertNull(globs.match("src/index.js"))
+    }
+
+    @Test
+    fun `extra_protected_paths adds to the protected_paths a workflow writes, an empty list included`() {
+        assertEquals(listOf("infra/", "Makefile"), protectedPaths("protected_paths: [infra/], extra_protected_paths: [Makefile]"))
+        assertEquals(listOf("Makefile"), protectedPaths("protected_paths: [], extra_protected_paths: [Makefile]"))
+    }
+
+    @Test
+    fun `an extra protected path the list already holds is kept once`() {
+        assertEquals(
+            AutoMergeConfig.DEFAULT_PROTECTED_PATHS + "Makefile",
+            protectedPaths("extra_protected_paths: [WORKFLOW.md, Makefile, /Makefile]"),
+        )
+    }
+
+    @Test
+    fun `an empty extra_protected_paths changes nothing`() {
+        assertEquals(AutoMergeConfig.DEFAULT_PROTECTED_PATHS, protectedPaths("extra_protected_paths: []"))
+    }
+
+    @Test
+    fun `a bad extra_protected_paths is refused`() {
+        val name = "kinds.code.delivery.auto_merge.extra_protected_paths"
+        assertEquals(
+            "$name must not hold a blank path",
+            error("policy: auto\nauto_merge: { enabled: true, extra_protected_paths: [\" \"] }"),
+        )
+        assertContains(error("policy: auto\nauto_merge: { enabled: true, extra_protected_paths: Makefile }"), name)
     }
 }

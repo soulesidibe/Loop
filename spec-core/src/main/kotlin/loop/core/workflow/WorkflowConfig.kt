@@ -315,8 +315,9 @@ data class DeliveryConfig(
 /**
  * `delivery.auto_merge` (m2-28, story 100): [enabled] is the opt in every `policy: auto` on a `code` kind needs. With
  * `pull_request.merge`, an auto merge also needs a diff that touches none of the [protectedPaths], globs anchored at
- * the workspace root like `guards.protect`, and changes at most [maxDiffLines] lines, added plus deleted, in files that
- * are neither a test (the guards' language globs) nor a doc, one of the [docPaths] (bl-96).
+ * the workspace root like `guards.protect`, the `extra_protected_paths` of the workflow included, and changes at most
+ * [maxDiffLines] lines, added plus deleted, in files that are neither a test (the guards' language globs) nor a doc,
+ * one of the [docPaths] (bl-96).
  */
 data class AutoMergeConfig(
     val enabled: Boolean = false,
