@@ -254,8 +254,15 @@ loop init
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
-- **The check command:** `./gradlew build` for Gradle, `./gradlew --no-daemon testDebugUnitTest` for Android (see [Android projects](#android-projects)), `npm test` for npm, `swift test` for a Swift package. Loop runs this command before it delivers a result. For an Xcode project, or when `loop init` finds no build file, the check is a placeholder. The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
-- **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge.
+- **The check command:** Loop runs this command before it delivers a result. `loop init` takes it from the build files:
+  - **Gradle:** `./gradlew build`.
+  - **Android:** `./gradlew --no-daemon testDebugUnitTest`, see [Android projects](#android-projects).
+  - **npm:** an install of the dependencies, then `npm test`, see [npm projects](#npm-projects).
+  - **Swift package:** `swift test`, see [Swift packages](#swift-packages).
+  - **Other projects:** a placeholder. Xcode, pnpm and yarn projects get it, and a `package.json` with no `test` script. You also get it when `loop init` finds no build file.
+
+  The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
+- **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge. The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
 
@@ -288,6 +295,29 @@ On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<t
 | The check `./gradlew --no-daemon testDebugUnitTest` | `./gradlew build` also runs lint. Lint can fail on code that the issue does not change. |
 
 `loop doctor` warns when the `ANDROID_HOME` of `sandbox.env` names a folder that does not exist.
+
+#### npm projects
+
+A workspace is a new clone, so it has no `node_modules`. The check installs the dependencies first:
+
+- **With a lock file:** `npm ci --prefer-offline && npm test`.
+- **With no lock file:** `npm install --no-package-lock --prefer-offline && npm test`.
+
+On macOS, `loop init` also adds these lines to the `sandbox:` block:
+
+| Line | Why it is there |
+|---|---|
+| `NPM_CONFIG_CACHE: ~/.npm-loop` in `sandbox.env`, and `~/.npm-loop` in `sandbox.writable` | The sandbox closes `~/.npm`, and npm installs nothing when it cannot write its cache. |
+| The folders of `node` in `sandbox.read_home`, when `node` is in your home folder | A version manager such as nvm installs Node there, and the sandbox closes the home folder. |
+| `registry.npmjs.org:443` in `sandbox.network.allow` | The packages come from this host. |
+
+#### Swift packages
+
+On Linux, the check is `swift test`. On macOS, it is `swift test --disable-sandbox`. This option turns off only the sandbox of SwiftPM, which cannot start inside Loop's sandbox. The check still runs in Loop's sandbox.
+
+When the package has remote dependencies, the macOS check starts with `GIT_CONFIG_GLOBAL=/dev/null`. SwiftPM gets them with git, and git stops when it cannot read your `~/.gitconfig`.
+
+The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes a comment in the `sandbox:` block. To let the builds get them, set `network: { allow: [github.com:443] }` there. An agent can then reach any public repository on GitHub.
 
 ### 3. Add a sample issue and run one tick
 
