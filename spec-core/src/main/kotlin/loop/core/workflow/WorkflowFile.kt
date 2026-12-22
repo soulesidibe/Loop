@@ -1207,8 +1207,9 @@ class WorkflowLoader(
 
     /**
      * m2-28: `kinds.<kind>.delivery.auto_merge`, off when absent. Present, a map whose `enabled` is `true` or `false`,
-     * whose optional `protected_paths` replace the default globs, whose optional `max_diff_lines` is positive, and whose
-     * optional `doc_paths` replace the default doc globs (bl-96).
+     * whose optional `protected_paths` replace the default globs, whose optional `extra_protected_paths` add to them, or
+     * to the `protected_paths` written, whose optional `max_diff_lines` is positive, and whose optional `doc_paths`
+     * replace the default doc globs (bl-96).
      */
     private fun parseAutoMerge(
         kindKey: String,
@@ -1224,9 +1225,12 @@ class WorkflowLoader(
                     else -> throw WorkflowError.InvalidConfig("$prefix.enabled must be true or false, got \"$written\"")
                 }
             } ?: false
+        val protectedPaths = autoMerge.paths("$prefix.protected_paths", "protected_paths") ?: AutoMergeConfig.DEFAULT_PROTECTED_PATHS
+        val extraProtectedPaths = autoMerge.paths("$prefix.extra_protected_paths", "extra_protected_paths").orEmpty()
         return AutoMergeConfig(
             enabled = enabled,
-            protectedPaths = autoMerge.paths("$prefix.protected_paths", "protected_paths") ?: AutoMergeConfig.DEFAULT_PROTECTED_PATHS,
+            // The gate folds the case of these globs, so a case variant is a duplicate too.
+            protectedPaths = (protectedPaths + extraProtectedPaths).distinctBy { it.lowercase() },
             maxDiffLines = autoMerge.positiveInt("$prefix.max_diff_lines", "max_diff_lines") ?: AutoMergeConfig.DEFAULT_MAX_DIFF_LINES,
             docPaths = autoMerge.paths("$prefix.doc_paths", "doc_paths") ?: AutoMergeConfig.DEFAULT_DOC_PATHS,
         )
