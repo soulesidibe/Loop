@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 270" width="880" height="270" role="img" aria-labelledby="title desc">
   <title id="title">How Loop works</title>
-  <desc id="desc">An issue from the tracker gets its own workspace. The agent works in it, inside the sandbox on macOS. Loop runs checks the agent did not write, and a refuted result goes back to the agent with the findings. A verified result is delivered after your approval or as a pull request. The store records every attempt, event, check, token and dollar.</desc>
+  <desc id="desc">An issue from the tracker gets its own workspace. The agent works in it, inside the sandbox on macOS. Loop runs the checks itself, and a refuted result goes back to the agent with the findings. Low risk work merges, and the rest waits for you. The store records every attempt, event, check, token and dollar.</desc>
   <style>
     .bg { fill: #ffffff; }
     .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
@@ -70,16 +70,16 @@
   <!-- checks -->
   <rect class="checks" x="564" y="62" width="140" height="92" rx="8"/>
   <text class="title" x="634" y="94" text-anchor="middle">Checks</text>
-  <text class="sub" x="634" y="116" text-anchor="middle">yours, never</text>
-  <text class="sub" x="634" y="134" text-anchor="middle">the agent's</text>
+  <text class="sub" x="634" y="116" text-anchor="middle">run by Loop,</text>
+  <text class="sub" x="634" y="134" text-anchor="middle">not by the agent</text>
 
   <path class="line" d="M704,108 H730" marker-end="url(#arrow)"/>
 
   <!-- delivery -->
   <rect class="box" x="732" y="62" width="128" height="92" rx="8"/>
   <text class="title" x="796" y="94" text-anchor="middle">Delivery</text>
-  <text class="sub" x="796" y="116" text-anchor="middle">your approval</text>
-  <text class="sub" x="796" y="134" text-anchor="middle">or a pull request</text>
+  <text class="sub" x="796" y="116" text-anchor="middle">low risk merges,</text>
+  <text class="sub" x="796" y="134" text-anchor="middle">the rest waits</text>
 
   <!-- ties to the store -->
   <path class="tick" d="M90,154 V206"/>

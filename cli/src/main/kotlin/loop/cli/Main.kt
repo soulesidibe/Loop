@@ -46,7 +46,8 @@ class LoopCommand(
         versionOption(host.loopVersion, help = "Print the version of this build and exit", message = { "loop $it" })
     }
 
-    override fun help(context: Context): String = "Loop, an issue execution harness"
+    override fun help(context: Context): String =
+        "Loop runs coding agents on your issues, verifies the result, and delivers only what passes"
 
     override fun run() = Unit
 }
