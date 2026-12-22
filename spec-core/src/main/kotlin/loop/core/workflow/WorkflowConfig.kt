@@ -556,7 +556,11 @@ enum class DenyGuard(
  * `guards.protect`, and the Java regular expressions, `^` and `$` matching at each line, that find a [test]
  * (group 1, when the pattern has one, is the test's name), a [skip] and an [assertion]. A null pattern turns off
  * the guards that need it. Lines that start with [lineComment], and [blockComment] spans that start a line, are
- * left out first, so commenting out a test or an assertion counts as removing it.
+ * left out first, so commenting out a test or an assertion counts as removing it. With [hashComments] so do lines that
+ * start with `#`, unless a `#[` attribute does.
+ *
+ * [testFiles] are the globs of the files that hold nothing but tests, whose lines `diff_size` and the merge risk facts
+ * leave out. They are [files], unless the language keeps tests inside its source files, which must still count.
  */
 data class TestLanguage(
     val name: String,
@@ -566,6 +570,8 @@ data class TestLanguage(
     val assertion: String? = null,
     val lineComment: String? = null,
     val blockComment: Pair<String, String>? = null,
+    val hashComments: Boolean = false,
+    val testFiles: List<String> = files,
 ) {
     companion object {
         /**

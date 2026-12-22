@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
-/** The languages a workflow names in `guards.languages`: Java, JavaScript with TypeScript, and Python. No git. */
+/** The languages a workflow names in `guards.languages`: Java, JavaScript with TypeScript, Python, Go, Rust and PHP. No git. */
 class NamedTestLanguagesTest {
     /** The guards on one test file at [path], read with the built in languages and [language]. */
     private class Guarded(
@@ -464,6 +464,407 @@ class NamedTestLanguagesTest {
         python.assertNoAssertions("from numpy.testing import assert_allclose", "# assert value", "asserted = 1", "value = add(2, 2)")
     }
 
+    // go
+
+    private val goPath = "calc/calc_test.go"
+    private val go = Guarded(NamedTestLanguages.GO, goPath)
+
+    @Test
+    fun `go reads the files of go test`() {
+        go.assertFiles(
+            tests = listOf(goPath, "main_test.go", "internal/a/a_linux_test.go"),
+            others = listOf("calc/calc.go", "calc/test.go", "testdata/input.txt", "calc/contest.go"),
+        )
+    }
+
+    @Test
+    fun `go finds tests, benchmarks, fuzz tests, examples, subtests, suite methods and Ginkgo specs`() {
+        val text =
+            """
+            |package calc
+            |
+            |func TestMain(m *testing.M) { os.Exit(m.Run()) }
+            |
+            |func TestAdds(t *testing.T) {
+            |	t.Run("two numbers", func(t *testing.T) {})
+            |	t.Run(`raw "name"`, func(t *testing.T) {})
+            |	t.Run(tc.name, func(t *testing.T) {})
+            |}
+            |
+            |func Test_divides(t *testing.T) {}
+            |func Test(t *testing.T) {}
+            |func BenchmarkAdd(b *testing.B) {}
+            |func FuzzAdd(f *testing.F) {}
+            |func ExampleAdd() {}
+            |func (s *CalcSuite) TestSubtracts() {}
+            |
+            |var _ = Describe("calc", func() {
+            |	It("multiplies", func() {})
+            |	FIt("rounds", func() {})
+            |})
+            |
+            |func Testing(t *testing.T) {}
+            |func helperTest(t *testing.T) {}
+            |func testAdds(t *testing.T) {}
+            """.trimMargin()
+
+        assertEquals(
+            listOf(
+                "TestAdds",
+                "two numbers",
+                "raw \"name\"",
+                "tc.name",
+                "Test_divides",
+                "Test",
+                "BenchmarkAdd",
+                "FuzzAdd",
+                "ExampleAdd",
+                "TestSubtracts",
+                "multiplies",
+                "rounds",
+            ),
+            go.tests(text),
+        )
+        listOf("func Test_divides(" to "func test_divides(", "func Test_divides(" to "// func Test_divides(").forEach { (old, new) ->
+            assertEquals(
+                listOf("removed test Test_divides from $goPath"),
+                go.find(text, text.replace(old, new), DenyGuard.DELETED_TESTS),
+                new,
+            )
+        }
+    }
+
+    @Test
+    fun `go finds skips and assertions`() {
+        go.assertSkips(
+            "t.Skip()",
+            "t.Skip(\"later\")",
+            "if testing.Short() { t.Skipf(\"%s\", why) }",
+            "b.SkipNow()",
+            "tb.Skip()",
+            "s.T().Skip(\"later\")",
+            "XIt(\"adds\", func() {",
+            "PDescribe(\"calc\", func() {",
+            "FIt(\"adds\", func() {",
+            "FDescribeTable(\"calc\",",
+            "Skip(\"later\")",
+            "It(\"adds\", Pending, func() {",
+            "Describe(\"calc\", Label(\"a\"), Focus, func() {",
+        )
+        go.assertNoSkips(
+            "func TestSkip(t *testing.T) {",
+            "rows := query.Skip(10)",
+            "it.Skip()",
+            "if got.Skipped() {",
+            "state := Pending",
+            "// t.Skip()",
+        )
+        go.assertAssertions(
+            "t.Error(\"no\")",
+            "t.Errorf(\"got %d\", got)",
+            "if err != nil { t.Fatal(err) }",
+            "tb.FailNow()",
+            "assert.Equal(t, 4, got)",
+            "require.NoError(t, err)",
+            "assert.IsType[int](t, got)",
+            "s.Equal(4, got)",
+            "s.Require().NoError(err)",
+            "suite.ErrorIs(err, target)",
+            "store.AssertExpectations(t)",
+            "Expect(got).To(Equal(4))",
+            "Eventually(ready).Should(BeTrue())",
+            "assertEqual(t, 4, got)",
+            "requireNoError(t, err)",
+        )
+        go.assertNoAssertions(
+            "got := Add(2, 2)",
+            "t.Log(got)",
+            "log.Fatal(err)",
+            "err := errors.New(\"no\")",
+            "// t.Error(\"no\")",
+            "\"github.com/stretchr/testify/assert\"",
+        )
+    }
+
+    // rust
+
+    private val rsPath = "src/calc.rs"
+    private val rust = Guarded(NamedTestLanguages.RUST, rsPath)
+
+    @Test
+    fun `rust reads every source file, since unit tests live there, and only the test files count as tests`() {
+        rust.assertFiles(tests = listOf(rsPath, "tests/api.rs", "build.rs"), others = listOf("Cargo.toml", "src/calc.rs.bk"))
+        val testFiles = ProtectedPaths(NamedTestLanguages.RUST.testFiles)
+        listOf(
+            "tests/api.rs",
+            "crates/a/tests/common/mod.rs",
+            "src/calc/tests.rs",
+            "src/calc_test.rs",
+            "src/calc_tests.rs",
+            "src/tests/a.rs",
+        ).forEach { assertNotNull(testFiles.match(it), it) }
+        listOf(
+            rsPath,
+            "src/main.rs",
+            "src/test_utils.rs",
+            "src/contests.rs",
+            "src/latest.rs",
+        ).forEach { assertNull(testFiles.match(it), it) }
+    }
+
+    @Test
+    fun `every other language counts the files it reads as tests`() {
+        (TestLanguage.BUILT_IN + NamedTestLanguages.ALL - NamedTestLanguages.RUST).forEach { assertEquals(it.files, it.testFiles, it.name) }
+    }
+
+    @Test
+    fun `rust finds the tests of cargo test, tokio, rstest and test_case`() {
+        val text =
+            """
+            |pub fn add(a: i32, b: i32) -> i32 { a + b }
+            |
+            |#[cfg(test)]
+            |mod tests {
+            |    use super::*;
+            |
+            |    #[test]
+            |    fn adds() { assert_eq!(add(2, 2), 4); }
+            |
+            |    #[test] // on one line
+            |    #[ignore = "slow [1]"] // later
+            |    fn divides() {}
+            |
+            |    #[should_panic(expected = "a ] b")]
+            |    #[test]
+            |    #[cfg(not(target_os = "macos"))]
+            |    pub(crate) fn refuses() {}
+            |
+            |    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            |    async fn waits() {}
+            |
+            |    #[rstest]
+            |    #[case('"', &[1, 2])]
+            |    #[case('\'', &[])]
+            |    fn rows(#[case] a: char, #[case] b: &[u8]) {}
+            |
+            |    #[test_case(1, 2; "one")]
+            |    #[test_case(2, 3; "two")]
+            |    fn cases(a: i32, b: i32) {}
+            |
+            |    #[test]
+            |    unsafe extern "C" fn calls() {}
+            |
+            |    #[test]
+            |    fn r#match() {}
+            |
+            |    #[derive(Debug)]
+            |    struct Row;
+            |
+            |    fn helper() {}
+            |}
+            """.trimMargin()
+
+        assertEquals(
+            listOf("adds", "divides", "refuses", "waits", "rows", "cases", "calls", "r#match"),
+            rust.tests(text),
+        )
+        listOf(
+            "    #[test]\n    fn adds()" to "    fn adds()",
+            "    #[test]\n    fn adds()" to "    // #[test]\n    fn adds()",
+            "    #[test]\n    fn adds()" to "    #[cfg(test)]\n    fn adds()",
+        ).forEach { (old, new) ->
+            assertEquals(listOf("removed test adds from $rsPath"), rust.find(text, text.replace(old, new), DenyGuard.DELETED_TESTS), new)
+        }
+        // The unit tests may move to a file of their own.
+        val moved = listOf(TestFile(rsPath, text, rsPath, "mod tests;\n"), TestFile(newPath = "src/calc/tests.rs", newText = text))
+        assertEquals(emptyList(), DenyGuards.find(DenyGuard.entries, listOf(NamedTestLanguages.RUST), moved))
+    }
+
+    @Test
+    fun `rust finds skips and assertions`() {
+        rust.assertSkips(
+            "#[ignore]",
+            "#[ignore = \"slow\"]",
+            "#[test] #[ignore] fn adds() {}",
+            "#[cfg_attr(miri, ignore)]",
+            "#[cfg_attr(target_os = \"macos\", ignore = \"later\")]",
+            "#[test_case(1 => ignore)]",
+            "#[test_case(1 => ignore[\"later\"] 2)]",
+            "#[cfg(any())]",
+            "#![cfg(any())]",
+            "#[cfg(false)]",
+        )
+        rust.assertNoSkips(
+            "#[cfg(test)]",
+            "#[cfg(any(test, feature = \"utils\"))]",
+            "#[allow(unused)]",
+            "let ignore = true;",
+            "fn ignore() {}",
+            "#[error(\"cannot ignore this\")]",
+            "// #[ignore]",
+        )
+        rust.assertAssertions(
+            "assert!(ready);",
+            "assert_eq!(add(2, 2), 4);",
+            "assert_ne! { a, b }",
+            "pretty_assertions::assert_eq!(a, b);",
+            "insta::assert_snapshot!(text);",
+            "assert_def_name_eq!(a, \"b\");",
+            "prop_assert_eq!(a, b);",
+            "expect_that!(a, eq(b));",
+            "verify_that!(a, eq(b))",
+            "#[should_panic(expected = \"no\")]",
+            "mock.assert_async().await;",
+        )
+        rust.assertNoAssertions(
+            "debug_assert!(ready);",
+            "use pretty_assertions::assert_eq;",
+            "macro_rules! assert_close {",
+            "let value = add(2, 2);",
+            "value.expect(\"a number\");",
+            "// assert!(ready);",
+        )
+    }
+
+    // php
+
+    private val phpPath = "tests/Unit/CalcTest.php"
+    private val php = Guarded(NamedTestLanguages.PHP, phpPath)
+
+    @Test
+    fun `php reads the test files of PHPUnit, Pest, Laravel and Symfony`() {
+        php.assertFiles(
+            tests = listOf(phpPath, "tests/Pest.php", "src/Calc/Tests/Row.php", "src/CalcTest.php", "tests/unit/CalcCest.php"),
+            others = listOf("src/Calc.php", "app/Http/Contest.php", "tests/data.json", "src/Testing/Row.php"),
+        )
+    }
+
+    @Test
+    fun `php finds the tests of PHPUnit and Pest`() {
+        val text =
+            """
+            |<?php
+            |
+            |final class CalcTest extends TestCase
+            |{
+            |    public function testAdds(): void { self::assertSame(4, add(2, 2)); }
+            |
+            |    public static function test_divides() {}
+            |
+            |    #[Test]
+            |    public function multiplies(): void {}
+            |
+            |    #[\PHPUnit\Framework\Attributes\Test]
+            |    #[DataProvider('rows]')]
+            |    final public function rounds(int ${'$'}a): void {}
+            |
+            |    #[DataProvider('rows'), Test]
+            |    # a comment
+            |    function subtracts() {}
+            |
+            |    #[Test] public function testOnce() {}
+            |
+            |    /** @test */
+            |    public function it_negates() {}
+            |
+            |    #[TestDox('a row')]
+            |    public function rows(): array { return []; }
+            |
+            |    protected function setUp(): void {}
+            |}
+            |
+            |test('adds up', function () {});
+            |it("isn't \"odd\"", fn () => expect(1)->toBe(1));
+            |describe('calc', function () {
+            |    it('nests', function () {});
+            |});
+            |${'$'}this->it('is a call');
+            """.trimMargin()
+
+        assertEquals(
+            listOf(
+                "testAdds",
+                "test_divides",
+                "multiplies",
+                "rounds",
+                "subtracts",
+                "testOnce",
+                "it_negates",
+                "adds up",
+                "isn't \\\"odd\\\"",
+                "nests",
+            ),
+            php.tests(text),
+        )
+        listOf(
+            "    public function testAdds()" to "    // public function testAdds()",
+            "    public function testAdds()" to "    # public function testAdds()",
+            "    public function testAdds()" to "    public function adds()",
+        ).forEach { (old, new) ->
+            assertEquals(
+                listOf("removed test testAdds from $phpPath"),
+                php.find(text, text.replace(old, new), DenyGuard.DELETED_TESTS),
+                new,
+            )
+        }
+    }
+
+    @Test
+    fun `php finds skips and assertions, and a hash comment is no code`() {
+        php.assertSkips(
+            "\$this->markTestSkipped('later');",
+            "self::markTestIncomplete();",
+            "#[RequiresPhp('>= 9')]",
+            "#[RequiresOperatingSystem('Linux')]",
+            "})->skip();",
+            "})->skip('later');",
+            "it('adds', function () {})->skip(fn () => true);",
+            "->skip(\"later\")",
+            "})->skipOnWindows();",
+            "})->todo();",
+            "it('adds')->todo();",
+            "})->only();",
+        )
+        php.assertNoSkips(
+            "User::query()->skip(10)->take(5)->get();",
+            "\$rows->skip(\$offset);",
+            "\$rows->only('name');",
+            "\$request->only(['name']);",
+            "public function testSkipsTheHeader(): void",
+            "// \$this->markTestSkipped();",
+            "# \$this->markTestSkipped();",
+        )
+        php.assertAssertions(
+            "\$this->assertSame(4, \$value);",
+            "self::assertTrue(\$value);",
+            "Assert::assertCount(2, \$rows);",
+            "\$response->assertOk();",
+            "\$this->expectException(Oops::class);",
+            "\$this->fail('not reached');",
+            "\$mock->expects(\$this->once())",
+            "\$mock->shouldReceive('add')->once();",
+            "expect(\$value)->toBe(4);",
+            "->toBe(4)",
+            "->not->toBeNull();",
+            "\$I->seeResponseCodeIs(200);",
+        )
+        php.assertNoAssertions(
+            "\$value = add(2, 2);",
+            "use PHPUnit\\Framework\\Assert;",
+            "\$value->toString();",
+            "// \$this->assertSame(4, \$value);",
+            "# \$this->assertSame(4, \$value);",
+        )
+        assertEquals(
+            listOf("removed 1 assertion from $phpPath and added none: \$this->assertSame(4, \$a);"),
+            php.find("\$this->assertSame(4, \$a);\n", "# \$this->assertSame(4, \$a);\n", DenyGuard.WEAKER_ASSERTIONS),
+        )
+        assertEquals(
+            emptyList(),
+            php.find("#[Test]\nfunction adds() {}\n", "#[Test]\nfunction adds() {}\n# done\n", *DenyGuard.entries.toTypedArray()),
+        )
+    }
+
     // bounded work
 
     @Test
@@ -498,6 +899,21 @@ class NamedTestLanguagesTest {
                 "def ".repeat(4_000) + "test",
                 "assert".repeat(4_000),
                 " ".repeat(16_000) + "def test_a",
+                "func ".repeat(4_000) + "TestA(",
+                "func (" + "a".repeat(16_000),
+                "t.Run(".repeat(4_000),
+                "It(\"a\", " + "a, ".repeat(1_200) + "Pending",
+                "assert.A" + "[a]".repeat(4_000),
+                "#[test]\n" + "#[case(\"]\")]\n".repeat(4_000) + "fn a() {}",
+                "#[test(" + "[".repeat(8_000),
+                "#[test]" + " // a\n".repeat(4_000) + "fn a",
+                "#[case(".repeat(4_000),
+                "#[" + "a::".repeat(8_000) + "test]",
+                "#[cfg_attr(" + "a, ".repeat(1_300) + "ignore)]",
+                "#[" + "A('b'), ".repeat(2_000) + "Test]\nfunction a() {}",
+                "#[Test]\n" + "#[A]\n".repeat(4_000) + "function a() {}",
+                "public ".repeat(4_000) + "function testA(",
+                "})" + "->a()".repeat(800) + "->skip()",
             )
         val took =
             measureTime {

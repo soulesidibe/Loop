@@ -125,7 +125,7 @@ internal class AutoMergeGate(
         notAllowedBy(workflow)?.let { stopped -> return fallBack(emptyList(), null, stopped, stopped).copy(stopped = stopped) }
         val kind = checkNotNull(workflow.config.kinds?.code)
         val delivery = checkNotNull(kind.delivery)
-        val testGlobs = (kind.guards?.languages ?: TestLanguage.BUILT_IN).flatMap { it.files }
+        val testGlobs = (kind.guards?.languages ?: TestLanguage.BUILT_IN).flatMap { it.testFiles }
         val base = wait.baseSha.orEmpty()
         val diff =
             step { git.diffStat(workspace, base, mergedHead) }.getOrElse { error ->

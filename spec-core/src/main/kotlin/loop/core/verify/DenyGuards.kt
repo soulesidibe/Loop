@@ -242,6 +242,7 @@ object DenyGuards {
                         }
                     }
                     line != null && trimmed.startsWith(line) -> ""
+                    language.hashComments && trimmed.startsWith("#") && !trimmed.startsWith("#[") -> ""
                     block != null && trimmed.startsWith(block.first) -> {
                         val rest = trimmed.substring(block.first.length)
                         val end = rest.indexOf(block.second)
