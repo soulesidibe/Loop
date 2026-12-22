@@ -8,6 +8,7 @@ import loop.core.delivery.RiskDimension.VERIFICATION
 import loop.core.events.MergeRiskAssessed
 import loop.core.verify.DiffEntry
 import loop.core.workflow.AutoMergeConfig
+import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.RiskConfig
 import loop.core.workflow.TestLanguage
 import loop.core.workflow.TokenCounters
@@ -136,6 +137,14 @@ class MergeRiskTest {
         assertEquals(2, assessment.points.getValue(VERIFICATION))
         assertEquals("partial", assessment.verdict(VERIFICATION))
         assertContains(facts.floors.getValue(VERIFICATION).reason, "src/main/kotlin/App.kt")
+    }
+
+    @Test
+    fun `source in every extension of a language Loop knows floors verification`() {
+        val extensions = (TestLanguage.BUILT_IN + NamedTestLanguages.ALL).flatMap { it.files }.map { it.substringAfterLast('.') }.toSet()
+
+        assertEquals(emptySet(), extensions.filter { it != "*" && '/' !in it }.toSet() - MergeRisk.SOURCE_EXTENSIONS)
+        assertEquals(2, facts(DiffEntry("src/app.mjs", 3, 1)).floors.getValue(VERIFICATION).points)
     }
 
     @Test

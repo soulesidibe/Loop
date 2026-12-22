@@ -1420,7 +1420,9 @@ kinds:
 | `kotlin`, JUnit 4 and 5, kotlin.test | `**/src/test/**/*.kt`, `**/src/*Test/**/*.kt`, `**/*Test.kt`, `**/*Tests.kt` | `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` or `@TestTemplate`, other annotations and modifiers, then `fun <name>` | `@Disabled...` (`@Disabled`, `@DisabledOnOs`, ...) and `@Ignore`, qualified or not | a call of `assert...`, `fail`, `verify...` or `coVerify...`, and kotest's `should...` |
 | `swift`, XCTest and Swift Testing | `**/*Tests.swift`, `**/*Test.swift`, `**/*Tests/**/*.swift` | `func test...(` and `@Test` then `func <name>` | `XCTSkip...` (`XCTSkip`, `XCTSkipIf`, `XCTSkipUnless`) and `@Test(.disabled...)` or `@Suite(.disabled...)` on one line | `XCTAssert...(`, `XCTFail(`, `XCTUnwrap(`, `#expect`, `#require` |
 
-`guards.languages` adds a language, or replaces the built in one of the same name. Each entry needs a non blank `name`, a non empty `files` list and at least one of `test`, `skip` and `assertion`, Java regular expressions with `^` and `$` at each line that must compile; group 1 of `test`, when it has one, is the test's name, else the whole match is. A guard whose pattern a language lacks is off for that language: a language without `test` still has deleted test files refuted, one without `assertion` has no `weaker_assertions`. `line_comment` and `block_comment` (a start and an end marker) are optional; both built in languages use `//` and `/* */`. The first language whose globs match a path reads it, on each side of the diff, so a test file renamed out of the test files loses its tests.
+Loop also knows `java`, `javascript` and `python`. It reads each one only when a workflow names it. [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension) describes them.
+
+`guards.languages` adds a language, or replaces the built in one of the same name. An entry is the name of a language that Loop knows, or a map. A map needs a non blank `name`, a non empty `files` list and at least one of `test`, `skip` and `assertion`, Java regular expressions with `^` and `$` at each line that must compile; group 1 of `test`, when it has one, is the test's name, else the whole match is. A guard whose pattern a language lacks is off for that language: a language without `test` still has deleted test files refuted, one without `assertion` has no `weaker_assertions`. `line_comment` and `block_comment` (a start and an end marker) are optional; both built in languages use `//` and `/* */`. The first language whose globs match a path reads it, on each side of the diff, so a test file renamed out of the test files loses its tests.
 
 **Bounded work.** The review of #55 found that a long input could overflow the stack or run for seconds, so the guards bound their work, and whatever stops them means the check could not run and the result is `unverified`, never a pass:
 
@@ -4580,6 +4582,56 @@ The Op exit, 2026-12-18, on the playground's test GitHub repository, recorded in
 - **Issues on the same file pay at merge.** Every playground issue edited one file, so each approved result after the first hit a conflict at the merge check, was worked again and waited for a second approval: one issue took five attempts and three approvals. An approval does not survive a rework, as designed; an exit plan spreads its issues over files.
 - **A host approval lasted one attempt.** A request for `example.com` was approved, the agent asked a question, and the attempt after the answer fetched the host without asking again and was parked by the audit. Since Loop-499 (#501) an approved host lasts for the issue until it is delivered or closed, see [a host approved for the issue](#a-host-approved-for-the-issue-fix-loop-499). The low findings of its review are #504.
 - **The timeline takes the identifier.** `status` and `waits` name issues by identifier, which `issue_timeline` and `loop trace` without the tracker did not take: a Claude Code session reported an issue with two attempts as never run. Fixed in Loop-498 (#500).
+
+### The base branch and the default checks of `loop init` (fix)
+
+Five defaults of `loop init` did not work on some projects. Existing workflows do not change.
+
+- **The base branch.** `loop init` writes `delivery.pull_request.base`. Before, a pull request of a `master` repository targeted `main`. The base is the branch that `refs/remotes/<remote>/HEAD` names. If this ref is missing, it is the fetched `main`, then `master`, then the current branch. On a detached `HEAD`, `loop init` writes no base, and the default `main` applies. `loop init` quotes a name that YAML does not read as a string, such as `2.0`.
+- **npm.** The check installs the dependencies, because a workspace is a new clone. `npm ci` needs a lock file. With no lock file, `npm install --no-package-lock` writes none in the workspace. `--prefer-offline` uses the cache, because a merge check after the attempt has no network. Under Seatbelt, npm gets its own cache, `~/.npm-loop`: it fails with `EPERM` when it cannot write `~/.npm`.
+- **No `test` script.** A `package.json` with no `test` script, or with the one that `npm init` writes, gets the placeholder. `npm test` can never pass there.
+- **pnpm and yarn.** They get the placeholder, with their usual command in a comment. `packageManager` names the tool, and wins over a lock file that another tool left. No test covers their caches under Seatbelt yet.
+- **Swift packages.** `swift test` fails under Seatbelt with `sandbox_apply: Operation not permitted`, because SwiftPM starts a sandbox of its own. On macOS the check has `--disable-sandbox`, as an iOS check does (m5-26). With remote dependencies it also sets `GIT_CONFIG_GLOBAL=/dev/null`, because git stops on a `~/.gitconfig` that it cannot read (m5-23). `loop init` ignores the comments of `Package.swift` when it looks for these dependencies.
+- **`github.com` stays closed.** The owner decided on 2026-12-20 to keep the GitHub hosts off the allow list (Loop-551). So `loop init` does not open `github.com` for a Swift package. It writes the setting in a comment and names it in its last lines.
+- **The prompt.** The starter prompt prints `loop.verify_findings`. Before, a new attempt did not see why the last one failed, or the reason of a `loop send-back`.
+
+The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt` and `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The second file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
+
+### The languages a workflow names in `guards.languages` (extension)
+
+The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for three more languages, and a workflow turns them on by name:
+
+```yaml
+guards:
+  deny: [deleted_tests, added_skips, weaker_assertions]
+  languages: [java, javascript]
+```
+
+**Only when named.** These languages do not join Kotlin and Swift, which are always on. A new built in language would change existing workflows: it could refute results that pass today. Before, a name in this list was `invalid_config`, so no existing file uses one. A map still describes a language of your own. To replace a language that Loop knows, give the map the same name. An unknown name is `invalid_config`, and the message lists the known names. Loop reads a name in any case. So `Java` and a map with the name `java` are the same language, and Loop refuses the second one as listed twice.
+
+| Language | Test files | Test (its name) | Skip | Assertion |
+|---|---|---|---|---|
+| `java`, JUnit 4 and 5, TestNG | `**/src/test/**/*.java`, `**/src/*Test/**/*.java`, `**/*Test.java`, `**/*Tests.java` | the annotations of `kotlin`, then the method name | `@Disabled...`, `@Ignore`, `@Test(enabled = false)`, `new SkipException` | `assert`, and a call of `assert...`, `fail`, `verify...`, `andExpect...` or `expect...` |
+| `javascript`, TypeScript included, with Jest, Vitest, Mocha, `node:test`, Playwright, Cypress, Deno and QUnit | `*.test.*`, `*.spec.*`, `*.cy.*`, `*-test.*`, `*_test.*` and `test.*` in any folder, and the files under `__tests__/`, `test/` and `tests/`, with the extensions `js`, `jsx`, `mjs`, `cjs`, `ts`, `tsx`, `mts` and `cts` | the text of `it(...)`, `test(...)`, `specify(...)`, `t.test(...)`, `Deno.test(...)` or `QUnit.test(...)`, with `.each`, `.concurrent` and the like. For `Deno.test({ name: ... })`, the `name` | `.skip`, `.only`, `.todo`, `.fixme`, `.failing`, `.skipIf` and the like, `xit`, `fit`, `this.skip()`, `t.skip()`, and the options `skip`, `only`, `todo` and `ignore` of a test call | `expect(...)`, `assert(...)`, `assert.<name>(...)`, `.should`, `deepEqual(...)` and the like, `t.is(...)` and the like |
+| `python`, pytest and unittest | `**/test_*.py`, `**/*_test.py`, `**/tests.py`, `**/tests/**/*.py`, `**/test/**/*.py` | `def test...` | `skip...`, `xfail` and `expectedFailure` as decorators or `pytest` names, `self.skipTest`, `raise SkipTest`, `__test__ = False` | `assert`, a call of `assert...`, `self.fail...`, `pytest.raises`, `pytest.warns` and `pytest.fail` |
+
+- **`.only` is a skip.** It stops every other test of the file.
+- **The name has no quotes.** A formatter that changes `'adds'` to `"adds"` deletes no test.
+- **A Playwright skip is not a test.** An agent can remove `test.skip(isMac, 'later')` from a test, and the guards refute nothing.
+- **More files count as tests.** `diff_size` and the merge risk facts read the same globs. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
+- **More files count as source.** The merge risk facts now also read `mjs`, `cjs`, `mts` and `cts` files as source, in every workflow. When such a file changes and no test changes, `verification` is at least `partial`.
+
+**Known limits,** beside those of the deny guards:
+
+- `java` does not see JUnit 3 methods or a `@Test` on the class alone. In TestNG, that annotation makes every public method a test.
+- `java` does not see `enabled = false` when `@Test(` is on another line.
+- `javascript` sees a skip option only on the line of its test call. An option alone on its line, such as `skip: true,`, looks the same as test data.
+- `javascript` does not see a condition as an option, such as `{ skip: isMac }`.
+- `python` reads a test inside a `"""` string as code, because only `#` opens a comment.
+
+A comparison with Python's own parser on 2026-12-22 used the 779 test files of Python 3.14. The `python` patterns find every one of the 28,968 tests and 88,772 assertion lines that the parser finds.
+
+The tests are in `spec-core/src/test/kotlin/loop/core/verify/NamedTestLanguagesTest.kt` and `KindsConfigTest.kt`.
 
 ## Spec changes log
 

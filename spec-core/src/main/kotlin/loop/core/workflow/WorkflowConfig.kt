@@ -604,7 +604,10 @@ data class TestLanguage(
                 blockComment = "/*" to "*/",
             )
 
-        /** The languages every deny guard knows; `guards.languages` adds others or replaces one by name. */
+        /**
+         * The languages every deny guard reads; `guards.languages` adds others, such as those of [NamedTestLanguages], or
+         * replaces one by name.
+         */
         val BUILT_IN: List<TestLanguage> = listOf(KOTLIN, SWIFT)
     }
 }

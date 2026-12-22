@@ -1015,21 +1015,28 @@ class WorkflowLoader(
 
     /**
      * m2-13: `guards.languages`, the built in test patterns with each listed language replacing the built in one of
-     * its name, in place, or added after them.
+     * its name, in place, or added after them. An entry is the name of a language Loop knows, see [NamedTestLanguages], or a
+     * map with the patterns of one.
      */
     private fun parseLanguages(
         kindKey: String,
         guards: YamlMap,
     ): List<TestLanguage> {
         val name = "$kindKey.verify.guards.languages"
-        val listed =
+        val items =
             when (val node = guards.node("languages")) {
                 null -> return TestLanguage.BUILT_IN
-                is YamlList -> node.items.mapIndexed { index, item -> parseLanguage("$name[$index]", item) }
+                is YamlList -> node.items
                 else -> throw WorkflowError.InvalidConfig("$name must be a list")
             }
+        val listed = items.mapIndexed { index, item -> parseLanguage("$name[$index]", item) }
         listed.forEachIndexed { index, language ->
-            if (listed.take(index).any { it.name == language.name }) {
+            // A language Loop knows is named in any case, so it is also the same as a map that writes its name in another.
+            val twice =
+                listed.take(index).withIndex().any { (before, other) ->
+                    other.name.equals(language.name, ignoreCase = items[before] is YamlScalar || items[index] is YamlScalar)
+                }
+            if (twice) {
                 throw WorkflowError.InvalidConfig("$name[$index].name ${language.name} is listed twice")
             }
         }
@@ -1042,7 +1049,15 @@ class WorkflowLoader(
         name: String,
         node: YamlNode,
     ): TestLanguage {
-        val language = node as? YamlMap ?: throw WorkflowError.InvalidConfig("$name must be a map")
+        if (node is YamlScalar) {
+            val known = TestLanguage.BUILT_IN + NamedTestLanguages.ALL
+            return known.firstOrNull { it.name == node.content.trim().lowercase() }
+                ?: throw WorkflowError.InvalidConfig(
+                    "$name \"${node.content}\" is not a language Loop knows, use one of ${known.joinToString(", ") { it.name }}, " +
+                        "where javascript reads TypeScript too, or describe it in a map",
+                )
+        }
+        val language = node as? YamlMap ?: throw WorkflowError.InvalidConfig("$name must be a name or a map")
         val languageName =
             language.string("$name.name", "name")?.trim()?.takeIf { it.isNotEmpty() }
                 ?: throw WorkflowError.InvalidConfig("$name.name is required")
