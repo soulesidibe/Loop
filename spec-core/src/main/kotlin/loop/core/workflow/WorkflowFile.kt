@@ -1015,7 +1015,8 @@ class WorkflowLoader(
 
     /**
      * m2-13: `guards.languages`, the built in test patterns with each listed language replacing the built in one of
-     * its name, in place, or added after them.
+     * its name, in place, or added after them. An entry is the name of a language Loop knows, see [TestLanguages], or a
+     * map with the patterns of one.
      */
     private fun parseLanguages(
         kindKey: String,
@@ -1042,7 +1043,14 @@ class WorkflowLoader(
         name: String,
         node: YamlNode,
     ): TestLanguage {
-        val language = node as? YamlMap ?: throw WorkflowError.InvalidConfig("$name must be a map")
+        if (node is YamlScalar) {
+            return TestLanguages.KNOWN.firstOrNull { it.name == node.content.trim().lowercase() }
+                ?: throw WorkflowError.InvalidConfig(
+                    "$name \"${node.content}\" is not a language Loop knows, use kotlin, swift, java, javascript (TypeScript included) " +
+                        "or python, or describe it in a map",
+                )
+        }
+        val language = node as? YamlMap ?: throw WorkflowError.InvalidConfig("$name must be a name or a map")
         val languageName =
             language.string("$name.name", "name")?.trim()?.takeIf { it.isNotEmpty() }
                 ?: throw WorkflowError.InvalidConfig("$name.name is required")
