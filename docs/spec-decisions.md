@@ -4581,6 +4581,20 @@ The Op exit, 2026-12-18, on the playground's test GitHub repository, recorded in
 - **A host approval lasted one attempt.** A request for `example.com` was approved, the agent asked a question, and the attempt after the answer fetched the host without asking again and was parked by the audit. Since Loop-499 (#501) an approved host lasts for the issue until it is delivered or closed, see [a host approved for the issue](#a-host-approved-for-the-issue-fix-loop-499). The low findings of its review are #504.
 - **The timeline takes the identifier.** `status` and `waits` name issues by identifier, which `issue_timeline` and `loop trace` without the tracker did not take: a Claude Code session reported an issue with two attempts as never run. Fixed in Loop-498 (#500).
 
+### The base branch and the default checks of `loop init` (fix)
+
+Five defaults of `loop init` did not work on some projects. Existing workflows do not change.
+
+- **The base branch.** `loop init` writes `delivery.pull_request.base`. Before, a pull request of a `master` repository targeted `main`. The base is the branch that `refs/remotes/<remote>/HEAD` names. If this ref is missing, it is the fetched `main`, then `master`, then the current branch. On a detached `HEAD`, `loop init` writes no base, and the default `main` applies. A name that YAML does not read as a string, such as `2.0`, is quoted.
+- **npm.** The check installs the dependencies, because a workspace is a new clone. `npm ci` needs a lock file. With no lock file, `npm install --no-package-lock` writes none in the workspace. `--prefer-offline` uses the cache, because a merge check after the attempt has no network. Under Seatbelt, npm gets its own cache, `~/.npm-loop`: it fails with `EPERM` when it cannot write `~/.npm`.
+- **No `test` script.** A `package.json` with no `test` script, or with the one that `npm init` writes, gets the placeholder. `npm test` can never pass there.
+- **pnpm and yarn.** They get the placeholder, with their usual command in a comment. Their caches under Seatbelt are not checked yet.
+- **Swift packages.** `swift test` fails under Seatbelt with `sandbox_apply: Operation not permitted`, because SwiftPM starts a sandbox of its own. On macOS the check has `--disable-sandbox`, as an iOS check does (m5-26). With remote dependencies it also sets `GIT_CONFIG_GLOBAL=/dev/null`, because git stops on a `~/.gitconfig` that it cannot read (m5-23).
+- **`github.com` stays closed.** The owner decided on 2026-12-20 to keep the GitHub hosts off the allow list (Loop-551). So `loop init` does not open `github.com` for a Swift package. It writes the setting in a comment and names it in its last lines.
+- **The prompt.** The starter prompt prints `loop.verify_findings`. Before, a new attempt did not see why the last one failed, or the reason of a `loop send-back`.
+
+Tests: `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, and `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`, which runs the npm check and the Swift check that `loop init` wrote under a real `sandbox-exec`.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.

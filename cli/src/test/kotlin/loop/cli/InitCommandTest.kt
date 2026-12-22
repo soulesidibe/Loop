@@ -5,8 +5,10 @@ import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import loop.api.Issue
 import loop.core.secrets.KeychainSecrets
 import loop.core.template.TemplateEngine
+import loop.core.workflow.PromptVariables
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -114,12 +116,13 @@ class InitCommandTest {
         security: Path = security(),
         doctor: ((Host) -> CliktCommand)? = null,
         gitTimeout: kotlin.time.Duration = 10.seconds,
+        toolPaths: Map<String, Path> = emptyMap(),
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
             InitCommand(
                 host,
-                tool = { name -> if (name in tools) Path.of("/usr/local/bin/$name") else null },
+                tool = { name -> toolPaths[name] ?: if (name in tools) Path.of("/usr/local/bin/$name") else null },
                 doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
                 gitTimeout = gitTimeout,
             )
@@ -218,27 +221,181 @@ class InitCommandTest {
         assertLoads(MAC)
     }
 
+    /** A `package.json` whose `test` script is [test], none when null, with [more] keys after it. */
+    private fun packageJson(
+        test: String? = "node --test",
+        more: String = "",
+    ) {
+        val scripts = if (test == null) "{}" else """{"test": "${test.replace("\"", "\\\"")}"}"""
+        project.resolve("package.json").writeText("""{"name": "widgets", "scripts": $scripts$more}""" + "\n")
+    }
+
     @Test
-    fun `an npm project checks with npm test`() {
-        project.resolve("package.json").writeText("{}\n")
+    fun `an npm project with a lock file installs its dependencies, then runs npm test`() {
+        packageJson()
+        project.resolve("package-lock.json").writeText("{}\n")
         gitRepository()
 
         init("--yes")
 
         val text = written()
-        assertContains(text, """- { type: command, run: "npm test" }""")
+        assertContains(text, """- { type: command, run: "npm ci --prefer-offline && npm test" }""")
         assertContains(text, "registry.npmjs.org:443")
+        // The sandbox denies ~/.npm, where npm keeps its cache, so npm installs nothing without a cache of its own.
+        assertContains(sandboxBlock(text), "    NPM_CONFIG_CACHE: ~/.npm-loop\n")
+        assertContains(sandboxBlock(text), "  writable:\n    - ~/.npm-loop\n")
         assertLoads(MAC)
     }
 
     @Test
-    fun `a Swift package checks with swift test`() {
+    fun `an npm project with no lock file installs without writing one in the workspace`() {
+        packageJson()
+        gitRepository()
+
+        init("--yes")
+
+        assertContains(written(), """- { type: command, run: "npm install --no-package-lock --prefer-offline && npm test" }""")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `an npm project with no test script gets the placeholder and keeps the npm sandbox setup`() {
+        val scripts =
+            mapOf(
+                "no script" to null,
+                "the script npm init writes" to "echo \"Error: no test specified\" && exit 1",
+                "a blank script" to " ",
+            )
+        gitRepository()
+        scripts.forEach { (name, script) ->
+            packageJson(script)
+
+            val result = init("--force", "--yes")
+
+            assertEquals(0, result.statusCode, "$name: ${result.output}")
+            val text = written()
+            assertContains(text, PLACEHOLDER, message = name)
+            assertContains(text, "package.json has no test script")
+            // npm ci fails with no lock file, so the comment names the command that fits the project.
+            assertContains(text, "# npm install --no-package-lock --prefer-offline && npm test\n")
+            assertContains(text, "NPM_CONFIG_CACHE: ~/.npm-loop")
+            assertContains(result.stdout, SET_CHECK)
+            assertLoads(MAC)
+        }
+    }
+
+    @Test
+    fun `a package json that is not JSON gets the placeholder`() {
+        project.resolve("package.json").writeText("{ not json\n")
+        gitRepository()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(written(), PLACEHOLDER)
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `a pnpm or yarn project gets the placeholder that names its command`() {
+        gitRepository()
+        val pnpm = "pnpm install --frozen-lockfile && pnpm test"
+        val yarn = "yarn install --immutable && yarn test"
+        val cases =
+            listOf(
+                Triple("pnpm-lock.yaml", "", pnpm),
+                Triple("yarn.lock", "", "yarn install --frozen-lockfile && yarn test"),
+                Triple("yarn.lock", ", \"packageManager\": \"yarn@1.22.22\"", "yarn install --frozen-lockfile && yarn test"),
+                Triple(null, ", \"packageManager\": \"pnpm@9.1.0\"", pnpm),
+                Triple(null, ", \"packageManager\": \"yarn@4.2.0\"", yarn),
+            )
+        cases.forEach { (lock, more, command) ->
+            packageJson(more = more)
+            lock?.let { project.resolve(it).writeText("") }
+
+            init("--force", "--yes")
+
+            assertContains(written(), PLACEHOLDER)
+            assertContains(written(), command)
+            assertLoads(MAC)
+            lock?.let { Files.delete(project.resolve(it)) }
+        }
+    }
+
+    @Test
+    fun `a node under the home folder is readable in the sandbox, with its global packages, and one outside adds nothing`() {
+        packageJson()
+        gitRepository()
+        val version = home.resolve(".nvm/versions/node/v22.1.0")
+        val node =
+            version
+                .resolve("bin")
+                .createDirectories()
+                .resolve("node")
+                .createFile()
+
+        init("--yes", toolPaths = mapOf("node" to node))
+
+        val inside = sandboxBlock().substringAfter("  read_home:\n")
+        assertContains(inside, "    - ~/.nvm/versions/node/v22.1.0/bin\n")
+        assertContains(inside, "    - ~/.nvm/versions/node/v22.1.0/lib/node_modules\n")
+        assertLoads(MAC)
+
+        init("--force", "--yes", tools = setOf("claude", "node"))
+        assertFalse("read_home" in written(), written())
+    }
+
+    @Test
+    fun `on Linux an npm project gets the command and no sandbox setup`() {
+        packageJson()
+        project.resolve("package-lock.json").writeText("{}\n")
+        gitRepository()
+
+        init("--yes", osName = LINUX)
+
+        assertContains(written(), """- { type: command, run: "npm ci --prefer-offline && npm test" }""")
+        assertFalse("NPM_CONFIG_CACHE" in written(), written())
+        assertLoads(LINUX)
+    }
+
+    @Test
+    fun `a Swift package on macOS turns off SwiftPM's own sandbox, which cannot start inside Loop's`() {
         project.resolve("Package.swift").writeText("// swift-tools-version:5.9\n")
         gitRepository()
 
         init("--yes")
 
+        assertContains(written(), """- { type: command, run: "swift test --disable-sandbox" }""")
+        assertFalse("github.com" in written(), written())
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `a Swift package on Linux checks with swift test`() {
+        project.resolve("Package.swift").writeText("// swift-tools-version:5.9\n")
+        gitRepository()
+
+        init("--yes", osName = LINUX)
+
         assertContains(written(), """- { type: command, run: "swift test" }""")
+        assertLoads(LINUX)
+    }
+
+    @Test
+    fun `a Swift package with a GitHub dependency reads no git config of the user and says which host to open`() {
+        project.resolve("Package.swift").writeText(
+            "// swift-tools-version:5.9\n// .package(url: \"https://github.com/apple/swift-collections.git\", from: \"1.1.0\")\n",
+        )
+        gitRepository()
+
+        val result = init("--yes")
+
+        val text = written()
+        assertContains(text, """- { type: command, run: "GIT_CONFIG_GLOBAL=/dev/null swift test --disable-sandbox" }""")
+        // The GitHub hosts stay off the list (decided 2026-12-20): the user opens the host, told what it costs.
+        assertContains(sandboxBlock(text), "  # network: { allow: [github.com:443] }")
+        assertFalse(Regex("""(?m)^\s*- github\.com""").containsMatchIn(text), text)
+        assertContains(result.stdout, "The packages of Package.swift come from github.com, which the sandbox blocks.")
         assertLoads(MAC)
     }
 
@@ -361,9 +518,108 @@ class InitCommandTest {
         assertContains(result.output, "pull-request")
         val text = written()
         assertContains(text, "      policy: human\n")
-        assertContains(text, "      pull_request:\n        repo: acme/widgets\n        token: keychain:github-token\n")
+        assertContains(
+            text,
+            "      pull_request:\n        repo: acme/widgets\n        token: keychain:github-token\n" +
+                "        # The branch the pull request targets.\n        base: main\n",
+        )
         assertLoads(MAC)
         assertNoAutoMerge()
+    }
+
+    /** The `base:` of the pull request delivery that init writes, or null when it writes none. */
+    private fun pullRequestBase(): String? {
+        val result = init("--force", stdin = "\n\n\npull-request\n")
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(MAC)
+        return Regex("""(?m)^        base: (.+)$""").find(written())?.groupValues?.get(1)
+    }
+
+    @Test
+    fun `the pull request targets the current branch of a repository with no fetched branch`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+        repo.git("branch", "-m", "master")
+
+        assertEquals("master", pullRequestBase())
+    }
+
+    @Test
+    fun `the pull request targets the default branch of the remote, whatever branch is checked out`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+        repo.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        repo.git("checkout", "--quiet", "-b", "feature/one")
+
+        assertEquals("develop", pullRequestBase())
+    }
+
+    @Test
+    fun `with no default branch known, a fetched main or master wins over a feature branch`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+        repo.git("checkout", "--quiet", "-b", "feature/one")
+        repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        assertEquals("master", pullRequestBase())
+
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        assertEquals("main", pullRequestBase())
+    }
+
+    @Test
+    fun `a branch name YAML would not read as a string is quoted, and a detached HEAD writes no base`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+        repo.git("branch", "-m", "2.0")
+        assertEquals("\"2.0\"", pullRequestBase())
+
+        repo.git("checkout", "--quiet", "--detach")
+        assertEquals(null, pullRequestBase())
+    }
+
+    /** The prompt of the written workflow, rendered for an attempt with [findings] and [retryKind]. */
+    private fun prompt(
+        findings: String? = null,
+        retryKind: String? = null,
+    ): String {
+        val issue =
+            Issue(
+                id = "t-1",
+                identifier = "t-1",
+                title = "Add a page",
+                state = "open",
+                priority = null,
+                labels = emptyList(),
+                blockedBy = emptyList(),
+                description = "The page.",
+                createdAt = null,
+            )
+        return TemplateEngine()
+            .parse(written().substringAfter("\n---\n"))
+            .getOrThrow()
+            .render(PromptVariables.of(issue, attempt = findings?.let { 1 }, verifyFindings = findings, retryKind = retryKind))
+            .getOrThrow()
+    }
+
+    @Test
+    fun `the prompt gives a new attempt why the last one failed, a human's reason too, and a first run neither`() {
+        gitRepository()
+        init("--yes")
+
+        val refuted = prompt(findings = "npm test exited 1")
+        assertContains(refuted, "Your last result was not accepted. Fix what is named below")
+        assertContains(refuted, "npm test exited 1")
+        assertFalse("A human" in refuted, refuted)
+
+        val sentBack = prompt(findings = "Rename the page", retryKind = "sent_back")
+        assertContains(sentBack, "A human read your last result and sent it back for the reason below.")
+        assertContains(sentBack, "Rename the page")
+        assertFalse("was not accepted" in sentBack, sentBack)
+
+        val first = prompt()
+        assertFalse("last result" in first, first)
     }
 
     @Test
@@ -386,7 +642,7 @@ class InitCommandTest {
         buildFile: String,
         stdin: String,
     ): String {
-        project.resolve(buildFile).writeText("{}\n")
+        if (buildFile == "package.json") packageJson() else project.resolve(buildFile).writeText("{}\n")
         if (!project.resolve(".git").isDirectory()) gitRepository()
         val result = init("--force", stdin = stdin)
         assertEquals(0, result.statusCode, result.output)
@@ -396,7 +652,7 @@ class InitCommandTest {
     @Test
     fun `Loop-544 typing the detected npm check gives the same workflow as Return`() {
         val returned = answered("package.json", "\n\n")
-        val typed = answered("package.json", "\n  npm test  \n")
+        val typed = answered("package.json", "\n  npm install --no-package-lock --prefer-offline && npm test  \n")
 
         assertEquals(returned, typed)
         assertContains(typed, "registry.npmjs.org:443")
