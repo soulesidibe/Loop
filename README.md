@@ -1,12 +1,22 @@
 # Loop
 
-Loop runs coding agents such as Claude Code, Codex, and Gemini on your GitHub issues. It checks each result with checks that the agent did not write. Loop delivers a result only when the evidence holds, as a pull request or after your approval.
+Loop runs Claude Code, Codex, or Gemini on your GitHub issues in a sandbox. Loop verifies each result against the issue and your rules. It merges only low risk work by itself, and brings the rest to you.
 
-![An issue from the tracker gets its own workspace, the agent works in it inside the sandbox, Loop runs your checks, and a verified result is delivered. The store records everything.](docs/images/loop-pipeline.svg)
+Loop never takes the agent's word that the work is done.
 
-Loop is not a coding agent. Loop drives those agents, one issue at a time. Each issue gets its own workspace and sandbox. Loop never does the work of an issue itself. Loop is written in Kotlin. It keeps every attempt, event, token, and dollar in a local store.
+The sandbox needs macOS. On Linux, agents run with your user's access. Windows is not supported.
 
-Loop builds itself. Since the end of its first milestone, Loop works its own `ready-for-agent` issues. An agent does the work, Loop verifies it, and Loop delivers it as a pull request. The primary backlog of Loop is on [GitHub issues](https://github.com/soulesidibe/Loop/issues). The remaining legacy backlog files are in [`.loop/issues/`](.loop/issues/).
+![A GitHub issue gets its own workspace. The agent works in it, inside the sandbox on macOS. Loop runs the checks, and a refuted result goes back to the agent. Low risk work merges, and the rest waits for you. The store records everything.](docs/images/loop-pipeline.svg)
+
+Each issue gets its own workspace, on its own branch. `loop init` writes the first parts of this setup in `WORKFLOW.md`, and you add the rest:
+
+- **By default:** the sandbox on macOS, one check command, and your approval before Loop delivers.
+- **If you choose it in `loop init`:** a pull request after your approval.
+- **You add:** acceptance commands, protected paths, test guards, holdout checks, the merge risk assessment and auto merge.
+
+See [verification](#verification) and [delivery](#delivery) for each part.
+
+Loop builds itself. It works its own `ready-for-agent` issues with the sandbox, the protected paths, the test guards, the merge risk assessment and auto merge on. Loop's own [`WORKFLOW.md`](WORKFLOW.md) shows this setup. The primary backlog of Loop is on [GitHub issues](https://github.com/soulesidibe/Loop/issues). The remaining legacy backlog files are in [`.loop/issues/`](.loop/issues/).
 
 The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff state) are defined in [`CONTEXT.md`](CONTEXT.md).
 
@@ -16,9 +26,19 @@ The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff st
 2. **Workspace.** Each issue gets its own workspace. The workspace is a git clone of your repository on its own branch. So the agent never works in your checkout.
 3. **Agent.** Loop runs an agent with a prompt rendered from your `WORKFLOW.md`. The agent comments, asks questions, requests approvals, or hands off through Loop's tools, never through the tracker directly.
 4. **Sandbox.** On macOS, the agent runs in a Seatbelt sandbox. The agent can write to its workspace. It cannot read your tokens or your own logins. It reaches the network only through a proxy, and the proxy lets through the hosts that you allow or approve. After the attempt, an audit looks for anything that the agent should not have done.
-5. **Verify.** When the agent hands off, Loop runs the checks that you declared, never checks that the agent wrote. Every attempt ends with a verdict: `verified`, `refuted`, or `unverified`.
-6. **Deliver.** A verified result waits for your approval, or Loop delivers it as a pull request. Loop can merge the pull request after a merge check, its CI, and a merge risk assessment.
+5. **Verify.** When the agent hands off, Loop runs the checks itself. The checks come from your `WORKFLOW.md`, and from the issue when you turn on acceptance commands. The agent does not choose them, but it can edit your project's tests in its workspace. When you turn on the test guards, they refute deleted tests, added skips and weaker assertions. Every attempt ends with a verdict: `verified`, `refuted`, or `unverified`.
+6. **Deliver.** By default, a verified result waits for your approval. Loop can also deliver it as a pull request. With auto merge on, Loop checks the result again on the current base, then makes a merge risk assessment. Loop can also wait for your CI. Loop merges low risk work by itself, and the rest waits for you.
 7. **Record.** Loop keeps every attempt, event, token, and dollar in a local SQLite store. So `loop trace`, `loop show`, `loop report`, and `loop query` can explain what happened and why.
+
+| What Loop asks | What answers it |
+|---|---|
+| Did it do what the issue asked? | Acceptance commands, and the alignment rating of the merge risk assessment |
+| Did it follow your rules? | Your checks, holdout checks, protected paths and test guards |
+| Did it try something it should not do? | The sandbox, the network proxy and the audit |
+| Does it still work with the latest code? | The merge check and your CI |
+| Can it merge without you? | The auto merge conditions and the merge risk assessment |
+
+You add most of these parts in `WORKFLOW.md`.
 
 Loop implements the [Symphony service specification](docs/symphony/README.md) and aims for its core conformance. Verification, delivery, budgets, context limits, sandboxing, and multiple trackers are Loop's own additions. [`docs/spec-decisions.md`](docs/spec-decisions.md) describes them.
 
@@ -46,6 +66,8 @@ A runner starts the agent of an attempt:
 - `codex-app-server` for Codex.
 - `acp` for any Agent Client Protocol agent. With `preset: agy`, it runs Gemini through the Antigravity CLI.
 - `command` for any other program.
+
+Claude Code is the harness around the model. Loop is the layer around Claude Code that decides when to believe it. Loop has the same place around the other agents.
 
 On macOS, all runners but `command` can run in the sandbox. For every runner but `command`, Loop watches how full the context is. Before a long session grows past a share of the model's window, Loop moves the work to a fresh session. The fresh session gets a brief of the work so far. See [the runners](docs/plugins/README.md#runners).
 
@@ -77,11 +99,11 @@ On Linux, or with the `command` runner, `sandbox.kind: none` runs agents with yo
 
 ### Verification
 
-When the agent hands off, Loop runs the checks of the issue's kind itself. The agent never writes them or runs them for Loop.
+When the agent hands off, Loop runs the checks of the issue's kind itself. You set them under `kinds:` in `WORKFLOW.md`, and without this key Loop runs no checks. The agent never chooses the checks or runs them for Loop. A command check can run tests that the agent edited. The diff policy below can catch some of these edits.
 
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
-- **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call, and you decide it.
-- **The diff policy** refutes a change to a protected path. Its guards refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`: `java`, `javascript` (TypeScript included), `python`, `go`, `rust` or `php`.
+- **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. A judgment call does not stop an auto merge.
+- **The diff policy** refutes a change to a protected path. Its test guards refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`: `java`, `javascript` (TypeScript included), `python`, `go`, `rust` or `php`. For any other language, you write the patterns. The test guards read text patterns, so they can miss some changes.
 - **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
 
 Every attempt ends with a verdict:
@@ -211,7 +233,7 @@ The archive has its own Java in `loop-<version>/runtime`. The release also has `
 
 ### From source
 
-With a JDK 21 or later and git:
+Loop is written in Kotlin. To build it, you need a JDK 21 or later and git:
 
 ```sh
 git clone https://github.com/soulesidibe/Loop.git

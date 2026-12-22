@@ -1,6 +1,6 @@
 # Loop
 
-Loop is a harness for issues that are ready for an agent. Loop takes these issues from one or more trackers. An agent works on each issue in isolation. Loop verifies the result with checks that the agent did not write. Loop delivers the result only when the evidence holds.
+Loop takes issues that are ready for an agent from one or more trackers. An agent works on each issue in isolation. Loop verifies the result with checks that the agent did not choose. Loop delivers the result only when the evidence holds. Loop merges by itself only when the merge risk band is low.
 
 ## Language
 
@@ -155,7 +155,7 @@ The tracker state that an issue moves to when the work of the agent is ready for
 _Avoid_: Handoff (on its own), review state
 
 **Check**:
-One test of the verify contract of a kind. Loop runs the check itself after the agent submits its result. An example is a `command` that runs in the workspace and passes on exit 0. The agent never writes a check or runs it for Loop.
+One test of the verify contract of a kind. Loop runs the check itself after the agent submits its result. An example is a `command` that runs in the workspace and passes on exit 0. The agent never chooses a check or runs it for Loop.
 _Avoid_: Test (on its own), validation, gate
 
 **Holdout check**:
