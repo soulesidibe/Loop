@@ -308,6 +308,11 @@ class InitCommandTest {
                 Triple("yarn.lock", ", \"packageManager\": \"yarn@1.22.22\"", "yarn install --frozen-lockfile && yarn test"),
                 Triple(null, ", \"packageManager\": \"pnpm@9.1.0\"", pnpm),
                 Triple(null, ", \"packageManager\": \"yarn@4.2.0\"", yarn),
+                // packageManager names the tool in use, whatever lock file another one left.
+                Triple("yarn.lock", ", \"packageManager\": \"pnpm@9.1.0\"", pnpm),
+                Triple("pnpm-lock.yaml", ", \"packageManager\": \"yarn@4.2.0\"", yarn),
+                // A tool init does not know says nothing of the Yarn version.
+                Triple("yarn.lock", ", \"packageManager\": \"bun@1.1.0\"", "yarn install --frozen-lockfile && yarn test"),
             )
         cases.forEach { (lock, more, command) ->
             packageJson(more = more)
@@ -319,6 +324,25 @@ class InitCommandTest {
             assertContains(written(), command)
             assertLoads(MAC)
             lock?.let { Files.delete(project.resolve(it)) }
+        }
+    }
+
+    @Test
+    fun `an npm packageManager wins over the lock file another tool left`() {
+        gitRepository()
+        packageJson(more = ", \"packageManager\": \"npm@10.8.0\"")
+        listOf("yarn.lock", "pnpm-lock.yaml").forEach { lock ->
+            project.resolve(lock).writeText("")
+
+            init("--force", "--yes")
+
+            assertContains(
+                written(),
+                """- { type: command, run: "npm install --no-package-lock --prefer-offline && npm test" }""",
+                message = lock,
+            )
+            assertLoads(MAC)
+            Files.delete(project.resolve(lock))
         }
     }
 
@@ -384,7 +408,7 @@ class InitCommandTest {
     @Test
     fun `a Swift package with a GitHub dependency reads no git config of the user and says which host to open`() {
         project.resolve("Package.swift").writeText(
-            "// swift-tools-version:5.9\n// .package(url: \"https://github.com/apple/swift-collections.git\", from: \"1.1.0\")\n",
+            "// swift-tools-version:5.9\n.package(url: \"https://github.com/apple/swift-collections.git\", from: \"1.1.0\")\n",
         )
         gitRepository()
 
@@ -397,6 +421,41 @@ class InitCommandTest {
         assertFalse(Regex("""(?m)^\s*- github\.com""").containsMatchIn(text), text)
         assertContains(result.stdout, "The packages of Package.swift come from github.com, which the sandbox blocks.")
         assertLoads(MAC)
+    }
+
+    /** The check and whether init names github.com, for a `Package.swift` whose lines after the first are [manifest]. */
+    private fun swiftCheck(manifest: String): Pair<String?, Boolean> {
+        project.resolve("Package.swift").writeText("// swift-tools-version:5.9\n$manifest\n")
+        val result = init("--force", "--yes")
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(MAC)
+        val named = "github.com" in result.stdout
+        assertEquals(named, "github.com" in sandboxBlock(), "the last lines and the sandbox block differ")
+        return Regex("""run: "(.+)" }""").find(written())?.groupValues?.get(1) to named
+    }
+
+    @Test
+    fun `only the code of a Package swift says where its packages come from`() {
+        gitRepository()
+        val local = "swift test --disable-sandbox"
+        val remote = "GIT_CONFIG_GLOBAL=/dev/null swift test --disable-sandbox"
+        val gitHub = """.package(url: "https://github.com/acme/kit.git", from: "1.0.0")"""
+        val gitLab = """.package(url: "https://gitlab.com/acme/kit.git", from: "1.0.0")"""
+        val cases =
+            listOf(
+                "// $gitHub" to (local to false),
+                "/* $gitHub */" to (local to false),
+                "/* one /* two */\n$gitHub\n*/" to (local to false),
+                "// License: https://github.com/acme/widgets/blob/main/LICENSE" to (local to false),
+                "$gitLab // was https://github.com/acme/kit.git" to (remote to false),
+                """.package(url: "https://github.com.example.org/kit.git", from: "1.0.0")""" to (remote to false),
+                gitHub to (remote to true),
+                """.package(url: "git@github.com:acme/kit.git", from: "1.0.0")""" to (remote to true),
+                "let host = \"https://github.com/acme\"\n.package(url: host + \"/kit.git\", from: \"1.0.0\")" to (remote to true),
+                "let quote = \"\\\"\" // a quote\n$gitHub" to (remote to true),
+                "let glob = \"Sources/*\"\n$gitHub" to (remote to true),
+            )
+        cases.forEach { (manifest, expected) -> assertEquals(expected, swiftCheck(manifest), manifest) }
     }
 
     @Test
@@ -566,6 +625,15 @@ class InitCommandTest {
 
         repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
         assertEquals("main", pullRequestBase())
+    }
+
+    @Test
+    fun `a repository with no remote reads no remote branch for the base`() {
+        gitRepository()
+        repo.git("update-ref", "refs/remotes/null/main", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "feature/one")
+
+        assertEquals("feature/one", StarterFound.read(project, host(MAC), tool = { null }).baseBranch)
     }
 
     @Test

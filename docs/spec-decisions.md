@@ -4585,15 +4585,15 @@ The Op exit, 2026-12-18, on the playground's test GitHub repository, recorded in
 
 Five defaults of `loop init` did not work on some projects. Existing workflows do not change.
 
-- **The base branch.** `loop init` writes `delivery.pull_request.base`. Before, a pull request of a `master` repository targeted `main`. The base is the branch that `refs/remotes/<remote>/HEAD` names. If this ref is missing, it is the fetched `main`, then `master`, then the current branch. On a detached `HEAD`, `loop init` writes no base, and the default `main` applies. A name that YAML does not read as a string, such as `2.0`, is quoted.
+- **The base branch.** `loop init` writes `delivery.pull_request.base`. Before, a pull request of a `master` repository targeted `main`. The base is the branch that `refs/remotes/<remote>/HEAD` names. If this ref is missing, it is the fetched `main`, then `master`, then the current branch. On a detached `HEAD`, `loop init` writes no base, and the default `main` applies. `loop init` quotes a name that YAML does not read as a string, such as `2.0`.
 - **npm.** The check installs the dependencies, because a workspace is a new clone. `npm ci` needs a lock file. With no lock file, `npm install --no-package-lock` writes none in the workspace. `--prefer-offline` uses the cache, because a merge check after the attempt has no network. Under Seatbelt, npm gets its own cache, `~/.npm-loop`: it fails with `EPERM` when it cannot write `~/.npm`.
 - **No `test` script.** A `package.json` with no `test` script, or with the one that `npm init` writes, gets the placeholder. `npm test` can never pass there.
-- **pnpm and yarn.** They get the placeholder, with their usual command in a comment. Their caches under Seatbelt are not checked yet.
-- **Swift packages.** `swift test` fails under Seatbelt with `sandbox_apply: Operation not permitted`, because SwiftPM starts a sandbox of its own. On macOS the check has `--disable-sandbox`, as an iOS check does (m5-26). With remote dependencies it also sets `GIT_CONFIG_GLOBAL=/dev/null`, because git stops on a `~/.gitconfig` that it cannot read (m5-23).
+- **pnpm and yarn.** They get the placeholder, with their usual command in a comment. `packageManager` names the tool, and wins over a lock file that another tool left. No test covers their caches under Seatbelt yet.
+- **Swift packages.** `swift test` fails under Seatbelt with `sandbox_apply: Operation not permitted`, because SwiftPM starts a sandbox of its own. On macOS the check has `--disable-sandbox`, as an iOS check does (m5-26). With remote dependencies it also sets `GIT_CONFIG_GLOBAL=/dev/null`, because git stops on a `~/.gitconfig` that it cannot read (m5-23). `loop init` ignores the comments of `Package.swift` when it looks for these dependencies.
 - **`github.com` stays closed.** The owner decided on 2026-12-20 to keep the GitHub hosts off the allow list (Loop-551). So `loop init` does not open `github.com` for a Swift package. It writes the setting in a comment and names it in its last lines.
 - **The prompt.** The starter prompt prints `loop.verify_findings`. Before, a new attempt did not see why the last one failed, or the reason of a `loop send-back`.
 
-Tests: `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, and `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`, which runs the npm check and the Swift check that `loop init` wrote under a real `sandbox-exec`.
+The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt` and `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The second file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
 
 ## Spec changes log
 

@@ -254,7 +254,14 @@ loop init
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
-- **The check command:** `./gradlew build` for Gradle, `./gradlew --no-daemon testDebugUnitTest` for Android (see [Android projects](#android-projects)), `npm test` for npm after an install of the dependencies (see [npm projects](#npm-projects)), `swift test` for a Swift package (see [Swift packages](#swift-packages)). Loop runs this command before it delivers a result. The check is a placeholder for an Xcode project, for a pnpm or yarn project, for a `package.json` with no `test` script, and when `loop init` finds no build file. The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
+- **The check command:** Loop runs this command before it delivers a result. `loop init` takes it from the build files:
+  - **Gradle:** `./gradlew build`.
+  - **Android:** `./gradlew --no-daemon testDebugUnitTest`, see [Android projects](#android-projects).
+  - **npm:** an install of the dependencies, then `npm test`, see [npm projects](#npm-projects).
+  - **Swift package:** `swift test`, see [Swift packages](#swift-packages).
+  - **Other projects:** a placeholder. Xcode, pnpm and yarn projects get it, and a `package.json` with no `test` script. You also get it when `loop init` finds no build file.
+
+  The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
 - **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge. The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
@@ -306,9 +313,9 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 
 #### Swift packages
 
-On macOS, the check is `swift test --disable-sandbox`. This option turns off only the sandbox of SwiftPM, which cannot start inside Loop's sandbox. The check still runs in Loop's sandbox.
+On Linux, the check is `swift test`. On macOS, it is `swift test --disable-sandbox`. This option turns off only the sandbox of SwiftPM, which cannot start inside Loop's sandbox. The check still runs in Loop's sandbox.
 
-When the package has remote dependencies, the check starts with `GIT_CONFIG_GLOBAL=/dev/null`. SwiftPM gets them with git, and git stops when it cannot read your `~/.gitconfig`.
+When the package has remote dependencies, the macOS check starts with `GIT_CONFIG_GLOBAL=/dev/null`. SwiftPM gets them with git, and git stops when it cannot read your `~/.gitconfig`.
 
 The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes a comment in the `sandbox:` block. To let the builds get them, set `network: { allow: [github.com:443] }` there. An agent can then reach any public repository on GitHub.
 

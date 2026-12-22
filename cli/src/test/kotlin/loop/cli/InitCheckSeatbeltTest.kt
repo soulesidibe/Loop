@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
  * The checks `loop init` writes for an npm project and a Swift package, each run as `loop run` runs it: the workflow init
  * wrote is loaded, its check sandbox built ([checkSandboxFor]) and its command run by the check runner under a real
  * `sandbox-exec`, in a workspace holding the project's files alone. No case needs the network: the npm project depends on
- * a folder of its own. The home is a temporary one with a `.gitconfig`, which the sandbox closes. Skips off macOS, inside
+ * a folder of its own, and the remote Swift package is a git repository reached by a `file://` URL. The home is a temporary one with a `.gitconfig`, which the sandbox closes. Skips off macOS, inside
  * an outer sandbox and, for a case, where its tool is missing.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -62,18 +62,35 @@ class InitCheckSeatbeltTest {
     @Test
     fun `the npm check installs the dependencies in a fresh workspace and passes`() {
         assumeTrue(onPath("npm") != null, "no npm on the PATH")
-        val result =
-            initThenCheck(
-                "npm-app",
-                "package.json" to """{"name": "app", "scripts": {"test": "node test.js"}, "dependencies": {"dep": "file:dep"}}""",
-                "dep/package.json" to """{"name": "dep", "version": "1.0.0", "main": "index.js"}""",
-                "dep/index.js" to "module.exports = 2;\n",
-                "test.js" to "if (require('dep') !== 2) process.exit(1);\n",
-            )
+        val result = initThenCheck("npm-app", NPM_INSTALL, *npmProject)
 
         assertEquals(0, result.exitCode, describe(result))
         assertTrue(home.resolve(".npm-loop").exists(), "npm used no cache of its own: ${describe(result)}")
     }
+
+    @Test
+    fun `the npm check of a project with a lock file installs what it locks and passes`() {
+        assumeTrue(onPath("npm") != null, "no npm on the PATH")
+        val lock =
+            """
+            |{"name": "app", "lockfileVersion": 3, "requires": true, "packages": {
+            |  "": {"name": "app", "dependencies": {"dep": "file:dep"}},
+            |  "dep": {"version": "1.0.0"},
+            |  "node_modules/dep": {"resolved": "dep", "link": true}
+            |}}
+            """.trimMargin()
+        val result = initThenCheck("npm-locked", NPM_CI, *npmProject, "package-lock.json" to lock)
+
+        assertEquals(0, result.exitCode, describe(result))
+    }
+
+    private val npmProject =
+        arrayOf(
+            "package.json" to """{"name": "app", "scripts": {"test": "node test.js"}, "dependencies": {"dep": "file:dep"}}""",
+            "dep/package.json" to """{"name": "dep", "version": "1.0.0", "main": "index.js"}""",
+            "dep/index.js" to "module.exports = 2;\n",
+            "test.js" to "if (require('dep') !== 2) process.exit(1);\n",
+        )
 
     @Test
     fun `the Swift check builds and tests a package inside the sandbox`() {
@@ -81,6 +98,7 @@ class InitCheckSeatbeltTest {
         val result =
             initThenCheck(
                 "swift-package",
+                SWIFT_TEST,
                 "Package.swift" to
                     """
                     |// swift-tools-version:5.9
@@ -98,10 +116,63 @@ class InitCheckSeatbeltTest {
         assertEquals(0, result.exitCode, describe(result))
     }
 
-    /** Writes [files] in a project named [name], runs `loop init --yes` there, then the check it wrote in a fresh workspace. */
+    @Test
+    fun `the Swift check of a package with a remote dependency gets it with git inside the sandbox`() {
+        assumeTrue(onPath("swift") != null, "no swift on the PATH")
+        val kit = root.resolve("Kit").createDirectories()
+        kit
+            .resolve("Sources/Kit")
+            .createDirectories()
+            .resolve("Kit.swift")
+            .writeText("public func one() -> Int { 1 }\n")
+        kit.resolve("Package.swift").writeText(
+            """
+            |// swift-tools-version:5.9
+            |import PackageDescription
+            |let package = Package(
+            |    name: "Kit",
+            |    products: [.library(name: "Kit", targets: ["Kit"])],
+            |    targets: [.target(name: "Kit")]
+            |)
+            """.trimMargin(),
+        )
+        val repo = TestRepo(kit, home)
+        repo.init()
+        repo.git("tag", "1.0.0")
+
+        val result =
+            initThenCheck(
+                "swift-remote",
+                "GIT_CONFIG_GLOBAL=/dev/null $SWIFT_TEST",
+                "Package.swift" to
+                    """
+                    |// swift-tools-version:5.9
+                    |import PackageDescription
+                    |let package = Package(
+                    |    name: "Widgets",
+                    |    dependencies: [.package(url: "file://$kit", from: "1.0.0")],
+                    |    targets: [
+                    |        .target(name: "Widgets", dependencies: [.product(name: "Kit", package: "Kit")]),
+                    |        .testTarget(name: "WidgetsTests", dependencies: ["Widgets"])
+                    |    ]
+                    |)
+                    """.trimMargin(),
+                "Sources/Widgets/Widgets.swift" to "import Kit\npublic func two() -> Int { one() + 1 }\n",
+                "Tests/WidgetsTests/WidgetsTests.swift" to
+                    "import XCTest\nimport Widgets\nfinal class WidgetsTests: XCTestCase { func testTwo() { XCTAssertEqual(two(), 2) } }\n",
+            )
+
+        assertEquals(0, result.exitCode, describe(result))
+    }
+
+    /**
+     * Writes [files] in a project named [name], runs `loop init --yes` there, then the check it wrote, which must be
+     * [command], in a fresh workspace.
+     */
     @OptIn(ExperimentalPathApi::class)
     private fun initThenCheck(
         name: String,
+        command: String,
         vararg files: Pair<String, String>,
     ): CheckResult {
         val project = root.resolve(name).createDirectories()
@@ -125,6 +196,7 @@ class InitCheckSeatbeltTest {
                 .checks
                 .filterIsInstance<CheckConfig.Command>()
                 .single()
+        assertEquals(command, check.run)
         val runner = CoreCheckRunner(sandbox = Result.success(checkNotNull(checkSandboxFor(workflow, host)).getOrThrow()))
         val result = runBlocking { runner.run(CheckConfig.Command(check.run, timeoutMs = TIMEOUT_MS), workspace, env, CheckProcess.CHECK) }
         println("check: ${check.run}\n  ${describe(result)}")
@@ -163,6 +235,9 @@ class InitCheckSeatbeltTest {
     }
 
     private companion object {
+        const val NPM_INSTALL = "npm install --no-package-lock --prefer-offline && npm test"
+        const val NPM_CI = "npm ci --prefer-offline && npm test"
+        const val SWIFT_TEST = "swift test --disable-sandbox"
         const val TIMEOUT_MS = 240_000L
         const val MAX_SHOWN = 2_000
         const val MAX_DENIALS_SHOWN = 20

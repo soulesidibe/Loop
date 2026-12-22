@@ -215,7 +215,7 @@ class InitCommand(
         if (choices.check.command == null) {
             steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
         }
-        if (isMac(host) && (choices.check.setup as? StarterCheck.Swift)?.gitHubPackages == true) {
+        if (isMac(host) && choices.check.setup.gitHubPackages) {
             steps += "The packages of Package.swift come from github.com, which the sandbox blocks. " +
                 "See the comment under sandbox in $WORKFLOW to open it."
         }
@@ -327,8 +327,7 @@ internal sealed class StarterCheck(
     class Swift(
         sandboxed: Boolean,
         remotePackages: Boolean,
-        /** Whether a package comes from github.com, a host `loop init` leaves closed (decided 2026-12-20). */
-        val gitHubPackages: Boolean,
+        override val gitHubPackages: Boolean,
     ) : StarterCheck(
             when {
                 !sandboxed -> "swift test"
@@ -353,6 +352,9 @@ internal sealed class StarterCheck(
 
     /** The check whose sandbox setup the workflow gets: this one, or the tool of a typed command. */
     open val setup: StarterCheck get() = this
+
+    /** Whether the check fetches packages from github.com, a host `loop init` leaves closed (decided 2026-12-20). */
+    open val gitHubPackages: Boolean get() = false
 
     /** Whether a typed [command] runs the tool of this check, so it needs the same sandbox setup. */
     open fun runs(command: String): Boolean = false
@@ -418,13 +420,15 @@ internal class StarterFound(
             git: GitReader,
             remote: String?,
         ): String? {
-            val refs = "refs/remotes/$remote/"
-            return git
-                .run("symbolic-ref", "--quiet", "${refs}HEAD")
-                ?.takeIf { it.startsWith(refs) }
-                ?.removePrefix(refs)
-                ?: listOf("main", "master").firstOrNull { git.run("rev-parse", "--verify", "--quiet", "$refs$it") != null }
-                ?: git.run("symbolic-ref", "--quiet", "--short", "HEAD")
+            val fetched =
+                remote?.let { "refs/remotes/$it/" }?.let { refs ->
+                    git
+                        .run("symbolic-ref", "--quiet", "${refs}HEAD")
+                        ?.takeIf { it.startsWith(refs) }
+                        ?.removePrefix(refs)
+                        ?: listOf("main", "master").firstOrNull { git.run("rev-parse", "--verify", "--quiet", "$refs$it") != null }
+                }
+            return fetched ?: git.run("symbolic-ref", "--quiet", "--short", "HEAD")
         }
 
         /** `origin`, else the first remote, or null. */
@@ -465,6 +469,7 @@ internal class StarterFound(
             }
         }
 
+        /** The check of the tool `packageManager` names, else of the lock file found, since another tool may have left one. */
         private fun nodeCheckOf(
             folder: Path,
             names: Set<String>,
@@ -473,13 +478,19 @@ internal class StarterFound(
                 runCatching { Json.parseToJsonElement(folder.resolve("package.json").readText()) as? JsonObject }.getOrNull()
             val manager = json?.text("packageManager").orEmpty()
             val script = (json?.get("scripts") as? JsonObject)?.text("test").orEmpty()
-            return when {
-                "pnpm-lock.yaml" in names || manager.startsWith("pnpm@") ->
-                    StarterCheck.OtherNode("pnpm install --frozen-lockfile && pnpm test")
-                "yarn.lock" in names || manager.startsWith("yarn@") ->
+            val tool =
+                manager.substringBefore('@').takeIf { it in NODE_TOOLS }
+                    ?: when {
+                        "pnpm-lock.yaml" in names -> "pnpm"
+                        "yarn.lock" in names -> "yarn"
+                        else -> "npm"
+                    }
+            return when (tool) {
+                "pnpm" -> StarterCheck.OtherNode("pnpm install --frozen-lockfile && pnpm test")
+                "yarn" ->
                     // Yarn 1 has another flag than the later versions, whose settings are in .yarnrc.yml.
                     StarterCheck.OtherNode(
-                        if (".yarnrc.yml" in names || (manager.isNotEmpty() && !manager.startsWith("yarn@1."))) {
+                        if (".yarnrc.yml" in names || (manager.startsWith("yarn@") && !manager.startsWith("yarn@1."))) {
                             "yarn install --immutable && yarn test"
                         } else {
                             "yarn install --frozen-lockfile && yarn test"
@@ -499,20 +510,57 @@ internal class StarterFound(
             folder: Path,
             mac: Boolean,
         ): StarterCheck {
-            val manifest = runCatching { folder.resolve("Package.swift").readText() }.getOrDefault("")
+            val manifest = withoutComments(runCatching { folder.resolve("Package.swift").readText() }.getOrDefault(""))
+            val remote = REMOTE_PACKAGE.containsMatchIn(manifest)
             return StarterCheck.Swift(
                 sandboxed = mac,
-                remotePackages = REMOTE_PACKAGE.containsMatchIn(manifest),
-                gitHubPackages = "github.com" in manifest,
+                remotePackages = remote,
+                gitHubPackages = remote && GITHUB_HOST.containsMatchIn(manifest),
             )
         }
+
+        /** [swift] without its comments, whose blocks nest. A `//` or a block opened in a string, as in a URL, is none. */
+        private fun withoutComments(swift: String): String =
+            buildString {
+                var depth = 0
+                var at = 0
+                while (at < swift.length) {
+                    val string = if (depth == 0) SWIFT_STRING.matchAt(swift, at)?.value else null
+                    when {
+                        string != null -> {
+                            append(string)
+                            at += string.length
+                        }
+                        swift.startsWith("/*", at) -> {
+                            depth++
+                            at += 2
+                        }
+                        depth > 0 && swift.startsWith("*/", at) -> {
+                            depth--
+                            at += 2
+                            append(' ')
+                        }
+                        depth > 0 -> at++
+                        swift.startsWith("//", at) -> at = swift.indexOf('\n', at).takeIf { it >= 0 } ?: swift.length
+                        else -> append(swift[at++])
+                    }
+                }
+            }
+
+        private val NODE_TOOLS = setOf("npm", "pnpm", "yarn")
 
         private val NPM_LOCKS = setOf("package-lock.json", "npm-shrinkwrap.json")
 
         /** The text of the `test` script `npm init` writes, which always fails. */
         private const val NO_TEST = "Error: no test specified"
 
-        private val REMOTE_PACKAGE = Regex("""\burl\s*:\s*"""")
+        /** The `url:` of a package, a literal or not. */
+        private val REMOTE_PACKAGE = Regex("""\burl\s*:""")
+
+        private val GITHUB_HOST = Regex("""(?<![\w.-])github\.com[/:]""")
+
+        /** A Swift string, of several lines or of one, with its escapes. */
+        private val SWIFT_STRING = Regex(""""{3}(?:\\[\s\S]|(?!"{3})[^\\])*+"{3}|"(?:\\.|[^"\\\n])*+"""")
 
         private val GRADLE_FILES = setOf("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
     }
@@ -824,7 +872,7 @@ internal class StarterWorkflow(
                 else -> emptyList()
             }
         lines += "  # The hosts the sandboxed processes reach, beside the model API of the runner. Add the registries your build uses."
-        if ((choices.check.setup as? StarterCheck.Swift)?.gitHubPackages == true) {
+        if (choices.check.setup.gitHubPackages) {
             lines += "  # The packages of Package.swift come from github.com, which stays closed: through it an agent could reach"
             lines += "  # any repository there. To let the builds fetch them, turn the next line into a setting."
             lines += "  # network: { allow: [github.com:443] }"
@@ -905,25 +953,22 @@ internal class StarterWorkflow(
         val check =
             when (val c = choices.check) {
                 StarterCheck.Xcode ->
-                    "        # Set the check command, such as\n" +
-                        "        # xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'\n" +
-                        "        # Until then this check fails, so a first run never passes by accident.\n" +
-                        "        - { type: command, run: \"$PLACEHOLDER\" }\n"
-                StarterCheck.Unknown ->
-                    "        # Set the check command, the one that builds and tests this project.\n" +
-                        "        # Until then this check fails, so a first run never passes by accident.\n" +
-                        "        - { type: command, run: \"$PLACEHOLDER\" }\n"
+                    placeholder(
+                        "Set the check command, such as",
+                        "xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'",
+                    )
+                StarterCheck.Unknown -> placeholder("Set the check command, the one that builds and tests this project.")
                 is StarterCheck.OtherNode ->
-                    "        # Set the check command, such as\n" +
-                        "        # ${c.example}\n" +
-                        "        # Under the sandbox, also give its cache a folder of its own in sandbox.env and sandbox.writable.\n" +
-                        "        # Until then this check fails, so a first run never passes by accident.\n" +
-                        "        - { type: command, run: \"$PLACEHOLDER\" }\n"
+                    placeholder(
+                        "Set the check command, such as",
+                        c.example,
+                        "Under the sandbox, also give its cache a folder of its own in sandbox.env and sandbox.writable.",
+                    )
                 is StarterCheck.Npm if c.command == null ->
-                    "        # package.json has no test script, so npm test would always fail. Add one, then set the check command:\n" +
-                        "        # ${c.withTest}\n" +
-                        "        # Until then this check fails, so a first run never passes by accident.\n" +
-                        "        - { type: command, run: \"$PLACEHOLDER\" }\n"
+                    placeholder(
+                        "package.json has no test script, so npm test would always fail. Add one, then set the check command:",
+                        c.withTest,
+                    )
                 StarterCheck.Android ->
                     "        # The unit tests of the debug variant. ./gradlew build also runs lint, which can fail on code\n" +
                         "        # an issue does not touch.\n" +
@@ -954,6 +999,11 @@ internal class StarterWorkflow(
             "      policy: human\n" +
             pullRequest
     }
+
+    /** The check that fails until the user sets the command, under [comment], the lines that say how. */
+    private fun placeholder(vararg comment: String): String =
+        (comment.toList() + "Until then this check fails, so a first run never passes by accident.")
+            .joinToString("") { "        # $it\n" } + "        - { type: command, run: \"$PLACEHOLDER\" }\n"
 
     private fun prompt(): String {
         val check =
