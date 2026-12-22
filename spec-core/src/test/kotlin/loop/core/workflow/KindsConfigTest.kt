@@ -454,7 +454,7 @@ class KindsConfigTest {
                 files = listOf("tests/**/*.py"),
                 test = """^\s*def (test_\w+)""",
                 skip = """@pytest\.mark\.skip""",
-                lineComment = "#",
+                lineComments = listOf(LineComment("#")),
             )
         val kotlin = TestLanguage(name = "kotlin", files = listOf("**/*Spec.kt"), assertion = "shouldBe", blockComment = "/*" to "*/")
         val guards = GuardsConfig(emptyList(), "main", DenyGuard.entries, listOf(kotlin, TestLanguage.SWIFT, python))
@@ -486,6 +486,10 @@ class KindsConfigTest {
             TestLanguage.BUILT_IN + listOf(NamedTestLanguages.PYTHON, NamedTestLanguages.JAVA, NamedTestLanguages.JAVASCRIPT),
             languages("        languages: [python, Java, javascript]\n"),
         )
+        assertEquals(
+            TestLanguage.BUILT_IN + listOf(NamedTestLanguages.GO, NamedTestLanguages.RUST, NamedTestLanguages.PHP),
+            languages("        languages: [go, rust, PHP]\n"),
+        )
         assertEquals(TestLanguage.BUILT_IN + NamedTestLanguages.JAVASCRIPT, languages("        languages: [kotlin, javascript]\n"))
         // A map stays the user's own language, whatever its name.
         val own = TestLanguage(name = "java", files = listOf("checks/**/*.java"), test = "check")
@@ -512,7 +516,7 @@ class KindsConfigTest {
         assertEquals("$languages must be a list", guards("{ deny: [added_skips], languages: python }"))
         assertEquals("$languages[0] must be a name or a map", guards("{ deny: [added_skips], languages: [[python]] }"))
         assertEquals(
-            "$languages[0] \"cobol\" is not a language Loop knows, use one of kotlin, swift, java, javascript, python, " +
+            "$languages[0] \"cobol\" is not a language Loop knows, use one of kotlin, swift, java, javascript, python, go, rust, php, " +
                 "where javascript reads TypeScript too, or describe it in a map",
             guards("{ deny: [added_skips], languages: [cobol] }"),
         )

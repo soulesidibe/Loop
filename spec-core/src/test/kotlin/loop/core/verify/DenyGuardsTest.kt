@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import loop.core.workflow.DenyGuard
+import loop.core.workflow.LineComment
 import loop.core.workflow.TestLanguage
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -270,7 +271,7 @@ class DenyGuardsTest {
                 files = listOf("tests/**/*.py"),
                 test = """^\s*def (test_\w+)""",
                 skip = """@pytest\.mark\.skip""",
-                lineComment = "#",
+                lineComments = listOf(LineComment("#")),
             )
         val old = "def test_adds():\n    assert add(2, 2) == 4\n\ndef test_subtracts():\n    assert sub(4, 2) == 2\n"
         val new = "@pytest.mark.skip\ndef test_adds():\n    pass\n\n# def test_subtracts():\n#     assert sub(4, 2) == 2\n"

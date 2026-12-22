@@ -225,7 +225,6 @@ object DenyGuards {
          * block comment that starts a line, up to the line that closes it.
          */
         fun code(text: String): List<String> {
-            val line = language.lineComment
             val block = language.blockComment
             var inBlock = false
             return text.lines().map { raw ->
@@ -241,7 +240,7 @@ object DenyGuards {
                             raw.substring(end + block.second.length)
                         }
                     }
-                    line != null && trimmed.startsWith(line) -> ""
+                    language.lineComments.any { it.opens(trimmed) } -> ""
                     block != null && trimmed.startsWith(block.first) -> {
                         val rest = trimmed.substring(block.first.length)
                         val end = rest.indexOf(block.second)

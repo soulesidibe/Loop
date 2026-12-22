@@ -551,12 +551,23 @@ enum class DenyGuard(
     }
 }
 
+/** A line that starts with [start], white space aside, is a comment, unless it starts with [except]. */
+data class LineComment(
+    val start: String,
+    val except: String? = null,
+) {
+    fun opens(line: String): Boolean = line.startsWith(start) && (except == null || !line.startsWith(except))
+}
+
 /**
  * How the deny guards read the tests of one language (m2-13): its test [files] as anchored globs, like
  * `guards.protect`, and the Java regular expressions, `^` and `$` matching at each line, that find a [test]
  * (group 1, when the pattern has one, is the test's name), a [skip] and an [assertion]. A null pattern turns off
- * the guards that need it. Lines that start with [lineComment], and [blockComment] spans that start a line, are
+ * the guards that need it. Lines that one of [lineComments] opens, and [blockComment] spans that start a line, are
  * left out first, so commenting out a test or an assertion counts as removing it.
+ *
+ * [testFiles] are the globs of the files that hold nothing but tests, whose lines `diff_size` and the merge risk facts
+ * leave out. They are [files], unless the language keeps tests inside its source files, which must still count.
  */
 data class TestLanguage(
     val name: String,
@@ -564,8 +575,9 @@ data class TestLanguage(
     val test: String? = null,
     val skip: String? = null,
     val assertion: String? = null,
-    val lineComment: String? = null,
+    val lineComments: List<LineComment> = emptyList(),
     val blockComment: Pair<String, String>? = null,
+    val testFiles: List<String> = files,
 ) {
     companion object {
         /**
@@ -586,7 +598,7 @@ data class TestLanguage(
                         """fun\s+(`[^`\n]+`|\w+)""",
                 skip = """@(?:[\w.]+\.)?(?:Disabled\w*|Ignore)\b""",
                 assertion = """\b(?:assert\w*|fail|(?:co)?verify\w*)\s*+(?:<(?:[^<>\n]++|<[^<>\n]*+>)*+>\s*+)?+[({]|\bshould[A-Z]\w*+""",
-                lineComment = "//",
+                lineComments = listOf(LineComment("//")),
                 blockComment = "/*" to "*/",
             )
 
@@ -600,7 +612,7 @@ data class TestLanguage(
                         """open|nonisolated|mutating)\s++)*+func\s+(\w+)|\bfunc\s+(test\w*+)\s*+\(""",
                 skip = """\bXCTSkip\w*\b|@(?:Test|Suite)\s*\([^\n]*\.disabled\b""",
                 assertion = """\bXCT(?:Assert\w*|Fail|Unwrap)\s*\(|#expect\b|#require\b""",
-                lineComment = "//",
+                lineComments = listOf(LineComment("//")),
                 blockComment = "/*" to "*/",
             )
 

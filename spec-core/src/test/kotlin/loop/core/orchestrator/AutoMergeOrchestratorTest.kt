@@ -64,16 +64,19 @@ import loop.core.workflow.ContextConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.DenyGuard
+import loop.core.workflow.GuardsConfig
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
 import loop.core.workflow.MergeConfig
+import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
 import loop.core.workflow.PullRequestConfig
 import loop.core.workflow.RiskConfig
 import loop.core.workflow.RunnerSettings
+import loop.core.workflow.TestLanguage
 import loop.core.workflow.TokenCounters
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
@@ -171,6 +174,7 @@ class AutoMergeOrchestratorTest {
         merge: MergeConfig = MergeConfig(MergeMethod.Merge, CiMode.None),
         context: ContextConfig = ContextConfig(),
         comments: ChannelConfig = ChannelConfig(),
+        guards: GuardsConfig? = null,
     ): WorkflowFile =
         WorkflowFile(
             config =
@@ -183,6 +187,7 @@ class AutoMergeOrchestratorTest {
                         KindsConfig(
                             KindConfig(
                                 checks,
+                                guards = guards,
                                 holdout = holdout,
                                 delivery =
                                     DeliveryConfig(
@@ -1489,6 +1494,24 @@ class AutoMergeOrchestratorTest {
                 reviewer.requests.single().prompt,
                 "Files changed: 4, lines changed: 122, 1 of them outside tests and docs (limit 10).",
             )
+        }
+
+    @Test
+    fun `condition diff_size counts a Rust source file, which the guards read for its unit tests, and not a Rust test file`() =
+        runTest {
+            val many = (1..60).joinToString("") { "line $it\n" }
+            val guards = GuardsConfig(emptyList(), languages = TestLanguage.BUILT_IN + NamedTestLanguages.RUST)
+            val run =
+                autoMerge(
+                    workflow(autoMerge = AutoMergeConfig(enabled = true, maxDiffLines = 10), guards = guards),
+                    worktree = {
+                        verifiedWorktree()
+                        commit(workspace, "src/calc.rs", many)
+                        commit(workspace, "tests/api.rs", many)
+                    },
+                )
+
+            assertFellBack(run, "diff_size", "the diff changes 61 lines outside tests and docs, over the limit of 10, 122 lines in all")
         }
 
     @Test

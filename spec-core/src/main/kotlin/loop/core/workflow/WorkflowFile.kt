@@ -1083,7 +1083,7 @@ class WorkflowLoader(
             test = patterns[0],
             skip = patterns[1],
             assertion = patterns[2],
-            lineComment = lineComment,
+            lineComments = listOfNotNull(lineComment?.let { LineComment(it) }),
             blockComment = blockComment,
         )
     }
