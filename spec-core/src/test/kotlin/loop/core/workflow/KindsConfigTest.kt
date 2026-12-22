@@ -454,7 +454,7 @@ class KindsConfigTest {
                 files = listOf("tests/**/*.py"),
                 test = """^\s*def (test_\w+)""",
                 skip = """@pytest\.mark\.skip""",
-                lineComment = "#",
+                lineComments = listOf(LineComment("#")),
             )
         val kotlin = TestLanguage(name = "kotlin", files = listOf("**/*Spec.kt"), assertion = "shouldBe", blockComment = "/*" to "*/")
         val guards = GuardsConfig(emptyList(), "main", DenyGuard.entries, listOf(kotlin, TestLanguage.SWIFT, python))

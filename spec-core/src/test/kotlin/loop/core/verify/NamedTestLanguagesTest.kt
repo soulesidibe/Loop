@@ -550,6 +550,7 @@ class NamedTestLanguagesTest {
             "Skip(\"later\")",
             "It(\"adds\", Pending, func() {",
             "Describe(\"calc\", Label(\"a\"), Focus, func() {",
+            "Entry(\"two\", Row{1, 2}, Pending),",
         )
         go.assertNoSkips(
             "func TestSkip(t *testing.T) {",
@@ -557,6 +558,8 @@ class NamedTestLanguagesTest {
             "it.Skip()",
             "if got.Skipped() {",
             "state := Pending",
+            "It(\"keeps Pending, Focus and more\", func() {",
+            "It(\"adds\", func() {}) // not Skipped, Pending",
             "// t.Skip()",
         )
         go.assertAssertions(
@@ -690,6 +693,9 @@ class NamedTestLanguagesTest {
             "#[cfg_attr(target_os = \"macos\", ignore = \"later\")]",
             "#[test_case(1 => ignore)]",
             "#[test_case(1 => ignore[\"later\"] 2)]",
+            "#[test_case(vec![1], \"a ] b\" => ignore)]",
+            "#[cfg_attr(feature = \"a ] b\", ignore)]",
+            "#[cfg_attr(test, case([1]), ignore)]",
             "#[cfg(any())]",
             "#![cfg(any())]",
             "#[cfg(false)]",
@@ -701,6 +707,10 @@ class NamedTestLanguagesTest {
             "let ignore = true;",
             "fn ignore() {}",
             "#[error(\"cannot ignore this\")]",
+            "#[cfg_attr(test, allow(unused))] // ignore",
+            "#[cfg_attr(test, allow(unused))] fn ignore() {}",
+            "#[cfg_attr(test, doc = \"ignore\")]",
+            "#[test_case(1 => 2)] // 1 => ignore",
             "// #[ignore]",
         )
         rust.assertAssertions(
@@ -762,6 +772,15 @@ class NamedTestLanguagesTest {
             |    # a comment
             |    function subtracts() {}
             |
+            |    #[Test, DataProvider('rows')]
+            |    public function first(): void {}
+            |
+            |    #[Group('a, b'), \PHPUnit\Framework\Attributes\Test, DataProvider('rows')]
+            |    public function middle(): void {}
+            |
+            |    #[TestDox('Test, a row'), Group('Test')]
+            |    public function notOne(): void {}
+            |
             |    #[Test] public function testOnce() {}
             |
             |    /** @test */
@@ -788,6 +807,8 @@ class NamedTestLanguagesTest {
                 "multiplies",
                 "rounds",
                 "subtracts",
+                "first",
+                "middle",
                 "testOnce",
                 "it_negates",
                 "adds up",
@@ -816,6 +837,8 @@ class NamedTestLanguagesTest {
             "self::markTestIncomplete();",
             "#[RequiresPhp('>= 9')]",
             "#[RequiresOperatingSystem('Linux')]",
+            "#[Test, RequiresPhp('>= 9')]",
+            "#[Group('a'), \\PHPUnit\\Framework\\Attributes\\RequiresPhp('>= 9'), Test]",
             "})->skip();",
             "})->skip('later');",
             "it('adds', function () {})->skip(fn () => true);",
@@ -828,6 +851,7 @@ class NamedTestLanguagesTest {
         php.assertNoSkips(
             "User::query()->skip(10)->take(5)->get();",
             "\$rows->skip(\$offset);",
+            "#[TestDox('a, RequiresPhp')]",
             "\$rows->only('name');",
             "\$request->only(['name']);",
             "public function testSkipsTheHeader(): void",
@@ -910,6 +934,10 @@ class NamedTestLanguagesTest {
                 "#[case(".repeat(4_000),
                 "#[" + "a::".repeat(8_000) + "test]",
                 "#[cfg_attr(" + "a, ".repeat(1_300) + "ignore)]",
+                "#[cfg_attr(".repeat(370),
+                "#[test_case(" + "[1], ".repeat(800) + "=> ignore)]",
+                "#[" + "a\\\\".repeat(5_000) + "Test]",
+                "It(".repeat(1_300),
                 "#[" + "A('b'), ".repeat(2_000) + "Test]\nfunction a() {}",
                 "#[Test]\n" + "#[A]\n".repeat(4_000) + "function a() {}",
                 "public ".repeat(4_000) + "function testA(",
