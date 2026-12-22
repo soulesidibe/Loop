@@ -204,7 +204,8 @@ class Verification(
         prepared = true
         // bl-32: no command of the criteria runs, so their gate has nothing to refuse.
         if (diffPolicyOnly) return
-        val commands = criteria?.commands ?: return
+        val criteria = criteria ?: return
+        val commands = criteria.commands
         // m5-00: the declaration of the issue's own tracker and of the adapter that read it, never a kind name, and the
         // author of the issue as read.
         acceptanceCommandsUntrusted(workflow.trackers, issueId, host.liveTrackers(workflow), blockedReason)?.let {
@@ -214,7 +215,7 @@ class Verification(
         val digest = AcceptanceCriteria.digest(commands)
         val found: Result<FrozenCommands?> =
             if (freezes) {
-                host.freezeAcceptanceCommands(issueId, identifier, commands, digest, record)
+                host.freezeAcceptanceCommands(issueId, identifier, criteria, digest, record)
             } else {
                 host.frozenAcceptanceCommands(issueId)
             }
@@ -482,6 +483,7 @@ class Verification(
                 Verdict.CHECKS to ran.toString(),
                 Verdict.EVIDENCE to references.joinToString(",").ifEmpty { null },
                 Verdict.REASON to (unverified ?: AttemptAudit.REASON.takeIf { auditRefutes }),
+                Verdict.CRITERIA to read?.size?.toString(),
                 Verdict.JUDGMENT_CALLS to judgmentCalls.size.takeIf { it > 0 }?.toString(),
                 Verdict.UNCOMMITTED to uncommitted?.let { (it.changed.size + it.untracked.size).toString() },
                 Verdict.DELIVERABLE to listedFiles?.size?.toString(),

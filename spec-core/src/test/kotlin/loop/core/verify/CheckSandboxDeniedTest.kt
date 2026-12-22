@@ -126,10 +126,11 @@ class CheckSandboxDeniedTest {
         override suspend fun freezeAcceptanceCommands(
             issueId: String,
             identifier: String,
-            commands: List<String>,
+            criteria: List<AcceptanceCriterion>,
             digest: String,
             record: suspend (EventDefinition, Map<String, String>) -> Unit,
-        ): Result<FrozenCommands> = Result.success(FrozenCommands(projectId, issueId, identifier, digest, commands.size, FIXED_NOW))
+        ): Result<FrozenCommands> =
+            Result.success(FrozenCommands(projectId, issueId, identifier, digest, criteria.commands.size, FIXED_NOW))
 
         override suspend fun fetchBase(workflow: WorkflowFile): Result<String> = Result.failure(IllegalStateException("no base"))
 

@@ -313,17 +313,32 @@ data class DeliveryConfig(
 }
 
 /**
+ * `delivery.auto_merge.judgment_calls`: what an acceptance criterion with no command, which no check can prove, does to an
+ * auto merge.
+ */
+enum class JudgmentCallsMode(
+    val wire: String,
+) {
+    /** The result waits for a human. Needs the `acceptance_commands` check, the only one that reads the criteria. */
+    Wait("wait"),
+
+    /** It stops nothing, the default: only the merge risk reviewer compares the criterion with the change. */
+    Allow("allow"),
+}
+
+/**
  * `delivery.auto_merge` (m2-28, story 100): [enabled] is the opt in every `policy: auto` on a `code` kind needs. With
  * `pull_request.merge`, an auto merge also needs a diff that touches none of the [protectedPaths], globs anchored at
  * the workspace root like `guards.protect`, the `extra_protected_paths` of the workflow included, and changes at most
  * [maxDiffLines] lines, added plus deleted, in files that are neither a test (the guards' language globs) nor a doc,
- * one of the [docPaths] (bl-96).
+ * one of the [docPaths] (bl-96). [judgmentCalls] says whether an acceptance criterion with no command stops it.
  */
 data class AutoMergeConfig(
     val enabled: Boolean = false,
     val protectedPaths: List<String> = DEFAULT_PROTECTED_PATHS,
     val maxDiffLines: Int = DEFAULT_MAX_DIFF_LINES,
     val docPaths: List<String> = DEFAULT_DOC_PATHS,
+    val judgmentCalls: JudgmentCallsMode = JudgmentCallsMode.Allow,
 ) {
     companion object {
         /**

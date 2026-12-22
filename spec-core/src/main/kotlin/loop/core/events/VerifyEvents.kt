@@ -97,6 +97,12 @@ object Verdict : EventDefinition("verdict") {
     /** m2-09: the acceptance criteria with no command, never passed. */
     const val JUDGMENT_CALLS = "judgment_calls"
 
+    /**
+     * How many acceptance criteria the verification read, with and without a command; absent when it read none, as without
+     * `acceptance_commands`.
+     */
+    const val CRITERIA = AcceptanceCommands.CRITERIA
+
     /** m2-25: the files a pull request would not carry. */
     const val UNCOMMITTED = "uncommitted"
 
@@ -126,6 +132,7 @@ object Verdict : EventDefinition("verdict") {
         add(FINGERPRINT, data[FINGERPRINT])
         word("$EVIDENCE=${saved(data)}")
         add(REASON, data[REASON])
+        add(CRITERIA, data[CRITERIA])
         add(JUDGMENT_CALLS, data[JUDGMENT_CALLS])
         add(UNCOMMITTED, data[UNCOMMITTED])
         add(DELIVERABLE, data[DELIVERABLE])
@@ -201,6 +208,9 @@ object JudgmentCalls : EventDefinition("judgment_calls") {
 object AcceptanceCommands {
     const val COUNT = "count"
     const val FROZEN = "frozen"
+
+    /** How many acceptance criteria the issue had, with and without a command, so one deleted later is noticed. */
+    const val CRITERIA = "criteria"
     const val JUDGMENT_CALLS = "judgment_calls"
 }
 
@@ -208,12 +218,15 @@ object AcceptanceCommands {
 object AcceptanceCommandsFrozen : EventDefinition("acceptance_commands_frozen") {
     override val trace = TraceShow.TIMELINE
     override val human = HumanShow.ISSUE
-    override val sample = mapOf(AcceptanceCommands.COUNT to "3")
+    override val sample = mapOf(AcceptanceCommands.COUNT to "3", AcceptanceCommands.CRITERIA to "4")
 
     override fun traceDetails(
         event: RecordedEvent,
         context: TraceContext,
-    ) = traceDetails(context) { add(AcceptanceCommands.COUNT, event.data[AcceptanceCommands.COUNT]) }
+    ) = traceDetails(context) {
+        add(AcceptanceCommands.COUNT, event.data[AcceptanceCommands.COUNT])
+        add(AcceptanceCommands.CRITERIA, event.data[AcceptanceCommands.CRITERIA])
+    }
 
     override fun humanSentence(
         data: Map<String, String>,

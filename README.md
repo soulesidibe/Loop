@@ -102,7 +102,7 @@ On Linux, or with the `command` runner, `sandbox.kind: none` runs agents with yo
 When the agent hands off, Loop runs the checks of the issue's kind itself. You set them under `kinds:` in `WORKFLOW.md`, and without this key Loop runs no checks. The agent never chooses the checks or runs them for Loop. A command check can run tests that the agent edited. The diff policy below can catch some of these edits.
 
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
-- **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. A judgment call does not stop an auto merge.
+- **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. By default, a judgment call does not stop an auto merge. With `delivery.auto_merge.judgment_calls: wait`, the result waits for your approval.
 - **The diff policy** refutes a change to a protected path. Its test guards refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`: `java`, `javascript` (TypeScript included), `python`, `go`, `rust` or `php`. For any other language, you write the patterns. The test guards read text patterns, so they can miss some changes.
 - **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
 

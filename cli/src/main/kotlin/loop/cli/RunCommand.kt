@@ -630,6 +630,7 @@ class RunCommand(
                     deliveryFor = DeliveryExecutors(host.rawEnv, gitHub = gitHub)::of,
                     // m2-28: the auto merge gate reads the delivered attempt's events, and its reviewer is read only.
                     attemptEvents = { attempt -> store.eventsForAttempt(attempt).map { events -> events.map { it.event } } },
+                    issueEvents = { issue -> store.eventsForIssue(projectId, issue).map { events -> events.map { it.event } } },
                     // m5-19: in the sandbox, the reviewer's denials are recorded as events of the attempt it reviews.
                     // op-03: the comment reader of a result waiting for approval.
                     commentReaderFor = readOnlyReviewer,

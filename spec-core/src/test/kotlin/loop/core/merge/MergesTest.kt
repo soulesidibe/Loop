@@ -482,6 +482,8 @@ class MergesTest {
                 AutoMergeGate(
                     git = git,
                     attemptEvents = { Result.success(listOf(verdict)) },
+                    issueEvents = { Result.success(emptyList()) },
+                    evidenceText = { Result.failure(IllegalStateException("no evidence")) },
                     reviewerFor = { reviewerOf },
                     attemptLedger = ledger,
                     budgetPassed = { _, _ -> null },

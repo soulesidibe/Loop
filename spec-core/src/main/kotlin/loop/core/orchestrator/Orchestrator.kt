@@ -195,10 +195,12 @@ import loop.core.trackers.NamespacedId
 import loop.core.trackers.TrackerPoll
 import loop.core.trackers.TrackerSlots
 import loop.core.verify.AcceptanceCriteria
+import loop.core.verify.AcceptanceCriterion
 import loop.core.verify.CheckRunner
 import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
 import loop.core.verify.DiffEntry
+import loop.core.verify.EvidenceFiles
 import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
 import loop.core.verify.GitSandbox
@@ -481,6 +483,13 @@ class Orchestrator(
     private val attemptEvents: suspend (AttemptId) -> Result<List<RecordedEvent>> = {
         Result.failure(IllegalStateException("this Loop cannot read the events of an attempt"))
     },
+    /**
+     * Every event of an issue, read by the auto merge gate under `judgment_calls: wait` for the number of acceptance
+     * criteria at the first dispatch. The default cannot read them, which fails the condition.
+     */
+    private val issueEvents: suspend (String) -> Result<List<RecordedEvent>> = {
+        Result.failure(IllegalStateException("this Loop cannot read the events of an issue"))
+    },
     /** The read only reviewer of the merge risk assessment (m2-28); null when this host has none, which falls back. */
     private val riskReviewerFor: (WorkflowFile) -> RiskReviewer? = { null },
     /**
@@ -589,6 +598,8 @@ class Orchestrator(
                 AutoMergeGate(
                     git = git,
                     attemptEvents = attemptEvents,
+                    issueEvents = issueEvents,
+                    evidenceText = { name -> EvidenceFiles(loopHome, redactor).read(projectId, name) },
                     reviewerFor = riskReviewerFor,
                     attemptLedger = attemptLedger,
                     budgetPassed = ReviewerBudget(spendReading)::passed,
@@ -1027,10 +1038,10 @@ class Orchestrator(
             override suspend fun freezeAcceptanceCommands(
                 issueId: String,
                 identifier: String,
-                commands: List<String>,
+                criteria: List<AcceptanceCriterion>,
                 digest: String,
                 record: suspend (EventDefinition, Map<String, String>) -> Unit,
-            ): Result<FrozenCommands> = this@Orchestrator.freezeAcceptanceCommands(issueId, identifier, commands, digest, record)
+            ): Result<FrozenCommands> = this@Orchestrator.freezeAcceptanceCommands(issueId, identifier, criteria, digest, record)
 
             override suspend fun fetchBase(workflow: WorkflowFile): Result<String> = deliveryStep { executorFor(workflow).fetchBase() }
 
@@ -3969,8 +3980,8 @@ class Orchestrator(
         private suspend fun freezeAtDispatch() {
             if (!declaresAcceptanceCommands(kind?.config)) return
             if (acceptanceCommandsUntrusted(workflow.trackers, issue.id, liveTrackers) != null) return
-            val commands = AcceptanceCriteria.of(issue.description).commands
-            freezeAcceptanceCommands(issue.id, issue.identifier, commands) { definition, data -> record(definition, data = data) }
+            val criteria = AcceptanceCriteria.of(issue.description)
+            freezeAcceptanceCommands(issue.id, issue.identifier, criteria) { definition, data -> record(definition, data = data) }
                 .onFailure { error ->
                     val reason = redactor.redact("cannot freeze the acceptance commands: ${error.describe()}").take(REASON_MAX)
                     log.log(LogLevel.WARN, ACCEPTANCE_COMMANDS, LogOutcome.FAILED, logContext(), reason = reason)
@@ -5330,17 +5341,18 @@ class Orchestrator(
             .any { it is CheckConfig.AcceptanceCommands }
 
     /**
-     * Freezes [commands], the acceptance command list of [issueId], when the issue has none yet (m2-09), recording
-     * `acceptance_commands_frozen` with their count when this call wrote it. Returns the list in the store, the
-     * one frozen at the first dispatch, or why the store could not give it.
+     * Freezes the commands of [criteria], the acceptance command list of [issueId], when the issue has none yet (m2-09),
+     * recording `acceptance_commands_frozen` with their count and the count of every criterion when this call wrote it.
+     * Returns the list in the store, the one frozen at the first dispatch, or why the store could not give it.
      */
     private suspend fun freezeAcceptanceCommands(
         issueId: String,
         identifier: String,
-        commands: List<String>,
-        digest: String = AcceptanceCriteria.digest(commands),
+        criteria: List<AcceptanceCriterion>,
+        digest: String = AcceptanceCriteria.digest(criteria.commands),
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
     ): Result<FrozenCommands> {
+        val commands = criteria.commands
         val freeze =
             try {
                 frozenCommands.freeze(FrozenCommands(projectId, issueId, identifier, digest, commands.size, clock.now()))
@@ -5350,7 +5362,15 @@ class Orchestrator(
                 Result.failure(e)
             }
         return freeze.map { found ->
-            if (found.written) record(AcceptanceCommandsFrozen, mapOf(AcceptanceCommands.COUNT to commands.size.toString()))
+            if (found.written) {
+                record(
+                    AcceptanceCommandsFrozen,
+                    mapOf(
+                        AcceptanceCommands.COUNT to commands.size.toString(),
+                        AcceptanceCommands.CRITERIA to criteria.size.toString(),
+                    ),
+                )
+            }
             found.stored
         }
     }
