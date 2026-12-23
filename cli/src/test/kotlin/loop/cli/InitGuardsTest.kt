@@ -190,6 +190,17 @@ internal class InitGuardsTest : InitCommandFixture() {
     }
 
     @Test
+    fun `a default branch that the remote no longer has is not the base of the guards`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+
+        init("--yes")
+
+        assertEquals("main", code().guards?.base)
+    }
+
+    @Test
     fun `on a detached HEAD the guards take the local main`() {
         gitRepository()
         repo.git("checkout", "--quiet", "--detach")

@@ -392,18 +392,19 @@ internal class StarterFound(
 
         /**
          * The name that git resolves here for the [fetched] default branch of [remote]: its own, or its fetched copy when
-         * only that one exists, since the user never checked it out. With nothing fetched, the local `main` or `master`,
-         * since a feature branch may be checked out, or null.
+         * only that one exists, since the user never checked it out. With neither, as when nothing was fetched or the
+         * remote renamed its branch, the local `main` or `master`, since a feature branch may be checked out, or null.
          */
         private fun guardsBaseOf(
             git: GitReader,
             remote: String?,
             fetched: String?,
-        ): String? {
-            if (fetched == null) return MAIN_BRANCHES.firstOrNull { git.exists("refs/heads/$it") }
-            val copy = "$remote/$fetched"
-            return if (!git.exists("refs/heads/$fetched") && git.exists("refs/remotes/$copy")) copy else fetched
-        }
+        ): String? =
+            when {
+                fetched != null && git.exists("refs/heads/$fetched") -> fetched
+                fetched != null && git.exists("refs/remotes/$remote/$fetched") -> "$remote/$fetched"
+                else -> MAIN_BRANCHES.firstOrNull { git.exists("refs/heads/$it") }
+            }
 
         /**
          * The default branch of [remote] as the last clone or `git remote set-head` recorded it, else its fetched `main`
