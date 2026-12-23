@@ -80,6 +80,10 @@ internal class GoProjectTest : InitCommandFixture() {
             "replace example.com/kit => ../kit\n",
             "replace (\n\texample.com/kit v1.0.0 => ../kit // local\n)\n",
             "replace example.com/kit => /opt/kit\n",
+            "replace example.com/kit => `../kit`\n",
+            "replace example.com/kit => \"../kit\"\n",
+            "replace example.com/kit => ./../kit\n",
+            "replace example.com/kit => ./kit/../../kit\n",
         ).forEach { replace ->
             goMod(replace)
 
@@ -96,6 +100,7 @@ internal class GoProjectTest : InitCommandFixture() {
     fun `a module replaced by a folder of the repository or another module keeps the check`() {
         listOf(
             "replace example.com/kit => ./kit\n",
+            "replace example.com/kit => ./web/../kit\n",
             "replace example.com/kit => example.com/fork v1.2.0\n",
             "// replace example.com/kit => ../kit\n",
         ).forEach { replace ->
@@ -109,13 +114,15 @@ internal class GoProjectTest : InitCommandFixture() {
 
     @Test
     fun `a Go workspace that uses a module outside the repository gets the placeholder`() {
-        project.resolve("go.work").writeText("go 1.27\nuse (\n\t.\n\t../kit\n)\n")
         gitRepository()
+        listOf("use (\n\t.\n\t../kit\n)\n", "use ../kit\n", "use `./../kit`\n").forEach { use ->
+            project.resolve("go.work").writeText("go 1.27\n$use")
 
-        init("--yes")
+            init("--force", "--yes")
 
-        assertContains(written(), PLACEHOLDER)
-        assertContains(written(), "# $WORKSPACE_CHECK\n")
+            assertContains(written(), PLACEHOLDER, message = use)
+            assertContains(written(), "# $WORKSPACE_CHECK\n")
+        }
     }
 
     @Test

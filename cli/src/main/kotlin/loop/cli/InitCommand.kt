@@ -597,8 +597,12 @@ internal class StarterWorkflow(
         line: String,
     ): List<String> = listOfNotNull(comment?.let { "# $it" }, line)
 
-    /** The folders of the chosen agent CLI under the home folder, as `~/...`. */
-    private fun cliFolders(): List<String> = found.cli[choices.runner]?.let(host::toolFolders).orEmpty()
+    /** The folders of the chosen agent CLI under the home folder, as `~/...` in YAML. */
+    private fun cliFolders(): List<String> =
+        found.cli[choices.runner]
+            ?.let(host::toolFolders)
+            .orEmpty()
+            .map(::yamlValue)
 
     private fun agent(): String =
         """

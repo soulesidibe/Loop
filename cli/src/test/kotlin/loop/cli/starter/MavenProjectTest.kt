@@ -77,6 +77,20 @@ internal class MavenProjectTest : InitCommandFixture() {
     }
 
     @Test
+    fun `a folder that YAML would cut or refuse is quoted, the one of the agent CLI too, and written once`() {
+        pom()
+        val bin = home.resolve("dev #1/bin").createDirectories()
+        val tools = listOf("mvn", "java", "claude").associateWith { bin.resolve(it).createFile() }
+
+        init("--yes", toolPaths = tools)
+
+        assertContains(sandboxBlock(), "  read_home:\n    - \"~/dev #1/bin\"\n    - ~/Library/Java/JavaVirtualMachines\n")
+        assertFalse("- ~/dev" in sandboxBlock(), "YAML reads it as ~/dev, which opens much more")
+        assertEquals(1, Regex("dev #1").findAll(sandboxBlock()).count(), sandboxBlock())
+        assertLoads(MAC)
+    }
+
+    @Test
     fun `a typed Maven command keeps the Maven sandbox setup, and another one does not`() {
         val returned = answered("pom.xml", "\n\n")
 

@@ -47,7 +47,8 @@ internal object GoProject : ProjectType {
                             ),
                         ),
                     writable = listOf("~/.go-loop"),
-                    readHome = goFolders(folder),
+                    // The whole Go holds the compiler and the library.
+                    readHome = folder.installation("go", "VERSION"),
                     readHomeNames = listOf("Go"),
                     hosts = listOf(SandboxHost("proxy.golang.org:443"), SandboxHost("sum.golang.org:443")),
                     closedHosts = if ("vendor" in folder.names) emptyList() else LARGE_MODULES,
@@ -56,14 +57,16 @@ internal object GoProject : ProjectType {
         )
     }
 
-    /** The folder of a `go` under the home folder and the whole Go it belongs to, which holds the compiler and the library. */
-    private fun goFolders(folder: ProjectFolder): List<String> {
-        val go = folder.tool("go") ?: return emptyList()
-        return folder.host.toolFolders(go) + listOfNotNull(folder.host.installFolder(go, "VERSION"))
-    }
-
-    /** Whether the [text] of a `go.mod` or a `go.work` replaces or uses a module by a path that leaves the folder. */
-    private fun leavesFolder(text: String): Boolean = text.lines().any { OUTSIDE.containsMatchIn(it.substringBefore("//")) }
+    /**
+     * Whether the [text] of a `go.mod` or a `go.work` replaces or uses a module by a path that leaves the folder: what is
+     * after `=>`, or after `use` or alone on a line of a `use` block, with quotes, backticks or none.
+     */
+    private fun leavesFolder(text: String): Boolean =
+        text.lines().any { line ->
+            val code = line.substringBefore("//").trim()
+            val path = if ("=>" in code) code.substringAfter("=>") else code.removePrefix("use")
+            leavesProject(path.trim().trim('"', '`'))
+        }
 
     /** `proxy.golang.org` redirects a zip of more than about 10 MB there (seen on 2026-12-23). */
     private val LARGE_MODULES =
@@ -75,7 +78,4 @@ internal object GoProject : ProjectType {
 
     private const val GO_MOD = "go.mod"
     private const val GO_WORK = "go.work"
-
-    /** A path after `=>`, or after `use` or alone on a line of a `use` block, that is absolute or starts with `..`. */
-    private val OUTSIDE = Regex("""(?:=>|^\s*use|^)\s*"?(?:/|\.\.(?:/|"?\s*$))""")
 }

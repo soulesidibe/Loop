@@ -369,7 +369,7 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 | `GOTOOLCHAIN: "local"` in `sandbox.env` | The sandboxed builds use the Go that you installed. They cannot download another version. |
 | `proxy.golang.org:443` and `sum.golang.org:443` in `sandbox.network.allow` | The modules and their checksums come from these hosts. |
 
-The sandbox blocks `storage.googleapis.com`, because an agent could reach any public bucket there. Go gets modules of more than about 10 MB from this host, such as `modernc.org/sqlite`. If your build needs one, add the host as the comment in the `sandbox:` block says, or use a `vendor` folder.
+The sandbox blocks `storage.googleapis.com`, because an agent could reach any public bucket there. Go gets modules of more than about 10 MB from this host, such as `modernc.org/sqlite`. If your build needs one, add the host to `sandbox.network.allow`. You can also use a `vendor` folder.
 
 If the `go` line of `go.mod` names a newer Go than yours, install that version yourself.
 
@@ -394,7 +394,11 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 | `~/.cargo/bin` in `sandbox.read_home`, and `RUSTUP_HOME` with its folder, when you use rustup | `cargo` and the toolchains are in these folders. |
 | `index.crates.io:443` and `static.crates.io:443` in `sandbox.network.allow` | The crates come from these hosts. |
 
-The sandboxed processes cannot install a Rust toolchain. If the project names one that you do not have, `loop init` tells you to install it. If a crate comes from a git host such as `github.com`, `loop init` tells you, and writes a comment in the `sandbox:` block. The check then starts with `HOME=$TMPDIR`, because cargo stops when it cannot read your `~/.gitconfig`. A `path` outside the repository gives the placeholder, as for Go.
+The sandboxed processes cannot install a Rust toolchain. If the project names one that you do not have, `loop init` tells you to install it.
+
+The sandbox blocks git hosts such as `github.com`. If a crate comes from one, `loop init` tells you, and writes the host in a comment of the `sandbox:` block. The check then starts with `HOME=$TMPDIR`, because cargo stops when it cannot read your `~/.gitconfig`. A crate with an `ssh://` URL cannot come through Loop's network proxy, so use its `https://` URL.
+
+A `path` or a workspace member outside the repository gives the placeholder, as for Go.
 
 #### Swift packages
 

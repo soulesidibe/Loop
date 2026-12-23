@@ -96,6 +96,9 @@ internal class RustProjectTest : InitCommandFixture() {
             Files.delete(project.resolve(name))
         }
         project.resolve("rust-toolchain.toml").writeText("[toolchain]\nchannel = \"1.90.0\"\n")
+        Files.delete(home.resolve(".rustup/toolchains"))
+        val none = init("--force", "--yes", toolPaths = mapOf("cargo" to cargo))
+        assertContains(none.stdout, "rustup toolchain install", message = "a rustup that has installed nothing yet")
         val linux = init("--force", "--yes", osName = LINUX, toolPaths = mapOf("cargo" to cargo))
         assertFalse("rustup toolchain install" in linux.stdout, "with no sandbox, rustup installs it by itself")
     }
@@ -156,15 +159,49 @@ internal class RustProjectTest : InitCommandFixture() {
     }
 
     @Test
-    fun `a dependency in a folder outside the repository gets the placeholder, since no workspace holds that folder`() {
-        cargo(manifest = "[package]\nname = \"widgets\"\n\n[dependencies]\nkit = { path = \"../kit\" }\n")
+    fun `a git dependency of the manifest counts beside a lock file, with the port of its URL`() {
+        cargo(manifest = gitDependency("https://git.example.com:8443/kit") + "web = { git = \"http://plain.example.com/web\" }\n")
 
         val result = init("--yes")
 
-        assertContains(written(), PLACEHOLDER)
-        assertContains(written(), "# cargo test --locked\n")
-        assertContains(result.stdout, SET_CHECK)
+        assertContains(sandboxBlock(), "  # - git.example.com:8443\n  # - plain.example.com:80\n")
+        assertContains(result.stdout, "come from git.example.com, plain.example.com, which the sandbox blocks")
+        assertContains(written(), "HOME=\$TMPDIR cargo test")
         assertLoads(MAC)
+    }
+
+    @Test
+    fun `a git dependency over ssh names no host to open, since ssh cannot go through the proxy`() {
+        cargo(manifest = gitDependency("ssh://git@github.com/owner/kit"))
+
+        val result = init("--yes")
+
+        assertContains(result.stdout, "come from github.com over ssh or git://, which cannot leave the sandbox")
+        assertFalse("which the sandbox blocks" in result.stdout, result.stdout)
+        assertFalse("github.com" in sandboxBlock(), sandboxBlock())
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `a dependency or a member in a folder outside the repository gets the placeholder, since no workspace holds that folder`() {
+        val lone = "[package]\nname = \"widgets\"\n\n"
+        listOf(
+            lone + "[dependencies]\nkit = { path = \"../kit\" }\n",
+            lone + "[dependencies.kit]\npath = './../kit'\n",
+            "[workspace]\nmembers = [\n  \"web\",\n  \"../kit\", # shared\n]\n",
+        ).forEach { manifest ->
+            cargo(manifest = manifest)
+
+            val result = init("--force", "--yes")
+
+            assertContains(written(), PLACEHOLDER, message = manifest)
+            assertContains(written(), "# cargo test --locked\n")
+            assertContains(result.stdout, SET_CHECK)
+            assertLoads(MAC)
+        }
+        cargo(manifest = lone + "[dependencies]\nkit = { path = \"web/../kit\" }\n")
+        init("--force", "--yes")
+        assertContains(written(), """run: "cargo test --locked" }""")
     }
 
     @Test
@@ -195,6 +232,8 @@ internal class RustProjectTest : InitCommandFixture() {
         assertEquals(returned.replace(check, "cargo test --all-features"), answered("Cargo.toml", "\ncargo test --all-features\n"))
         assertFalse("CARGO_HOME" in answered("Cargo.toml", "\nmake test\n"))
     }
+
+    private fun gitDependency(url: String) = "[package]\nname = \"widgets\"\n\n[dependencies]\nkit = { git = \"$url\" }\n"
 
     /** `cargo` as rustup installs it, a link to `rustup` in `~/.cargo/bin`, with the toolchains in `~/.rustup`. */
     private fun rustup(): Path {

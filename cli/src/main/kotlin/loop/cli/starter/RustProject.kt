@@ -16,12 +16,12 @@ internal object RustProject : ProjectType {
         if (MANIFEST !in folder.names) return null
         val manifest = folder.text(MANIFEST).orEmpty().withoutComments()
         val lock = folder.text(LOCK)
-        val outside = OUTSIDE_PATH.containsMatchIn(manifest)
+        val outside = localPaths(manifest).any(::leavesProject)
         val nextest = folder.path.resolve(NEXTEST_CONFIG).exists()
         val rustup = rustupHome(folder)
-        val closed = gitHosts(lock, manifest)
+        val git = gitSources(lock.orEmpty(), manifest)
         // With a crate from git, cargo reads ~/.gitconfig and stops when the sandbox closes it, even for a crate it has.
-        val cargo = if (closed.isNotEmpty() && folder.sandboxed) "HOME=\$TMPDIR cargo" else "cargo"
+        val cargo = if (git.isNotEmpty() && folder.sandboxed) "HOME=\$TMPDIR cargo" else "cargo"
         val command = command(cargo, manifest, locked = lock != null, nextest = nextest && folder.tool("cargo-nextest") != null)
         return StarterCheck(
             command.takeIf { !outside },
@@ -40,10 +40,10 @@ internal object RustProject : ProjectType {
                         )
                     else -> emptyList()
                 },
-            sandbox = sandbox(folder, rustup, closed),
+            sandbox = sandbox(folder, rustup, git.mapNotNull { it.address }.distinct()),
             nextSteps =
                 if (folder.sandboxed) {
-                    listOfNotNull(missingToolchain(folder, rustup), closed.takeIf { it.isNotEmpty() }?.let(::openHosts))
+                    listOfNotNull(missingToolchain(folder, rustup)) + gitSteps(git)
                 } else {
                     emptyList()
                 },
@@ -80,6 +80,7 @@ internal object RustProject : ProjectType {
         closed: List<String>,
     ): SandboxSetup {
         val toolchains = rustup?.let { folder.host.underHome(it) ?: it.toString() }
+        val gitHosts = closed.map { it.substringBefore(':') }.distinct().joinToString()
         return SandboxSetup(
             comment =
                 listOf(
@@ -101,11 +102,12 @@ internal object RustProject : ProjectType {
             // Cargo runs the tools and takes the orders it finds there, in every later check.
             readOnly = listOf("$CARGO_HOME/bin", "$CARGO_HOME/config", "$CARGO_HOME/config.toml"),
             readHome =
-                folder
-                    .tool("cargo")
-                    ?.let(folder.host::toolFolders)
-                    .orEmpty()
-                    .distinct() + listOfNotNull(toolchains?.takeIf { it.startsWith("~/") }?.let(::yamlValue)),
+                (
+                    folder
+                        .tool("cargo")
+                        ?.let(folder.host::toolFolders)
+                        .orEmpty() + listOfNotNull(toolchains?.takeIf { it.startsWith("~/") })
+                ).distinct().map(::yamlValue),
             readHomeNames = listOf("Rust"),
             hosts = listOf(SandboxHost("index.crates.io:443"), SandboxHost("static.crates.io:443")),
             closedHosts =
@@ -113,9 +115,9 @@ internal object RustProject : ProjectType {
                     emptyList()
                 } else {
                     listOf(
-                        "Some crates come with git from ${closed.joinToString()}, which stays closed: through it an agent could",
+                        "Some crates come with git from $gitHosts, which stays closed: through it an agent could",
                         "reach any repository there. To let the builds fetch them, add this to the list below.",
-                    ) + closed.map { "- $it:443" }
+                    ) + closed.map { "- $it" }
                 },
         )
     }
@@ -137,25 +139,58 @@ internal object RustProject : ProjectType {
         val file = TOOLCHAIN_FILES.firstOrNull { it in folder.names } ?: return null
         val text = folder.text(file).orEmpty().withoutComments()
         val channel = CHANNEL.find(text)?.groupValues?.get(1) ?: text.trim().takeIf { PLAIN_CHANNEL.matches(it) } ?: return null
-        val installed =
-            rustup?.let { runCatching { it.resolve("toolchains").listDirectoryEntries().map(Path::name) }.getOrNull() } ?: return null
+        val toolchains = rustup?.resolve("toolchains") ?: return null
+        // rustup makes the folder with its first toolchain.
+        val folders = if (toolchains.exists()) runCatching { toolchains.listDirectoryEntries() }.getOrNull() else emptyList()
+        val installed = folders?.map(Path::name) ?: return null
         if (installed.any { it == channel || TARGETS.any { target -> it.startsWith("$channel-$target") } }) return null
         return "Install the Rust toolchain $channel of $file: rustup toolchain install. The sandboxed processes cannot install it."
     }
 
-    /** The hosts of the git dependencies, from [lock], which names those of every member, else from the [manifest]. */
-    private fun gitHosts(
-        lock: String?,
+    /** The crates that come with git, from [lock], which names those of every member, and from the [manifest]. */
+    private fun gitSources(
+        lock: String,
         manifest: String,
-    ): List<String> =
-        (lock?.let(LOCK_GIT::findAll) ?: MANIFEST_GIT.findAll(manifest))
-            .map { it.groupValues[1].lowercase() }
+    ): List<GitSource> =
+        (LOCK_GIT.findAll(lock) + MANIFEST_GIT.findAll(manifest))
+            .map { it.groupValues }
+            .map { (_, scheme, host, port) -> GitSource(scheme.lowercase(), host.lowercase(), port) }
             .distinct()
             .toList()
 
-    private fun openHosts(hosts: List<String>): String =
-        "Some crates come from ${hosts.joinToString()}, which the sandbox blocks. See the comment under sandbox in " +
-            "${InitCommand.WORKFLOW} to open it."
+    /** Where a crate comes from with git. Cargo takes URLs alone, never the `git@host:owner/repo` form. */
+    private data class GitSource(
+        val scheme: String,
+        val host: String,
+        val port: String,
+    ) {
+        /** The `host:port` to open, or null for ssh and git's own protocol, which cannot go through the attempt's proxy. */
+        val address: String? =
+            when (scheme) {
+                "https" -> "$host:${port.ifEmpty { "443" }}"
+                "http" -> "$host:${port.ifEmpty { "80" }}"
+                else -> null
+            }
+    }
+
+    private fun gitSteps(git: List<GitSource>): List<String> {
+        val (closed, noProxy) = git.partition { it.address != null }
+        return listOfNotNull(
+            closed.hosts()?.let {
+                "Some crates come from $it, which the sandbox blocks. See the comment under sandbox in ${InitCommand.WORKFLOW} to open it."
+            },
+            noProxy.hosts()?.let {
+                "Some crates come from $it over ssh or git://, which cannot leave the sandbox. Name them by an https:// URL."
+            },
+        )
+    }
+
+    private fun List<GitSource>.hosts(): String? = map { it.host }.distinct().takeIf { it.isNotEmpty() }?.joinToString()
+
+    /** The folders the [manifest] names: the `path` of each dependency and the `members` of the workspace. */
+    private fun localPaths(manifest: String): List<String> =
+        PATH.findAll(manifest).map { it.groupValues[1] }.toList() +
+            MEMBERS.findAll(manifest).flatMap { list -> STRING.findAll(list.groupValues[1]).map { it.groupValues[1] } }
 
     /** This TOML without its comment lines and the comments after a value. A `#` in a string cuts it, which finds less. */
     private fun String.withoutComments(): String = lines().joinToString("\n") { it.substringBefore('#') }
@@ -178,9 +213,13 @@ internal object RustProject : ProjectType {
     private val PACKAGE = Regex("""(?m)^\s*\[package]""")
     private val DEFAULT_MEMBERS = Regex("""(?m)^\s*default-members\s*=""")
 
-    /** The `path` of a dependency that is absolute or starts with `..`, in an inline table or on a line of its own. */
-    private val OUTSIDE_PATH = Regex("""(?m)(?:^\s*|[{,]\s*)path\s*=\s*["'](?:/|\.\.(?:/|["']))""")
+    /** The `path` of a dependency, in an inline table or on a line of its own. */
+    private val PATH = Regex("""(?m)(?:^\s*|[{,]\s*)path\s*=\s*["']([^"']*)["']""")
+    private val MEMBERS = Regex("""(?m)^\s*members\s*=\s*\[([^]]*)]""")
+    private val STRING = Regex("""["']([^"']*)["']""")
 
-    private val LOCK_GIT = Regex("""(?m)^source\s*=\s*"git\+[a-z+]+://(?:[^/@"]*@)?([\w.-]+)""")
-    private val MANIFEST_GIT = Regex("""(?m)(?:^\s*|[{,]\s*)git\s*=\s*["'][a-z+]+://(?:[^/@"']*@)?([\w.-]+)""")
+    /** The scheme, the host and the port of a git URL. */
+    private const val GIT_URL = """([a-z]+)://(?:[^/@"']*@)?([\w.-]+)(?::(\d+))?"""
+    private val LOCK_GIT = Regex("""(?m)^source\s*=\s*"git\+$GIT_URL""")
+    private val MANIFEST_GIT = Regex("""(?m)(?:^\s*|[{,]\s*)git\s*=\s*["']$GIT_URL""")
 }

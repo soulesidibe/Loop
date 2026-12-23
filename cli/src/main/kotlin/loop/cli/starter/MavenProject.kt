@@ -2,13 +2,13 @@ package loop.cli.starter
 
 /**
  * A Maven project. `MAVEN_USER_HOME` is a variable of the Maven wrapper, for its downloads. Under a sandbox Loop also puts
- * Maven's local repository there (`MavenOptions` in the core), so the check after an attempt finds what the attempt got.
+ * Maven's local repository there (`MavenEnv` in the core), so the check after an attempt finds what the attempt got.
  */
 internal object MavenProject : ProjectType {
     override fun check(folder: ProjectFolder): StarterCheck? {
         if ("pom.xml" !in folder.names) return null
         val wrapper = WRAPPER in folder.names
-        val maven = installed(folder, "mvn", "boot")
+        val maven = folder.installation("mvn", "boot")
         return StarterCheck(
             if (wrapper) "./$WRAPPER -B verify" else "mvn -B verify",
             sandbox =
@@ -21,22 +21,12 @@ internal object MavenProject : ProjectType {
                         ),
                     env = listOf(SandboxVariable("MAVEN_USER_HOME", "~/.m2-loop")),
                     writable = listOf("~/.m2-loop"),
-                    readHome = (listOf(JDKS) + installed(folder, "java", "release") + maven).distinct(),
+                    readHome = (listOf(JDKS) + folder.installation("java", "release") + maven).distinct(),
                     readHomeNames = if (maven.isEmpty()) listOf("the JDKs") else listOf("the JDKs", "Maven"),
                     hosts = listOf(SandboxHost("repo.maven.apache.org:443")),
                 ),
             runsTool = { RUNS_WRAPPER(it) || RUNS_MAVEN(it) },
         )
-    }
-
-    /** The folders of a [tool] under the home folder, as SDKMAN installs it, with the whole folder it is installed in. */
-    private fun installed(
-        folder: ProjectFolder,
-        tool: String,
-        mark: String,
-    ): List<String> {
-        val path = folder.tool(tool) ?: return emptyList()
-        return folder.host.toolFolders(path) + listOfNotNull(folder.host.installFolder(path, mark))
     }
 
     private const val WRAPPER = "mvnw"
