@@ -40,6 +40,9 @@ internal class StarterCheck(
 
         /** Whether a typed command starts with [tool], for [runsTool]. */
         fun startsWith(tool: String): (command: String) -> Boolean = { it == tool || it.startsWith("$tool ") }
+
+        /** Whether a typed command holds one of [tools] as a word, for a [runsTool] whose command sets a variable first. */
+        fun uses(vararg tools: String): (command: String) -> Boolean = { command -> command.split(' ').any { it in tools } }
     }
 }
 
