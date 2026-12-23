@@ -22,6 +22,8 @@ Package hosts the build downloads from, such as registry.example.com:443, separa
 Cache variable of the tool, such as TOOL_CACHE_DIR, to give it a folder of its own [none]: ZIG_GLOBAL_CACHE_DIR
 ```
 
+Zig needs one more step when the project has packages, see [the example](#zig).
+
 An empty answer is always safe. You can add the part to `WORKFLOW.md` later.
 
 `loop init` also opens the folder of the tool when it is in your home folder. It writes an example of the test patterns as a comment. Its last lines name each part that you did not set up.
@@ -48,7 +50,7 @@ A workspace is a new clone. So the command must also install the dependencies, f
 
 On macOS, the agent and the checks run in a sandbox. The sandbox has two effects on a build tool:
 
-- **The network is closed.** During an attempt, the tool reaches only the hosts of `sandbox.network.allow`. It must read the proxy from `HTTPS_PROXY`, as most tools do.
+- **The network is closed.** During an attempt, the tool reaches only the hosts of `sandbox.network.allow`. It reaches them through a proxy of Loop, which the tool must read from `HTTPS_PROXY`.
 - **Your home folder is closed.** The tool cannot use its usual cache there.
 
 Loop runs the check again after the attempt, in some cases with no network. This check needs the packages that the attempt downloaded. They must be in a cache folder that both can use.
@@ -74,6 +76,8 @@ sandbox:
 Do not use the folder of your own cache. An agent can write in this folder, and your own tools can run code from it. `loop init` refuses your home folder, the folder of the project, and a folder that can hold a login.
 
 **The hosts.** Write each host as `name:443`. Open only the hosts that your packages come from. If you open `github.com`, an agent can reach any public repository there.
+
+**A tool that cannot use a proxy.** The download then fails, but `loop trace` shows no refused host. In the check command, get the packages with `curl`, which can use a proxy. Then give them to the tool. The [Zig example](#zig) does this.
 
 **Without this part:** a project with no dependencies can still work. With dependencies, the download fails, and the check fails. `loop trace <issue>` shows each host that the sandbox refused.
 
@@ -160,7 +164,19 @@ Each example has the parts of `WORKFLOW.md` that the language changes. `loop ini
 
 ### Zig
 
-The dependency of this project comes from Codeberg. Zig keeps its tests in the source files.
+This project has one package, from Codeberg. Zig keeps its tests in the source files.
+
+Zig 0.17 cannot download from an `https` address through a proxy ([Zig issue 35294](https://codeberg.org/ziglang/zig/issues/35294)). So a script in the repository, `fetch-packages.sh`, gets the package with `curl`:
+
+```sh
+#!/bin/sh
+set -e
+mkdir -p .zig-cache/packages
+curl -sSfL https://codeberg.org/ifreund/zig-xkbcommon/archive/v0.5.0.tar.gz | tar xz -C .zig-cache/packages
+zig fetch .zig-cache/packages/zig-xkbcommon
+```
+
+`zig build --fetch` passes when the cache has all the packages, so a check with no network does not start the script. If your project has no packages, the check is only `zig build test`.
 
 ```yaml
 sandbox:
@@ -178,7 +194,7 @@ kinds:
   code:
     verify:
       checks:
-        - { type: command, run: "zig build test" }
+        - { type: command, run: "zig build --fetch || sh fetch-packages.sh && zig build test" }
       guards:
         deny: [deleted_tests, added_skips, weaker_assertions]
         languages:
