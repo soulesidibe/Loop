@@ -170,17 +170,22 @@ object DenyGuards {
 
     /**
      * A file and the reader of each of its sides, the first language whose globs match that side's path, and the
-     * code lines of each side, comments blanked, read once.
+     * code lines of each side, comments blanked, read once. Languages with the same patterns, C and C++, share the first
+     * one's reader, so what moves between their files is not lost.
      */
     private class Sides(
         val file: TestFile,
         readers: List<Reader>,
     ) {
-        val oldReader: Reader? = file.oldPath?.let { path -> readers.firstOrNull { it.covers(path) } }
-        val newReader: Reader? =
-            file.newPath?.takeIf { file.newText != null }?.let { path -> readers.firstOrNull { it.covers(path) } }
+        val oldReader: Reader? = file.oldPath?.let { readerOf(it, readers) }
+        val newReader: Reader? = file.newPath?.takeIf { file.newText != null }?.let { readerOf(it, readers) }
         val oldLines: List<String> by lazy { oldReader?.code(file.oldText.orEmpty()).orEmpty() }
         val newLines: List<String> by lazy { newReader?.code(file.newText.orEmpty()).orEmpty() }
+
+        private fun readerOf(
+            path: String,
+            readers: List<Reader>,
+        ): Reader? = readers.firstOrNull { it.covers(path) }?.let { found -> readers.first { it.language.readsLike(found.language) } }
     }
 
     /** One language, its patterns compiled, and how it drops comments before matching. */
@@ -189,6 +194,7 @@ object DenyGuards {
         private val clock: Deadline,
     ) {
         private val files = ProtectedPaths(language.files)
+        private val stringsAndComments: Regex? = language.stringsAndComments?.let { Regex(it) }
         val test: Regex? = language.test?.let { Regex(it, RegexOption.MULTILINE) }
         val skip: Regex? = language.skip?.let { Regex(it, RegexOption.MULTILINE) }
         val assertion: Regex? = language.assertion?.let { Regex(it, RegexOption.MULTILINE) }
@@ -222,12 +228,13 @@ object DenyGuards {
 
         /**
          * The lines of [text] with its comment lines blanked: a line that starts with the line comment marker, and a
-         * block comment that starts a line, up to the line that closes it.
+         * block comment that starts a line, up to the line that closes it. The strings and the
+         * comments of several lines are out before that, see [simplified].
          */
         fun code(text: String): List<String> {
             val block = language.blockComment
             var inBlock = false
-            return text.lines().map { raw ->
+            return simplified(text).lines().map { raw ->
                 clock.check()
                 val trimmed = raw.trim()
                 when {
@@ -255,7 +262,36 @@ object DenyGuards {
                 }
             }
         }
+
+        /**
+         * [text] with each string of several lines empty and each comment of several lines gone, their line ends kept,
+         * and with a single quote for each double one that [SEEMS_TO_END] a raw string on one line.
+         */
+        private fun simplified(text: String): String {
+            val pattern = stringsAndComments ?: return text
+            return pattern.replace(clock.watch(text)) { match ->
+                val found = match.value
+                val ends = found.count { it == '\n' }
+                val raw = match.groups[2]?.range
+                when {
+                    ends > 0 && language.blockComment?.let { found.startsWith(it.first) } == true -> "\n".repeat(ends)
+                    ends > 0 -> "\"\"" + "\n".repeat(ends)
+                    raw != null -> {
+                        val start = raw.first - match.range.first
+                        val end = start + raw.count()
+                        found.substring(0, start) + SEEMS_TO_END.replace(found.substring(start, end), "'") + found.substring(end)
+                    }
+                    else -> found
+                }
+            }
+        }
     }
+
+    /**
+     * A double quote in a raw string that a pattern can take for its end, which the string's own mark tells: one after
+     * another quote, as in C#, or after a parenthesis and a name, as in C++.
+     */
+    private val SEEMS_TO_END = Regex("""(?<="|\)[^()\\\s"]{0,16})"""")
 
     /** The end of a pass's [budget]; [watch] makes a regular expression stop there, in the middle of a match. */
     internal class Deadline(
