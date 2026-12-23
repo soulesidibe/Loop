@@ -284,6 +284,10 @@ loop init
   - **Android:** `./gradlew --no-daemon testDebugUnitTest`, see [Android projects](#android-projects).
   - **Maven:** `./mvnw -B verify`, or `mvn -B verify` with no wrapper, see [Maven projects](#maven-projects).
   - **npm:** an install of the dependencies, then `npm test`, see [npm projects](#npm-projects).
+  - **pnpm, Yarn and Bun:** an install from the lock file, then the `test` script, see [pnpm, Yarn and Bun projects](#pnpm-yarn-and-bun-projects).
+  - **Deno:** the `test` task or `deno test`, see [Deno projects](#deno-projects).
+  - **Python:** an install of the dependencies, then pytest or unittest, see [Python projects](#python-projects).
+  - **PHP:** `composer install`, then the `test` script, see [PHP projects](#php-projects).
   - **Go:** a build, then `go test`, see [Go projects](#go-projects).
   - **Rust:** `cargo test --locked`, see [Rust projects](#rust-projects).
   - **Swift package:** `swift test`, see [Swift packages](#swift-packages).
@@ -291,7 +295,7 @@ loop init
   - **Ruby:** `bundle install`, then the tests, see [Ruby projects](#ruby-projects).
   - **Dart and Flutter:** `dart test` or `flutter test`, see [Dart and Flutter projects](#dart-and-flutter-projects).
   - **CMake:** the configuration, the build, then `ctest`, see [CMake projects](#cmake-projects).
-  - **Other projects:** a placeholder. Xcode, pnpm and yarn projects get it, and a `package.json` with no `test` script. You also get it when `loop init` finds no build file.
+  - **Other projects:** a placeholder. Xcode projects get it, and a project whose tests `loop init` cannot find. You also get it when `loop init` finds no build file.
 
   You can type the command of any other tool. When `loop init` does not know this tool, it asks two more questions on macOS: the hosts of its packages, and the variable that names its cache. An empty answer skips a question. See [Set up a language that Loop does not know](docs/custom-language.md).
 
@@ -357,6 +361,59 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 | `NPM_CONFIG_CACHE: ~/.npm-loop` in `sandbox.env`, and `~/.npm-loop` in `sandbox.writable` | The sandbox closes `~/.npm`, and npm installs nothing when it cannot write its cache. |
 | The folders of `node` in `sandbox.read_home`, when `node` is in your home folder | A version manager such as nvm installs Node there, and the sandbox closes the home folder. |
 | `registry.npmjs.org:443` in `sandbox.network.allow` | The packages come from this host. |
+
+A `package.json` with no `test` script is often there only for the assets of another project, such as a Laravel project. Then `loop init` uses the other build file in the same folder. When there is none, you get the placeholder.
+
+#### pnpm, Yarn and Bun projects
+
+`loop init` reads the tool from `packageManager` in `package.json`, then from the lock file. The check needs the lock file and a `test` script. Without one of them, you get the placeholder.
+
+| Tool | Check command | Folder of its own on macOS |
+|---|---|---|
+| pnpm | `pnpm install --frozen-lockfile && pnpm test` | `~/.pnpm-loop` |
+| Yarn 1 | `yarn install --frozen-lockfile && yarn test` | `~/.yarn-loop` |
+| Yarn 2 and later | `yarn install --immutable && yarn test` | `~/.yarn-loop` |
+| Bun | `bun install --frozen-lockfile && bun run test` | `~/.bun-loop` |
+
+- **Bun with no `test` script:** the check runs `bun test` when the project has test files for it.
+- **Yarn on macOS:** the check starts with `export HOME="$TMPDIR"`. Yarn stops when it cannot read the `.yarnrc` or `.yarnrc.yml` of your home folder.
+- **corepack:** the pnpm or the Yarn that `packageManager` names comes from `registry.npmjs.org`.
+- **Hosts:** the sandbox opens `registry.npmjs.org:443`, and for Yarn also `registry.yarnpkg.com:443`. Add the host of a private registry yourself.
+
+#### Deno projects
+
+With a `test` task, the check is `deno task test`. Otherwise it is `deno test`, with `-P` when `deno.json` states the permissions of the tests. With a `deno.lock`, the check also stops when the lock file is out of date.
+
+Deno gives a test no permission by default. If your tests need one, add it to the check command, such as `--allow-read`, or state it in `deno.json`.
+
+On macOS, Deno gets its own cache, `~/.deno-loop`. The sandbox opens `jsr.io:443`, `deno.land:443` and `registry.npmjs.org:443`.
+
+#### Python projects
+
+The tool comes from the lock file. With no lock file, it is pip:
+
+| Files | Check command with pytest | Folder of its own on macOS |
+|---|---|---|
+| `uv.lock` | `uv run --locked pytest` | `~/.uv-loop` |
+| `poetry.lock` | `poetry install && poetry run pytest` | `~/.poetry-loop` |
+| `pdm.lock` | `pdm sync && pdm run pytest` | `~/.pdm-loop` |
+| `Pipfile.lock` | `pipenv sync --dev && pipenv run pytest` | `~/.pipenv-loop` |
+| `requirements*.txt`, `pyproject.toml` or `setup.py` | An install with pip in `.venv` of the workspace, then `python -m pytest` | `~/.pip-loop` |
+
+- **The test tool:** pytest when the project names it, else unittest when a test file uses it. When neither is clear, you get the placeholder.
+- **What the check cannot install:** when the check would leave out test packages, you get the placeholder. A comment gives the reason.
+- **The group or the extra of pytest:** a tool does not always install the group or the extra that has pytest. Then the check names the group or the extra, such as `--with test`.
+- **tox and nox:** a project that names pytest only there gets the placeholder. These tools download their packages in each run, and a check can have no network.
+- **The Python itself:** the sandbox does not let uv download one. Install a missing one yourself with `uv python install`.
+- **Hosts:** the sandbox opens `pypi.org:443` and `files.pythonhosted.org:443`.
+
+#### PHP projects
+
+The check is `composer install --no-interaction && composer test`. It needs a `test` script in `composer.json`. Without one, you get the placeholder. On macOS, Composer gets its own home folder, `~/.composer-loop`, and the sandbox opens `repo.packagist.org:443`.
+
+Composer gets most packages from GitHub, and the sandbox blocks GitHub. `loop init` tells you when a package comes from there, and writes a comment in the `sandbox:` block. To let the builds get the packages, add `api.github.com:443` and `codeload.github.com:443` to `sandbox.network.allow`. An agent can then reach any public repository on GitHub.
+
+A workspace has no `.env`, because git ignores it. If the tests of a Laravel project need one, make it in the check command, before `composer test`.
 
 #### Go projects
 

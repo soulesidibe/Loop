@@ -78,35 +78,155 @@ internal class NodeProjectTest : InitCommandFixture() {
         assertLoads(MAC)
     }
 
+    /** A project of another Node tool: its files, what follows the name in `package.json`, and the check it gets. */
+    private class Case(
+        val command: String,
+        val more: String = "",
+        val files: Map<String, String> = emptyMap(),
+        val test: String? = "node --test",
+    )
+
+    private fun checked(case: Case): String {
+        packageJson(case.test, case.more)
+        case.files.forEach { (name, text) -> project.resolve(name).also { it.parent.createDirectories() }.writeText(text) }
+        val result = init("--force", "--yes")
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(MAC)
+        case.files.keys.forEach { Files.delete(project.resolve(it)) }
+        return written()
+    }
+
+    private fun run(command: String) = """- { type: command, run: "${command.replace("\"", "\\\"")}" }"""
+
     @Test
-    fun `a pnpm or yarn project gets the placeholder that names its command`() {
+    fun `packageManager, then the lock file, names the Node tool whose check installs from the lock file`() {
         gitRepository()
-        val pnpm = "pnpm install --frozen-lockfile && pnpm test"
-        val yarn = "yarn install --immutable && yarn test"
+        val pnpmLock = "pnpm-lock.yaml" to "lockfileVersion: '9.0'\n"
+        val yarn1 = "yarn.lock" to "# yarn lockfile v1\n"
+        val yarn4 = "yarn.lock" to "__metadata:\n  version: 8\n"
+        val bun = "bun install --frozen-lockfile && bun run test"
         val cases =
             listOf(
-                Triple("pnpm-lock.yaml", "", pnpm),
-                Triple("yarn.lock", "", "yarn install --frozen-lockfile && yarn test"),
-                Triple("yarn.lock", ", \"packageManager\": \"yarn@1.22.22\"", "yarn install --frozen-lockfile && yarn test"),
-                Triple(null, ", \"packageManager\": \"pnpm@9.1.0\"", pnpm),
-                Triple(null, ", \"packageManager\": \"yarn@4.2.0\"", yarn),
+                Case(PNPM, files = mapOf(pnpmLock)),
+                Case(YARN_1, files = mapOf(yarn1)),
+                Case(YARN_1, ", \"packageManager\": \"yarn@1.22.22\"", mapOf(yarn1)),
+                Case(YARN_4, ", \"packageManager\": \"yarn@4.2.0\"", mapOf("yarn.lock" to "")),
+                Case(YARN_4, files = mapOf(yarn4)),
+                Case(YARN_4, files = mapOf("yarn.lock" to "", ".yarnrc.yml" to "nodeLinker: node-modules\n")),
+                Case(bun, files = mapOf("bun.lock" to "{}")),
+                Case(bun, files = mapOf("bun.lockb" to "")),
                 // packageManager names the tool in use, whatever lock file another one left.
-                Triple("yarn.lock", ", \"packageManager\": \"pnpm@9.1.0\"", pnpm),
-                Triple("pnpm-lock.yaml", ", \"packageManager\": \"yarn@4.2.0\"", yarn),
-                // A tool init does not know says nothing of the Yarn version.
-                Triple("yarn.lock", ", \"packageManager\": \"bun@1.1.0\"", "yarn install --frozen-lockfile && yarn test"),
+                Case(PNPM, ", \"packageManager\": \"pnpm@9.1.0+sha512.ab\"", mapOf(yarn1, pnpmLock)),
+                Case(bun, ", \"packageManager\": \"bun@1.1.0\"", mapOf(yarn1, "bun.lock" to "{}")),
+                // A tool init does not know says nothing.
+                Case(YARN_1, ", \"packageManager\": \"vlt@1.0.0\"", mapOf(yarn1)),
             )
-        cases.forEach { (lock, more, command) ->
-            packageJson(more = more)
-            lock?.let { project.resolve(it).writeText("") }
+        cases.forEach { case -> assertContains(checked(case), run(case.command)) }
+    }
 
-            init("--force", "--yes")
+    @Test
+    fun `a Node tool other than npm with no lock file or no test script gets the placeholder that says why`() {
+        gitRepository()
+        val noLock = checked(Case(PNPM, ", \"packageManager\": \"pnpm@9.1.0\""))
+        assertContains(noLock, PLACEHOLDER)
+        assertContains(noLock, "# There is no pnpm-lock.yaml to install from.")
+        assertContains(noLock, "# $PNPM\n")
 
-            assertContains(written(), PLACEHOLDER)
-            assertContains(written(), command)
-            assertLoads(MAC)
-            lock?.let { Files.delete(project.resolve(it)) }
+        val noTest = checked(Case(PNPM, files = mapOf("pnpm-lock.yaml" to ""), test = null))
+        assertContains(noTest, PLACEHOLDER)
+        assertContains(noTest, "# package.json has no test script, so pnpm test would always fail.")
+        assertContains(noTest, "    pnpm_config_store_dir: ~/.pnpm-loop/store\n")
+    }
+
+    @Test
+    fun `a Bun project with no test script runs its own test files, and gets the placeholder with none`() {
+        gitRepository()
+        val lock = "bun.lock" to "{}"
+        val none = checked(Case("", files = mapOf(lock, "src/one.ts" to "", "node_modules/a/a.test.js" to ""), test = null))
+        assertContains(none, PLACEHOLDER)
+        val own = checked(Case("", files = mapOf(lock, "src/one.test.ts" to ""), test = null))
+        assertContains(own, run("bun install --frozen-lockfile && bun test"))
+    }
+
+    @Test
+    fun `each Node tool gets a cache folder of its own and only its registry hosts`() {
+        gitRepository()
+        val pnpm = sandboxBlock(checked(Case(PNPM, files = mapOf("pnpm-lock.yaml" to ""))))
+        listOf("npm_config", "pnpm_config").forEach { prefix ->
+            assertContains(pnpm, "    ${prefix}_store_dir: ~/.pnpm-loop/store\n")
+            assertContains(pnpm, "    ${prefix}_cache_dir: ~/.pnpm-loop/cache\n")
         }
+        assertContains(pnpm, "    XDG_RUNTIME_DIR: ~/.pnpm-loop\n")
+        assertContains(pnpm, "  writable:\n    - ~/.pnpm-loop\n")
+        assertEquals(listOf("registry.npmjs.org:443"), hosts(pnpm))
+
+        val yarn1 = sandboxBlock(checked(Case(YARN_1, files = mapOf("yarn.lock" to ""))))
+        assertContains(yarn1, "    YARN_CACHE_FOLDER: ~/.yarn-loop\n")
+        assertEquals(listOf("registry.npmjs.org:443", "registry.yarnpkg.com:443"), hosts(yarn1))
+
+        val yarn4 = sandboxBlock(checked(Case(YARN_4, files = mapOf("yarn.lock" to "__metadata:\n  version: 8\n"))))
+        assertContains(yarn4, "    YARN_GLOBAL_FOLDER: ~/.yarn-loop\n")
+        assertContains(yarn4, "  writable:\n    - ~/.yarn-loop\n")
+        assertFalse("YARN_ENABLE_GLOBAL_CACHE" in yarn4, yarn4)
+
+        val bun = sandboxBlock(checked(Case("", files = mapOf("bun.lock" to "{}"))))
+        assertContains(bun, "    BUN_INSTALL_CACHE_DIR: ~/.bun-loop\n")
+        assertEquals(listOf("registry.npmjs.org:443"), hosts(bun))
+    }
+
+    @Test
+    fun `a Yarn that keeps its cache in the project uses the shared one, unless the project commits its cache`() {
+        gitRepository()
+        val yarn3 = "yarn.lock" to "__metadata:\n  version: 6\n"
+        val yarn4 = "yarn.lock" to "__metadata:\n  version: 8\n"
+        val shared = "    YARN_ENABLE_GLOBAL_CACHE: \"true\"\n"
+        assertContains(checked(Case(YARN_4, files = mapOf(yarn3))), shared)
+        assertContains(checked(Case(YARN_4, files = mapOf(yarn4, ".yarnrc.yml" to "enableGlobalCache: false\n"))), shared)
+        assertFalse(shared in checked(Case(YARN_4, files = mapOf(yarn3, ".gitignore" to ".yarn/*\n!.yarn/cache\n"))))
+        // The cache of the repository, and one that git ignores.
+        project.resolve(".yarn/cache").createDirectories()
+        assertFalse(shared in checked(Case(YARN_4, files = mapOf(yarn3))))
+        assertContains(checked(Case(YARN_4, files = mapOf(yarn3, ".gitignore" to ".yarn/*\n"))), shared)
+    }
+
+    @Test
+    fun `on Linux a Yarn project keeps its home folder and proxy as they are`() {
+        packageJson()
+        project.resolve("yarn.lock").writeText("__metadata:\n  version: 8\n")
+        gitRepository()
+
+        init("--yes", osName = LINUX)
+
+        assertContains(written(), run("yarn install --immutable && yarn test"))
+        assertLoads(LINUX)
+    }
+
+    @Test
+    fun `a typed command of the same Node tool keeps its sandbox setup`() {
+        packageJson()
+        project.resolve("yarn.lock").writeText("")
+        gitRepository()
+
+        init(stdin = "\nHOME=/tmp yarn vitest\n")
+
+        assertContains(written(), run("HOME=/tmp yarn vitest"))
+        assertContains(sandboxBlock(), "YARN_CACHE_FOLDER: ~/.yarn-loop")
+    }
+
+    @Test
+    fun `a Node project with no test script gives way to a later type of the same folder, and only then`() {
+        gitRepository()
+        val composer = "composer.json" to """{"scripts": {"test": "phpunit"}}"""
+        val xcode = "App.xcodeproj/project.pbxproj" to ""
+        val swift = "Package.swift" to "// swift-tools-version:5.9\n"
+
+        assertContains(checked(Case("", files = mapOf(composer), test = null)), "composer install")
+        assertContains(checked(Case("", files = mapOf(composer, "pnpm-lock.yaml" to ""), test = null)), "composer install")
+        assertContains(checked(Case("", files = mapOf(composer, "bun.lock" to "{}"), test = null)), "composer install")
+        assertContains(checked(Case("", files = mapOf(swift), test = null)), "swift test")
+        assertContains(checked(Case("", files = mapOf(composer))), "npm test")
+        assertContains(checked(Case("", files = mapOf("settings.gradle.kts" to ""), test = null)), "./gradlew build")
+        assertContains(checked(Case("", files = mapOf(xcode), test = null)), "xcodebuild test")
     }
 
     @Test
@@ -152,6 +272,26 @@ internal class NodeProjectTest : InitCommandFixture() {
     }
 
     @Test
+    fun `the folders of a node and a pnpm in a folder with a space are in the workflow once`() {
+        packageJson()
+        project.resolve("pnpm-lock.yaml").writeText("")
+        gitRepository()
+        val bin = home.resolve("Library/Application Support/fnm/bin").createDirectories()
+
+        init("--yes", toolPaths = listOf("node", "pnpm").associateWith { bin.resolve(it).createFile() })
+
+        val inside =
+            sandboxBlock()
+                .substringAfter("  read_home:\n")
+                .substringBefore("  #")
+                .lines()
+                .map { it.trim() }
+        assertEquals(1, inside.count { "fnm/bin" in it }, "$inside")
+        assertContains(inside, "- \"~/Library/Application Support/fnm/bin\"")
+        assertLoads(MAC)
+    }
+
+    @Test
     fun `on Linux an npm project gets the command and no sandbox setup`() {
         packageJson()
         project.resolve("package-lock.json").writeText("{}\n")
@@ -180,5 +320,11 @@ internal class NodeProjectTest : InitCommandFixture() {
         assertContains(text, """- { type: command, run: "npm run test" }""")
         assertContains(text, "      - registry.npmjs.org:443\n")
         assertLoads(MAC)
+    }
+
+    private companion object {
+        const val PNPM = "pnpm install --frozen-lockfile && pnpm test"
+        const val YARN_1 = "export HOME=\"\$TMPDIR\" && yarn install --frozen-lockfile && yarn test"
+        const val YARN_4 = "export HOME=\"\$TMPDIR\" YARN_HTTPS_PROXY=\"\$HTTPS_PROXY\" && yarn install --immutable && yarn test"
     }
 }

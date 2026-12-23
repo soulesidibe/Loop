@@ -12,6 +12,8 @@ import java.nio.file.Path
 import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
+import kotlin.io.path.deleteRecursively
+import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
@@ -159,6 +161,40 @@ internal abstract class InitCommandFixture {
 
     /** Loop-552: the `sandbox:` block of the written workflow, up to the `agent:` key. */
     protected fun sandboxBlock(text: String = written()): String = text.substringAfter("\nsandbox:\n").substringBefore("\nagent:\n")
+
+    /** The hosts the [sandbox] block opens, in its order. */
+    protected fun hosts(sandbox: String = sandboxBlock()): List<String> =
+        Regex("""(?m)^      - "?([^"\n]+)"?$""").findAll(sandbox.substringAfter("    allow:\n", "")).map { it.groupValues[1] }.toList()
+
+    /** Writes [files], by their path in the project. */
+    protected fun files(vararg files: Pair<String, String>) =
+        files.forEach { (name, text) -> project.resolve(name).also { it.parent.createDirectories() }.writeText(text) }
+
+    /** The check command of a new project that holds [written] alone, or null for the placeholder. */
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    protected fun check(
+        vararg written: Pair<String, String>,
+        osName: String = MAC,
+        toolPaths: Map<String, Path> = emptyMap(),
+    ): String? {
+        if (project.exists()) project.deleteRecursively()
+        project.createDirectories()
+        gitRepository()
+        files(*written)
+        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(osName)
+        return checkCommand()
+    }
+
+    /** The check command of the written workflow, with no YAML escapes, or null for the placeholder. */
+    protected fun checkCommand(): String? =
+        Regex("""run: "(.+)" }""")
+            .find(written())
+            ?.groupValues
+            ?.get(1)
+            ?.replace("\\\"", "\"")
+            ?.takeIf { PLACEHOLDER !in written() }
 
     protected companion object {
         const val MAC = "Mac OS X"

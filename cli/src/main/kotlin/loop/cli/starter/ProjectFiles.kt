@@ -64,9 +64,6 @@ internal fun ProjectFolder.inClone(name: String): Boolean =
 /** The text of this file, empty when it cannot be read or is too large for one a person writes. */
 internal fun Path.projectText(): String = runCatching { if (fileSize() > MAX_BYTES) "" else readText() }.getOrDefault("")
 
-/** [text] as one word of a shell command, in single quotes when it needs them. */
-internal fun shellWord(text: String): String = if (PLAIN_WORD.matches(text)) text else "'" + text.replace("'", "'\\''") + "'"
-
 /** Keeps git off the user's `~/.gitconfig`, which the sandbox closes and git stops on. */
 internal const val NO_GIT_CONFIG = "export GIT_CONFIG_GLOBAL=/dev/null"
 
@@ -76,5 +73,3 @@ private const val MAX_BYTES = 1_000_000L
 
 private val SKIPPED =
     setOf("bin", "build", "deps", "extern", "external", "node_modules", "obj", "out", "packages", "target", "third_party", "vendor")
-
-private val PLAIN_WORD = Regex("[A-Za-z0-9_./+=:,@%][A-Za-z0-9_./+=:,@%-]*")

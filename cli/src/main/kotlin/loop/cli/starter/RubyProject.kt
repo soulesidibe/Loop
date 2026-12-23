@@ -69,7 +69,7 @@ internal object RubyProject : ProjectType {
     private fun pathFirst(folder: ProjectFolder): String? {
         val bin = folder.tool("ruby")?.parent?.takeIf { folder.sandboxed && it.toString() !in SYSTEM_FOLDERS } ?: return null
         val home = folder.host.underHome(bin)
-        val path = (home?.removePrefix("~/") ?: bin.toString()).replace(SHELL_SPECIAL) { "\\${it.value}" }
+        val path = shellEscaped(home?.removePrefix("~/") ?: bin.toString())
         return "export PATH=\"${if (home != null) "\$HOME/" else ""}$path:\$PATH\""
     }
 
@@ -140,9 +140,6 @@ internal object RubyProject : ProjectType {
 
     /** The folders that the login shell of macOS puts first, in this order. */
     private val SYSTEM_FOLDERS = setOf("/usr/local/bin", "/usr/bin")
-
-    /** What the shell reads in double quotes. */
-    private val SHELL_SPECIAL = Regex("""["$`\\]""")
 
     private val RAKEFILES = listOf("Rakefile", "rakefile", "Rakefile.rb")
     private val TOOLS = setOf("bundle", "rake", "rspec", "bin/rails", "bin/rake", "bin/rspec")

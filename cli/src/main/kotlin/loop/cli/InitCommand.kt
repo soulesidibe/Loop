@@ -15,6 +15,7 @@ import loop.cli.starter.Read
 import loop.cli.starter.StarterCheck
 import loop.cli.starter.joinedWith
 import loop.cli.starter.toolFolders
+import loop.cli.starter.yamlComment
 import loop.cli.starter.yamlEscaped
 import loop.cli.starter.yamlValue
 import loop.core.workspace.CloneGitVersion
@@ -406,7 +407,7 @@ internal class StarterFound(
 
         /** The check of the first project type found in [folder], else a placeholder. */
         private fun checkOf(folder: ProjectFolder): StarterCheck =
-            PROJECT_TYPES.firstNotNullOfOrNull { it.check(folder) } ?: StarterCheck.UNKNOWN
+            PROJECT_TYPES.firstNotNullOfOrNull(folder::checkOf) ?: StarterCheck.UNKNOWN
     }
 }
 
@@ -561,7 +562,7 @@ internal class StarterWorkflow(
         lines += "sandbox:"
         lines += "  kind: seatbelt"
         val setup = choices.check.sandbox
-        lines += setup.comment.map { "  # $it" }
+        lines += setup.comment.map { "  # ${yamlComment(it)}" }
         lines += block("env", setup.env.flatMap { commented(it.comment, "${it.name}: ${yamlValue(it.value)}") })
         lines += block("writable", setup.writable.map { "- $it" })
         lines += block("read_only", setup.readOnly.map { "- $it" })
@@ -595,7 +596,7 @@ internal class StarterWorkflow(
     private fun commented(
         comment: String?,
         line: String,
-    ): List<String> = listOfNotNull(comment?.let { "# $it" }, line)
+    ): List<String> = listOfNotNull(comment?.let { "# ${yamlComment(it)}" }, line)
 
     /** The folders of the chosen agent CLI under the home folder, as `~/...` in YAML. */
     private fun cliFolders(): List<String> =
@@ -666,7 +667,7 @@ internal class StarterWorkflow(
             } else {
                 check.comment
             }
-        return comment.joinToString("") { "        # $it\n" } +
+        return comment.joinToString("") { "        # ${yamlComment(it)}\n" } +
             "        - { type: command, run: \"${yamlEscaped(check.command ?: PLACEHOLDER)}\" }\n"
     }
 

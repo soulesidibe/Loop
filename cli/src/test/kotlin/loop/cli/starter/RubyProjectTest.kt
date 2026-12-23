@@ -45,6 +45,19 @@ internal class RubyProjectTest : ProjectTypeFixture() {
     }
 
     @Test
+    fun `a Rails app with a package json for its assets is a Ruby project, unless that has tests of its own`() {
+        gitRepository()
+        gemfile("gem \"rails\"")
+        file("bin/rails")
+        file("test/widget_test.rb")
+        file("package.json", """{ "scripts": { "build": "esbuild app.js" } }""")
+        assertEquals("{ bundle check || bundle install; } && bin/rails test", check())
+
+        file("package.json", """{ "scripts": { "test": "vitest run" } }""")
+        assertContains(check(), "npm")
+    }
+
+    @Test
     fun `the test task of the Rakefile runs by its name`() {
         gitRepository()
         gemfile("gem \"minitest\"")
