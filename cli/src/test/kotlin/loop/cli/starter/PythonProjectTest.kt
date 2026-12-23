@@ -318,7 +318,9 @@ internal class PythonProjectTest : InitCommandFixture() {
 
     @Test
     fun `a build requirement with a marker keeps its quotes`() {
-        val built = "$project1[build-system]\nrequires = [\"setuptools\", \"tomli; python_version < '3.11'\", \"a; python_version < \\\"3\\\"\"]\n"
+        val built =
+            "$project1[build-system]\n" +
+                "requires = [\"setuptools\", \"tomli; python_version < '3.11'\", \"a; python_version < \\\"3\\\"\"]\n"
         val command = check("pyproject.toml" to built, "conftest.py" to "").orEmpty()
         // The YAML of the workflow has each backslash two times.
         assertContains(command, " setuptools 'tomli; python_version < '\\\\''3.11'\\\\''' 'a; python_version < \"3\"'; ")

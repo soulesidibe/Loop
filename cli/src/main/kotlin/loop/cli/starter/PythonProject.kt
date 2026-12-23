@@ -549,7 +549,9 @@ private class PythonFiles(
             when {
                 hashed.isNotEmpty() && (hashed.size < texts.size || project != null || added.isNotEmpty()) ->
                     "A requirements file has hashes, and pip then installs nothing without one. Set the check command, such as"
-                noExtra -> "$extra is the extra with pytest, and the requirements file installs the project without it. Set the check command, such as"
+                noExtra ->
+                    "$extra is the extra with pytest, and the requirements file installs the project without it. " +
+                        "Set the check command, such as"
                 files.isEmpty() && !isPackage && isDeclared -> NO_LOCK
                 !namesPytest || listed -> null
                 groups.isNotEmpty() ->
