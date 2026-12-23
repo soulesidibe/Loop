@@ -1000,7 +1000,14 @@ class WorkflowLoader(
         if (protect.any { it.isBlank() }) throw WorkflowError.InvalidConfig("$name must not hold a blank path")
         val base = guards.string("$kindKey.verify.guards.base", "base") ?: GuardsConfig.DEFAULT_BASE
         if (base.isBlank()) throw WorkflowError.InvalidConfig("$kindKey.verify.guards.base must not be blank")
-        return GuardsConfig(protect.map { it.trim().removePrefix("/") }, base.trim(), deny, parseLanguages(kindKey, guards))
+        val listed = parseLanguages(kindKey, guards)
+        return GuardsConfig(
+            protect = protect.map { it.trim().removePrefix("/") },
+            base = base.trim(),
+            deny = deny,
+            languages = withBuiltIn(listed),
+            namedLanguages = listed.map { it.name },
+        )
     }
 
     /** m2-13: `guards.deny`, absent or a non empty list of known guards, each kept once in the listed order. */
@@ -1021,9 +1028,8 @@ class WorkflowLoader(
     }
 
     /**
-     * m2-13: `guards.languages`, the built in test patterns with each listed language replacing the built in one of
-     * its name, in place, or added after them. An entry is the name of a language Loop knows, see [NamedTestLanguages], or a
-     * map with the patterns of one.
+     * m2-13: the languages `guards.languages` lists, in its order, empty when it is absent. An entry is the name of a
+     * language Loop knows, see [NamedTestLanguages], or a map with the patterns of one.
      */
     private fun parseLanguages(
         kindKey: String,
@@ -1032,7 +1038,7 @@ class WorkflowLoader(
         val name = "$kindKey.verify.guards.languages"
         val items =
             when (val node = guards.node("languages")) {
-                null -> return TestLanguage.BUILT_IN
+                null -> return emptyList()
                 is YamlList -> node.items
                 else -> throw WorkflowError.InvalidConfig("$name must be a list")
             }
@@ -1047,6 +1053,11 @@ class WorkflowLoader(
                 throw WorkflowError.InvalidConfig("$name[$index].name ${language.name} is listed twice")
             }
         }
+        return listed
+    }
+
+    /** The built in test patterns, each [listed] language replacing the built in one of its name, in place, or added after them. */
+    private fun withBuiltIn(listed: List<TestLanguage>): List<TestLanguage> {
         val byName = listed.associateBy { it.name }
         return TestLanguage.BUILT_IN.map { byName[it.name] ?: it } +
             listed.filter { added -> TestLanguage.BUILT_IN.none { it.name == added.name } }

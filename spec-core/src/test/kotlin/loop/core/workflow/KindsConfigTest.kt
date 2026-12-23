@@ -457,7 +457,14 @@ class KindsConfigTest {
                 lineComments = listOf(LineComment("#")),
             )
         val kotlin = TestLanguage(name = "kotlin", files = listOf("**/*Spec.kt"), assertion = "shouldBe", blockComment = "/*" to "*/")
-        val guards = GuardsConfig(emptyList(), "main", DenyGuard.entries, listOf(kotlin, TestLanguage.SWIFT, python))
+        val guards =
+            GuardsConfig(
+                emptyList(),
+                "main",
+                DenyGuard.entries,
+                listOf(kotlin, TestLanguage.SWIFT, python),
+                namedLanguages = listOf("python", "kotlin"),
+            )
         assertEquals(guards, kinds.code.guards)
         assertEquals(
             listOf(

@@ -103,7 +103,7 @@ When the agent hands off, Loop runs the checks of the issue's kind itself. You s
 
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
 - **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. By default, a judgment call does not stop an auto merge. With `delivery.auto_merge.judgment_calls: wait`, the result waits for your approval.
-- **The diff policy** refutes a change to a protected path. Its test guards refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`: `java`, `javascript` (TypeScript included), `python`, `go`, `rust` or `php`. For any other language, you write the patterns. The test guards read text patterns, so they can miss some changes.
+- **The diff policy** refutes a change to a protected path. Its test guards refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`: `java`, `javascript` (TypeScript included), `python`, `go`, `rust` or `php`. For any other language, you write the patterns. `loop doctor` then shows how many tests they find. The test guards read text patterns, so they can miss some changes.
 - **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
 
 Every attempt ends with a verdict:
@@ -415,7 +415,7 @@ For more:
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
 | `loop init [--yes] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, then run `loop doctor` on it. It asks for the tracker, the runner, the check command and the delivery, with defaults read from the folder. `--yes` takes all the defaults. Never writes auto merge; refuses to replace an existing `WORKFLOW.md` without `--force`. |
-| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow, the free disk and `caffeinate`. For the workflow, it runs the startup checks of `loop run` and one read only request per tracker. For a `github` tracker, it also checks that each label of its `required_labels` exists on the repository. It prints `ok`, `warn` or `fail` per check, with the fix. Changes nothing; exits 1 when a check fails. |
+| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow, the free disk and `caffeinate`. For the workflow, it runs the startup checks of `loop run` and one read only request per tracker. For a `github` tracker, it also checks that each label of its `required_labels` exists on the repository. With `guards.deny`, it shows how many tests the test guards find for each language. It prints `ok`, `warn` or `fail` per check, with the fix. Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
 ### Human actions

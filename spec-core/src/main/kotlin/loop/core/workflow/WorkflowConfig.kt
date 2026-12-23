@@ -540,13 +540,15 @@ enum class DeliveryPolicy(
 /**
  * A kind's guards (m2-12 and m2-13, plan 6.4): the [protect]ed path globs, anchored at the workspace root, that an
  * attempt's diff against its merge base with [base] must not touch, and the [deny] guards that refute the shortcuts
- * found in that diff, in the test files of the [languages].
+ * found in that diff, in the test files of the [languages]. [namedLanguages] are the names that `guards.languages` lists,
+ * in its order, since [languages] also holds the built in ones, which nobody had to name.
  */
 data class GuardsConfig(
     val protect: List<String>,
     val base: String = DEFAULT_BASE,
     val deny: List<DenyGuard> = emptyList(),
     val languages: List<TestLanguage> = TestLanguage.BUILT_IN,
+    val namedLanguages: List<String> = emptyList(),
 ) {
     companion object {
         const val DEFAULT_BASE: String = "main"
