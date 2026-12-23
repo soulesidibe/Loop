@@ -31,11 +31,26 @@ internal object GoProject : ProjectType {
                             "The sandboxed processes get a Go folder of their own for the modules and the build cache: " +
                                 "the sandbox closes ~/go.",
                         ),
-                    env = listOf(SandboxVariable("GOPATH", "~/.go-loop"), SandboxVariable("GOCACHE", "~/.go-loop/build")),
+                    env =
+                        listOf(
+                            SandboxVariable("GOPATH", "~/.go-loop"),
+                            SandboxVariable("GOCACHE", "~/.go-loop/build"),
+                            SandboxVariable(
+                                "GOFLAGS",
+                                "-buildvcs=false",
+                                "To stamp a program, go runs git, which stops on your closed ~/.gitconfig.",
+                            ),
+                            SandboxVariable(
+                                "GOTOOLCHAIN",
+                                "local",
+                                "The Go you installed: another version comes from a host that is closed.",
+                            ),
+                        ),
                     writable = listOf("~/.go-loop"),
                     readHome = goFolders(folder),
                     readHomeNames = listOf("Go"),
                     hosts = listOf(SandboxHost("proxy.golang.org:443"), SandboxHost("sum.golang.org:443")),
+                    closedHosts = if ("vendor" in folder.names) emptyList() else LARGE_MODULES,
                 ),
             runsTool = StarterCheck.startsWith("go"),
         )
@@ -49,6 +64,14 @@ internal object GoProject : ProjectType {
 
     /** Whether the [text] of a `go.mod` or a `go.work` replaces or uses a module by a path that leaves the folder. */
     private fun leavesFolder(text: String): Boolean = text.lines().any { OUTSIDE.containsMatchIn(it.substringBefore("//")) }
+
+    /** `proxy.golang.org` redirects a zip of more than about 10 MB there (seen on 2026-12-23). */
+    private val LARGE_MODULES =
+        listOf(
+            "Go gets a very large module, such as modernc.org/sqlite, from storage.googleapis.com, which stays closed:",
+            "through it an agent could reach any public bucket. If your build needs one, add this to the list below.",
+            "- storage.googleapis.com:443",
+        )
 
     private const val GO_MOD = "go.mod"
     private const val GO_WORK = "go.work"

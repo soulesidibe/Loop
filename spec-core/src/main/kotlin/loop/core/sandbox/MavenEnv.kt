@@ -23,6 +23,12 @@ internal object MavenEnv {
     private const val OPTS = "MAVEN_OPTS"
     private const val ARGS = "MAVEN_ARGS"
     private const val CONFIG = "MAVEN_CONFIG"
+
+    /**
+     * Maven 4 asks each repository that a plugin's own POM names for the list of what it holds, the snapshot repositories of
+     * other projects included. The proxy refuses those hosts, and the audit counts each refusal. This turns the lists off.
+     */
+    private const val NO_PREFIX_FILES = "-Daether.remoteRepositoryFilter.prefixes.resolvePrefixFiles=false"
     private const val REPOSITORY = "-Dmaven.repo.local="
 
     /**
@@ -38,7 +44,7 @@ internal object MavenEnv {
         val port = NetworkProxyEnv.port(given)
         val secret = NetworkProxyEnv.secret(given)
         val repository = given[USER_HOME]?.takeIf { USER_HOME in named && REPOSITORY !in given[OPTS].orEmpty() }?.let(::repository)
-        val proxy = port?.let { NetworkProxyEnv.gradleOptions(it, secret) }.orEmpty()
+        val proxy = port?.let { listOf(NO_PREFIX_FILES) + NetworkProxyEnv.gradleOptions(it, secret) }.orEmpty()
         val opts = listOfNotNull(repository) + proxy
         val added = if (opts.isEmpty()) emptyMap() else mapOf(OPTS to given.with(OPTS, opts.joinToString(" ")))
         if (port == null) return added

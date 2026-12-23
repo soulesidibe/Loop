@@ -24,10 +24,27 @@ internal class GoProjectTest : InitCommandFixture() {
         val text = written()
         assertContains(text, """- { type: command, run: "$CHECK" }""")
         assertContains(sandboxBlock(), "  env:\n    GOPATH: ~/.go-loop\n    GOCACHE: ~/.go-loop/build\n")
+        // git stops on the ~/.gitconfig the sandbox closes, and go build with it.
+        assertContains(sandboxBlock(), "    GOFLAGS: \"-buildvcs=false\"\n")
+        // Go gets its own versions from a host that stays closed.
+        assertContains(sandboxBlock(), "    GOTOOLCHAIN: \"local\"\n")
         assertContains(sandboxBlock(), "  writable:\n    - ~/.go-loop\n")
         assertContains(sandboxBlock(), "      - proxy.golang.org:443\n      - sum.golang.org:443")
         assertFalse("read_home" in sandboxBlock(), "a Go outside the home folder needs nothing there")
         assertLoads(MAC)
+    }
+
+    @Test
+    fun `the host of the large modules stays closed, and a vendor folder needs none`() {
+        goMod()
+
+        init("--yes")
+        assertContains(sandboxBlock(), "  # - storage.googleapis.com:443\n")
+        assertFalse("      - storage.googleapis.com" in sandboxBlock())
+
+        project.resolve("vendor").createDirectories()
+        init("--force", "--yes")
+        assertFalse("storage.googleapis.com" in sandboxBlock())
     }
 
     @Test

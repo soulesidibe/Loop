@@ -362,7 +362,13 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 |---|---|
 | `GOPATH: ~/.go-loop` and `GOCACHE: ~/.go-loop/build` in `sandbox.env`, and `~/.go-loop` in `sandbox.writable` | The sandbox closes `~/go`, where Go keeps the modules, and Go builds nothing when it cannot write its cache. |
 | The folders of `go` in `sandbox.read_home`, when `go` is in your home folder | The sandbox closes the home folder. |
-| `proxy.golang.org:443` and `sum.golang.org:443` in `sandbox.network.allow` | The modules and their checksums come from these hosts. A Go version that a `toolchain` line names comes from there too. |
+| `GOFLAGS: "-buildvcs=false"` in `sandbox.env` | To put the commit in a program, `go build` starts git. Git stops when it cannot read your `~/.gitconfig`. |
+| `GOTOOLCHAIN: "local"` in `sandbox.env` | The sandboxed builds use the Go that you installed. They cannot download another version. |
+| `proxy.golang.org:443` and `sum.golang.org:443` in `sandbox.network.allow` | The modules and their checksums come from these hosts. |
+
+The sandbox blocks `storage.googleapis.com`, because an agent could reach any public bucket there. Go gets modules of more than about 10 MB from this host, such as `modernc.org/sqlite`. If your build needs one, add the host as the comment in the `sandbox:` block says, or use a `vendor` folder.
+
+If the `go` line of `go.mod` names a newer Go than yours, install that version yourself.
 
 A private module does not come from these hosts, so the sandboxed builds cannot get it. Put it in a `vendor` folder.
 

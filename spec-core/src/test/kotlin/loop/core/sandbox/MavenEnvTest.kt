@@ -23,7 +23,9 @@ class MavenEnvTest {
     private val temp: Path by lazy { root.resolve("temp").createDirectories() }
     private val workspace: Path by lazy { root.resolve("workspaces/Loop-1").createDirectories() }
     private val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
-    private val jvm = NetworkProxyEnv.gradleOptions(41234, "s3cr3t").joinToString(" ")
+    private val jvm =
+        "-Daether.remoteRepositoryFilter.prefixes.resolvePrefixFiles=false " +
+            NetworkProxyEnv.gradleOptions(41234, "s3cr3t").joinToString(" ")
 
     private fun environment(
         env: Map<String, String> = emptyMap(),
