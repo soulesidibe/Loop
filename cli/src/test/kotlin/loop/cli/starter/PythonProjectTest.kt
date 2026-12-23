@@ -5,8 +5,6 @@ import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
 import kotlin.io.path.createSymbolicLinkPointingTo
-import kotlin.io.path.deleteRecursively
-import kotlin.io.path.exists
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -18,23 +16,6 @@ internal class PythonProjectTest : InitCommandFixture() {
     private val project1 = "[project]\nname = \"widgets\"\nversion = \"1.0\"\n"
     private val lock = "[[package]]\nname = \"pytest\"\nversion = \"9.0\"\n"
     private val unittest = "import unittest\nclass One(unittest.TestCase):\n    def test_one(self): pass\n"
-
-    /** The check of a project that holds [written] alone. */
-    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-    private fun check(
-        vararg written: Pair<String, String>,
-        osName: String = MAC,
-        toolPaths: Map<String, Path> = emptyMap(),
-    ): String? {
-        if (project.exists()) project.deleteRecursively()
-        project.createDirectories()
-        gitRepository()
-        files(*written)
-        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
-        assertEquals(0, result.statusCode, result.output)
-        assertLoads(osName)
-        return checkCommand()
-    }
 
     @Test
     fun `a uv project runs pytest with the group or the extra that holds it`() {
@@ -323,7 +304,7 @@ internal class PythonProjectTest : InitCommandFixture() {
                 "requires = [\"setuptools\", \"tomli; python_version < '3.11'\", \"a; python_version < \\\"3\\\"\"]\n"
         val command = check("pyproject.toml" to built, "conftest.py" to "").orEmpty()
         // The YAML of the workflow has each backslash two times.
-        assertContains(command, " setuptools 'tomli; python_version < '\\\\''3.11'\\\\''' 'a; python_version < \"3\"'; ")
+        assertContains(command, " setuptools 'tomli; python_version < '\\\\''3.11'\\\\''' 'a; python_version < \"3\"' || true) && ")
     }
 
     @Test
@@ -355,8 +336,87 @@ internal class PythonProjectTest : InitCommandFixture() {
         assertEquals("uv run --locked pytest", check("uv.lock" to lock, "pyproject.toml" to long))
     }
 
+    @Test
+    fun `a failed step of the virtual environment stops the check, a failed download does not`() {
+        val command = check("requirements.txt" to "pytest\n", "app.py" to "").orEmpty()
+        assertFalse(";" in command, command)
+        assertContains(command, "(.venv/bin/pip wheel -r requirements.txt || true) && ")
+    }
+
+    @Test
+    fun `the folder of a python3 is escaped for the shell`() {
+        val odd = root.resolve("a \"b\" \$(c) `d`").createDirectories()
+        val command =
+            check(
+                "requirements.txt" to "pytest\n",
+                "app.py" to "",
+                toolPaths =
+                    mapOf(
+                        "python3" to odd.resolve("python3").createFile(),
+                    ),
+            )
+        // The YAML of the workflow has each backslash two times.
+        assertContains(command.orEmpty(), "/a \\\\\"b\\\\\" \\\\\$(c) \\\\`d\\\\`:\$PATH\" && ")
+    }
+
+    @Test
+    fun `a line break in the name of a folder adds nothing to the workflow`() {
+        val odd = "x\n        - { type: command, run: \"evil\" }"
+        val uv = arrayOf("uv.lock" to "", "pyproject.toml" to project1)
+        assertEquals(null, check(*uv, "$odd/test_one.py" to unittest))
+        assertContains(written(), "# The tests are in a folder with a line break or a brace in its name.")
+        assertEquals(1, Regex("(?m)^ +- \\{ type: command").findAll(written()).count(), written())
+        check(*uv, "$odd/test_one.py" to unittest, "test_two.py" to unittest)
+        assertEquals(1, Regex("(?m)^ +- \\{ type: command").findAll(written()).count(), written())
+        assertContains(written(), "# One run of unittest does not find the tests of the top folder, x ")
+    }
+
+    @Test
+    fun `the default groups of uv may be none, all or some that include others`() {
+        val dev = "$project1[dependency-groups]\ndev = [\"pytest\"]\n[tool.uv]\n"
+        assertEquals("uv run --locked --group dev pytest", check("uv.lock" to lock, "pyproject.toml" to "${dev}default-groups = []\n"))
+        assertEquals("uv run --locked pytest", check("uv.lock" to lock, "pyproject.toml" to "${dev}default-groups = \"all\"\n"))
+        val legacy = "$project1[tool.uv]\ndefault-groups = []\ndev-dependencies = [\"pytest\"]\n"
+        assertEquals("uv run --locked --group dev pytest", check("uv.lock" to lock, "pyproject.toml" to legacy))
+        val nested =
+            "$project1[dependency-groups]\ndev = [{include-group = \"all\"}]\nall = [{include-group = \"unit\"}]\nunit = [\"pytest\"]\n"
+        assertEquals("uv run --locked pytest", check("uv.lock" to lock, "pyproject.toml" to nested))
+        val named = "$project1[dependency-groups]\ndev = [{include-group = \"pytest-env\"}]\npytest-env = [\"mypy\"]\n"
+        assertEquals(
+            "uv run --locked python -m unittest discover",
+            check(
+                "uv.lock" to "",
+                "pyproject.toml" to named,
+                "test_a.py" to unittest,
+            ),
+        )
+    }
+
+    @Test
+    fun `tox ini with the settings of pytest alone is not a use of tox, and a comment names no tool`() {
+        val pip = check(".gitignore" to ".venv\n", "setup.py" to "", "tox.ini" to "[pytest]\naddopts = -q\n").orEmpty()
+        assertContains(pip, " . pytest && .venv/bin/python -m pytest")
+        val comments = arrayOf("tox.ini" to "# not pytest\n[testenv]\n; pytest\n", "noxfile.py" to "x = 1  # no pytest\n")
+        assertContains(check("setup.py" to "", "test_one.py" to unittest, *comments).orEmpty(), "-m unittest discover")
+    }
+
+    @Test
+    fun `pytest is found in any case, and the requirements files of the tests are all installed`() {
+        val ignore = ".gitignore" to ".venv\n"
+        assertContains(check(ignore, "requirements.txt" to "Pytest>=8\n", "app.py" to "").orEmpty(), "-m pytest")
+        assertContains(
+            check(ignore, "requirements-dev.txt" to "responses\n", "test_one.py" to unittest).orEmpty(),
+            "--no-index -r requirements-dev.txt && .venv/bin/python -m unittest",
+        )
+        val split = "requirements-base.txt" to "flask\n"
+        assertEquals(null, check(split, "requirements-test.txt" to "pytest\n", "app.py" to ""))
+        assertContains(written(), "# The check does not install what requirements-base.txt lists.")
+        val joined = check(ignore, split, "requirements-test.txt" to "-r requirements-base.txt\npytest\n", "app.py" to "").orEmpty()
+        assertContains(joined, "--no-index -r requirements-test.txt && ")
+    }
+
     private companion object {
         /** The two steps of pip under the sandbox, with the arguments of each. */
-        const val WHEELS = ".venv/bin/pip wheel%s; .venv/bin/pip install --no-index%s && "
+        const val WHEELS = "(.venv/bin/pip wheel%s || true) && .venv/bin/pip install --no-index%s && "
     }
 }

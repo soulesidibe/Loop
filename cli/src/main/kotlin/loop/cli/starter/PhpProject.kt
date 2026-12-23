@@ -16,8 +16,8 @@ internal object PhpProject : ProjectType {
     override fun check(folder: ProjectFolder): StarterCheck? {
         if (COMPOSER_JSON !in folder.names) return null
         val json = folder.json(COMPOSER_JSON)
-        val script = (json?.get("scripts") as? JsonObject)?.get("test")
-        val tested = (script as? JsonArray)?.isNotEmpty() ?: !(json?.get("scripts") as? JsonObject)?.text("test").isNullOrBlank()
+        val scripts = json?.scripts()
+        val tested = (scripts?.get("test") as? JsonArray)?.isNotEmpty() ?: !scripts?.text("test").isNullOrBlank()
         val command = "composer install --no-interaction && composer test"
         val gitHub = fromGitHub(folder, json)
         val laravel =

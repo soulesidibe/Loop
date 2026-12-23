@@ -183,6 +183,10 @@ internal class NodeProjectTest : InitCommandFixture() {
         assertContains(checked(Case(YARN_4, files = mapOf(yarn3))), shared)
         assertContains(checked(Case(YARN_4, files = mapOf(yarn4, ".yarnrc.yml" to "enableGlobalCache: false\n"))), shared)
         assertFalse(shared in checked(Case(YARN_4, files = mapOf(yarn3, ".gitignore" to ".yarn/*\n!.yarn/cache\n"))))
+        // The cache of the repository, and one that git ignores.
+        project.resolve(".yarn/cache").createDirectories()
+        assertFalse(shared in checked(Case(YARN_4, files = mapOf(yarn3))))
+        assertContains(checked(Case(YARN_4, files = mapOf(yarn3, ".gitignore" to ".yarn/*\n"))), shared)
     }
 
     @Test
@@ -265,6 +269,26 @@ internal class NodeProjectTest : InitCommandFixture() {
 
         init("--force", "--yes", tools = setOf("claude", "node"))
         assertFalse("read_home" in written(), written())
+    }
+
+    @Test
+    fun `the folders of a node and a pnpm in a folder with a space are in the workflow once`() {
+        packageJson()
+        project.resolve("pnpm-lock.yaml").writeText("")
+        gitRepository()
+        val bin = home.resolve("Library/Application Support/fnm/bin").createDirectories()
+
+        init("--yes", toolPaths = listOf("node", "pnpm").associateWith { bin.resolve(it).createFile() })
+
+        val inside =
+            sandboxBlock()
+                .substringAfter("  read_home:\n")
+                .substringBefore("  #")
+                .lines()
+                .map { it.trim() }
+        assertEquals(1, inside.count { "fnm/bin" in it }, "$inside")
+        assertContains(inside, "- \"~/Library/Application Support/fnm/bin\"")
+        assertLoads(MAC)
     }
 
     @Test

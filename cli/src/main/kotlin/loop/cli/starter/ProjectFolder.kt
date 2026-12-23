@@ -1,5 +1,9 @@
 package loop.cli.starter
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import loop.cli.Host
 import loop.cli.InitCommand
 import java.nio.file.Files
@@ -23,6 +27,14 @@ internal class ProjectFolder(
 
     /** The text of the file [name], or null when it cannot be read. */
     fun text(name: String): String? = runCatching { path.resolve(name).readText() }.getOrNull()
+
+    private val checks = mutableMapOf<ProjectType, StarterCheck?>()
+
+    /** The check of [type] here, worked out once: a type asks for those after it. */
+    fun checkOf(type: ProjectType): StarterCheck? {
+        if (type !in checks) checks[type] = type.check(this)
+        return checks[type]
+    }
 
     /** The folders under the home folder that hold the executable [name] of the `PATH`, as YAML values, empty for none. */
     fun toolFolders(name: String): List<String> = tool(name)?.let(host::toolFolders).orEmpty().map(::yamlValue)
@@ -49,6 +61,7 @@ internal class ProjectFolder(
             .filter { file ->
                 matching(file.name) &&
                     file.isFile &&
+                    !Files.isSymbolicLink(file.toPath()) &&
                     (holding == null || holding(runCatching { file.readText() }.getOrDefault("")))
             }.map { it.toPath() }
 
@@ -73,7 +86,39 @@ internal fun Host.underHome(folder: Path): String? {
 /** [text] as a YAML value: a path of plain characters as it is, all else in quotes, so YAML reads no number or boolean. */
 internal fun yamlValue(text: String): String = if (PLAIN_PATH.matches(text)) text else "\"${yamlEscaped(text)}\""
 
-/** [text] for a YAML string in double quotes. */
-internal fun yamlEscaped(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"")
+/** [text] for a YAML string in double quotes, on one line: a name of a file may hold a line break. */
+internal fun yamlEscaped(text: String): String =
+    LINE_BREAK_OR_CONTROL.replace(text.replace("\\", "\\\\").replace("\"", "\\\"")) { "\\u%04x".format(it.value.single().code) }
+
+/** [text] for a YAML comment, which a line break would end. */
+internal fun yamlComment(text: String): String = LINE_BREAK_OR_CONTROL.replace(text, " ")
+
+/** [text] as one word of a shell. */
+internal fun shellWord(text: String): String = if (SHELL_WORD.matches(text)) text else "'${text.replace("'", "'\\''")}'"
+
+/** [text] for a shell string in double quotes. */
+internal fun shellEscaped(text: String): String = SHELL_SPECIAL.replace(text) { "\\${it.value}" }
+
+/** The JSON object of a file at the top, or null when there is none. Comments are allowed, as in `deno.jsonc`. */
+internal fun ProjectFolder.json(name: String): JsonObject? =
+    runCatching { LENIENT.parseToJsonElement(text(name).orEmpty()) as? JsonObject }.getOrNull()
+
+internal fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull
+
+/** The `scripts` of a `package.json` or a `composer.json`. */
+internal fun JsonObject.scripts(): JsonObject? = get("scripts") as? JsonObject
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+private val LENIENT =
+    Json {
+        allowComments = true
+        allowTrailingComma = true
+    }
+
+/** The control characters and the line breaks of YAML. */
+private val LINE_BREAK_OR_CONTROL = Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]")
+
+private val SHELL_WORD = Regex("[A-Za-z0-9_./=-]+")
+private val SHELL_SPECIAL = Regex("[\\\\\"$`]")
 
 private val PLAIN_PATH = Regex("~?/[A-Za-z0-9_./~+-]*")

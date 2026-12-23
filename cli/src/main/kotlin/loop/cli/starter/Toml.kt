@@ -13,8 +13,8 @@ internal class Toml(
         val tables = mutableMapOf<String, MutableMap<String, String>>("" to mutableMapOf())
         var table = ""
         var open: Pair<String, String>? = null
-        for (raw in text.lines()) {
-            val line = withoutComment(raw).trim()
+        for (raw in onOneLine(text).lines()) {
+            val line = raw.trim()
             val (inTable, key) = open ?: ("" to "")
             if (open != null) {
                 val value = tables.getValue(inTable).getValue(key) + "\n" + line
@@ -51,25 +51,41 @@ internal class Toml(
         key: String,
     ): String? = values[table]?.get(key)
 
-    /** The strings in the value of [key] in [table], those of an array for example. */
+    /** The strings in the value of [key] in [table], those of an array for example, not those in an inline table. */
     fun strings(
         table: String,
         key: String,
-    ): List<String> =
-        STRING.findAll(value(table, key).orEmpty()).map { ESCAPED.replace(it.groupValues[1], "$1") + it.groupValues[2] }.toList()
-
-    private fun withoutComment(line: String): String {
+    ): List<String> {
+        val written = value(table, key).orEmpty()
+        val found = mutableListOf<String>()
+        var depth = 0
         var at = 0
-        while (at < line.length) {
-            val string = STRING.matchAt(line, at)
+        while (at < written.length) {
+            val string = STRING.matchAt(written, at)
+            if (string != null) {
+                if (depth == 0) found += ESCAPED.replace(string.groupValues[1], "$1") + string.groupValues[2]
+                at += string.value.length
+                continue
+            }
+            if (written[at] == '{') depth++
+            if (written[at] == '}') depth--
+            at++
+        }
+        return found
+    }
+
+    /** [text] with no comments, and each string of several lines as one of a single line. */
+    private fun onOneLine(text: String): String =
+        TOKEN.replace(text) { token ->
+            val basic = token.groups["basic"]?.value
+            val literal = token.groups["literal"]?.value
             when {
-                string != null -> at += string.value.length
-                line[at] == '#' -> return line.substring(0, at)
-                else -> at++
+                token.value.startsWith("#") -> ""
+                basic != null -> "\"${QUOTE.replace(basic) { it.value.takeIf { q -> q != "\"" } ?: "\\\"" }.replace('\n', ' ')}\""
+                literal != null -> "\"${literal.replace("\\", "\\\\").replace("\"", "\\\"").replace('\n', ' ')}\""
+                else -> token.value
             }
         }
-        return line
-    }
 
     private fun balanced(value: String): Boolean {
         val code = STRING.replace(value, "")
@@ -80,6 +96,13 @@ internal class Toml(
         val HEADER = Regex("""\[{1,2}([^\[\]]+)]{1,2}""")
         val ENTRY = Regex("""([A-Za-z0-9_.-]+|"[^"]*"|'[^']*')\s*=\s*(.*)""")
         val STRING = Regex(""""((?:\\.|[^"\\\n])*+)"|'([^'\n]*)'""")
+
+        /** A comment or a string, those of several lines first. */
+        val TOKEN =
+            Regex(
+                """#[^\n]*|"{3}(?<basic>(?:\\[\s\S]|(?!"{3})[^\\])*+)"{3}|'{3}(?<literal>(?:(?!'{3})[\s\S])*+)'{3}|${STRING.pattern}""",
+            )
+        val QUOTE = Regex("""\\[\s\S]|"""")
 
         /** An escaped quote or backslash, the only escapes a requirement has. */
         val ESCAPED = Regex("""\\(["\\])""")

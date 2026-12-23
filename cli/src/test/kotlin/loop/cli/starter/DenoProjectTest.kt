@@ -1,25 +1,14 @@
 package loop.cli.starter
 
 import loop.cli.InitCommandFixture
-import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 
 /** What `loop init` writes for a project of [DenoProject]. */
 internal class DenoProjectTest : InitCommandFixture() {
-    private fun check(vararg written: Pair<String, String>): String? {
-        files(*written)
-        val result = init("--force", "--yes")
-        assertEquals(0, result.statusCode, result.output)
-        assertLoads(MAC)
-        written.forEach { (name, _) -> Files.delete(project.resolve(name)) }
-        return checkCommand()
-    }
-
     @Test
     fun `the test task of a Deno project wins, and its lock file is installed as it is`() {
-        gitRepository()
         val task = """{"tasks": {"test": "deno test -A"}}"""
 
         assertEquals("deno task test", check("deno.json" to task))
@@ -29,7 +18,6 @@ internal class DenoProjectTest : InitCommandFixture() {
 
     @Test
     fun `with no test task the check runs deno test with the permissions the project states`() {
-        gitRepository()
         val test = "src/one_test.ts" to ""
 
         assertEquals("deno test", check("deno.json" to "{}", test))
@@ -43,8 +31,6 @@ internal class DenoProjectTest : InitCommandFixture() {
 
     @Test
     fun `a Deno project with no test gets the placeholder, or gives way to a later type`() {
-        gitRepository()
-
         assertEquals(null, check("deno.json" to "{}"))
         assertContains(written(), "# No test task and no test file was found.")
         assertEquals("swift test --disable-sandbox", check("deno.json" to "{}", "Package.swift" to ""))
@@ -52,7 +38,6 @@ internal class DenoProjectTest : InitCommandFixture() {
 
     @Test
     fun `a Deno project gets a cache folder of its own and the hosts of its registries`() {
-        gitRepository()
         check("deno.json" to """{"tasks": {"test": "deno test"}}""")
 
         assertContains(sandboxBlock(), "    DENO_DIR: ~/.deno-loop\n")
@@ -62,7 +47,6 @@ internal class DenoProjectTest : InitCommandFixture() {
 
     @Test
     fun `a package json beside deno json is a Node project only when it names a Node tool`() {
-        gitRepository()
         val deno = "deno.json" to """{"tasks": {"test": "deno test"}}"""
         val node = "package.json" to """{"scripts": {"test": "vitest"}}"""
 

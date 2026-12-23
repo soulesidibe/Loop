@@ -265,7 +265,7 @@ class InitCheckSeatbeltTest {
         const val NPM_CI = "npm ci --prefer-offline && npm test"
         const val UNITTEST =
             "python3 -m venv .venv && echo '*' > .venv/.gitignore && " +
-                ".venv/bin/pip wheel -r requirements.txt; .venv/bin/pip install --no-index -r requirements.txt && " +
+                "(.venv/bin/pip wheel -r requirements.txt || true) && .venv/bin/pip install --no-index -r requirements.txt && " +
                 ".venv/bin/python -m unittest discover"
         const val SWIFT_TEST = "swift test --disable-sandbox"
         const val TIMEOUT_MS = 240_000L

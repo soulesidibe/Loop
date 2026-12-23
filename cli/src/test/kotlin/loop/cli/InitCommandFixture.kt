@@ -12,6 +12,8 @@ import java.nio.file.Path
 import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
+import kotlin.io.path.deleteRecursively
+import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
@@ -167,6 +169,23 @@ internal abstract class InitCommandFixture {
     /** Writes [files], by their path in the project. */
     protected fun files(vararg files: Pair<String, String>) =
         files.forEach { (name, text) -> project.resolve(name).also { it.parent.createDirectories() }.writeText(text) }
+
+    /** The check command of a new project that holds [written] alone, or null for the placeholder. */
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    protected fun check(
+        vararg written: Pair<String, String>,
+        osName: String = MAC,
+        toolPaths: Map<String, Path> = emptyMap(),
+    ): String? {
+        if (project.exists()) project.deleteRecursively()
+        project.createDirectories()
+        gitRepository()
+        files(*written)
+        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(osName)
+        return checkCommand()
+    }
 
     /** The check command of the written workflow, with no YAML escapes, or null for the placeholder. */
     protected fun checkCommand(): String? =

@@ -1,9 +1,7 @@
 package loop.cli.starter
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
+import kotlin.io.path.isDirectory
 import kotlin.io.path.name
 
 /**
@@ -39,7 +37,7 @@ internal object NodeProject : ProjectType {
 
     /** Whether [json], a `package.json`, has a `test` script, other than the one of `npm init`. */
     fun hasTest(json: JsonObject?): Boolean {
-        val script = (json?.get("scripts") as? JsonObject)?.text("test").orEmpty()
+        val script = json?.scripts()?.text("test").orEmpty()
         return script.isNotBlank() && NO_TEST !in script
     }
 
@@ -152,8 +150,7 @@ internal object NodeProject : ProjectType {
                         "true",
                         "Yarn 3 and earlier keep their cache in the project, which each workspace loses.",
                     ).takeIf {
-                        !cachesGlobally(lock.orEmpty(), settings.orEmpty()) &&
-                            "!.yarn/cache" !in folder.text(".gitignore").orEmpty()
+                        !cachesGlobally(manager, lock.orEmpty(), settings.orEmpty()) && !holdsYarnCache(folder)
                     },
                     SandboxVariable("YARN_ENABLE_TELEMETRY", "0"),
                 )
@@ -186,18 +183,27 @@ internal object NodeProject : ProjectType {
         )
     }
 
-    /** Whether the Yarn of [lock] and [settings] keeps its cache outside the project: Yarn 4 does, unless it is told not to. */
+    /**
+     * Whether the Yarn of [manager], else of [lock], keeps its cache outside the project: Yarn 4 does, unless [settings]
+     * tell it not to.
+     */
     private fun cachesGlobally(
+        manager: String,
         lock: String,
         settings: String,
     ): Boolean {
-        val version =
-            LOCK_VERSION
-                .find(lock)
-                ?.groupValues
-                ?.get(1)
-                ?.toIntOrNull()
-        return (version == null || version >= YARN_4_LOCK) && !CACHE_IN_PROJECT.containsMatchIn(settings)
+        val named = YARN_VERSION.find(manager)?.number()
+        val locked = LOCK_VERSION.find(lock)?.number()
+        val isYarn4 = named?.let { it >= YARN_4 } ?: (locked == null || locked >= YARN_4_LOCK)
+        return isYarn4 && !CACHE_IN_PROJECT.containsMatchIn(settings)
+    }
+
+    private fun MatchResult.number(): Int? = groupValues[1].toIntOrNull()
+
+    /** Whether the repository holds the cache of Yarn: it is there, and git does not ignore it. */
+    private fun holdsYarnCache(folder: ProjectFolder): Boolean {
+        val ignored = folder.text(".gitignore").orEmpty()
+        return "!.yarn/cache" in ignored || (folder.path.resolve(".yarn/cache").isDirectory() && !YARN_IGNORED.containsMatchIn(ignored))
     }
 
     /** A Bun project: its `test` script, else Bun's own test runner when it has tests for it. */
@@ -263,14 +269,14 @@ internal object NodeProject : ProjectType {
         )
 
     /**
-     * The folders of a `node` under the home folder, as a version manager such as nvm installs it, as `~/...`: the one on
+     * The folders of a `node` under the home folder, as a version manager such as nvm installs it, as YAML values: the one on
      * the `PATH`, its real file's, and the global packages beside that one, where npm itself is. Empty for one elsewhere.
      */
     private fun nodeFolders(folder: ProjectFolder): List<String> {
         val node = folder.tool("node") ?: return emptyList()
         val bin = runCatching { node.toRealPath().parent }.getOrNull()
         val packages = bin?.takeIf { it.name == "bin" }?.resolveSibling("lib")?.resolve("node_modules")
-        return folder.host.toolFolders(node) + listOfNotNull(packages?.let(folder.host::underHome))
+        return (folder.host.toolFolders(node) + listOfNotNull(packages?.let(folder.host::underHome))).map(::yamlValue)
     }
 
     private const val PACKAGE_JSON = "package.json"
@@ -291,19 +297,11 @@ internal object NodeProject : ProjectType {
     /** The version of a `yarn.lock` of Yarn 2 and later, 8 the first of Yarn 4. */
     private val LOCK_VERSION = Regex("""__metadata:\s*\n\s+version:\s*"?(\d+)""")
     private const val YARN_4_LOCK = 8
+    private const val YARN_4 = 4
+    private val YARN_VERSION = Regex("""^yarn@(\d+)""")
+
+    /** A line of `.gitignore` that holds the cache of Yarn. */
+    private val YARN_IGNORED = Regex("""(?m)^/?(?:\*\*/)?\.yarn(?:/|/\*{1,2}|/cache(?:/.*)?)?\s*$""")
 
     private val CACHE_IN_PROJECT = Regex("""(?m)^enableGlobalCache:\s*["']?false""")
 }
-
-/** The JSON object of a file at the top, or null when there is none. Comments are allowed, as in `deno.jsonc`. */
-internal fun ProjectFolder.json(name: String): JsonObject? =
-    runCatching { LENIENT.parseToJsonElement(text(name).orEmpty()) as? JsonObject }.getOrNull()
-
-internal fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull
-
-@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-private val LENIENT =
-    Json {
-        allowComments = true
-        allowTrailingComma = true
-    }

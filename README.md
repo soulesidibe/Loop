@@ -383,7 +383,7 @@ The tool comes from the lock file. With no lock file, it is pip:
 
 - **The test tool:** pytest when the project names it, else unittest when a test file uses it. When neither is clear, you get the placeholder.
 - **What the check cannot install:** when the check would leave out test packages, you get the placeholder. A comment gives the reason.
-- **The group or the extra of pytest:** when pytest is in one that the tool does not install by default, the check adds it, such as `--with test`.
+- **The group or the extra of pytest:** a tool does not always install the group or the extra that has pytest. Then the check names the group or the extra, such as `--with test`.
 - **tox and nox:** a project that names pytest only there gets the placeholder. These tools download their packages in each run, and a check can have no network.
 - **The Python itself:** the sandbox does not let uv download one. Install a missing one yourself with `uv python install`.
 - **Hosts:** the sandbox opens `pypi.org:443` and `files.pythonhosted.org:443`.

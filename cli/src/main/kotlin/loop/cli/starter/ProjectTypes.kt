@@ -22,6 +22,6 @@ internal fun ProjectFolder.hasLaterType(
     tested: Boolean = false,
 ): Boolean =
     PROJECT_TYPES.dropWhile { it != type }.drop(1).any { later ->
-        val check = later.check(this)
+        val check = checkOf(later)
         check != null && (!tested || check.command != null)
     }
