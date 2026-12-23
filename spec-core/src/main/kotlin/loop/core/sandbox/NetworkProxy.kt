@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -213,6 +214,10 @@ class NetworkProxy(
     @Volatile
     private var listeners: List<ServerSocket> = emptyList()
 
+    /** The thread that accepts on each of the [listeners]. */
+    @Volatile
+    private var acceptors: List<Thread> = emptyList()
+
     @Volatile
     private var closed = false
 
@@ -256,9 +261,12 @@ class NetworkProxy(
         listeners = bind()
         if (closed) close()
         started = true
-        for (listener in listeners) {
-            Thread.ofVirtual().name("loop-network-proxy-$port").start { accept(listener) }
-        }
+        // Not virtual threads: [close] waits for them, however busy the virtual ones are.
+        acceptors =
+            listeners.map { listener ->
+                thread(start = false, isDaemon = true, name = "loop-network-proxy-$port") { accept(listener) }
+            }
+        acceptors.forEach { it.start() }
         return this
     }
 
@@ -321,7 +329,31 @@ class NetworkProxy(
     override fun close() {
         closed = true
         listeners.forEach { runCatching { it.close() } }
+        awaitAcceptors()
         connections.forEach { runCatching { it.close() } }
+    }
+
+    /**
+     * Waits, [CLOSE_WAIT_MS] at most, until no thread is in `accept()`: a closed listener keeps its port open until the
+     * thread waiting there wakes up, always for a virtual thread, and on Linux for any. An acceptor that closes the proxy
+     * itself waits for none, nor for the other one, which may be closing it too.
+     */
+    private fun awaitAcceptors() {
+        if (Thread.currentThread() in acceptors) return
+        val deadline = System.nanoTime() + CLOSE_WAIT_MS * NANOS_PER_MS
+        var interrupted = false
+        for (acceptor in acceptors) {
+            while (acceptor.isAlive) {
+                val left = (deadline - System.nanoTime()) / NANOS_PER_MS
+                if (left <= 0) break
+                try {
+                    acceptor.join(left)
+                } catch (e: InterruptedException) {
+                    interrupted = true
+                }
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     /** Takes connections on [server] until [close]; anything else that stops it marks the proxy broken, and stops listening. */
@@ -381,6 +413,8 @@ class NetworkProxy(
             return
         }
         connections += socket
+        // Accepted as the proxy closed: [close] may have gone through the connections before this one was among them.
+        if (closed) runCatching { socket.close() }
         try {
             spawn {
                 try {
@@ -805,6 +839,7 @@ class NetworkProxy(
         private const val BACKLOG = 128
         private const val BIND_TRIES = 8
         private const val ACCEPT_BACKOFF_MS = 100L
+        private const val CLOSE_WAIT_MS = 2_000L
         private const val APPROVAL_LOOKUP_NANOS = 1_000_000_000L
         private const val NANOS_PER_MS = 1_000_000L
         private const val BUFFER = 16 * 1024
