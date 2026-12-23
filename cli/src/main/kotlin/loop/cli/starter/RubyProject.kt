@@ -31,7 +31,7 @@ internal object RubyProject : ProjectType {
         val closed = GitHubClosed("The gems").takeIf { gitHub }
         // Without a lock file, bundle install asks the registry for the versions, which a check after an attempt cannot.
         val install = if (lock != null) "BUNDLE_FROZEN=true bundle install" else "{ bundle check || bundle install; }"
-        val prefix = listOfNotNull(pathFirst(folder), NO_GIT_CONFIG.takeIf { gitHub && folder.sandboxed }, install)
+        val prefix = listOfNotNull(NO_GIT_CONFIG.takeIf { gitHub && folder.sandboxed }, install)
         return StarterCheck(
             (prefix + commands).joinToString(" && ").takeIf { commands.isNotEmpty() },
             comment =
@@ -69,25 +69,11 @@ internal object RubyProject : ProjectType {
         return (tasks.firstOrNull { it == "test" } ?: tasks.firstOrNull())?.let { "bundle exec rake $it" }
     }
 
-    /**
-     * Puts the folder of the `ruby` found back in front. A check starts in a login shell, where macOS moves `/usr/local/bin`
-     * and `/usr/bin`, with its own old Ruby, before every other folder of the `PATH`. The home folder is `$HOME`, since the
-     * agents have another one, where the folder does not exist and their own `PATH` already has the right order.
-     */
-    private fun pathFirst(folder: ProjectFolder): String? {
-        val bin = folder.tool("ruby")?.parent?.takeIf { folder.sandboxed && it.toString() !in SYSTEM_FOLDERS } ?: return null
-        val home = folder.host.underHome(bin)
-        val path = shellEscaped(home?.removePrefix("~/") ?: bin.toString())
-        return "export PATH=\"${if (home != null) "\$HOME/" else ""}$path:\$PATH\""
-    }
-
     private fun notes(folder: ProjectFolder): List<String> {
         if (!folder.sandboxed) return emptyList()
         val system = folder.tool("ruby")?.toString() == SYSTEM_RUBY
         val server = folder.text("config/database.yml")?.withoutComments()?.let(DATABASE_SERVER::containsMatchIn) == true
         return listOfNotNull(
-            "In a check, macOS puts its own old ruby first on the PATH. The first command puts yours back in front."
-                .takeIf { pathFirst(folder) != null },
             "The ruby on the PATH is the one of macOS, 2.6, too old for".takeIf { system },
             "many gems. Put a newer one first on the PATH, then run loop init --force.".takeIf { system },
             "Start the database server of config/database.yml first, and set host: 127.0.0.1 there: the sandbox closes its socket."
@@ -145,9 +131,6 @@ internal object RubyProject : ProjectType {
     private const val ASDF = "~/.asdf"
     private const val RBENV = "~/.rbenv"
     private const val SYSTEM_RUBY = "/usr/bin/ruby"
-
-    /** The folders that the login shell of macOS puts first, in this order. */
-    private val SYSTEM_FOLDERS = setOf("/usr/local/bin", "/usr/bin")
 
     private val RAKEFILES = listOf("Rakefile", "rakefile", "Rakefile.rb")
 

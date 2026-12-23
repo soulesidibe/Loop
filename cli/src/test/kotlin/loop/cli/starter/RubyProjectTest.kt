@@ -238,21 +238,15 @@ internal class RubyProjectTest : ProjectTypeFixture() {
     }
 
     @Test
-    fun `the check puts the ruby found before that of macOS, which a login shell puts first`() {
+    fun `the check takes ruby from the PATH of loop run and names no folder of it`() {
         gitRepository()
         gemfile("gem \"rspec\"")
         file("spec/widget_spec.rb")
         val plain = "{ bundle check || bundle install; } && bundle exec rspec"
 
-        mapOf(
-            "/usr/bin/ruby" to plain,
-            "/usr/local/bin/ruby" to plain,
-            "/opt/homebrew/opt/ruby/bin/ruby" to """export PATH=\"/opt/homebrew/opt/ruby/bin:${'$'}PATH\" && $plain""",
-            "$home/my rubies/bin/ruby" to """export PATH=\"${'$'}HOME/my rubies/bin:${'$'}PATH\" && $plain""",
-        ).forEach { (ruby, command) ->
+        listOf("/usr/bin/ruby", "/opt/homebrew/opt/ruby/bin/ruby", "$home/my rubies/bin/ruby").forEach { ruby ->
             val toolPaths = mapOf("ruby" to Path.of(ruby))
-            assertEquals(command, check(toolPaths = toolPaths), ruby)
-            assertEquals("The first command puts yours back in front." in written(), command != plain, ruby)
+            assertEquals(plain, check(toolPaths = toolPaths), ruby)
             assertEquals(plain, check(LINUX, toolPaths), ruby)
         }
     }
