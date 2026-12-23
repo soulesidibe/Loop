@@ -4,6 +4,7 @@ import loop.cli.InitCommand
 import java.net.URI
 import java.nio.file.Path
 import kotlin.io.path.exists
+import kotlin.io.path.name
 import kotlin.io.path.readText
 
 /**
@@ -11,8 +12,9 @@ import kotlin.io.path.readText
  * network. Both tools stop when they cannot write their settings in the home folder, which the sandbox closes, so the
  * check gives them the pub cache as their home. Git then finds no `~/.gitconfig` that it cannot read either.
  *
- * The `flutter` and `dart` of a Flutter SDK write in `bin/cache` of the SDK at every start, so the sandbox opens that
- * folder, but not what the SDK runs from it: an agent could plant code there that the user's own `flutter` starts.
+ * No folder of a Flutter SDK is ever writable: its small files name what the user's own `flutter` downloads next, and from
+ * where, so an agent could choose both. The scripts `bin/flutter` and `bin/dart` write those files at every start, so the
+ * check starts the programs behind them.
  */
 internal object DartProject : ProjectType {
     override fun check(folder: ProjectFolder): StarterCheck? {
@@ -33,7 +35,8 @@ internal object DartProject : ProjectType {
         val home = "export HOME=\"\$PUB_CACHE\"".takeIf { folder.sandboxed }
         val generated = BUILD_RUNNER.containsMatchIn(pubspec) && folder.ignored().any(GENERATED::matches)
         val generate = "dart run build_runner build".takeIf { generated }
-        val command = listOfNotNull(home, get, generate, "$tool test").joinToString(" && ")
+        val direct = listOfNotNull(tool, "dart".takeIf { generated }).distinct().map(DIRECT::getValue).takeIf { sdk?.direct == true }
+        val command = (listOfNotNull(home) + direct.orEmpty() + listOfNotNull(get, generate, "$tool test")).joinToString(" && ")
 
         val tested =
             TEST_PACKAGE.containsMatchIn(pubspec) &&
@@ -76,27 +79,30 @@ internal object DartProject : ProjectType {
     ) {
         private val root: Path? = runCatching { tool.toRealPath().parent.parent }.getOrNull()
 
-        val flutter: Boolean = root?.resolve("bin/internal/shared.sh")?.exists() == true
+        /** Whether this is a Flutter SDK, whose programs the sandboxed check starts without their scripts. */
+        val direct: Boolean = folder.sandboxed && root?.resolve("bin/internal/shared.sh")?.exists() == true
 
         fun sandbox(): SandboxSetup {
             val host = folder.host
-            if (!flutter || root == null) {
+            if (!direct || root == null) {
                 val folders = (host.toolFolders(tool) + listOfNotNull(host.installFolder(tool, "version"))).distinct().map(::yamlValue)
                 return SandboxSetup(readHome = folders, readHomeNames = listOf("Dart").filter { folders.isNotEmpty() })
             }
             val home = host.underHome(root)
-            val cache = "${home ?: root}/bin/cache"
+            val flutter = tool.name == "flutter"
             return SandboxSetup(
                 comment =
                     listOf(
-                        "Flutter writes small files in bin/cache of its SDK at every start. What it runs from there is in read_only.",
+                        "bin/flutter and bin/dart of the Flutter SDK write in it at every start, which the sandbox denies: an agent could",
+                        "change what your own flutter downloads. So the check starts the programs behind them. An agent must do the same.",
                     ),
-                env = listOf(SandboxVariable("FLUTTER_SUPPRESS_ANALYTICS", "true")),
-                writable = listOf(yamlValue(cache)),
-                readOnly = RUN_FROM_CACHE.map { yamlValue("$cache/$it") },
-                readHome =
-                    listOfNotNull(tool.parent?.let(host::underHome)?.takeIf { it != "$home/bin" }, home, ownPackages(root))
-                        .map(::yamlValue),
+                env =
+                    listOfNotNull(
+                        SandboxVariable("FLUTTER_ROOT", home ?: "$root"),
+                        SandboxVariable("FLUTTER_ALREADY_LOCKED", "true", "Flutter writes no lock file in its SDK.").takeIf { flutter },
+                        SandboxVariable("FLUTTER_SUPPRESS_ANALYTICS", "true").takeIf { flutter },
+                    ),
+                readHome = listOfNotNull(home, if (flutter) ownPackages(root) else null).map(::yamlValue),
                 readHomeNames = listOf("Flutter").filter { home != null },
             )
         }
@@ -125,9 +131,15 @@ internal object DartProject : ProjectType {
     private const val NO_FLUTTER =
         "flutter is not on the PATH, so ${InitCommand.WORKFLOW} opens no folder of its SDK. Put it there, then run loop init --force."
 
-    /** What a Flutter SDK runs, or unpacks and then runs, from its `bin/cache`. */
-    private val RUN_FROM_CACHE =
-        listOf("artifacts", "dart-sdk", "downloads", "flutter_tools.snapshot", "flutter_tools.stamp", "flutter_web_sdk", "pkg")
+    /** The programs behind `bin/flutter` and `bin/dart` of a Flutter SDK, as shell functions of the same names. */
+    private val DIRECT =
+        mapOf(
+            "flutter" to
+                "flutter() { \"\$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart\" " +
+                "--packages=\"\$FLUTTER_ROOT/packages/flutter_tools/.dart_tool/package_config.json\" " +
+                "\"\$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot\" \"\$@\"; }",
+            "dart" to "dart() { \"\$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart\" \"\$@\"; }",
+        )
 
     /** A YAML comment, at the start of a line or after a space. */
     private val COMMENT = Regex("""(?:^|\s)#.*""")

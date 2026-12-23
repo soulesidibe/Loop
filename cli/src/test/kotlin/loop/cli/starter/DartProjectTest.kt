@@ -29,6 +29,19 @@ internal class DartProjectTest : InitCommandFixture() {
     /** What starts the check under the sandbox: the home folder of the user is closed to the settings of both tools. */
     private val ownHome = """export HOME=\"${'$'}PUB_CACHE\" && """
 
+    /** What starts the programs of a Flutter SDK without its scripts, which write in the SDK. */
+    private val directDart = """dart() { \"${'$'}FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart\" \"${'$'}@\"; } && """
+    private val directFlutter =
+        """flutter() { \"${'$'}FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart\" """ +
+            """--packages=\"${'$'}FLUTTER_ROOT/packages/flutter_tools/.dart_tool/package_config.json\" """ +
+            """\"${'$'}FLUTTER_ROOT/bin/cache/flutter_tools.snapshot\" \"${'$'}@\"; } && """
+
+    /** The folders that the sandbox opens for writing. */
+    private fun writable() =
+        checkNotNull(
+            Regex("""  writable:\n((?:    - .*\n)+)""").find(sandboxBlock() + "\n"),
+        ).groupValues[1].lines().filter { it.isNotBlank() }
+
     /** The command written, or the placeholder's. */
     private fun check(
         osName: String = MAC,
@@ -96,19 +109,14 @@ internal class DartProjectTest : InitCommandFixture() {
         val command = "{ flutter pub get --offline || flutter pub get; } && flutter test"
         val bin = flutterSdk(home.resolve("development/flutter"))
 
-        assertEquals("$ownHome$command", check(toolPaths = mapOf("flutter" to bin.resolve("flutter"))))
+        assertEquals("$ownHome$directFlutter$command", check(toolPaths = mapOf("flutter" to bin.resolve("flutter"))))
 
         val sandbox = sandboxBlock()
-        val cache = "~/development/flutter/bin/cache"
-        assertContains(sandbox, "FLUTTER_SUPPRESS_ANALYTICS: \"true\"\n")
-        assertContains(sandbox, "  writable:\n    - ~/.pub-cache-loop\n    - $cache\n")
-        // What the SDK runs stays closed, so no agent plants code that the user's own flutter starts.
-        assertContains(
-            sandbox,
-            "  read_only:\n" +
-                listOf("artifacts", "dart-sdk", "downloads", "flutter_tools.snapshot", "flutter_tools.stamp", "flutter_web_sdk", "pkg")
-                    .joinToString("") { "    - $cache/$it\n" },
-        )
+        assertContains(sandbox, "    FLUTTER_ROOT: ~/development/flutter\n")
+        assertContains(sandbox, "    FLUTTER_ALREADY_LOCKED: \"true\"\n")
+        assertContains(sandbox, "    FLUTTER_SUPPRESS_ANALYTICS: \"true\"\n")
+        // Its small files name what the user's own flutter downloads, and from where: an agent writes none of them.
+        assertEquals(listOf("    - ~/.pub-cache-loop"), writable())
         assertContains(sandbox, "    - ~/development/flutter\n")
         assertContains(sandbox, "may read: the agent CLI and Flutter.")
 
@@ -152,7 +160,8 @@ internal class DartProjectTest : InitCommandFixture() {
 
         check(toolPaths = mapOf("flutter" to link))
 
-        assertContains(sandboxBlock(), "    - \"${bin.resolve("cache")}\"\n")
+        assertContains(sandboxBlock(), "    FLUTTER_ROOT: \"${bin.parent}\"\n")
+        assertEquals(listOf("    - ~/.pub-cache-loop"), writable())
         assertFalse("read_home" in sandboxBlock(), sandboxBlock())
     }
 
@@ -164,17 +173,18 @@ internal class DartProjectTest : InitCommandFixture() {
         val bin = flutterSdk(home.resolve("flutter"))
 
         assertEquals(
-            "$ownHome{ dart pub get --offline || dart pub get; } && dart test",
+            "$ownHome$directDart{ dart pub get --offline || dart pub get; } && dart test",
             check(toolPaths = mapOf("dart" to bin.resolve("dart"))),
         )
-        assertContains(sandboxBlock(), "    - ~/flutter/bin/cache\n")
+        assertContains(sandboxBlock(), "    FLUTTER_ROOT: ~/flutter\n")
+        assertEquals(listOf("    - ~/.pub-cache-loop"), writable())
 
         val sdk = home.resolve("dart-sdk/bin").createDirectories()
         home.resolve("dart-sdk/version").writeText("3.14.4\n")
         val dart = sdk.resolve("dart").also { it.writeText("") }
         assertEquals("$ownHome{ dart pub get --offline || dart pub get; } && dart test", check(toolPaths = mapOf("dart" to dart)))
         assertContains(sandboxBlock(), "  read_home:\n    - ~/dart-sdk/bin\n    - ~/dart-sdk\n")
-        assertFalse("bin/cache" in sandboxBlock(), sandboxBlock())
+        assertFalse("FLUTTER" in sandboxBlock(), sandboxBlock())
     }
 
     @Test

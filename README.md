@@ -388,7 +388,9 @@ You get the placeholder when `test/` has no `*_test.dart` file. You also get it 
 
 On macOS, the packages are in `~/.pub-cache-loop`. This folder is also the home folder of the check, because Dart and Flutter stop when they cannot write their settings.
 
-Flutter also writes small files in `bin/cache` of its SDK at each start. `loop init` opens this folder of the SDK on your `PATH`, and keeps closed what Flutter runs from it. A sandboxed Flutter cannot update itself or download an engine file. After an update of Flutter, run `flutter test` once yourself.
+The sandbox opens no folder of your Flutter SDK for writing. The scripts `bin/flutter` and `bin/dart` of the SDK write in it at each start. So the check starts the programs behind these scripts, with the shell functions `flutter` and `dart`. If you write your own check, keep these functions. An agent must use them too, because a plain `flutter` stops in the sandbox.
+
+A sandboxed Flutter cannot update itself or download an engine file. After an update of Flutter, run `flutter test` once yourself.
 
 #### CMake projects
 

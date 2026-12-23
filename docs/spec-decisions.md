@@ -4652,7 +4652,9 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `star
 **Dart and Flutter:**
 
 - **The pub cache is the home folder of the check.** Dart writes in `~/.dart-tool` and Flutter in `~/.config`. Both stop when they cannot. No variable moves these folders for both tools, so the command sets `HOME`.
-- **`bin/cache` of the Flutter SDK is open.** `flutter` and its `dart` write in it at each start, and stop when they cannot. An agent could then change what your own `flutter` runs. So `read_only` closes the engine, the Dart SDK and the snapshot of the tool in that folder. When a new Flutter runs another file from `bin/cache`, add it to `RUN_FROM_CACHE` in `DartProject.kt`.
+- **No folder of the Flutter SDK is open for writing.** The stamps in `bin/cache` name what Flutter downloads next, and `engine.realm` names the bucket. An agent that writes them chooses what your own `flutter` downloads, with no sandbox. `read_only` on these files does not help, because `bin/flutter` stops when it cannot write them.
+- **The check starts the program behind `bin/flutter`.** Only the script writes these files. `FLUTTER_ALREADY_LOCKED` stops the lock file of the program itself. Flutter sets this variable for each `flutter` that it starts. The paths are internal to the SDK. When a new Flutter moves them, the check fails and does not pass by accident.
+- **No copy of the SDK.** A copy for Loop also protects your SDK. But you must make it, and make it again after each update of Flutter.
 - **`~/.pub-cache/hosted` is open for reading.** Flutter looks for the packages of its own tool there at each start. When it finds none, it tries to repair its SDK. An old version of pub kept its sign-in one folder above, which stays closed.
 
 The tests are in the `starter` folder of `cli/src/test/kotlin/loop/cli/`, with one file for each project type. These tests start none of the tools. We ran the real tools under `sandbox-exec` once, on an Intel Mac with macOS 26. Each project ran with the network of an attempt, and then in a new copy with no network.
