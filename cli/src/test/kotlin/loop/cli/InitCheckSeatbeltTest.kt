@@ -27,11 +27,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * The checks `loop init` writes for an npm project and a Swift package, each run as `loop run` runs it: the workflow init
- * wrote is loaded, its check sandbox built ([checkSandboxFor]) and its command run by the check runner under a real
- * `sandbox-exec`, in a workspace holding the project's files alone. No case needs the network: the npm project depends on
- * a folder of its own, and the remote Swift package is a git repository reached by a `file://` URL. The home is a temporary one with a `.gitconfig`, which the sandbox closes. Skips off macOS, inside
- * an outer sandbox and, for a case, where its tool is missing.
+ * The checks `loop init` writes for an npm project, a Python project and a Swift package, each run as `loop run` runs it:
+ * the workflow init wrote is loaded, its check sandbox built ([checkSandboxFor]) and its command run by the check runner
+ * under a real `sandbox-exec`, in a workspace holding the project's files alone. No case needs the network: the npm
+ * project depends on a folder of its own, the Python one on nothing, and the remote Swift package is a git repository
+ * reached by a `file://` URL. The home is a temporary one with a `.gitconfig`, which the sandbox closes. Skips off macOS,
+ * inside an outer sandbox and, for a case, where its tool is missing.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith(FailuresOnConsole::class)
@@ -91,6 +92,24 @@ class InitCheckSeatbeltTest {
             "dep/index.js" to "module.exports = 2;\n",
             "test.js" to "if (require('dep') !== 2) process.exit(1);\n",
         )
+
+    @Test
+    fun `the Python check makes a virtual environment in a fresh workspace and runs unittest there`() {
+        assumeTrue(onPath("python3") != null, "no python3 on the PATH")
+        val result =
+            initThenCheck(
+                "python-app",
+                { it.endsWith(UNITTEST) },
+                "widgets.py" to "TWO = 2\n",
+                "test_widgets.py" to
+                    "import sys, unittest, widgets\n\n\nclass WidgetsTest(unittest.TestCase):\n" +
+                    "    def test_two(self):\n        self.assertEqual(2, widgets.TWO)\n" +
+                    "        self.assertNotEqual(sys.prefix, sys.base_prefix)\n",
+            )
+
+        assertEquals(0, result.exitCode, describe(result))
+        assertTrue("Ran 1 test" in result.output, describe(result))
+    }
 
     @Test
     fun `the Swift check builds and tests a package inside the sandbox`() {
@@ -165,14 +184,20 @@ class InitCheckSeatbeltTest {
         assertEquals(0, result.exitCode, describe(result))
     }
 
+    private fun initThenCheck(
+        name: String,
+        command: String,
+        vararg files: Pair<String, String>,
+    ): CheckResult = initThenCheck(name, { it == command }, *files)
+
     /**
-     * Writes [files] in a project named [name], runs `loop init --yes` there, then the check it wrote, which must be
-     * [command], in a fresh workspace.
+     * Writes [files] in a project named [name], runs `loop init --yes` there, then the check it wrote, which must be the
+     * [expected] one, in a fresh workspace.
      */
     @OptIn(ExperimentalPathApi::class)
     private fun initThenCheck(
         name: String,
-        command: String,
+        expected: (String) -> Boolean,
         vararg files: Pair<String, String>,
     ): CheckResult {
         val project = root.resolve(name).createDirectories()
@@ -196,7 +221,7 @@ class InitCheckSeatbeltTest {
                 .checks
                 .filterIsInstance<CheckConfig.Command>()
                 .single()
-        assertEquals(command, check.run)
+        assertTrue(expected(check.run), "another check: ${check.run}")
         val runner = CoreCheckRunner(sandbox = Result.success(checkNotNull(checkSandboxFor(workflow, host)).getOrThrow()))
         val result = runBlocking { runner.run(CheckConfig.Command(check.run, timeoutMs = TIMEOUT_MS), workspace, env, CheckProcess.CHECK) }
         println("check: ${check.run}\n  ${describe(result)}")
@@ -237,6 +262,7 @@ class InitCheckSeatbeltTest {
     private companion object {
         const val NPM_INSTALL = "npm install --no-package-lock --prefer-offline && npm test"
         const val NPM_CI = "npm ci --prefer-offline && npm test"
+        const val UNITTEST = "python3 -m venv .venv && echo '*' > .venv/.gitignore && .venv/bin/python -m unittest discover"
         const val SWIFT_TEST = "swift test --disable-sandbox"
         const val TIMEOUT_MS = 240_000L
         const val MAX_SHOWN = 2_000

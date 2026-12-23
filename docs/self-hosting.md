@@ -259,6 +259,8 @@ Some variables, as examples only. Check each against the tool's own docs before 
 | Gradle | `GRADLE_USER_HOME` | `~/.gradle-loop` |
 | npm | `npm_config_cache` | `~/.npm-loop` |
 | pip | `PIP_CACHE_DIR` | `~/.cache/pip-loop` |
+| uv | `UV_CACHE_DIR` | `~/.uv-loop/cache` |
+| Composer | `COMPOSER_HOME` | `~/.composer-loop` |
 | Cargo | `CARGO_HOME` | `~/.cargo-loop` |
 | Maven | `MAVEN_OPTS` | `-Dmaven.repo.local=/Users/you/.m2-loop/repository` |
 

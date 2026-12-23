@@ -4613,12 +4613,29 @@ Five defaults of `loop init` did not work on some projects. Existing workflows d
 - **The base branch.** `loop init` writes `delivery.pull_request.base`. Before, a pull request of a `master` repository targeted `main`. The base is the branch that `refs/remotes/<remote>/HEAD` names. If this ref is missing, it is the fetched `main`, then `master`, then the current branch. On a detached `HEAD`, `loop init` writes no base, and the default `main` applies. `loop init` quotes a name that YAML does not read as a string, such as `2.0`.
 - **npm.** The check installs the dependencies, because a workspace is a new clone. `npm ci` needs a lock file. With no lock file, `npm install --no-package-lock` writes none in the workspace. `--prefer-offline` uses the cache, because a merge check after the attempt has no network. Under Seatbelt, npm gets its own cache, `~/.npm-loop`: it fails with `EPERM` when it cannot write `~/.npm`.
 - **No `test` script.** A `package.json` with no `test` script, or with the one that `npm init` writes, gets the placeholder. `npm test` can never pass there.
-- **pnpm and yarn.** They get the placeholder, with their usual command in a comment. `packageManager` names the tool, and wins over a lock file that another tool left. No test covers their caches under Seatbelt yet.
+- **pnpm and yarn.** `packageManager` names the tool, and wins over a lock file that another tool left. They got the placeholder until the next section.
 - **Swift packages.** `swift test` fails under Seatbelt with `sandbox_apply: Operation not permitted`, because SwiftPM starts a sandbox of its own. On macOS the check has `--disable-sandbox`, as an iOS check does (m5-26). With remote dependencies it also sets `GIT_CONFIG_GLOBAL=/dev/null`, because git stops on a `~/.gitconfig` that it cannot read (m5-23). `loop init` ignores the comments of `Package.swift` when it looks for these dependencies.
 - **`github.com` stays closed.** The owner decided on 2026-12-20 to keep the GitHub hosts off the allow list (Loop-551). So `loop init` does not open `github.com` for a Swift package. It writes the setting in a comment and names it in its last lines.
 - **The prompt.** The starter prompt prints `loop.verify_findings`. Before, a new attempt did not see why the last one failed, or the reason of a `loop send-back`.
 
 The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `starter` folder next to it, with one file for each project type, and in `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The last file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
+
+### The Node, Deno, Python and PHP checks of `loop init`
+
+`loop init` writes a real check for pnpm, Yarn, Bun, Deno, Python and PHP projects. Existing workflows do not change. The README has the commands. This section has the reasons.
+
+- **Each tool gets a folder of its own.** The sandbox closes the caches of the user, and an agent must not write code there that the user runs later. So each tool gets a folder such as `~/.pnpm-loop`, through its own variables. A merge check after the attempt has no network, so this folder must hold all that the check needs.
+- **A Node project with no `test` script gives way.** It gives way only to a type that comes later in `PROJECT_TYPES` and that finds its build file in the same folder. An Android project comes earlier, so it never gives way. With no later type, the project keeps the placeholder. A Deno project with no test gives way in the same way.
+- **pnpm.** pnpm 10 reads `npm_config_*`, and later versions read `pnpm_config_*`, so the block sets both. pnpm 12 puts its lock files in `/tmp` without `XDG_RUNTIME_DIR`. It also needs its cache folder with no network, because it keeps there that it checked the lock file.
+- **corepack.** It reads the proxy only with `NODE_USE_ENV_PROXY=1`. It gets Yarn from `repo.yarnpkg.com` without `COREPACK_NPM_REGISTRY`.
+- **Yarn.** Each version stops with `EPERM` on a settings file of the home folder that it cannot read. Loop sets `HOME` itself, so the check command changes it, to the temporary folder. Yarn 2 and later also ignore `HTTPS_PROXY`, so the command sets `YARN_HTTPS_PROXY`. Yarn 2 and 3 keep their cache in the project, and a new workspace loses it. So the block sets `YARN_ENABLE_GLOBAL_CACHE`, except when the repository holds the cache.
+- **uv.** It downloads a Python from GitHub, which stays closed. The block sets `UV_PYTHON_DOWNLOADS=never`, and lets the sandbox read the Pythons that uv installed for the user.
+- **pip.** It finds no package in its cache with no network, because it must ask the index first. So the check puts a wheel of each package in a folder, then installs from this folder only. The first step can fail with no network, and the second step decides.
+- **`python3` on macOS.** A check runs in a login shell, which puts `/usr/bin` before the folders of the user. So the check puts the folder of the user's `python3` first, except when it is `/usr/local/bin` or `/usr/bin`.
+- **What is a Python project.** Many projects of another language have a `requirements.txt`, or a `pyproject.toml` with only the settings of a tool. Such a folder is a Python project only with a Python file at the top or a Python test file.
+- **`github.com` stays closed for Composer too.** Packagist names the packages, and GitHub has them. `loop init` writes the two hosts in a comment and names the problem in its last lines, as it does for a Swift package.
+
+The tests are in the `starter` folder, one file for each project type. `InitCheckSeatbeltTest.kt` also runs the Python check with unittest, which needs no network. The other tools need a registry, so they were run by hand on macOS: once with the network, then in a new copy of the project with no network.
 
 ### The languages a workflow names in `guards.languages` (extension)
 

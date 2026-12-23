@@ -165,17 +165,14 @@ internal object PythonProject : ProjectType {
         val home = "~/.pip-loop"
         val needs = project.pipNeeds()
         val test = project.unittest?.takeIf { !project.namesPytest } ?: "-m pytest"
-        val build = if (needs.project != null) project.buildNeeds() else emptyList()
+        val build = if (needs.project != null) project.buildNeeds().joinToString("") { " ${quoted(it)}" } else ""
         val install = needs.arguments.joinToString("") { " $it" }
         val ignore = if (project.ignoresVenv) "" else " && echo '*' > .venv/.gitignore"
         val command =
             path(folder) + "python3 -m venv .venv$ignore && " +
                 when {
                     install.isEmpty() -> ""
-                    folder.sandboxed ->
-                        ".venv/bin/pip wheel$install${build.joinToString(
-                            "",
-                        ) { " ${quoted(it)}" }}; .venv/bin/pip install --no-index$install && "
+                    folder.sandboxed -> ".venv/bin/pip wheel$install$build; .venv/bin/pip install --no-index$install && "
                     else -> ".venv/bin/pip install$install && "
                 } + ".venv/bin/python $test"
         val problem =
