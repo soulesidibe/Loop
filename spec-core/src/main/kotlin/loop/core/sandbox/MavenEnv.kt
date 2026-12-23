@@ -1,8 +1,13 @@
 package loop.core.sandbox
 
+import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.OpenOption
 import java.nio.file.Path
-import kotlin.io.path.writeText
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.UUID
 
 /**
  * The variables that make Maven work in a sandbox, for a workflow whose `sandbox.env` names Maven's: [USER_HOME], the
@@ -17,6 +22,7 @@ import kotlin.io.path.writeText
  *
  * The file is given as the global settings (`-gs`), so a settings file that the project names with `-s` still counts. `mvn`
  * reads [ARGS] since Maven 3.9, and the wrapper with a jar reads [CONFIG], whatever its Maven. An older `mvn` reads neither.
+ * Maven takes the first `-gs` it reads, so Loop's goes before the arguments that are there.
  */
 internal object MavenEnv {
     private const val USER_HOME = "MAVEN_USER_HOME"
@@ -30,10 +36,13 @@ internal object MavenEnv {
      */
     private const val NO_PREFIX_FILES = "-Daether.remoteRepositoryFilter.prefixes.resolvePrefixFiles=false"
     private const val REPOSITORY = "-Dmaven.repo.local="
+    private val NEW_FILE = setOf<OpenOption>(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+    private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
 
     /**
      * What to add to [given], the environment of a process with the variables [named] by `sandbox.env` in it. With a proxy in
-     * [given], this makes a new settings file in [temp], the temporary folder of the process.
+     * [given], this makes a new settings file in [temp], the temporary folder of the process, unless `mvn` would split the
+     * path of [temp] at a space.
      */
     fun of(
         named: Set<String>,
@@ -43,34 +52,39 @@ internal object MavenEnv {
         if (USER_HOME !in named && OPTS !in named) return emptyMap()
         val port = NetworkProxyEnv.port(given)
         val secret = NetworkProxyEnv.secret(given)
-        val repository = given[USER_HOME]?.takeIf { USER_HOME in named && REPOSITORY !in given[OPTS].orEmpty() }?.let(::repository)
-        val proxy = port?.let { listOf(NO_PREFIX_FILES) + NetworkProxyEnv.gradleOptions(it, secret) }.orEmpty()
+        // Only a repository the workflow names wins: one in the host's own MAVEN_OPTS is in a folder the sandbox closes.
+        val chosen = OPTS in named && REPOSITORY in given[OPTS].orEmpty()
+        val repository = given[USER_HOME]?.takeIf { USER_HOME in named && !chosen }?.let(::repository)
+        val proxy = port?.let { listOf(NO_PREFIX_FILES) + NetworkProxyEnv.jvmOptions(it, secret) }.orEmpty()
         val opts = listOfNotNull(repository) + proxy
-        val added = if (opts.isEmpty()) emptyMap() else mapOf(OPTS to given.with(OPTS, opts.joinToString(" ")))
-        if (port == null) return added
+        val added = if (opts.isEmpty()) emptyMap() else mapOf(OPTS to words(given[OPTS], opts.joinToString(" ")))
+        if (port == null || "$temp".any(Char::isWhitespace)) return added
         val settings = "-gs ${settingsFile(temp, settings(port, secret != null))}"
-        return added + listOf(ARGS, CONFIG).associateWith { given.with(it, settings) }
+        return added + listOf(ARGS, CONFIG).associateWith { words(settings, given[it]) }
     }
 
     /** The option for the repository in [userHome], or null for a relative folder or one that `mvn` would split at a space. */
     private fun repository(userHome: String): String? =
         "$REPOSITORY$userHome/repository".takeIf { userHome.startsWith("/") && userHome.none(Char::isWhitespace) }
 
-    private fun Map<String, String>.with(
-        name: String,
-        more: String,
-    ): String = get(name)?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $more" } ?: more
+    private fun words(vararg parts: String?): String = parts.mapNotNull { it?.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
 
     /**
      * A new file in [temp] with [text], readable by its owner only. An earlier process of the attempt may have written in
-     * [temp], so the name is new each time, and a link in place of [temp] is refused: Loop writes outside the sandbox.
+     * [temp] and may still run, and Loop writes outside the sandbox. So the name is new each time, the file is made and
+     * written through one open that follows no link, and a link in place of [temp] is refused.
      */
     private fun settingsFile(
         temp: Path,
         text: String,
     ): Path {
         check(!Files.isSymbolicLink(temp)) { "the temporary folder $temp is a link, so Loop writes no Maven settings there" }
-        return Files.createTempFile(temp, "loop-maven-", ".xml").apply { writeText(text) }
+        val file = temp.resolve("loop-maven-${UUID.randomUUID()}.xml")
+        Files.newByteChannel(file, NEW_FILE, OWNER_ONLY).use { channel ->
+            val bytes = ByteBuffer.wrap(text.toByteArray())
+            while (bytes.hasRemaining()) channel.write(bytes)
+        }
+        return file
     }
 
     private fun settings(

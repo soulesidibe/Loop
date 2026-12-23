@@ -824,7 +824,7 @@ class NetworkProxy(
         /** 127.0.0.1, where every proxy listens. */
         val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
-        /** ::1, where every proxy listens too, at the same port: the address the JVM gets ([NetworkProxyEnv.gradleOptions]). */
+        /** ::1, where every proxy listens too, at the same port: the address the JVM gets ([NetworkProxyEnv.jvmOptions]). */
         val IPV6_LOOPBACK: InetAddress = InetAddress.getByAddress(ByteArray(16).also { it[15] = 1 })
 
         /** How [IPV6_LOOPBACK] is written in a JVM system property. */

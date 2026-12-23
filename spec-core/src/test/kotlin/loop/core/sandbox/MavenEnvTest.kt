@@ -25,7 +25,7 @@ class MavenEnvTest {
     private val proxy = NetworkProxyEnv.of("127.0.0.1:41234", "s3cr3t")
     private val jvm =
         "-Daether.remoteRepositoryFilter.prefixes.resolvePrefixFiles=false " +
-            NetworkProxyEnv.gradleOptions(41234, "s3cr3t").joinToString(" ")
+            NetworkProxyEnv.jvmOptions(41234, "s3cr3t").joinToString(" ")
 
     private fun environment(
         env: Map<String, String> = emptyMap(),
@@ -84,10 +84,31 @@ class MavenEnvTest {
     }
 
     @Test
-    fun `the arguments of the workflow stay, before Loop's`() {
-        val env = environment(proxy, HOME, "MAVEN_ARGS" to "-T 2")
+    fun `the arguments that are there stay, after Loop's, since Maven takes the first settings file it reads`() {
+        val env = environment(proxy + ("MAVEN_CONFIG" to "-gs /Users/me/own.xml"), HOME, "MAVEN_ARGS" to "-T 2 -gs own.xml")
 
-        assertEquals("-T 2 -gs ${settings()}", env["MAVEN_ARGS"])
+        val file = settings()
+        assertEquals("-gs $file -T 2 -gs own.xml", env["MAVEN_ARGS"])
+        assertEquals("-gs $file -gs /Users/me/own.xml", env["MAVEN_CONFIG"])
+    }
+
+    @Test
+    fun `a repository of the host's own MAVEN_OPTS does not win, since the sandbox closes its folder`() {
+        val host = mapOf("MAVEN_OPTS" to "-Xmx1g -Dmaven.repo.local=/Users/me/.m2/repository")
+
+        // The JVM takes the last value of a property.
+        assertEquals("${host["MAVEN_OPTS"]} -Dmaven.repo.local=/Users/me/.m2-loop/repository", environment(host, HOME)["MAVEN_OPTS"])
+    }
+
+    @Test
+    fun `a temporary folder with a space gets no settings file, since mvn would split its path`() {
+        val spaced = root.resolve("my temp").createDirectories()
+
+        val env = Profiles.environment(SandboxConfig("seatbelt", env = mapOf(HOME)), proxy, workspace, spaced)
+
+        assertFalse("MAVEN_ARGS" in env || "MAVEN_CONFIG" in env, "$env")
+        assertEquals("-Dmaven.repo.local=/Users/me/.m2-loop/repository $jvm", env["MAVEN_OPTS"])
+        assertEquals(emptyList(), spaced.listDirectoryEntries())
     }
 
     @Test
