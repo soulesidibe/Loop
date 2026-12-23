@@ -24,6 +24,9 @@ internal fun ProjectFolder.scriptPaths(
         .distinctBy { it.lowercase() }
 }
 
+/** The files that [command] runs as scripts, in the repository or not. */
+internal fun ProjectFolder.scripts(command: String): List<Path> = scripts(command, path)
+
 /** The files that [command] runs as scripts when it starts in [start]. */
 private fun ProjectFolder.scripts(
     command: String,
@@ -110,7 +113,9 @@ private fun ProjectFolder.interpreted(
                 at += 2
             }
             word.startsWith("-") -> {
+                // As in --require=./setup.js, and in ruby -r./setup.rb.
                 if (word.substringBefore('=') in withValue) found.add(file(folder, word.substringAfter('=')))
+                if (word.length > 2 && word.take(2) in withValue) found.add(file(folder, word.drop(2)))
                 at++
             }
             else -> {

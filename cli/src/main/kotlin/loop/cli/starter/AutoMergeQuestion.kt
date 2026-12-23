@@ -42,8 +42,8 @@ internal class AutoMergeQuestion(
             "It does that only when all of this holds:",
         ) + conditions().map { "  - $it" } +
             listOf(
-                "A failed check or a lost test sends the work back to the agent. Any other result waits for you, with the reason " +
-                    "on the issue.",
+                "If your check or the command of a criterion fails, or a test is lost, the work goes back to the agent. Any other " +
+                    "result waits for you, with the reason on the issue.",
                 "The risk: a wrong change can pass all of this, above all when your tests are weak. A change with no new test can " +
                     "be rated low.",
                 "A merge also starts what your repository runs on a push to $base, such as a deployment.",
@@ -69,10 +69,26 @@ internal class AutoMergeQuestion(
                 "GitHub shows no failed check. Loop found no workflow file here that runs for a pull request, so mostly your " +
                     "check on this Mac judges the change"
             },
-            "no protected file changed, such as a build file, and at most ${AutoMergeConfig.DEFAULT_MAX_DIFF_LINES} lines " +
-                "changed outside tests and docs",
+            protectedFiles(),
             "a second agent session (${runner.reviewer}) rates the risk as low",
         )
+    }
+
+    /** With a tool that no type knows, a build file that Loop does not know can change with nobody looking at it. */
+    private fun protectedFiles(): String {
+        val (example, unknown) =
+            when {
+                !check.custom -> "a build file" to ""
+                check.typeFiles ->
+                    "a build file that Loop knows" to
+                        ". If your check reads other build files, a change to one can merge until you add it to extra_protected_paths"
+                else ->
+                    "a Makefile" to
+                        ". Loop does not know the other build files of this project: a change to one can merge until you add it to " +
+                        "extra_protected_paths"
+            }
+        return "no protected file changed, such as $example, and at most ${AutoMergeConfig.DEFAULT_MAX_DIFF_LINES} lines changed " +
+            "outside tests and docs$unknown"
     }
 
     private fun testsFound(): String =
@@ -90,6 +106,22 @@ internal class AutoMergeQuestion(
                 "Loop found no test that it can read in this project, so it cannot tell when a change deletes one.",
                 "Auto merge is held: each result waits for you until guards.deny is on in ${InitCommand.WORKFLOW}. The file says how.",
             )
+
+        /** The last line on the build files that Loop does not know, after a yes, or none for a [check] whose tool it knows. */
+        fun nextSteps(check: StarterCheck): List<String> =
+            when {
+                !check.custom -> emptyList()
+                check.typeFiles ->
+                    listOf(
+                        "If your check reads build files that Loop does not know, add them to extra_protected_paths in " +
+                            "${InitCommand.WORKFLOW}. Until then, auto merge does not protect them.",
+                    )
+                else ->
+                    listOf(
+                        "Loop does not know the other build files of this project, so auto merge does not protect them. " +
+                            "Add them, such as build.zig, to extra_protected_paths in ${InitCommand.WORKFLOW}.",
+                    )
+            }
 
         /**
          * What [line] answers, null at the end of the input. Return takes the yes that the prompt shows only when a person
@@ -169,7 +201,12 @@ internal class DeliveryBlock(
     private fun canAsk(): Boolean = base != null && check.noAutoMerge == null
 
     private fun protectedPaths(): String {
-        val unknown = "# Loop does not know the build tool of this project. Add each file that steers its build, such as build.zig."
+        val unknown =
+            if (check.typeFiles) {
+                "# If your check reads build files that Loop does not know, add each one."
+            } else {
+                "# Loop does not know the build tool of this project. Add each file that steers its build, such as build.zig."
+            }
         return "        $unknown\n".takeIf { check.custom }.orEmpty() + "        extra_protected_paths:\n" +
             check.protectedPaths.joinToString("") { "          - ${yamlQuoted(it)}\n" }
     }

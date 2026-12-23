@@ -105,6 +105,43 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     }
 
     @Test
+    fun `Return is no yes when the output is not a terminal, since nobody saw the text`() {
+        goProject()
+
+        val result = init(stdin = "\n\n\n\n", terminal = true, outputTerminal = false)
+
+        assertContains(result.stdout, "No clear yes, so auto merge stays off.\n")
+        assertOff()
+    }
+
+    @Test
+    fun `what a person typed before the text is dropped once, and a pipe is never`() {
+        goProject()
+
+        answer("", terminal = true)
+        assertEquals(1, typedAheadDrops)
+
+        answer("yes")
+        init("--force", "--yes")
+        init("--force", "--no-auto-merge", stdin = "\n\n\n", terminal = true)
+        init("--force", stdin = "\n\n\nyes\n", terminal = true, outputTerminal = false)
+        assertEquals(1, typedAheadDrops)
+        assertOn()
+    }
+
+    @Test
+    fun `the drop leaves nothing to read, and what comes later stays`() {
+        val input = java.io.PipedInputStream()
+        val keys = java.io.PipedOutputStream(input)
+        keys.write("\n\nyes\n".toByteArray())
+
+        InitCommand.dropPending(input)
+        keys.write("no\n".toByteArray())
+
+        assertEquals("no\n", String(input.readNBytes(3)))
+    }
+
+    @Test
     fun `an empty line from a pipe is no clear yes`() {
         goProject()
 
@@ -213,7 +250,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
             |  - the GitHub Actions runs of the change pass
             |  - no protected file changed, such as a build file, and at most 400 lines changed outside tests and docs
             |  - a second agent session (sonnet) rates the risk as low
-            |A failed check or a lost test sends the work back to the agent. Any other result waits for you, with the reason on the issue.
+            |If your check or the command of a criterion fails, or a test is lost, the work goes back to the agent. Any other result waits for you, with the reason on the issue.
             |The risk: a wrong change can pass all of this, above all when your tests are weak. A change with no new test can be rated low.
             |A merge also starts what your repository runs on a push to main, such as a deployment.
             |Anyone whose issues Loop accepts (owner, members, collaborators) can start such a merge once the issue has the label ready-for-agent.
@@ -299,6 +336,37 @@ internal class InitAutoMergeTest : InitCommandFixture() {
                     ?.merge
                     ?.ci,
             )
+            assertEquals(
+                CiNoRun.Fail,
+                code()
+                    .delivery.pullRequest
+                    ?.merge
+                    ?.ciNoRun,
+            )
+        }
+    }
+
+    @Test
+    fun `on another branch than the base, the workflows of the base are not known, so a merge waits for a run`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        assertContains(answer("yes").stdout, "Loop found no workflow file here")
+        assertEquals(
+            CiNoRun.Pass,
+            code()
+                .delivery.pullRequest
+                ?.merge
+                ?.ciNoRun,
+        )
+
+        for (elsewhere in listOf(arrayOf("-b", "feature"), arrayOf("--detach"))) {
+            repo.git("checkout", "--quiet", *elsewhere)
+
+            val result = answer("yes")
+
+            assertContains(result.stdout, "Loop can merge into main of acme/widgets")
+            assertContains(result.stdout, "  - the GitHub Actions runs of the change pass\n")
+            assertOn()
             assertEquals(
                 CiNoRun.Fail,
                 code()
@@ -476,6 +544,66 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     }
 
     @Test
+    fun `a remote elsewhere is named, not called a missing one`() {
+        goProject(remote = "https://gitlab.com/acme/widgets.git")
+        repo.git("remote", "add", "github", REMOTE)
+
+        val result = init("--yes")
+
+        assertContains(
+            result.stdout,
+            "Auto merge is off: Loop looks only at the remote origin here, and it is not on github.com. " +
+                "To use auto merge, name your GitHub remote origin, then run loop init --force.\n",
+        )
+        assertFalse("no GitHub remote" in result.stdout, result.output)
+        assertOff()
+    }
+
+    private val xcodeLine =
+        "Auto merge is off: your check uses xcodebuild, and a check that uses a simulator does not run fully in the sandbox.\n"
+
+    @Test
+    fun `a typed command that uses xcodebuild gets no question, in a project of any type`() {
+        goProject(
+            "package.json" to """{"name": "widgets", "scripts": {"test": "node --test"}}""",
+            "App.xcodeproj/project.pbxproj" to "// !\n",
+            "ios/project.yml" to "name: A\n",
+            "ci/ios.sh" to "set -e\nxcrun xcodebuild test -scheme A\n",
+        )
+        val commands =
+            listOf(
+                "xcodebuild test -scheme A",
+                "/usr/bin/xcodebuild test -scheme A",
+                "cd ios && xcodebuild test -scheme A",
+                "env NSUnbufferedIO=YES xcodebuild test -scheme A 2>&1 | xcbeautify",
+                "set -o pipefail; NSUnbufferedIO=YES xcodebuild test|xcbeautify",
+                "bash -c 'xcodebuild test'",
+                "sh ci/ios.sh",
+                "cd ci && sh ./ios.sh",
+            )
+
+        for (command in commands) {
+            val result = init("--force", stdin = "\n\n$command\nyes\n")
+            assertContains(result.stdout, xcodeLine, message = command)
+            assertNotAsked(result)
+            assertOff()
+            assertFalse("answer yes" in result.stdout + written(), result.output)
+        }
+    }
+
+    @Test
+    fun `a typed command with no xcodebuild keeps the question`() {
+        goProject("App.xcodeproj/project.pbxproj" to "// !\n", "ci/check.sh" to "go test ./...\n")
+
+        // The type of the folder is Go, before Xcode.
+        for (command in listOf("sh ci/check.sh", "go test ./...", "./xcodebuild-lint.sh")) {
+            val result = init("--force", stdin = "\n\n$command\nyes\n")
+            assertFalse("Auto merge is off" in result.stdout, result.output)
+            assertOn()
+        }
+    }
+
+    @Test
     fun `an Xcode project gets no question, also with a typed command`() {
         project
             .resolve("Widgets.xcodeproj")
@@ -635,6 +763,59 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertEquals(AutoMergeCondition.NO_LOST_TESTS, AutoMerge.failures(facts()).single().condition)
     }
 
+    private val otherFiles =
+        "  - no protected file changed, such as a Makefile, and at most 400 lines changed outside tests and docs. Loop does not know " +
+            "the other build files of this project: a change to one can merge until you add it to extra_protected_paths\n"
+
+    private val otherFilesStep =
+        "Loop does not know the other build files of this project, so auto merge does not protect them. " +
+            "Add them, such as build.zig, to extra_protected_paths in WORKFLOW.md.\n"
+
+    @Test
+    fun `with an unknown tool, the text and the last lines say that its build files are not protected`() {
+        files("BUILD.bazel" to "\n", "lib/a_test.py" to "def test_a():\n    assert True\n")
+        gitRepository(REMOTE)
+        keychainFileExists()
+
+        // make check too: the Makefile is protected, and what it starts is not known.
+        for (command in listOf("bazel test //...", "make check", "")) {
+            val result = init("--force", stdin = "\n\n$command\nyes\n")
+            assertContains(result.stdout, otherFiles)
+            assertContains(result.stdout, otherFilesStep)
+            assertOn()
+            assertEquals(emptyList(), AutoMerge.failures(facts(listOf(DiffEntry("BUILD.bazel", 1, 1)))))
+        }
+        assertContains(init("--force", "--yes").stdout, otherFiles)
+        assertFalse(otherFilesStep in answer("no").stdout)
+    }
+
+    @Test
+    fun `with another command on a known type, the text says that only the files that Loop knows are protected`() {
+        goProject()
+
+        for (command in listOf("make check", "bazel test //...")) {
+            val result = init("--force", stdin = "\n\n$command\nyes\n")
+            assertContains(
+                result.stdout,
+                "  - no protected file changed, such as a build file that Loop knows, and at most 400 lines changed outside tests and " +
+                    "docs. If your check reads other build files, a change to one can merge until you add it to extra_protected_paths\n",
+            )
+            assertContains(
+                result.stdout,
+                "If your check reads build files that Loop does not know, add them to extra_protected_paths in WORKFLOW.md. " +
+                    "Until then, auto merge does not protect them.\n",
+            )
+            assertOn()
+            assertEquals(1, AutoMerge.failures(facts(listOf(DiffEntry("go.mod", 1, 1)))).size)
+        }
+        val known = answer("yes")
+        assertContains(
+            known.stdout,
+            "  - no protected file changed, such as a build file, and at most 400 lines changed outside tests and docs\n",
+        )
+        assertFalse("extra_protected_paths" in known.stdout, known.output)
+    }
+
     @Test
     fun `the setup of an unknown tool keeps the protected paths and the reason against auto merge`() {
         val check = StarterCheck("./check.sh", protectedPaths = listOf("check.sh"), noAutoMerge = "Not here.")
@@ -684,6 +865,37 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertEquals("3b1b/0x1", delivery.pullRequest?.repo)
         assertContains(delivery.autoMerge.protectedPaths, "- run: #1 \"it\".sh")
         assertContains(written(), "  root: \"../my app: #1-workspaces\"\n")
+    }
+
+    @Test
+    fun `a typed command with the marks of a template loads, and the agent reads it as it is`() {
+        goProject()
+        val commands =
+            listOf(
+                "go list -f '{{.Dir}}' ./...",
+                "printf '{% if x %}' && go test ./...",
+                "echo '{% raw %}{{ a }}{% endraw %} {%- endraw -%} b' && go test ./...",
+            )
+
+        for (osName in listOf(MAC, LINUX)) {
+            for (command in commands) {
+                val result = init("--force", osName = osName, stdin = "\n\n$command\nno\n")
+                assertEquals(0, result.statusCode, result.output)
+                assertLoads(osName, mapOf("GITHUB_TOKEN" to token))
+                val line = written().lines().single { it.startsWith("Run `") }
+                val rendered =
+                    loop.core.template
+                        .TemplateEngine()
+                        .parse(line)
+                        .getOrThrow()
+                        .render(emptyMap())
+                        .getOrThrow()
+                assertContains(rendered, "Run `$command` before you hand off")
+            }
+        }
+
+        answer("yes")
+        assertFalse("raw %}" in written(), written())
     }
 
     // The last lines.

@@ -196,6 +196,8 @@ internal class AndroidProjectTest : InitCommandFixture() {
                         "app/src/test/resources/junit-platform.properties",
                         "core/src/test/resources/kotest.properties",
                         "app/src/test/resources/testng.xml",
+                        "ios/App.xcodeproj/project.pbxproj",
+                        "ios/App.xcworkspace/contents.xcworkspacedata",
                     ),
             free =
                 listOf(

@@ -67,6 +67,8 @@ internal class CheckScriptsTest : InitCommandFixture() {
                 "node --require=./setup.js --import ./lint.sh ci/check.py" to listOf("setup.js", "lint.sh", "ci/check.py"),
                 "node -r dotenv/config ci/check.py" to listOf("ci/check.py"),
                 "ruby -I lib -r ./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),
+                "ruby -r./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),
+                "ruby -Ilib -rjson ci/check.py" to listOf("ci/check.py"),
                 "php -d memory_limit=1G ci/check.py" to listOf("ci/check.py"),
                 "uv run --with requests ci/check.py" to listOf("ci/check.py"),
                 "bun run --preload ./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),

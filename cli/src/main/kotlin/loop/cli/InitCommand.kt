@@ -32,6 +32,7 @@ import loop.core.verify.WorkspaceGit
 import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -61,6 +62,8 @@ class InitCommand(
     private val doctor: () -> CliktCommand = { DoctorCommand(host) },
     /** How long each read only git command of init may run before it is killed (Loop-511); tests give a short one. */
     private val gitTimeout: Duration = GIT_TIMEOUT,
+    /** Forgets what a person typed before a question was there; tests count the calls. */
+    private val dropTypedAhead: () -> Unit = { dropPending(System.`in`) },
 ) : GuardedCommand("init", host) {
     private val yes by option("--yes", "-y", help = "Take every default, ask nothing. On macOS, this turns on auto merge").flag()
 
@@ -177,7 +180,11 @@ class InitCommand(
         val reason =
             when {
                 noAutoMerge -> "Auto merge is off, because of --no-auto-merge."
-                repo == null -> "Auto merge is off: Loop found no GitHub remote for this folder. Add one, then run loop init --force."
+                repo == null && found.remote == null ->
+                    "Auto merge is off: Loop found no GitHub remote for this folder. Add one, then run loop init --force."
+                repo == null ->
+                    "Auto merge is off: Loop looks only at the remote ${found.remote} here, and it is not on github.com. " +
+                        "To use auto merge, name your GitHub remote origin, then run loop init --force."
                 check.noAutoMerge != null -> check.noAutoMerge
                 base == null ->
                     "Auto merge is off: Loop cannot tell your main branch. Check out a branch, then run loop init --force."
@@ -202,9 +209,13 @@ class InitCommand(
             echo("Auto merge is on, because --yes agrees to it. To keep it off, run loop init --force --yes --no-auto-merge.")
             return true
         }
+        // With the output in a file, nobody saw the text, so Return agrees to nothing.
+        val typed = terminal.terminalInfo.inputInteractive && terminal.terminalInfo.outputInteractive
+        // A Return that was typed ahead answers nothing the person read.
+        if (typed) dropTypedAhead()
         while (true) {
             echo("${autoMerge.question} [yes]: ", trailingNewline = false)
-            when (val answer = AutoMergeQuestion.answer(readAnswer(), typed = terminal.terminalInfo.inputInteractive)) {
+            when (val answer = AutoMergeQuestion.answer(readAnswer(), typed)) {
                 AutoMergeAnswer.Yes -> return true
                 is AutoMergeAnswer.No -> {
                     answer.reason?.let { echo(it) }
@@ -353,6 +364,7 @@ class InitCommand(
         }
         steps += choices.check.nextSteps
         if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
+        if (choices.delivery == StarterDelivery.AUTO_MERGE) steps += AutoMergeQuestion.nextSteps(choices.check)
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
         steps +=
             if (isMac(host)) {
@@ -401,6 +413,11 @@ class InitCommand(
         const val TOKEN_SERVICE = "github-token"
         const val TOKEN_VARIABLE = "GITHUB_TOKEN"
         const val TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new"
+
+        /** Reads what waits in [input], and never blocks. Loop reads answers byte by byte, so no other buffer holds a part. */
+        fun dropPending(input: InputStream) {
+            while (input.available() > 0) input.read()
+        }
 
         /** The longest a read only git command of init runs before it is killed. */
         val GIT_TIMEOUT = 10.seconds
@@ -509,10 +526,11 @@ internal class StarterFound(
                 guardsBase = if (isTop) guardsBaseOf(git, remote, fetchedBranch) ?: currentBranch else null,
                 tests = tests,
                 workflows =
-                    if (InitCommand.isMac(host)) {
-                        ActionsWorkflows.of(folder, baseBranch)
-                    } else {
-                        ActionsWorkflows(emptyList(), emptyList())
+                    when {
+                        !InitCommand.isMac(host) -> ActionsWorkflows(emptyList(), emptyList())
+                        currentBranch == baseBranch -> ActionsWorkflows.of(folder, baseBranch)
+                        // The folder has the files of another branch.
+                        else -> ActionsWorkflows.UNKNOWN
                     },
             )
         }
@@ -933,7 +951,11 @@ internal class StarterWorkflow(
 
     private fun prompt(): String {
         val check =
-            choices.check.command?.let { "Run `$it` before you hand off: Loop runs it too, and delivers only a result that passes it." }
+            choices.check.command?.let {
+                "Run `${literal(
+                    it,
+                )}` before you hand off: Loop runs it too, and delivers only a result that passes it."
+            }
         val guarded =
             "Do not change WORKFLOW.md or a file under .github/workflows/ or .github/actions/: Loop stops the issue when you do. " +
                 "Do not delete, skip or weaken a test."
@@ -953,6 +975,14 @@ internal class StarterWorkflow(
                 "{% endif %}\n\n{{ loop.verify_findings }}{% endif %}",
             "{% if loop.answer %}A human answered your earlier question:\n\n{{ loop.answer }}{% endif %}",
         ).joinToString("\n\n", postfix = "\n")
+    }
+
+    /** [command] in the template of the prompt, which would read a `{{` or a `{%` of it. */
+    private fun literal(command: String): String {
+        if ("{{" !in command && "{%" !in command) return command
+        // An endraw of the command would end the raw block early, so a new block starts inside each {% of it.
+        val text = if ("endraw" in command) command.replace("{%", "{{% endraw %}{% raw %}%") else command
+        return "{% raw %}$text{% endraw %}"
     }
 
     private companion object {

@@ -310,6 +310,8 @@ internal class DartProjectTest : ProjectTypeFixture() {
                         "dart_test.yaml",
                         "build.yaml",
                         "test/flutter_test_config.dart",
+                        "ios/App.xcodeproj/project.pbxproj",
+                        "ios/App.xcworkspace/contents.xcworkspacedata",
                     ),
             free =
                 listOf(

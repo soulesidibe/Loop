@@ -64,7 +64,7 @@ internal object SwiftProject : ProjectType {
                 "**/Package.resolved",
                 "**/.swiftpm/configuration/",
                 "**/.swift-version",
-            )
+            ) + XcodeProject.FILES
 
     private val GITHUB_CLOSED =
         listOf(

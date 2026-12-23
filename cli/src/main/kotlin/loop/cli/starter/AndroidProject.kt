@@ -46,7 +46,7 @@ internal object AndroidProject : ProjectType {
                 ),
             sandbox = GradleProject.SANDBOX + sandbox(sdk(folder.host)),
             runsTool = GradleProject.RUNS_WRAPPER,
-            protectedPaths = GradleProject.PROTECTED,
+            protectedPaths = GradleProject.PROTECTED + XcodeProject.FILES,
         )
     }
 

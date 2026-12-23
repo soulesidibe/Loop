@@ -322,7 +322,7 @@ internal object NodeProject : ProjectType {
                 "**/turbo.json",
                 "**/.nvmrc",
                 "**/.node-version",
-            )
+            ) + XcodeProject.FILES
 
     private const val PACKAGE_JSON = "package.json"
     private const val YARN_LOCK = "yarn.lock"

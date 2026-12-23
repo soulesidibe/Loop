@@ -109,6 +109,9 @@ internal abstract class InitCommandFixture {
         }
     }
 
+    /** How often init dropped what a person typed before a question. */
+    protected var typedAheadDrops = 0
+
     protected fun init(
         vararg args: String,
         osName: String = MAC,
@@ -121,6 +124,8 @@ internal abstract class InitCommandFixture {
         toolPaths: Map<String, Path> = emptyMap(),
         /** Whether a person types the answers at a terminal, where init asks more about a tool it does not know. */
         terminal: Boolean = false,
+        /** Whether the output is a terminal too, where a person reads the text before an answer. */
+        outputTerminal: Boolean = terminal,
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
@@ -129,8 +134,9 @@ internal abstract class InitCommandFixture {
                 tool = { name -> toolPaths[name] ?: if (name in tools) Path.of("/usr/local/bin/$name") else null },
                 doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
                 gitTimeout = gitTimeout,
+                dropTypedAhead = { typedAheadDrops++ },
             )
-        return command.test(args.toList(), stdin = stdin, inputInteractive = terminal)
+        return command.test(args.toList(), stdin = stdin, inputInteractive = terminal, outputInteractive = outputTerminal)
     }
 
     protected val workflow: Path get() = project.resolve("WORKFLOW.md")

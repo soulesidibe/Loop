@@ -156,7 +156,7 @@ If your tests are in the source files, `files` must match these source files. Lo
 
 ### Protect your build file
 
-With auto merge, a change to a protected path waits for your approval. `loop init` does not know the build file of your tool, so add it to `extra_protected_paths`. Also add each file that decides which tests run:
+With auto merge, a change to a protected path waits for your approval. `loop init` does not know the build file of your tool. Until you add it to `extra_protected_paths`, a change to it can merge with nobody looking at it. Add it, and each file that decides which tests run:
 
 ```yaml
 kinds:

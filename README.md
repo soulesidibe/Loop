@@ -10,9 +10,9 @@ The sandbox needs macOS. On Linux, agents run with your user's access. Windows i
 
 Each issue gets its own workspace, on its own branch. `loop init` writes the first parts of this setup in `WORKFLOW.md`, and you add the rest:
 
-- **By default:** one check command, and your approval before Loop delivers.
+- **By default:** one check command. On Linux, also your approval before Loop delivers.
 - **By default on macOS:** also the sandbox, acceptance commands, protected paths, and the test guards when Loop finds tests that it can read.
-- **If you agree in `loop init` on macOS:** auto merge of low risk changes, with the merge risk assessment. If you do not agree, Loop opens a pull request after your approval.
+- **If you agree in `loop init` on macOS:** auto merge of low risk changes, with the merge risk assessment. `--yes` also agrees. If you do not agree, Loop opens a pull request after your approval.
 - **You add:** holdout checks. On Linux, you also add acceptance commands, protected paths, test guards, the merge risk assessment and auto merge.
 
 See [verification](#verification) and [delivery](#delivery) for each part.
@@ -28,7 +28,7 @@ The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff st
 3. **Agent.** Loop runs an agent with a prompt rendered from your `WORKFLOW.md`. The agent comments, asks questions, requests approvals, or hands off through Loop's tools, never through the tracker directly.
 4. **Sandbox.** On macOS, the agent runs in a Seatbelt sandbox. The agent can write to its workspace. It cannot read your tokens or your own logins. It reaches the network only through a proxy, and the proxy lets through the hosts that you allow or approve. After the attempt, an audit looks for anything that the agent should not have done.
 5. **Verify.** When the agent hands off, Loop runs the checks itself. The checks come from your `WORKFLOW.md`. With acceptance commands, they also come from the issue. The agent does not choose them, but it can edit your project's tests in its workspace. The test guards refute deleted tests, added skips and weaker assertions. On macOS, `loop init` turns on the acceptance commands, and the test guards when it finds tests. On Linux, you turn them on. Every attempt ends with a verdict: `verified`, `refuted`, or `unverified`.
-6. **Deliver.** By default, a verified result waits for your approval. Loop can also deliver it as a pull request. With auto merge on, Loop checks the result again on the current base, then makes a merge risk assessment. Loop can also wait for your CI. Loop merges low risk work by itself, and the rest waits for you.
+6. **Deliver.** Without auto merge, a verified result waits for your approval. Loop can then deliver it as a pull request. With auto merge on, Loop checks the result again on the current base, then makes a merge risk assessment. Loop can also wait for your CI. Loop merges low risk work by itself, and the rest waits for you.
 7. **Record.** Loop keeps every attempt, event, token, and dollar in a local SQLite store. So `loop trace`, `loop show`, `loop report`, and `loop query` can explain what happened and why.
 
 | What Loop asks | What answers it |
@@ -39,7 +39,7 @@ The terms used below (issue, attempt, kind, verdict, parked, waiting, handoff st
 | Does it still work with the latest code? | The merge check and your CI |
 | Can it merge without you? | The auto merge conditions and the merge risk assessment |
 
-You add most of these parts in `WORKFLOW.md`.
+On macOS, `loop init` writes many of these parts in `WORKFLOW.md`. You add the rest.
 
 Loop implements the [Symphony service specification](docs/symphony/README.md) and aims for its core conformance. Verification, delivery, budgets, context limits, sandboxing, and multiple trackers are Loop's own additions. [`docs/spec-decisions.md`](docs/spec-decisions.md) describes them.
 
@@ -120,7 +120,7 @@ Each verdict names the saved output that it rests on. `loop show --evidence` pri
 
 Loop delivers a verified result with the delivery policy of its kind.
 
-- **Human approval,** the default. Loop posts an evidence summary on the issue. Loop builds this summary from the checks, never from the agent's words. Then Loop waits for `loop approve`. `loop send-back` returns the result to the agent with your reason.
+- **Human approval,** the default of `delivery.policy`. Loop posts an evidence summary on the issue. Loop builds this summary from the checks, never from the agent's words. Then Loop waits for `loop approve`. `loop send-back` returns the result to the agent with your reason.
 - **Pull requests** (`delivery.pull_request`). Loop pushes the verified commit to `loop/<issue>` with its own token. Then Loop opens or updates the pull request. With `merge`, a merge check merges the current base into the branch and runs every check again. Under `ci: actions`, the merge check waits for GitHub Actions. It merges only if the base has not moved since.
 - **Auto merge,** opt in with `delivery.auto_merge.enabled`. On macOS, `loop init` asks you about it. A read only reviewer rates the change on alignment, impact, verification, rollback cost and error detection. From those ratings, Loop computes a merge risk band: low, medium or high. Loop merges on its own only when every auto merge condition holds and the band is low. Otherwise, Loop waits for your approval.
 
@@ -323,7 +323,7 @@ On macOS, `loop init` first explains the sandbox. Before the last question, it e
 
 | Your answer | What `loop init` writes |
 |---|---|
-| `yes`, or Return at a terminal | `delivery.policy: auto`, with auto merge, a merge risk reviewer and a merge that waits for GitHub Actions |
+| `yes`, or Return when the input and the output are a terminal | `delivery.policy: auto`, with auto merge, a merge risk reviewer and a merge that waits for GitHub Actions |
 | `no` | `delivery.policy: human`, with a pull request after `loop approve`. You merge it on GitHub |
 | An empty line from a script, or no answer | The same as `no` |
 
@@ -331,13 +331,16 @@ On macOS, `loop init` first explains the sandbox. Before the last question, it e
 
 `loop init` does not ask, and auto merge stays off, in these cases:
 
-- The folder has no GitHub remote. The file then has no pull request either.
-- The project is an Xcode project. A check that uses a simulator does not run fully in the sandbox.
+- `loop init` finds no GitHub remote. It looks only at `origin`, or at the first remote when there is no `origin`. The file then has no pull request either.
+- The project is an Xcode project: `loop init` finds an `.xcodeproj` or an `.xcworkspace` at the top of the folder, and no other type that it knows.
+- You type a check command that uses `xcodebuild`, or that runs a script with `xcodebuild` in it. A check that uses a simulator does not run fully in the sandbox.
 - `loop init` cannot tell your base branch, for example on a detached `HEAD`.
+
+In another project that also has an Xcode project, such as `ios/App.xcodeproj`, the check does not build the Xcode project. For a Swift package, an Android, a Node, or a Dart or Flutter project, `loop init` protects these files. A change to an `.xcodeproj` or an `.xcworkspace` then waits for you. If you set an `xcodebuild` command in `WORKFLOW.md` later, turn off auto merge.
 
 When you agree but Loop finds no test that it can read, auto merge is held. Each result waits for you until you turn on `guards.deny` in `WORKFLOW.md`. A comment in the file says how.
 
-When no workflow file runs for a pull request, `loop init` adds `ci_no_run: pass`. Loop then waits 5 minutes for a run, and merges if none starts. Other checks can still run on GitHub, and a failed check stops the merge. When you add a workflow for pull requests, remove `ci_no_run`.
+`loop init` reads the workflow files only when the base branch is checked out. When none of them runs for a pull request, `loop init` adds `ci_no_run: pass`. Loop then waits 5 minutes for a run, and merges if none starts. Other checks can still run on GitHub, and a failed check stops the merge. When you add a workflow for pull requests, remove `ci_no_run`.
 
 If your base branch needs a review on GitHub, GitHub reports the pull request as `blocked`. Loop then never merges it by itself, and the result waits for you.
 
@@ -354,14 +357,14 @@ kinds:
       auto_merge:
         extra_protected_paths:
           - "**/package.json"
-          - "scripts/check.sh"
+          - "ci/check.sh"
 ```
 
 - To add a path, add a line. `**` matches any number of folders. A path that ends with `/` is a folder.
 - To remove a path, delete its line. You cannot remove a path of Loop's own list here.
 - `loop init` does not protect snapshot files, such as `*.snap`. A normal change to a feature often updates them. To review each change to a snapshot, add `**/*.snap`.
 
-For a tool that `loop init` does not know, add its build file, such as `build.zig`.
+For a tool that `loop init` does not know, add its build files, such as `build.zig` or `**/BUILD.bazel`. Until you add them, a change to one can merge with nobody looking at it. `loop init` says this before the question and in its last lines.
 
 #### The last lines of `loop init`
 
@@ -584,7 +587,7 @@ You get the placeholder when the top `CMakeLists.txt` has no `enable_testing()` 
 
 The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you. It also writes a comment with the setting that opens `github.com`. With this setting, an agent can reach any public repository on GitHub. `loop init` writes the same comment for gems and Dart packages from GitHub.
 
-### 3. Add a sample issue and run one tick
+### 3. Add a sample issue and run Loop
 
 If `loop init` wrote the placeholder check, replace it before the first run. In `WORKFLOW.md`, put the command that builds and tests your project. Otherwise, the run ends in a failed check.
 
@@ -611,14 +614,24 @@ Create `hello.txt` with one line of text.
 - [ ] `test -f hello.txt` passes
 ```
 
-Run one tick and inspect the trace:
+Start Loop:
 
 ```sh
-loop run --once
+loop run
+```
+
+Loop runs until you stop it with Ctrl+C or `loop stop`. In another terminal, look at the trace of the issue:
+
+```sh
 loop trace demo-1
 ```
 
-The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. On macOS, Loop also checks the guards and runs the command of the criterion. With auto merge, Loop merges the result when every condition holds. Otherwise, a verified result waits for your approval. `loop approve demo-1` moves the issue to `review`. Under pull request delivery, `loop approve demo-1` opens the pull request first, then moves the issue to `review`.
+The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. On macOS, Loop also checks the guards and runs the command of the criterion. Then the delivery decides:
+
+- **Auto merge:** Loop merges the result when every condition holds. Then it moves the issue to `done` with the `files` tracker, or closes it with the `github` tracker. When a condition does not hold, the result waits for `loop approve demo-1`, which merges it.
+- **Human approval:** the result waits for `loop approve demo-1`, which moves the issue to `review`. With a pull request, Loop opens the pull request first.
+
+The merge comes in a later tick than the check. So `loop run --once`, which runs one tick, does not merge.
 
 Loop keeps its own store in `~/.loop`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection in `loop trace demo-1`. An example is a registry that is not in `sandbox.network.allow`.
 

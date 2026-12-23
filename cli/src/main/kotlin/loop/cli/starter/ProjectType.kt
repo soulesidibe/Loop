@@ -36,22 +36,28 @@ internal class StarterCheck(
     val protectedPaths: List<String> = ANY_PROJECT,
     /** Why a project of this type gets no auto merge, a sentence for the user, or null when it can. */
     val noAutoMerge: String? = null,
+    /** Whether [protectedPaths] has the build files of a type, not only those of [ANY_PROJECT] and the scripts of a command. */
+    val typeFiles: Boolean = protectedPaths.any { it !in ANY_PROJECT },
 ) {
     /**
      * The check of a [command] the user typed in place of this one, for the project in [folder]. It keeps the
      * [protectedPaths] when it runs another tool: `make check` or a script often starts the tool of the type, and init
-     * cannot tell. At worst, a result waits for a person.
+     * cannot tell. At worst, a result waits for a person. A command that uses Xcode gets no auto merge in any project.
      */
     fun typed(
         command: String,
         folder: ProjectFolder,
     ): StarterCheck {
-        val paths = protectedPaths + folder.scriptPaths(command, protectedPaths)
-        return if (runsTool(command)) {
-            StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps, protectedPaths = paths, noAutoMerge = noAutoMerge)
-        } else {
-            StarterCheck(command, custom = true, protectedPaths = paths, noAutoMerge = noAutoMerge)
-        }
+        val known = runsTool(command)
+        return StarterCheck(
+            command,
+            sandbox = if (known) sandbox else SandboxSetup.NONE,
+            nextSteps = if (known) nextSteps else emptyList(),
+            custom = !known,
+            protectedPaths = protectedPaths + folder.scriptPaths(command, protectedPaths),
+            noAutoMerge = noAutoMerge ?: XcodeProject.noAutoMerge(command, folder),
+            typeFiles = typeFiles,
+        )
     }
 
     /** This check with what init knows of its tool, which no type knows. Its [protectedPaths] and [noAutoMerge] stay. */
@@ -69,6 +75,7 @@ internal class StarterCheck(
             guards = guards,
             protectedPaths = protectedPaths,
             noAutoMerge = noAutoMerge,
+            typeFiles = typeFiles,
         )
 
     companion object {
