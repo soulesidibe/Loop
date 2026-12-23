@@ -848,6 +848,14 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `kotest gets the line of the tests it reads in place of kotlin`() {
+        withGuards(guardedKind("code", "- kotest"))
+        project("lib/src/test/kotlin/CalcTest.kt" to "@Test\nfun adds() {}\n")
+
+        assertEquals(listOf("ok    guards: kotest, 1 test in 1 file"), doctor().guardLines())
+    }
+
+    @Test
     fun `without a deny guard there is no guards line`() {
         withGuards(guardedKind("code", null, deny = null))
         project("lib/src/test/kotlin/CalcTest.kt" to "@Test\nfun adds() {}\n")

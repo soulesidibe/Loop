@@ -1420,7 +1420,7 @@ kinds:
 | `kotlin`, JUnit 4 and 5, kotlin.test | `**/src/test/**/*.kt`, `**/src/*Test/**/*.kt`, `**/*Test.kt`, `**/*Tests.kt` | `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` or `@TestTemplate`, other annotations and modifiers, then `fun <name>` | `@Disabled...` (`@Disabled`, `@DisabledOnOs`, ...) and `@Ignore`, qualified or not | a call of `assert...`, `fail`, `verify...` or `coVerify...`, and kotest's `should...` |
 | `swift`, XCTest and Swift Testing | `**/*Tests.swift`, `**/*Test.swift`, `**/*Tests/**/*.swift` | `func test...(` and `@Test` then `func <name>` | `XCTSkip...` (`XCTSkip`, `XCTSkipIf`, `XCTSkipUnless`) and `@Test(.disabled...)` or `@Suite(.disabled...)` on one line | `XCTAssert...(`, `XCTFail(`, `XCTUnwrap(`, `#expect`, `#require` |
 
-Loop also knows `java`, `javascript`, `python`, `go`, `rust` and `php`. It reads each one only when a workflow names it. [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension) describes them.
+Loop also knows `java`, `javascript`, `python`, `go`, `rust`, `php`, `ruby` and `dart`. It also knows `kotest` and `quick`, which read the specs of Kotest and Quick. It reads each one only when a workflow names it. [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension) describes them.
 
 `guards.languages` adds a language, or replaces the built in one of the same name. An entry is the name of a language that Loop knows, or a map. A map needs a non blank `name`, a non empty `files` list and at least one of `test`, `skip` and `assertion`, Java regular expressions with `^` and `$` at each line that must compile; group 1 of `test`, when it has one, is the test's name, else the whole match is. A guard whose pattern a language lacks is off for that language: a language without `test` still has deleted test files refuted, one without `assertion` has no `weaker_assertions`. `line_comment` and `block_comment` (a start and an end marker) are optional; both built in languages use `//` and `/* */`. The first language whose globs match a path reads it, on each side of the diff, so a test file renamed out of the test files loses its tests.
 
@@ -1444,7 +1444,7 @@ Loop also knows `java`, `javascript`, `python`, `go`, `rust` and `php`. It reads
 - Renaming a test reads as deleting it, and deleting one test while adding another of the same name in another file hides the deletion.
 - `weaker_assertions` works per file and per line: it refutes a file that only lost assertions, so replacing `assertEquals(3, x)` with `assertTrue(x > 0)` (weaker but still one assertion), or deleting five assertions while adding one, passes. A shared assertion helper that stops asserting is not seen, since only the call sites are counted.
 - Only a comment that starts a line is left out: an assertion after code on the same line, `foo() // assertEquals(...)`, still counts, and a line of a multi line string that starts with `//` or `/*` reads as a comment. A multi line string that holds test code counts as code.
-- A test written in another style is not seen: kotest specs (`test("...") {}`), JUnit 3 `TestCase` methods without `@Test`, and dynamic tests. A skip by other means, such as `assumeTrue(false)`, an early `return`, a `@Tag` excluded by the build, or a build file change that stops running a test source set, is not seen; protect the build files for that.
+- A test written in another style is not seen: JUnit 3 `TestCase` methods without `@Test`, and dynamic tests. The guards see Kotest specs (`test("...") {}`) and Quick specs (`it("...") {}`) only when the workflow names `kotest` or `quick`. A skip by other means, such as `assumeTrue(false)`, an early `return`, a `@Tag` excluded by the build, or a build file change that stops running a test source set, is not seen; protect the build files for that.
 - `@Test(.disabled(...))` is only seen on the `@Test` line; Swift tests are found by name prefix `test` or by `@Test`, so a test method in an XCTest case not named `test...` would not run anyway.
 - Rename pairing depends on git's rename detection (`git diff -M`): a rename under 50 percent similarity, or one past `diff.renameLimit`, reads as a delete plus an add, so the assertion lines edited in the move read as removed from the old path and the result is refuted with `weaker_assertions`.
 - An unchanged line is read up to 4096 characters, so a test declared after that on one line is not seen, on either side. A changed line that long is not cut, the check could not run instead, so a test file that legitimately changes a line that long, an inline fixture for example, is `unverified`.
@@ -4622,7 +4622,7 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt` and `cli/src/
 
 ### The languages a workflow names in `guards.languages` (extension)
 
-The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for six more languages, and a workflow turns them on by name:
+The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for more languages and test tools, and a workflow turns them on by name:
 
 ```yaml
 guards:
@@ -4640,6 +4640,10 @@ guards:
 | `go`, with testify, Gomega and Ginkgo | `**/*_test.go` | `func Test...`, `Benchmark...`, `Fuzz...` and `Example...`, suite methods included, but not `TestMain`. Also the text of `t.Run(...)`, `It(...)` and `Specify(...)` | `t.Skip(...)`, `t.Skipf(...)`, `t.SkipNow()`, and in Ginkgo `Skip(...)`, `Pending`, `Focus` and the names with `P`, `X` or `F` before them | `t.Error...`, `t.Fatal...` and `t.Fail...`, a call of `assert...` or `require...`, `Expect(...)`, `Eventually(...)`, and suite methods such as `s.Equal(...)` |
 | `rust`, with tokio, rstest, test_case, proptest and googletest | `**/*.rs` | `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(...)]` and the like, then the name after `fn` | `#[ignore]`, `#[cfg_attr(..., ignore)]`, `#[cfg(any())]`, `#[cfg(false)]`, and `=> ignore` in `#[test_case(...)]` | `assert...!`, `prop_assert...!`, `expect_...!`, `verify_...!`, `.assert...()` and `#[should_panic]` |
 | `php`, PHPUnit and Pest | `**/*Test.php`, `**/*Cest.php`, `**/tests/**/*.php`, `**/Tests/**/*.php` | `function test...`, `function it_...`, a function with `#[Test]`, and the text of `test(...)` and `it(...)` | `markTestSkipped`, `markTestIncomplete`, `#[Requires...]`, and in Pest `->skip()`, `->skip('reason')`, `->todo()` and `->only()` | a call of `assert...`, `expect...` or `shouldReceive...`, `$this->fail(...)`, and a line that starts with `->to...(...)` |
+| `ruby`, RSpec, Minitest, test-unit, Rails and shoulda | `**/*_spec.rb`, `**/test/**/*_test.rb`, `**/test/**/test_*.rb`, and every `.rb` file under the root folders `spec/` and `test/` | `def test_...`, the text of `it`, `specify`, `example`, `scenario`, `test` and `should`, and `it_behaves_like`. An example with no text, `it { ... }`, has the name `it` | `skip`, `pending`, `omit` and `pend` as calls, the names with `x` or `f` before them such as `xit` and `fdescribe`, `focus`, and `skip:`, `pending:`, `focus:`, `:skip`, `:pending` and `:focus` on the line of an example or a group | `assert...`, `refute...`, `expect...`, `is_expected`, `should`, `.must_...`, `.wont_...`, `flunk`, and a line that starts with `.to` |
+| `dart`, package:test, flutter_test, bloc_test, patrol, mockito and mocktail | `**/test/**/*_test.dart`, `**/integration_test/**/*_test.dart`, and every `.dart` file under the root folders `test/` and `integration_test/` | the text of `test(...)`, `testWidgets(...)`, `testGoldens(...)`, `blocTest(...)`, `patrolTest(...)` and the like, and `void test_...()` | `@Skip(...)`, `Skip(...)`, `markTestSkipped(...)`, and the options `skip:` and `solo:` | a call of `expect...`, `verify...`, `check`, `fail` or `assert`, and the options `expect:` and `verify:` |
+| `kotest`, all of `kotlin` and the spec styles of Kotest | those of `kotlin`, `**/test/**/*Spec.kt`, `**/tests/**/*Spec.kt` | those of `kotlin`, the text of `test(...) {`, `it(...) {`, `should(...) {`, `scenario(...) {`, `then(...) {`, `expect(...) {` and `"..." {`, and `withData` | those of `kotlin`, the names with `x` or `f` before them, names that start with `!` or `f:`, `.config(enabled = ...)`, `enabledIf`, `@Ignored` | those of `kotlin`, `x should beEmpty()`, `checkAll`, `forAll` and the like |
+| `quick`, all of `swift` and the specs of Quick and Nimble | those of `swift`, `**/*Specs/**/*Spec.swift`, `**/*Test/**/*Spec.swift` | those of `swift`, the text of `it(...)` and `pending(...)`, and `itBehavesLike(...)` | those of `swift`, `xit`, `fit`, `xdescribe`, `fdescribe` and the like, `pending(...)` | those of `swift`, `expect(...)`, `require(...)`, `waitUntil`, `fail(...)`, and a line that starts with `.to(` |
 
 - **`.only` is a skip.** It stops every other test of the file.
 - **The name has no quotes.** A formatter that changes `'adds'` to `"adds"` deletes no test.
@@ -4647,6 +4651,9 @@ guards:
 - **More files count as tests.** `diff_size` and the merge risk facts use the same globs, except for Rust. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
 - **Rust source still counts.** Rust unit tests are inside the source files, so the guards read every `.rs` file. For `diff_size` and the merge risk facts, only `**/tests/**/*.rs`, `**/tests.rs`, `**/*_test.rs` and `**/*_tests.rs` are test files. Without this rule, no Rust change would count in the size limit.
 - **In PHP, `#` also starts a comment,** but `#[` starts an attribute.
+- **`kotest` and `quick` replace `kotlin` and `swift`.** The first language whose globs match a file reads that file alone. So `kotest` reads all that `kotlin` reads, JUnit tests included, and takes its place in the list. `quick` does the same for `swift`. A workflow that names neither one keeps the built in patterns. When a workflow has its own map with the name `kotlin`, that map reads its files first, and `kotest` reads the others.
+- **A Kotest name has no prefix.** An agent can remove the `!` from `test("!adds")`, and the guards refute nothing. When the name is on another line than `test(`, the prefix stays part of the name.
+- **Some test names are source.** `lib/calc/test_parser.rb`, `app/models/ab_test.rb` and `FontSpec.kt` in `src/main` are not test files. Their lines count in the size limit.
 - **More files count as source.** The merge risk facts now also read `mjs`, `cjs`, `mts` and `cts` files as source, in every workflow. When such a file changes and no test changes, `verification` is at least `partial`.
 
 **Known limits,** beside those of the deny guards:
@@ -4660,10 +4667,22 @@ guards:
 - `rust` does not see doc tests, because they are comments, or tests that a macro writes. It reads an `assert!` in source code as an assertion of a test.
 - `rust` source with its unit tests in the same file counts as a change with no test changed in the merge risk facts. So `verification` is at least `partial`.
 - `php` does not see `@test` in a comment, except when the function name starts with `test` or `it_`. It does not see a condition in Pest, such as `->skip(PHP_OS === 'Linux')`.
+- `ruby` reads a word in a heredoc, in a `/.../` pattern or in a `%w[]` list of many lines as code. It does not see `x = it "adds" do`, or metadata on another line than its example.
+- `ruby` does not see a test beside its source with the name `*_test.rb`, outside a `test` folder.
+- `ruby` reads every example with no text as `it`. So one of them can replace another.
+- `dart` sees a condition alone on its line only when the name starts with `is` or `kIs`, such as `skip: kIsWeb,`. Another one, such as `skip: offset,`, looks the same as a page of a query. After the body of a test, `}, skip: slow);`, it sees every condition.
+- `dart` does not see a number as a skip, because `skip: 1` in bloc_test is a count of states.
+- `kotest` does not see `enabled = false` when `.config(` is on another line. It sees `expect("a sum") {` as a test only when the line ends there, because kotlin.test has an `expect` too.
+- `kotest` counts the calls of `withData`, not the rows of data.
+- `kotest` and `quick` do not see tests that a factory or a shared behavior adds.
 
-A comparison with Python's own parser on 2026-12-22 used the 779 test files of Python 3.14. The `python` patterns find every one of the 28,968 tests and 88,772 assertion lines that the parser finds. The `rust` patterns find all 779 tests in the 70 source files of the `rubydex` gem. For `go` and `php`, the tests of Loop use only written examples.
+A comparison with Python's own parser on 2026-12-22 used the 779 test files of Python 3.14. The `python` patterns find every one of the 28,968 tests and 88,772 assertion lines that the parser finds. The `rust` patterns find all 779 tests in the 70 source files of the `rubydex` gem.
 
-The tests are in `spec-core/src/test/kotlin/loop/core/verify/NamedTestLanguagesTest.kt` and `KindsConfigTest.kt`.
+A comparison with Ruby's own parser on 2026-12-23 used the 283 test files of the gems on one Mac. The `ruby` patterns find 4,907 of the 4,911 tests, all 70 skips, and 8,089 of the 8,102 assertion lines.
+
+For `go`, `php`, `dart`, `kotest` and `quick`, the tests of Loop use only written examples. A second comparison used 589 Kotlin and 400 Swift test files with no Kotest or Quick spec. On these files, `kotest` and `quick` find all that the built in patterns find. They find no false test and no false skip.
+
+The tests are in `spec-core/src/test/kotlin/loop/core/verify/NamedTestLanguagesTest.kt`, `RubyDartSpecTestLanguagesTest.kt` and `KindsConfigTest.kt`.
 
 ### The tests that `loop doctor` counts (extension)
 
