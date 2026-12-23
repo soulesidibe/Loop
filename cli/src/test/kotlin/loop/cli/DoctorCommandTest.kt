@@ -3,7 +3,9 @@ package loop.cli
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
 import loop.core.secrets.KeychainSecrets
+import loop.core.verify.CoreChecks
 import org.junit.jupiter.api.io.TempDir
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -936,6 +938,49 @@ class DoctorCommandTest {
             ),
             lines,
         )
+    }
+
+    @Test
+    fun `two kinds with the same wrong pattern get one line whose fix names the key of each`() {
+        val wrong = zig.replace("test\\s+", "tests\\s+")
+        withGuards(guardedKind("code", wrong), guardedKind("docs", "- java\n$wrong"))
+        project(zigTests, "src/test/java/CalcTest.java" to "@Test void adds() {}\n")
+
+        val line = doctor().guardLines().single { "zig" in it }
+
+        assertEquals(
+            "warn  guards: zig, no test found in 1 file, the test pattern finds nothing. " +
+                "Fix: check kinds.code.verify.guards.languages[0].test and kinds.docs.verify.guards.languages[1].test.",
+            line,
+        )
+    }
+
+    /** A tracked file over the 16 MiB a check reads, sparse, so it takes no disk. */
+    private fun tooLarge(name: String) {
+        val file = fixture.projectDir.resolve(name).also { it.parent.createDirectories() }
+        RandomAccessFile(file.toFile(), "rw").use { it.setLength(CoreChecks.FILE_MAX + 1) }
+    }
+
+    @Test
+    fun `a file too large to read is not among the files of the count, and is named`() {
+        withGuards(guardedKind("code", zig))
+        tooLarge("src/big.zig")
+        project(zigTests)
+
+        assertEquals(listOf("ok    guards: zig, 2 tests in 1 of 2 files; src/big.zig cannot be read"), doctor().guardLines())
+    }
+
+    @Test
+    fun `a Kotlin test file too large to read is named even when Kotlin is not and no test is found`() {
+        withGuards(guardedKind("code", null))
+        tooLarge("lib/src/test/kotlin/BigTest.kt")
+        project("lib/src/test/kotlin/Helpers.kt" to "fun help() {}\n")
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        val line = result.guardLines().single()
+        assertTrue(line.startsWith("warn  guards: kotlin, no test counted; lib/src/test/kotlin/BigTest.kt cannot be read. Fix: "), line)
     }
 
     @Test

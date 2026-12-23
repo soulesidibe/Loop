@@ -280,27 +280,37 @@ class DoctorCommand(
                 .mapNotNull { (kind, config) -> config.guards?.takeIf { it.deny.isNotEmpty() }?.let { "kinds.$kind" to it } }
         if (guards.isEmpty()) return emptyList()
         val folder = workflow.path.parent
-        return try {
-            val tracked = TestCounts.tracked(folder, WorkspaceGit(host.rawEnv, timeout = GUARDS_GIT_TIMEOUT))
-            val start = System.nanoTime()
-            val counts =
+        val tracked =
+            try {
+                TestCounts.tracked(folder, WorkspaceGit(host.rawEnv, timeout = GUARDS_GIT_TIMEOUT))
+            } catch (e: Exception) {
+                return listOf(
+                    DoctorLine(
+                        Status.WARN,
+                        GUARDS,
+                        "the tests are not counted, git cannot list the files of $folder: ${e.sentence()}",
+                        "keep ${workflow.path.fileName} in the git repository the agents work on, or check the test patterns by hand",
+                    ),
+                )
+            }
+        val counts =
+            try {
+                val start = System.nanoTime()
                 guards.map { it.second.languages }.distinct().associateWith { TestCounts.count(it, tracked, startNanos = start) }
-            val found =
-                guards.flatMap { (kind, config) ->
-                    counts.getValue(config.languages).map { GuardCount(kind, config.namedLanguages.indexOf(it.language.name), it) }
+            } catch (e: Exception) {
+                return listOf(
+                    DoctorLine(Status.WARN, GUARDS, "the tests are not counted: ${e.sentence()}", "check the test patterns by hand"),
+                )
+            }
+        val found =
+            guards.flatMap { (kind, config) ->
+                counts.getValue(config.languages).map { count ->
+                    count to GuardPlace(kind, config.namedLanguages.indexOf(count.language.name).takeIf { it >= 0 })
                 }
-            val shown = found.filter { it.shown }.distinctBy { it.count }
-            shown.map { count -> count.line(alone = shown.count { it.count.language.name == count.count.language.name } == 1) }
-        } catch (e: Exception) {
-            listOf(
-                DoctorLine(
-                    Status.WARN,
-                    GUARDS,
-                    "the tests are not counted, git cannot list the files of $folder: ${e.sentence()}",
-                    "keep ${workflow.path.fileName} in the git repository the agents work on, or check the test patterns by hand",
-                ),
-            )
-        }
+            }
+        val shown = found.groupBy({ it.first }, { it.second }).map { (count, places) -> GuardCount(count, places) }.filter { it.shown }
+        val names = shown.groupingBy { it.name }.eachCount()
+        return shown.map { it.line(alone = names[it.name] == 1) }
     }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
@@ -900,37 +910,55 @@ private class DoctorLine(
 /** The name of the doctor lines on what the deny guards read. */
 private const val GUARDS = "guards"
 
-/**
- * What the deny guards of [kind], such as `kinds.code`, find of one language: its [count] and its place [listed] in
- * `guards.languages`, -1 for a built in language the workflow does not name.
- */
-private class GuardCount(
-    private val kind: String,
-    private val listed: Int,
-    val count: TestCount,
+/** Where a [kind], such as `kinds.code`, reads a language: the [index] in its `guards.languages`, null when it does not name it. */
+private class GuardPlace(
+    val kind: String,
+    val index: Int?,
 ) {
-    private val name = count.language.name
-    private val list = "$kind.verify.guards.languages"
-    private val key = "$list[$listed]"
+    val list = "$kind.verify.guards.languages"
+}
+
+/** What the deny guards find of one language, its [count], for the kinds of [places], which all give the same count. */
+private class GuardCount(
+    private val count: TestCount,
+    private val places: List<GuardPlace>,
+) {
+    val name = count.language.name
+
+    /** The kinds whose workflow entry a fix can name: those that name the language, else all of them. */
+    private val fixed = places.filter { it.index != null }.ifEmpty { places }
+    private val named = places.any { it.index != null }
+    private val lists = fixed.joinToString(" and ") { it.list }
 
     /** Named by its name alone, so its patterns are Loop's and not the user's. */
     private val known = count.language in TestLanguage.BUILT_IN + NamedTestLanguages.ALL
 
     /** Kotlin and Swift are always read, so without being named they show only once there is something to say. */
     val shown: Boolean =
-        listed >= 0 || count.tests > 0 || count.failure != null || (count.stoppedAfter != null && count.files > 0)
+        named ||
+            count.tests > 0 ||
+            count.failure != null ||
+            count.unread.isNotEmpty() ||
+            (count.stoppedAfter != null && count.files > 0)
 
-    /** The line, which names the kind too when the language is not [alone] with its name. */
+    /** The line, which names its kinds too when the language is not [alone] with its name. */
     fun line(alone: Boolean): DoctorLine {
-        val label = if (alone) name else "$name of $kind"
+        val label = if (alone) name else "$name of ${places.joinToString(" and ") { it.kind }}"
         val problem = problem() ?: return DoctorLine(Status.OK, GUARDS, "$label, ${found()}${unread()}")
         return DoctorLine(Status.WARN, GUARDS, "$label, ${problem.first}${unread()}", problem.second)
     }
 
+    /** The key [field] of the language in each kind that names it. */
+    private fun keys(field: String): String = fixed.joinToString(" and ") { "${it.list}[${it.index}].$field" }
+
     private fun found(): String {
-        if (count.language.test == null) return "${files(count.files)}, no test pattern, so deleted tests are not read one by one"
+        val limit = count.stoppedAfter?.shown()
+        if (count.language.test == null) {
+            val stopped = if (limit == null) "" else "at least ${count.filesRead} of "
+            return "$stopped${files(count.files)}, no test pattern, so deleted tests are not read one by one"
+        }
         val tests = "${count.tests} ${if (count.tests == 1) "test" else "tests"}"
-        val limit = count.stoppedAfter?.shown() ?: return "$tests in ${files(count.files)}"
+        if (limit == null) return "$tests in ${readFiles()}"
         return "at least $tests in the first ${count.filesRead} of ${files(count.files)}, stopped after $limit"
     }
 
@@ -950,31 +978,32 @@ private class GuardCount(
                 val takers = count.takenBy.joinToString(" and ")
                 val verb = if (count.takenBy.size == 1) "reads" else "read"
                 "reads no file, $takers $verb the ${files(count.taken)} it matches first" to
-                    "give $name globs that $takers ${if (count.takenBy.size == 1) "does" else "do"} not match, in $list"
+                    "give $name globs that $takers ${if (count.takenBy.size == 1) "does" else "do"} not match, in $lists"
             }
             count.files == 0 && limit != null ->
-                "no file found before the count stopped after $limit" to "check $list"
+                "no file found before the count stopped after $limit" to "check $lists"
             count.files == 0 ->
                 "no file that git tracks matches ${globs()}" to
                     if (known) {
-                        "take $name out of $list, or add its test files to git"
+                        "take $name out of $lists, or add its test files to git"
                     } else {
-                        "check $key.files, and add new test files to git"
+                        "check ${keys("files")}, and add new test files to git"
                     }
             count.language.test == null || count.tests > 0 -> null
-            count.unread.size == count.files -> "no test found" to "check $list"
+            count.unread.isNotEmpty() && (!named || count.unread.size == count.files) ->
+                "no test counted" to "split a file over 16 MiB or make it readable, since a check that reads it cannot run"
             limit != null && count.filesRead == 0 ->
                 "${files(count.files)} not counted, the count stopped after $limit" to
                     "run loop doctor again, or fix a slow pattern of the other guards lines first"
             limit != null ->
                 "no test found in the first ${count.filesRead} of ${files(count.files)}, stopped after $limit" to pattern("check")
-            else -> "no test found in ${files(count.files)}, the test pattern finds nothing" to pattern("check")
+            else -> "no test found in ${readFiles()}, the test pattern finds nothing" to pattern("check")
         }
     }
 
     /** The fix of a `test` pattern: its key, or for a language Loop knows, the map that replaces its patterns. */
     private fun pattern(verb: String): String =
-        if (known) "describe how $name tests are written in a map named $name in $list" else "$verb $key.test"
+        if (known) "describe how $name tests are written in a map named $name in $lists" else "$verb ${keys("test")}"
 
     private fun unread(): String =
         when (count.unread.size) {
@@ -990,6 +1019,9 @@ private class GuardCount(
     }
 
     private fun Duration.shown(): String = "$inWholeSeconds s"
+
+    /** The files of a count that ended, `1 of 2 files` when one cannot be read. */
+    private fun readFiles(): String = (if (count.unread.isEmpty()) "" else "${count.filesRead} of ") + files(count.files)
 
     private fun files(count: Int): String = "$count ${if (count == 1) "file" else "files"}"
 

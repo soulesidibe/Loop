@@ -526,6 +526,12 @@ object CoreChecks {
         }
     }
 
+    /** True when the file at [path] under [root] has a text for [workingText], a symlink included. */
+    internal fun isWorkingFile(
+        root: Path,
+        path: String,
+    ): Boolean = root.resolve(path).let { Files.isSymbolicLink(it) || Files.isRegularFile(it) }
+
     /** The changes in `git diff --name-status -z` output: a status, then one path, or two for a rename or copy. */
     private fun parseNameStatus(output: String): List<PathChange> {
         val tokens = nulSeparated(output)

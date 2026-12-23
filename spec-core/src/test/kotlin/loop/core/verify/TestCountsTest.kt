@@ -152,6 +152,16 @@ class TestCountsTest {
     }
 
     @Test
+    fun `a language with no test pattern leaves out a tracked file that is gone`() {
+        write("src/math.zig", "test \"adds\" {}\n")
+        write("src/gone.zig", "test \"gone\" {}\n")
+        commitless()
+        root.resolve("src/gone.zig").deleteExisting()
+
+        assertEquals(1, count(zig.copy(test = null, skip = "SkipZigTest")).single().files)
+    }
+
+    @Test
     fun `a slow pattern stops at its own limit, names its file, and leaves the time of the other languages`() {
         write("a/slow.txt", "a".repeat(40) + "b\n")
         write("src/math.zig", "test \"adds\" {}\n")

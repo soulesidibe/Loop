@@ -4674,9 +4674,9 @@ ok    guards: zig, 42 tests in 7 files
 warn  guards: zig, no test found in 7 files, the test pattern finds nothing. Fix: check kinds.code.verify.guards.languages[0].test.
 ```
 
-**The same reading as a check.** The count uses the code of the deny guards: the globs, the first language that matches a path, the comments left out, the line limit and the `test` pattern. So the doctor and a check find the same tests. No verdict reads the count.
+**The same reading as a check.** The count uses the code of the deny guards. It has the same globs, the same language for a path, the same line limit and the same `test` pattern. It also leaves out comments. So the doctor and a check find the same tests. No verdict reads the count.
 
-**When there is a line.** A kind needs `guards.deny`. The line of a language that several kinds share shows once. If two kinds describe the same name in different ways, each line names its kind. Kotlin and Swift are always on. Without their name in `guards.languages`, they get a line only when the project has tests of them.
+**When there is a line.** A kind needs `guards.deny`. The line of a language that several kinds share shows once, and its fix names the key of each kind. If two kinds describe the same name in different ways, each line names its kind. Kotlin and Swift are always on. Without their name in `guards.languages`, they get a line only when the project has tests of them, or when the doctor cannot read or finish their files.
 
 | What the doctor finds | Line |
 |---|---|
@@ -4689,7 +4689,7 @@ warn  guards: zig, no test found in 7 files, the test pattern finds nothing. Fix
 
 **Only the files that git tracks.** The doctor reads the text in the working tree, from the top of the repository that holds `WORKFLOW.md`. So `node_modules`, `vendor` and build folders do not count when git ignores them. A new test file counts after `git add`. Outside a git repository, the doctor prints one `warn` line and counts nothing. The agents can still work on another repository, which the hooks clone, so this is not a failure.
 
-**Limits.** The count of one language stops after 3 s, and the whole count stops after 10 s, the budget of a guard pass. Then the line says so: `at least 236880 tests in the first 1974 of 20100 files, stopped after 3 s`. A slow pattern thus leaves time for the other languages. The doctor does not read a file over 16 MiB, and the line names it.
+**Limits.** The count of one language stops after 3 s, and the whole count stops after 10 s, the budget of a guard pass. Then the line says so: `at least 236880 tests in the first 1974 of 20100 files, stopped after 3 s`. A slow pattern thus leaves time for the other languages. The doctor does not read a file over 16 MiB. The line names this file and does not count it as read: `2 tests in 1 of 2 files; src/big.zig cannot be read`.
 
 **The exit code.** These lines are `ok` or `warn`, never `fail`. So they never change the exit code of `loop doctor`.
 

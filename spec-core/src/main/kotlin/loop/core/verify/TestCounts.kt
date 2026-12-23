@@ -71,6 +71,7 @@ object TestCounts {
         perLanguage: Duration = PER_LANGUAGE,
         startNanos: Long = System.nanoTime(),
     ): List<TestCount> {
+        val limits = Limits(total, perLanguage, startNanos)
         val clock = DenyGuards.Deadline(total, startNanos)
         val readers = languages.map { DenyGuards.Reader(it, clock) }
         val owned = readers.associateWith { mutableListOf<String>() }
@@ -87,7 +88,7 @@ object TestCounts {
             }
         return readers.map { reader ->
             val takers = taken.getValue(reader)
-            val count = countOne(reader.language, tracked.root, owned.getValue(reader), total, perLanguage, startNanos)
+            val count = countOne(reader.language, tracked.root, owned.getValue(reader), limits)
             count.copy(
                 taken = takers.size,
                 takenBy = takers.distinct(),
@@ -96,18 +97,22 @@ object TestCounts {
         }
     }
 
+    /** The time limits of one count, which began at [startNanos]. */
+    private class Limits(
+        val total: Duration,
+        val perLanguage: Duration,
+        val startNanos: Long,
+    )
+
     private fun countOne(
         language: TestLanguage,
         root: Path,
         paths: List<String>,
-        total: Duration,
-        perLanguage: Duration,
-        startNanos: Long,
+        limits: Limits,
     ): TestCount {
-        if (language.test == null) return TestCount(language, tests = 0, files = paths.size, filesRead = 0)
         val start = System.nanoTime()
-        val left = total - (start - startNanos).nanoseconds
-        val clock = DenyGuards.Deadline(minOf(perLanguage, left), start)
+        val left = limits.total - (start - limits.startNanos).nanoseconds
+        val clock = DenyGuards.Deadline(minOf(limits.perLanguage, left), start)
         val reader = DenyGuards.Reader(language, clock)
         var tests = 0
         var read = 0
@@ -119,6 +124,10 @@ object TestCounts {
             withinLimit {
                 for (path in paths) {
                     clock.check()
+                    if (language.test == null) {
+                        if (CoreChecks.isWorkingFile(root, path)) read++ else missing++
+                        continue
+                    }
                     val fileStart = System.nanoTime()
                     try {
                         val text = CoreChecks.workingText(root, path)
@@ -131,7 +140,7 @@ object TestCounts {
                     } catch (e: IOException) {
                         unread += path
                     } catch (e: DenyGuardsLimit) {
-                        if ((System.nanoTime() - fileStart).nanoseconds >= perLanguage / 2) slowFile = path
+                        if ((System.nanoTime() - fileStart).nanoseconds >= limits.perLanguage / 2) slowFile = path
                         throw e
                     } catch (e: StackOverflowError) {
                         failure = TestCount.Failure(path, "StackOverflowError")
@@ -151,8 +160,8 @@ object TestCounts {
             stoppedAfter =
                 when {
                     finished -> null
-                    left >= perLanguage -> perLanguage
-                    else -> total
+                    left >= limits.perLanguage -> limits.perLanguage
+                    else -> limits.total
                 },
             slowFile = slowFile,
             failure = failure,
