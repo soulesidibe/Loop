@@ -90,6 +90,8 @@ _Avoid_: Token cap (the old name of the per attempt token budget), context limit
 How a kind delivers a `verified` result. The key `delivery.policy` sets the delivery policy. With `human`, the default, Loop posts the evidence summary on the issue and waits as `Waiting(approval)` for `loop approve`. With `auto`, Loop delivers at once. To deliver is to move the issue to the handoff state. When the kind sets `delivery.pull_request`, a pull request delivery comes before this move.
 
 Since m2-28, `auto` needs the opt in `delivery.auto_merge.enabled`. With a merge, `auto` is conditional auto merge. Conditional auto merge needs every auto merge condition and a low merge risk band. Otherwise, Loop falls back to `human`.
+
+On macOS, `loop init` asks the user about auto merge, and writes `auto` only after a yes or with `--yes`. On Linux, it always writes `human`.
 _Avoid_: Merge policy, approval mode
 
 **Pull request delivery**:

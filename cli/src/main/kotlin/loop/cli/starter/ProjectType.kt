@@ -34,6 +34,8 @@ internal class StarterCheck(
      * [ANY_PROJECT], and none that Loop's own list has. A placeholder has them too: the user sets its command later.
      */
     val protectedPaths: List<String> = ANY_PROJECT,
+    /** Why a project of this type gets no auto merge, a sentence for the user, or null when it can. */
+    val noAutoMerge: String? = null,
 ) {
     /**
      * The check of a [command] the user typed in place of this one, for the project in [folder]. It keeps the
@@ -46,18 +48,48 @@ internal class StarterCheck(
     ): StarterCheck {
         val paths = protectedPaths + folder.scriptPaths(command, protectedPaths)
         return if (runsTool(command)) {
-            StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps, protectedPaths = paths)
+            StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps, protectedPaths = paths, noAutoMerge = noAutoMerge)
         } else {
-            StarterCheck(command, custom = true, protectedPaths = paths)
+            StarterCheck(command, custom = true, protectedPaths = paths, noAutoMerge = noAutoMerge)
         }
     }
 
+    /** This check with what init knows of its tool, which no type knows. Its [protectedPaths] and [noAutoMerge] stay. */
+    fun withTool(
+        guards: List<String>,
+        sandbox: SandboxSetup = SandboxSetup.NONE,
+        nextSteps: List<String> = emptyList(),
+    ): StarterCheck =
+        StarterCheck(
+            command,
+            comment,
+            sandbox,
+            nextSteps,
+            custom = true,
+            guards = guards,
+            protectedPaths = protectedPaths,
+            noAutoMerge = noAutoMerge,
+        )
+
     companion object {
         /**
-         * The [protectedPaths] of every type. `make` reads a `GNUmakefile` before a `Makefile`, and the shims of asdf take
-         * the version of each tool from `.tool-versions`.
+         * The [protectedPaths] of every type: the files of the task runners, `make`, `just` and `task`, and of the tools that
+         * choose a version, asdf and mise. `make` reads a `GNUmakefile` before a `Makefile`.
          */
-        val ANY_PROJECT = listOf("**/Makefile", "**/GNUmakefile", "**/Dockerfile", "**/.tool-versions")
+        val ANY_PROJECT =
+            listOf(
+                "**/Makefile",
+                "**/GNUmakefile",
+                "**/*.mk",
+                "**/justfile",
+                "**/.justfile",
+                "**/Taskfile.y*ml",
+                "**/Taskfile.dist.y*ml",
+                "**/Dockerfile",
+                "**/.tool-versions",
+                "**/mise.toml",
+                "**/.mise.toml",
+            )
 
         /** The check of a folder where no type is found. */
         val UNKNOWN =

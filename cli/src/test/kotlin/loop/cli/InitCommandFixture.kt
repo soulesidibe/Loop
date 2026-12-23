@@ -9,6 +9,7 @@ import loop.core.secrets.KeychainSecrets
 import loop.core.template.TemplateEngine
 import loop.core.verify.ProtectedPaths
 import loop.core.workflow.AutoMergeConfig
+import loop.core.workflow.KindConfig
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -37,7 +38,9 @@ internal abstract class InitCommandFixture {
     @TempDir
     lateinit var root: Path
 
-    protected val project: Path by lazy { root.resolve("widgets").createDirectories() }
+    /** The name of the [project] folder, set before its first use. */
+    protected var folder = "widgets"
+    protected val project: Path by lazy { root.resolve(folder).createDirectories() }
     protected val home: Path by lazy { root.resolve("home").createDirectories() }
     protected val loopHome: Path by lazy { root.resolve("loop-home").createDirectories() }
     protected val keychainFile: Path by lazy { home.resolve("Library/Keychains/${KeychainSecrets.DEFAULT_FILE_NAME}") }
@@ -144,6 +147,18 @@ internal abstract class InitCommandFixture {
         loaded.exceptionOrNull()?.let { fail("${(it as? StartupFailure)?.sentence ?: it}\n${written()}") }
     }
 
+    /** The `code` kind of the written workflow, once it passed the startup checks on macOS. */
+    protected fun code(): KindConfig {
+        assertLoads(MAC)
+        val config =
+            host(MAC)
+                .workflowLoader()
+                .load(workflow)
+                .getOrThrow()
+                .config
+        return assertNotNull(config.kinds).code
+    }
+
     /** A `package.json` whose `test` script is [test], none when null, with [more] keys after it. */
     protected fun packageJson(
         test: String? = "node --test",
@@ -227,7 +242,23 @@ internal abstract class InitCommandFixture {
 
     /** The files that hold an auto merge in a project of any type. */
     protected val heldInAnyProject =
-        listOf("Makefile", "tools/makefile", "GNUmakefile", "Dockerfile", "server/Dockerfile", ".tool-versions")
+        listOf(
+            "Makefile",
+            "tools/makefile",
+            "GNUmakefile",
+            "rules/common.mk",
+            "justfile",
+            "tools/Justfile",
+            ".justfile",
+            "Taskfile.yml",
+            "taskfile.yaml",
+            "Taskfile.dist.yml",
+            "Dockerfile",
+            "server/Dockerfile",
+            ".tool-versions",
+            "mise.toml",
+            ".mise.toml",
+        )
 
     /** The check command of the written workflow, with no YAML escapes, or null for the placeholder. */
     protected fun checkCommand(): String? =

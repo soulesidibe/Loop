@@ -11,8 +11,10 @@ internal object XcodeProject : ProjectType {
                         "Set the check command, such as",
                         "xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'",
                     ),
-                // An Xcode project gets no auto merge yet.
+                // Without auto merge, nothing reads them.
                 protectedPaths = emptyList(),
+                noAutoMerge =
+                    "Auto merge is off for an Xcode project: a check that uses a simulator does not run fully in the sandbox.",
             )
         } else {
             null
