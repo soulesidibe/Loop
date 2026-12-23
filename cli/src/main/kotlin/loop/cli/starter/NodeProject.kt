@@ -60,11 +60,11 @@ internal object NodeProject : ProjectType {
                             "The sandboxed processes get an npm cache of their own: the sandbox closes ~/.npm, " +
                                 "and npm installs nothing without one.",
                         ),
-                    env = listOf("NPM_CONFIG_CACHE: ~/.npm-loop"),
+                    env = listOf(SandboxVariable("NPM_CONFIG_CACHE", "~/.npm-loop")),
                     writable = listOf("~/.npm-loop"),
                     readHome = nodeFolders(folder),
                     readHomeNames = listOf("Node"),
-                    hosts = listOf("registry.npmjs.org:443"),
+                    hosts = listOf(SandboxHost("registry.npmjs.org:443")),
                 ),
             runsTool = StarterCheck.startsWith("npm"),
         )

@@ -1,6 +1,7 @@
 package loop.cli.starter
 
 import loop.cli.InitCommandFixture
+import java.nio.file.Files
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -86,6 +87,17 @@ internal class AndroidProjectTest : InitCommandFixture() {
         init("--yes", env = mapOf("ANDROID_HOME" to home.resolve("sdk-a").toString(), "ANDROID_SDK_ROOT" to "/opt/sdk-b"))
 
         assertAndroidSetup("~/sdk-a")
+    }
+
+    @Test
+    fun `an SDK under the real folder of a home reached through a link is written from the home`() {
+        val real = root.resolve("real-home").createDirectories()
+        Files.createSymbolicLink(root.resolve("home"), real)
+        androidProject("app/build.gradle.kts" to "plugins { id(\"com.android.application\") }\n")
+
+        init("--yes", env = mapOf("ANDROID_HOME" to real.toRealPath().resolve("Android/sdk").toString()))
+
+        assertAndroidSetup("~/Android/sdk")
     }
 
     @Test

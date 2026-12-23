@@ -44,46 +44,41 @@ internal object AndroidProject : ProjectType {
                     "The unit tests of the debug variant. ./gradlew build also runs lint, which can fail on code",
                     "an issue does not touch.",
                 ),
-            sandbox = sandbox(sdk(folder.host)),
+            sandbox = GradleProject.SANDBOX + sandbox(sdk(folder.host)),
             runsTool = GradleProject.RUNS_WRAPPER,
         )
     }
 
-    /** The setup of Gradle, with the Android SDK in [sdk] and an Android home on top. */
-    private fun sandbox(sdk: String): SandboxSetup {
-        val gradle = GradleProject.SANDBOX
-        return SandboxSetup(
-            comment = gradle.comment,
+    /** What Android adds to the setup of Gradle, with the Android SDK in [sdk]. */
+    private fun sandbox(sdk: String): SandboxSetup =
+        SandboxSetup(
             env =
-                gradle.env +
-                    listOf(
-                        "# The Android SDK: the sandboxed builds do not get your own ANDROID_HOME.",
-                        "ANDROID_HOME: $sdk",
-                        "# An Android home of their own, so no agent writes ~/.android, where the debug keystore is.",
-                        "ANDROID_USER_HOME: ~/.android-loop",
+                listOf(
+                    SandboxVariable("ANDROID_HOME", sdk, "The Android SDK: the sandboxed builds do not get your own ANDROID_HOME."),
+                    SandboxVariable(
+                        "ANDROID_USER_HOME",
+                        "~/.android-loop",
+                        "An Android home of their own, so no agent writes ~/.android, where the debug keystore is.",
                     ),
-            writable = gradle.writable + "~/.android-loop",
-            readOnly = gradle.readOnly,
-            readHome = gradle.readHome + sdk,
-            readHomeNames = gradle.readHomeNames + "the Android SDK",
+                ),
+            writable = listOf("~/.android-loop"),
+            readHome = listOf(yamlValue(sdk)),
+            readHomeNames = listOf("the Android SDK"),
             hosts =
-                gradle.hosts +
-                    listOf(
-                        "# Google's Maven, for the Android Gradle Plugin and the AndroidX libraries.",
-                        "dl.google.com:443",
-                        "maven.google.com:443",
-                    ),
+                listOf(
+                    SandboxHost("dl.google.com:443", "Google's Maven, for the Android Gradle Plugin and the AndroidX libraries."),
+                    SandboxHost("maven.google.com:443"),
+                ),
         )
-    }
 
     /**
      * The Android SDK folder, from `ANDROID_HOME`, else `ANDROID_SDK_ROOT`, else the default of Android Studio on macOS,
-     * as `~/...` when it is under the home folder, quoted when YAML would not read it plain.
+     * as `~/...` when it is under the home folder.
      */
     private fun sdk(host: Host): String {
         val given = host.env("ANDROID_HOME") ?: host.env("ANDROID_SDK_ROOT") ?: return DEFAULT_SDK
         val absolute = runCatching { Path(given).toAbsolutePath().normalize() }.getOrNull() ?: return DEFAULT_SDK
-        return yamlPath(if (absolute.startsWith(host.home) && absolute != host.home) "~/${host.home.relativize(absolute)}" else "$absolute")
+        return host.underHome(absolute) ?: "$absolute"
     }
 
     private fun detect(folder: Path): Boolean {

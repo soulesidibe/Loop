@@ -39,31 +39,55 @@ internal class StarterCheck(
 }
 
 /**
- * The part of `sandbox:` that a tool needs, written only where Loop has a sandbox. Each entry is written as it is given,
- * so an entry that YAML does not read plain, such as `*.gradle.org`, comes with its quotes (see [yamlPath]). In [env] and
- * [hosts], an entry that starts with `#` is a comment on the next one.
+ * The part of `sandbox:` that a tool needs, written only where Loop has a sandbox. The folders and files are written as
+ * they are given, so one that may hold a space or a quote goes through [yamlValue] first.
  */
 internal class SandboxSetup(
     /** The comment lines above [env], without `#`: why the tool needs this setup. */
     val comment: List<String> = emptyList(),
-    /** The variables, as `NAME: value`. */
-    val env: List<String> = emptyList(),
+    val env: List<SandboxVariable> = emptyList(),
     val writable: List<String> = emptyList(),
     val readOnly: List<String> = emptyList(),
     /** The folders of the tool under the home folder, as `~/...`, added to those of the agent CLI. */
     val readHome: List<String> = emptyList(),
     /** What [readHome] holds, as its comment names it after "the agent CLI", such as "the JDKs". */
     val readHomeNames: List<String> = emptyList(),
-    /** The hosts to open, as `name:port`. */
-    val hosts: List<String> = emptyList(),
+    /** The hosts to open. */
+    val hosts: List<SandboxHost> = emptyList(),
     /**
      * The comment lines, without `#`, on a host that the tool needs and that `loop init` leaves closed: why, and how to
      * open it. Say it in [StarterCheck.nextSteps] too.
      */
     val closedHosts: List<String> = emptyList(),
 ) {
+    /** This setup with [other] after it, for a type that builds on another one. */
+    operator fun plus(other: SandboxSetup): SandboxSetup =
+        SandboxSetup(
+            comment = comment + other.comment,
+            env = env + other.env,
+            writable = writable + other.writable,
+            readOnly = readOnly + other.readOnly,
+            readHome = readHome + other.readHome,
+            readHomeNames = readHomeNames + other.readHomeNames,
+            hosts = hosts + other.hosts,
+            closedHosts = closedHosts + other.closedHosts,
+        )
+
     companion object {
         /** The setup of a check whose tool is not known. Its comment has always named the JDKs. */
         val NONE = SandboxSetup(readHomeNames = listOf("the JDKs"))
     }
 }
+
+/** A variable of `sandbox.env`, its [value] as it is, with no YAML quotes, and a [comment] line above it, without `#`. */
+internal class SandboxVariable(
+    val name: String,
+    val value: String,
+    val comment: String? = null,
+)
+
+/** A host to open, as `name:port` or `*.name`, with no YAML quotes, and a [comment] line above it, without `#`. */
+internal class SandboxHost(
+    val name: String,
+    val comment: String? = null,
+)

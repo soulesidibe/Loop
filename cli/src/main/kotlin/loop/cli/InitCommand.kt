@@ -13,6 +13,7 @@ import loop.cli.starter.ProjectFolder
 import loop.cli.starter.StarterCheck
 import loop.cli.starter.toolFolders
 import loop.cli.starter.yamlEscaped
+import loop.cli.starter.yamlValue
 import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
@@ -517,7 +518,7 @@ internal class StarterWorkflow(
         lines += "  kind: seatbelt"
         val setup = choices.check.sandbox
         lines += setup.comment.map { "  # $it" }
-        lines += block("env", setup.env)
+        lines += block("env", setup.env.flatMap { commented(it.comment, "${it.name}: ${yamlValue(it.value)}") })
         lines += block("writable", setup.writable.map { "- $it" })
         lines += block("read_only", setup.readOnly.map { "- $it" })
         val readHome = (cliFolders() + setup.readHome).distinct()
@@ -531,7 +532,9 @@ internal class StarterWorkflow(
         if (setup.hosts.isNotEmpty()) {
             lines += "  network:"
             lines += "    allow:"
-            lines += setup.hosts.map { if (it.startsWith("#")) "      $it" else "      - $it" }
+            // YAML reads a plain * as an alias.
+            val hosts = setup.hosts.flatMap { commented(it.comment, if (it.name.startsWith("*")) "- \"${it.name}\"" else "- ${it.name}") }
+            lines += hosts.map { "      $it" }
         } else if (setup.closedHosts.isEmpty()) {
             lines += "  # For example: network: { allow: [registry.example.com:443] }"
         }
@@ -543,6 +546,12 @@ internal class StarterWorkflow(
         name: String,
         entries: List<String>,
     ): List<String> = if (entries.isEmpty()) emptyList() else listOf("  $name:") + entries.map { "    $it" }
+
+    /** [line] under its [comment], when it has one. */
+    private fun commented(
+        comment: String?,
+        line: String,
+    ): List<String> = listOfNotNull(comment?.let { "# $it" }, line)
 
     /** The folders of the chosen agent CLI under the home folder, as `~/...`. */
     private fun cliFolders(): List<String> = found.cli[choices.runner]?.let(host::toolFolders).orEmpty()

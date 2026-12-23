@@ -36,10 +36,10 @@ internal fun Host.underHome(folder: Path): String? {
         ?.let { "~/${it.relativize(absolute)}" }
 }
 
-/** [path] as a YAML value, quoted when YAML would not read it plain. */
-internal fun yamlPath(path: String): String = if (PLAIN_YAML.matches(path)) path else "\"${yamlEscaped(path)}\""
+/** [text] as a YAML value: a path of plain characters as it is, all else in quotes, so YAML reads no number or boolean. */
+internal fun yamlValue(text: String): String = if (PLAIN_PATH.matches(text)) text else "\"${yamlEscaped(text)}\""
 
 /** [text] for a YAML string in double quotes. */
 internal fun yamlEscaped(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"")
 
-private val PLAIN_YAML = Regex("[A-Za-z0-9_./~+-]+")
+private val PLAIN_PATH = Regex("~?/[A-Za-z0-9_./~+-]*")

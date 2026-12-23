@@ -20,8 +20,7 @@ internal object SwiftProject : ProjectType {
                 remote -> "GIT_CONFIG_GLOBAL=/dev/null swift test --disable-sandbox"
                 else -> "swift test --disable-sandbox"
             },
-            // The comment on the folders of the home has always named the JDKs here too.
-            sandbox = SandboxSetup(readHomeNames = listOf("the JDKs"), closedHosts = if (gitHub) GITHUB_CLOSED else emptyList()),
+            sandbox = SandboxSetup.NONE + SandboxSetup(closedHosts = if (gitHub) GITHUB_CLOSED else emptyList()),
             nextSteps = if (gitHub && folder.sandboxed) listOf(OPEN_GITHUB) else emptyList(),
             runsTool = { "swift" in it.split(' ') },
         )

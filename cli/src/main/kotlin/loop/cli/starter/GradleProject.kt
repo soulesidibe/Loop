@@ -9,7 +9,7 @@ internal object GradleProject : ProjectType {
         SandboxSetup(
             comment =
                 listOf("The sandboxed builds get a Gradle home of their own, so no agent writes ~/.gradle, which your own builds run."),
-            env = listOf("GRADLE_USER_HOME: ~/.gradle-loop"),
+            env = listOf(SandboxVariable("GRADLE_USER_HOME", "~/.gradle-loop")),
             writable = listOf("~/.gradle-loop"),
             readOnly =
                 listOf(
@@ -22,7 +22,7 @@ internal object GradleProject : ProjectType {
                 ),
             readHome = listOf("~/Library/Java/JavaVirtualMachines"),
             readHomeNames = listOf("the JDKs"),
-            hosts = listOf("repo.maven.apache.org:443", "\"*.gradle.org\""),
+            hosts = listOf(SandboxHost("repo.maven.apache.org:443"), SandboxHost("*.gradle.org")),
         )
 
     private val FILES = setOf("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
