@@ -29,6 +29,7 @@ import loop.core.sandbox.HostPaths
 import loop.core.sandbox.SandboxConfig
 import loop.core.verify.CheckProcess
 import loop.core.verify.CoreCheckRunner
+import loop.core.verify.sandboxedCheckCommand
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.createDirectories
@@ -114,7 +115,7 @@ class ApprovedCommandTest {
             assertEquals("deployed\n$workspace\nattempt=attempt-1 tool=none\n", outcome.output)
             assertFalse(outcome.outputCut)
             val wrapped = sandbox.wrapped.single()
-            assertEquals(listOf("sh", "-lc", command), wrapped.command.argv)
+            assertEquals(sandboxedCheckCommand(command, wrapped.command.environment["PATH"]), wrapped.command.argv)
             assertEquals(workspace, wrapped.command.cwd)
             val temp = Path.of(wrapped.command.environment.getValue("TMPDIR"))
             assertEquals(checks.profile(CheckProcess.CHECK, workspace, temp), wrapped.profile, "the check profile of m5-23")

@@ -147,6 +147,28 @@ fun interface CheckRunner {
 }
 
 /**
+ * Puts the folders of `$1` before the `PATH` of the login shell, then becomes the shell that runs the command `$2`. That
+ * shell is `/bin/sh`, not the first `sh` of the `PATH`, and is named `sh` in its messages, as the login shell is.
+ */
+private const val PATH_FIRST = "PATH=\"\${1:+\$1\${PATH:+:}}\$PATH\"; export PATH; exec /bin/sh -c \"\$2\" sh"
+
+/**
+ * The argv of a sandboxed command check: a login shell, then [run] with the folders of [path], the `PATH` of the check, in
+ * front again. The login shell of macOS puts `/usr/local/bin`, `/usr/bin` and `/bin` before all others, so its own `ruby`
+ * or `python3` would win over the user's. Its `PATH` stays behind, for a Loop that started with a short one.
+ *
+ * Only the absolute folders of [path] go in front: an empty or a relative one is the workspace, where an agent could
+ * leave a program with the name of a tool.
+ */
+internal fun sandboxedCheckCommand(
+    run: String,
+    path: String?,
+): List<String> {
+    val folders = path.orEmpty().split(':').filter { it.startsWith("/") }
+    return listOf("sh", "-lc", PATH_FIRST, "sh", folders.joinToString(":"), run)
+}
+
+/**
  * Runs every core check type (m2-03, m2-12): a `command` with `sh -lc <run>` in the workspace through [ShellRun],
  * with only the env it is given, and `file_exists`, `file_matches`, `diff_policy` and `changed_line_coverage` (bl-117)
  * in process, see [CoreChecks]. [clones] are the clone workspaces of the workflow (bl-254): there the git of
@@ -156,7 +178,7 @@ fun interface CheckRunner {
  * check profile or, for a holdout, the holdout profile, with a temporary folder of its own as `TMPDIR`, and its result
  * carries the denials the sandbox handed back once it ended ([CheckResult.sandbox]). A sandbox that could not be built,
  * a profile that cannot be built or a wrap the sandbox refuses is a check that could not run: it never runs outside the
- * sandbox. The in process checks stay in Loop's process, their git pinned as above.
+ * sandbox. It finds its tools in the order of the `PATH` it is given ([sandboxedCheckCommand]). The in process checks stay in Loop's process, their git pinned as above.
  *
  * Loop-302: their git does run what the workspace's config names, a filter or a `process` filter, so under
  * [gitSandboxes], the sandbox of the workflow in effect, it starts in the git profile through [GitStart], as every git
@@ -217,7 +239,8 @@ class CoreCheckRunner(
                     // m5-33: a check whose env names its attempt's network proxy reaches the network only through it.
                     val proxied = NetworkProxyEnv.port(env) != null
                     val profile = checks.profile(process, cwd, temp, check.resource, networkProxy = proxied)
-                    checks.sandbox.wrap(SandboxCommand(listOf("sh", "-lc", check.run), cwd, checks.environment(env, cwd, temp)), profile)
+                    val environment = checks.environment(env, cwd, temp)
+                    checks.sandbox.wrap(SandboxCommand(sandboxedCheckCommand(check.run, environment["PATH"]), cwd, environment), profile)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

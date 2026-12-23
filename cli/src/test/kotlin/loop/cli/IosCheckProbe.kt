@@ -51,7 +51,7 @@ internal class IosCheckProbe private constructor(
     val otherDerivedData: Path = home.resolve("Library/Developer/Xcode/DerivedData/Probe-2").createDirectories()
     val documents: Path = home.resolve("Documents").createDirectories()
 
-    /** The fake `xcrun`, outside the workspace as the real one is, called by its path since `sh -lc` puts `/usr/bin` first. */
+    /** The fake `xcrun`, outside the workspace as the real one is, called by its path since its folder is not on the `PATH`. */
     val xcrun: Path = root.resolve("bin").createDirectories().resolve("xcrun")
 
     /** The UDID the fake `xcrun` answers for, the check's `LOOP_RESOURCE_UDID`. */

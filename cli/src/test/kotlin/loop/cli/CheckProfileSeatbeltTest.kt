@@ -50,7 +50,7 @@ import kotlin.test.fail
  * through [CheckSandbox] and the Seatbelt provider found through `ServiceLoader`, the path `loop run` takes. A visible
  * check that reads the holdout folder, or a keychain file the profile denies (through `security` and by reading it),
  * fails with a denial through the seam; a holdout check reads the holdout folder; a check writing in its workspace
- * passes; and under the agent, check and holdout profiles the workspace can be neither moved away nor replaced. Skips with a reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is
+ * passes; a tool that the user has before `/usr/bin` on the `PATH` runs in place of that of macOS; and under the agent, check and holdout profiles the workspace can be neither moved away nor replaced. Skips with a reason off macOS and inside an outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is
  * set, as in the macOS CI job. The keychain of the cases is the test home's own, made with `security` under that `HOME`,
  * and the owner's search list and default keychain are checked before and after.
  */
@@ -193,6 +193,26 @@ class CheckProfileSeatbeltTest {
 
         run.assertPassed()
         assertTrue(secret in run.result.output, run.describe())
+    }
+
+    @Test
+    fun `a check and a holdout check run the user's own tool before that of macOS, and keep the folders of macOS after it`() {
+        val bin = root.resolve("bin").createDirectories()
+        bin.resolve("ruby").apply {
+            writeText("#!/bin/sh\necho 'the ruby of the user'\n")
+            assertTrue(toFile().setExecutable(true))
+        }
+        val path = "$bin:/usr/bin:/bin"
+
+        CheckProcess.entries.forEach { process ->
+            val run = check("ruby -v && echo \"${'$'}PATH\"", process, path = path)
+
+            run.assertPassed()
+            val (ruby, order) = run.result.output.lines()
+            assertEquals("the ruby of the user", ruby, run.describe())
+            assertTrue(order.startsWith(path), run.describe())
+            assertTrue("/usr/local/bin" in order.split(':'), run.describe())
+        }
     }
 
     @Test
@@ -388,12 +408,21 @@ class CheckProfileSeatbeltTest {
         script: String,
         process: CheckProcess = CheckProcess.CHECK,
         cwd: Path = workspace,
+        path: String = env.getValue("PATH"),
     ): Run {
         val holdoutEnv = if (process == CheckProcess.HOLDOUT) mapOf(Holdouts.ENV to Holdouts.dir(loopHome).toString()) else emptyMap()
         val started = System.nanoTime()
-        val result = runBlocking { runner.run(CheckConfig.Command(script, timeoutMs = TIMEOUT_MS), cwd, env + holdoutEnv, process) }
+        val result =
+            runBlocking {
+                runner.run(
+                    CheckConfig.Command(script, timeoutMs = TIMEOUT_MS),
+                    cwd,
+                    env + holdoutEnv + ("PATH" to path),
+                    process,
+                )
+            }
         val overheadMs = (System.nanoTime() - started) / 1_000_000 - result.durationMs
-        val run = Run(result, overheadMs) { check(script, process, cwd) }
+        val run = Run(result, overheadMs) { check(script, process, cwd, path) }
         // The report keeps what each check did and what the runner added past its process, for the docs and a CI run's record.
         println("check: $script\n  ${process.kind}, ran ${result.durationMs} ms, then $overheadMs ms more\n  ${run.describe()}")
         return run
