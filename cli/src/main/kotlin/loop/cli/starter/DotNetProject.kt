@@ -1,5 +1,6 @@
 package loop.cli.starter
 
+import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 
 /**
@@ -21,15 +22,17 @@ internal object DotNetProject : ProjectType {
 
         val target = solutions.ifEmpty { projects }.first()
         val clear = solutions.size == 1 || builds.size == 1
-        val tests =
+        // dotnet stops when it sees several build files here, also those of another language, such as C++.
+        val seen = folder.names.count { BUILD_FILE.matches(it) && folder.path.resolve(it).isRegularFile() }
+        val testMarks =
             folder
                 .filesNamed { isProject(it) || it.endsWith(".props") || it.endsWith(".targets") }
                 .filter { TESTS.containsMatchIn(XML_COMMENT.replace(it.projectText(), "")) }
         val platform = folder.text("global.json")?.let(TESTING_PLATFORM::containsMatchIn) == true
-        val test = tests.filter { isProject(it.name) }.minOrNull()?.let { "${folder.path.relativize(it)}" }
-        val command = command(folder, target.takeIf { builds.size > 1 }, platform, test)
+        val testProject = testMarks.filter { isProject(it.name) }.minOrNull()?.let { "${folder.path.relativize(it)}" }
+        val command = command(folder, target.takeIf { seen > 1 }, platform, testProject)
         return StarterCheck(
-            command.takeIf { clear && tests.isNotEmpty() && !(platform && folder.sandboxed) },
+            command.takeIf { clear && testMarks.isNotEmpty() && !(platform && folder.sandboxed) },
             comment =
                 when {
                     !clear ->
@@ -38,7 +41,7 @@ internal object DotNetProject : ProjectType {
                             "Set the check command, such as",
                             command,
                         )
-                    tests.isEmpty() ->
+                    testMarks.isEmpty() ->
                         listOf(
                             "No project here has tests, and dotnet test passes with none. Add a test project, then set the check command:",
                             command,
@@ -60,21 +63,23 @@ internal object DotNetProject : ProjectType {
         folder: ProjectFolder,
         target: String?,
         platform: Boolean,
-        test: String?,
+        testProject: String?,
     ): String {
         val named = target?.let { " ${shellWord(it)}" }.orEmpty()
         val one = if (folder.sandboxed) " -m:1" else ""
-        val locked = folder.filesNamed { it == "packages.lock.json" }.isNotEmpty()
+        val locked = folder.filesNamed { it == "packages.lock.json" }.any(folder::inClone)
         val restore = "dotnet restore$named --locked-mode$one".takeIf { locked }
         val noRestore = if (locked) " --no-restore" else ""
-        val tested =
+        val testCommand =
             when {
-                platform && folder.sandboxed ->
-                    "dotnet build$named$noRestore$one && dotnet run --no-build --project ${test?.let(::shellWord) ?: "<test project>"}"
+                platform && folder.sandboxed -> {
+                    val project = testProject?.let(::shellWord) ?: "<test project>"
+                    "dotnet build$named$noRestore$one && dotnet run --no-build --project $project"
+                }
                 platform && target != null -> "dotnet test ${if (isProject(target)) "--project" else "--solution"}$named$noRestore"
                 else -> "dotnet test$named$noRestore$one"
             }
-        return listOfNotNull(restore, tested).joinToString(" && ")
+        return listOfNotNull(restore, testCommand).joinToString(" && ")
     }
 
     private fun sandbox(folder: ProjectFolder): SandboxSetup {
@@ -114,6 +119,9 @@ internal object DotNetProject : ProjectType {
 
     /** A project file, but not what an editor keeps beside it, as `Widgets.csproj.user`. */
     private val PROJECT_NAME = Regex(""".+\.(?:cs|fs|vb)proj""")
+
+    /** What dotnet looks for in a folder when the command names no target. */
+    private val BUILD_FILE = Regex(""".+\.(?:slnx?|\w*proj)""")
 
     /** A project file that a solution names. */
     private val PROJECT_FILE = Regex("""\.(?:cs|fs|vb)proj\b""")

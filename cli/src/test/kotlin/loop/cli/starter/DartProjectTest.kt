@@ -247,6 +247,18 @@ internal class DartProjectTest : ProjectTypeFixture() {
     }
 
     @Test
+    fun `the example for a workspace runs the tests of a package, after one pub get at the top`() {
+        gitRepository()
+        val workspace = "workspace:\n  - packages/a\n"
+        mapOf("dart" to ::dart, "flutter" to ::flutter).forEach { (tool, project) ->
+            project(workspace)
+            assertContains(PLACEHOLDER, check(LINUX), message = tool)
+            assertContains(written(), "# Set the check command, with the last part once for each package, such as\n")
+            assertContains(written(), "# { $tool pub get --offline || $tool pub get; } && (cd <package> && $tool test)\n")
+        }
+    }
+
+    @Test
     fun `packages from GitHub are named to the user with the setting that opens it`() {
         gitRepository()
         file("test/widget_test.dart")

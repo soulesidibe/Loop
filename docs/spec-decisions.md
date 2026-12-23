@@ -4678,7 +4678,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 **For all of them:**
 
 - **A cache of its own for each tool.** The sandboxed processes never write in the cache that you use. So an agent cannot change the packages of your other projects. A check after an attempt has no network. It uses the packages that the attempt put in this cache.
-- **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. It then writes the setting in a comment and names it in its last lines.
+- **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. `loop init` then writes the setting in a comment of the workflow. The last lines of the output name the setting too.
 - **A placeholder when a test run proves nothing.** `dotnet test` passes on a solution with no test project. `loop init` also writes the placeholder when it finds several solutions, vcpkg or Conan, a Dart workspace, or generated code that is not in git. The comment gives an example command.
 - **No type for Meson, Make and Autotools.** They keep the placeholder.
 
@@ -4698,7 +4698,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 
 - **A `Gemfile` alone is not a Ruby project.** Xcode and Android projects often have one for their release tool. These types also come first in the list.
 - **The `PATH` in the check.** Loop runs a check in a login shell. On macOS, `/etc/profile` then puts `/usr/bin` first, and the check runs the Ruby 2.6 of macOS. So the command puts the folder of the `ruby` that `loop init` found in front. This part is older than [the fix of the `PATH`](#the-path-of-a-sandboxed-check-fix), which now keeps the order for every tool.
-- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
+- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without this variable, Bundler changes `Gemfile.lock`, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
 
 **Dart and Flutter:**
 

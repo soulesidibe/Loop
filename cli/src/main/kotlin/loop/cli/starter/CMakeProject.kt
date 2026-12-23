@@ -19,6 +19,7 @@ internal object CMakeProject : ProjectType {
         val closed = if (archives || GITHUB_GIT.containsMatchIn(sources)) gitHub(archives) else null
         val git = if (closed != null && folder.sandboxed) "$NO_GIT_CONFIG && " else ""
         val command = "$git${preset ?: plain(folder)} --output-on-failure --no-tests=error"
+        val cmake = cmakeFolders(folder)
         val outside = PACKAGE_MANAGERS.entries.firstOrNull { it.key in folder.names }?.value
         return StarterCheck(
             command.takeIf { tested && outside == null },
@@ -39,12 +40,12 @@ internal object CMakeProject : ProjectType {
                 },
             sandbox =
                 SandboxSetup(
-                    readHome = cmakeFolders(folder),
-                    readHomeNames = listOf("CMake").filter { cmakeFolders(folder).isNotEmpty() },
+                    readHome = cmake,
+                    readHomeNames = listOf("CMake").filter { cmake.isNotEmpty() },
                 ) +
                     (closed?.setup ?: SandboxSetup()),
             nextSteps = if (closed != null && folder.sandboxed) listOf(closed.step) else emptyList(),
-            runsTool = { command -> command.split(' ').any { it == "cmake" || it == "ctest" } },
+            runsTool = StarterCheck.uses("cmake", "ctest"),
         )
     }
 

@@ -70,6 +70,41 @@ internal class DotNetProjectTest : ProjectTypeFixture() {
     }
 
     @Test
+    fun `a packages lock json that git ignores is not in the clone, so the restore is not locked`() {
+        gitRepository()
+        solution()
+        tests()
+        file("test/Widgets.Tests/packages.lock.json", "{}\n")
+        listOf(
+            "packages.lock.json",
+            "**/packages.lock.json",
+            "*.lock.json",
+            "test/Widgets.Tests/packages.lock.json",
+            "/test/**/packages.lock.json",
+            "test/",
+            "*\n!*/\n!*.csproj",
+        ).forEach {
+            file(".gitignore", "bin/\n$it\n")
+            assertEquals("dotnet test -m:1", check(), it)
+        }
+        listOf(
+            "/packages.lock.json",
+            "src/",
+            "Widgets.Tests/packages.lock.json",
+            "project.lock.json",
+            "{a",
+            "*\n!*/\n!packages.lock.json",
+        ).forEach {
+            file(".gitignore", "$it\n")
+            assertEquals("dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1", check(), it)
+        }
+
+        file(".gitignore", "/test/Widgets.Tests/packages.lock.json\n")
+        file("src/Widgets/packages.lock.json", "{}\n")
+        assertEquals("dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1", check())
+    }
+
+    @Test
     fun `with Microsoft Testing Platform the check is a placeholder under the sandbox, which closes the socket of dotnet test`() {
         gitRepository()
         solution()
@@ -117,6 +152,30 @@ internal class DotNetProjectTest : ProjectTypeFixture() {
 
         file("test/Widgets.Tests/packages.lock.json", "{}\n")
         assertEquals("dotnet restore 'My Widgets.sln' --locked-mode -m:1 && dotnet test 'My Widgets.sln' --no-restore -m:1", check())
+    }
+
+    @Test
+    fun `a build file of another language is not tested, but dotnet sees it, so the target is named`() {
+        gitRepository()
+        solution()
+        tests()
+        val native = "Project(\"{8BC9CEB8}\") = \"Native\", \"Native.vcxproj\", \"{1}\"\n"
+        listOf("Native.sln", "Native.vcxproj", "Build.proj").forEach { name ->
+            file(name, native)
+            assertEquals("dotnet test Widgets.slnx -m:1", check(), name)
+            assertEquals("dotnet test Widgets.slnx", check(LINUX), name)
+            project.resolve(name).deleteExisting()
+        }
+
+        // A project of Xcode is a folder, and a solution filter gives way to the solution.
+        project.resolve("App.xcodeproj").createDirectories()
+        file("Widgets.slnf", "{}")
+        assertEquals("dotnet test -m:1", check())
+
+        project.resolve("Widgets.slnx").deleteExisting()
+        file("Native.sln", native)
+        file("Widgets.Tests.csproj", testSdk)
+        assertEquals("dotnet test Widgets.Tests.csproj -m:1", check())
     }
 
     @Test
