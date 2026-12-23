@@ -1,9 +1,11 @@
 package loop.cli.starter
 
 import java.io.IOException
+import java.nio.file.FileSystems
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.PathMatcher
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import kotlin.io.path.fileSize
@@ -50,16 +52,37 @@ internal fun ProjectFolder.filesNamed(named: (name: String) -> Boolean): List<Pa
 }
 
 /** The patterns of the `.gitignore` at the top, without comments and exceptions. */
-internal fun ProjectFolder.ignored(): List<String> =
+internal fun ProjectFolder.ignored(): List<String> = gitignore().filter { it[0] != '!' }
+
+private fun ProjectFolder.gitignore(): List<String> =
     text(".gitignore")
         .orEmpty()
         .lines()
         .map { it.trim() }
-        .filter { it.isNotEmpty() && it[0] !in "#!" }
+        .filter { it.isNotEmpty() && it[0] != '#' }
 
 /** Whether the file [name] at the top is there and git does not ignore it, so that a clone holds it too. */
-internal fun ProjectFolder.inClone(name: String): Boolean =
-    name in names && ignored().none { it.removePrefix("**/").removePrefix("/") in setOf(name, "*.${name.substringAfterLast('.')}") }
+internal fun ProjectFolder.inClone(name: String): Boolean = name in names && inClone(path.resolve(name))
+
+/** Whether the `.gitignore` at the top ignores neither [file] nor a folder above it. As in git, the last pattern wins. */
+internal fun ProjectFolder.inClone(file: Path): Boolean {
+    val relative = path.relativize(file)
+    val patterns = gitignore()
+    return (1..relative.nameCount).none { depth ->
+        val part = relative.subpath(0, depth)
+        val isFolder = depth < relative.nameCount
+        val last = patterns.lastOrNull { (isFolder || !it.endsWith("/")) && gitGlob(it.removePrefix("!"))?.matches(part) == true }
+        last != null && last[0] != '!'
+    }
+}
+
+/** The paths that a [pattern] of `.gitignore` names, or null when Java cannot read it. One with no `/` names any depth. */
+private fun gitGlob(pattern: String): PathMatcher? {
+    val name = pattern.trimEnd('/')
+    val anywhere = name.startsWith("**/") || '/' !in name
+    val glob = if (anywhere) "{,**/}${name.removePrefix("**/")}" else name.removePrefix("/")
+    return runCatching { FileSystems.getDefault().getPathMatcher("glob:$glob") }.getOrNull()
+}
 
 /** The text of this file, empty when it cannot be read or is too large for one a person writes. */
 internal fun Path.projectText(): String = runCatching { if (fileSize() > MAX_BYTES) "" else readText() }.getOrDefault("")

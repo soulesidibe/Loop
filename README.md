@@ -481,8 +481,8 @@ The sandbox blocks `github.com`. If your dependencies come from there, `loop ini
 
 `loop init` finds a .NET project by a `.sln`, `.slnx` or project file (`.csproj`, `.fsproj`, `.vbproj`) in the top folder:
 
-- **With a `packages.lock.json`:** `dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1`.
-- **With no lock file:** `dotnet test -m:1`.
+- **With a `packages.lock.json` in git:** `dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1`.
+- **With no lock file in git:** `dotnet test -m:1`.
 
 On Linux, the commands have no `-m:1`. On macOS, `-m:1` keeps MSBuild in one process, because the sandbox closes the sockets between several.
 
@@ -497,10 +497,10 @@ A `Gemfile` alone does not make a Ruby project, because many mobile apps have on
 | The project has | The command |
 |---|---|
 | Files `spec/**/*_spec.rb`, and RSpec in its gems | `bundle exec rspec` |
-| Files in `test/`, and `bin/rails` | `bin/rails test` |
-| Files in `test/`, and a test task in the `Rakefile` | `bundle exec rake test`, or the name of the task |
+| Test files in `test/`, and `bin/rails` | `bin/rails test` |
+| Test files in `test/`, and a test task in the `Rakefile` | `bundle exec rake test`, or the name of the task |
 
-With a `Gemfile.lock` in git, Bundler installs what it locks and never changes it. The file must name the platform of your Mac. If it does not, the check fails with a message that gives a `bundle lock --add-platform` command. Run this command. Then commit the file.
+With a `Gemfile.lock` in git, Bundler installs the locked gems and never changes the file. The file must name the platform of your Mac. If it does not, the check fails with a message that gives a `bundle lock --add-platform` command. Run this command. Then commit the file.
 
 On macOS, the gems and the settings of Bundler are in `~/.bundle-loop`. The open hosts are `rubygems.org:443` and `index.rubygems.org:443`. macOS puts its own Ruby 2.6 first in a check. So the command starts with the folder of the `ruby` that `loop init` found. Run `loop init` with the Ruby of the project first on your `PATH`.
 
