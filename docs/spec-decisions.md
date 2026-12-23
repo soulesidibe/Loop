@@ -1420,7 +1420,7 @@ kinds:
 | `kotlin`, JUnit 4 and 5, kotlin.test | `**/src/test/**/*.kt`, `**/src/*Test/**/*.kt`, `**/*Test.kt`, `**/*Tests.kt` | `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` or `@TestTemplate`, other annotations and modifiers, then `fun <name>` | `@Disabled...` (`@Disabled`, `@DisabledOnOs`, ...) and `@Ignore`, qualified or not | a call of `assert...`, `fail`, `verify...` or `coVerify...`, and kotest's `should...` |
 | `swift`, XCTest and Swift Testing | `**/*Tests.swift`, `**/*Test.swift`, `**/*Tests/**/*.swift` | `func test...(` and `@Test` then `func <name>` | `XCTSkip...` (`XCTSkip`, `XCTSkipIf`, `XCTSkipUnless`) and `@Test(.disabled...)` or `@Suite(.disabled...)` on one line | `XCTAssert...(`, `XCTFail(`, `XCTUnwrap(`, `#expect`, `#require` |
 
-Loop also knows `java`, `javascript`, `python`, `go`, `rust` and `php`. It reads each one only when a workflow names it. [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension) describes them.
+Loop also knows `java`, `javascript`, `python`, `go`, `rust`, `php`, `csharp`, `c` and `cpp`. It reads each one only when a workflow names it. [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension) describes them.
 
 `guards.languages` adds a language, or replaces the built in one of the same name. An entry is the name of a language that Loop knows, or a map. A map needs a non blank `name`, a non empty `files` list and at least one of `test`, `skip` and `assertion`, Java regular expressions with `^` and `$` at each line that must compile; group 1 of `test`, when it has one, is the test's name, else the whole match is. A guard whose pattern a language lacks is off for that language: a language without `test` still has deleted test files refuted, one without `assertion` has no `weaker_assertions`. `line_comment` and `block_comment` (a start and an end marker) are optional; both built in languages use `//` and `/* */`. The first language whose globs match a path reads it, on each side of the diff, so a test file renamed out of the test files loses its tests.
 
@@ -4622,7 +4622,7 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt` and `cli/src/
 
 ### The languages a workflow names in `guards.languages` (extension)
 
-The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for six more languages, and a workflow turns them on by name:
+The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for nine more languages, and a workflow turns them on by name:
 
 ```yaml
 guards:
@@ -4640,14 +4640,23 @@ guards:
 | `go`, with testify, Gomega and Ginkgo | `**/*_test.go` | `func Test...`, `Benchmark...`, `Fuzz...` and `Example...`, suite methods included, but not `TestMain`. Also the text of `t.Run(...)`, `It(...)` and `Specify(...)` | `t.Skip(...)`, `t.Skipf(...)`, `t.SkipNow()`, and in Ginkgo `Skip(...)`, `Pending`, `Focus` and the names with `P`, `X` or `F` before them | `t.Error...`, `t.Fatal...` and `t.Fail...`, a call of `assert...` or `require...`, `Expect(...)`, `Eventually(...)`, and suite methods such as `s.Equal(...)` |
 | `rust`, with tokio, rstest, test_case, proptest and googletest | `**/*.rs` | `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(...)]` and the like, then the name after `fn` | `#[ignore]`, `#[cfg_attr(..., ignore)]`, `#[cfg(any())]`, `#[cfg(false)]`, and `=> ignore` in `#[test_case(...)]` | `assert...!`, `prop_assert...!`, `expect_...!`, `verify_...!`, `.assert...()` and `#[should_panic]` |
 | `php`, PHPUnit and Pest | `**/*Test.php`, `**/*Cest.php`, `**/tests/**/*.php`, `**/Tests/**/*.php` | `function test...`, `function it_...`, a function with `#[Test]`, and the text of `test(...)` and `it(...)` | `markTestSkipped`, `markTestIncomplete`, `#[Requires...]`, and in Pest `->skip()`, `->skip('reason')`, `->todo()` and `->only()` | a call of `assert...`, `expect...` or `shouldReceive...`, `$this->fail(...)`, and a line that starts with `->to...(...)` |
+| `csharp`, xUnit, NUnit, MSTest and TUnit | `**/*Test.cs`, `**/*Tests.cs`, `**/*Tests/**/*.cs`, `**/*.Test/**/*.cs`, `**/tests/**/*.cs`, `**/test/**/*.cs` | `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]`, `[UnityTest]` and names that end with `Fact`, `Theory` or `TestMethod`, then the method name | `Skip = ...`, `Ignore = ...` and `Explicit = true` in a test attribute, `[Ignore]`, `[Explicit]`, `[Skip(...)]`, `[Platform(...)]`, `Assert.Ignore`, `Assert.Inconclusive`, `Assert.Skip...`, `Skip.If` and the like, `new SkipException`, `#if false` | `Assert.<name>(...)`, `StringAssert` and the like, `.Should...(...)`, `Should.<name>(...)`, `Verify...(...)`, `.Received(...)`, `.DidNotReceive(...)`, `[ExpectedException(...)]`, `ExpectedResult =` |
+| `c`, with Unity, CMocka, Check and Criterion | the names and folders of `cpp`, with the extensions `c` and `h` | the same patterns as `cpp` | the same patterns as `cpp` | the same patterns as `cpp` |
+| `cpp`, with GoogleTest, Catch2, doctest, Boost.Test and CppUnit | `*_test.*`, `*_tests.*`, `*_unittest.*`, `*-test.*`, `*.test.*`, `*Test.*`, `*Tests.*`, `test.*`, `tests.*` and `test_*.*` in any folder, and the files under `test/`, `tests/`, `Tests/`, `unittest/`, `unittests/` and `unit_tests/`, with the extensions `cc`, `cpp`, `cxx`, `h`, `hh`, `hpp` and `hxx` | the second name of `TEST(...)`, `TEST_F(...)` and the like, the text of `TEST_CASE(...)`, `SCENARIO(...)`, `SECTION(...)` and `SUBCASE(...)`, `BOOST_AUTO_TEST_CASE(...)` and the like, `Test(suite, name)`, a function `test...` at the start of a line, and the name in `RUN_TEST(...)`, `cmocka_unit_test(...)`, `tcase_add_test(...)` and `CPPUNIT_TEST(...)` | `GTEST_SKIP`, the `DISABLED_` prefix, the tags `[.]`, `[!mayfail]` and `[!shouldfail]`, `SKIP(...)`, `doctest::skip()`, `utf::disabled()`, `TEST_IGNORE`, `IGNORE_TEST`, `skip();`, `cr_skip...`, `.disabled = true`, `#if 0` | `EXPECT_...`, `ASSERT_...`, `CHECK...`, `REQUIRE...` and `FAIL...` with any prefix, `BOOST_TEST(...)`, `assert(...)`, `ck_assert...`, `cr_assert...`, `cr_expect...`, `expect_...`, `fail(...)` |
 
 - **`.only` is a skip.** It stops every other test of the file.
 - **The name has no quotes.** A formatter that changes `'adds'` to `"adds"` deletes no test.
 - **A Playwright skip is not a test.** An agent can remove `test.skip(isMac, 'later')` from a test, and the guards refute nothing.
-- **More files count as tests.** `diff_size` and the merge risk facts use the same globs, except for Rust. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
+- **More files count as tests.** `diff_size` and the merge risk facts use the same globs, except for Rust, C and C++. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
 - **Rust source still counts.** Rust unit tests are inside the source files, so the guards read every `.rs` file. For `diff_size` and the merge risk facts, only `**/tests/**/*.rs`, `**/tests.rs`, `**/*_test.rs` and `**/*_tests.rs` are test files. Without this rule, no Rust change would count in the size limit.
 - **In PHP, `#` also starts a comment,** but `#[` starts an attribute.
-- **More files count as source.** The merge risk facts now also read `mjs`, `cjs`, `mts` and `cts` files as source, in every workflow. When such a file changes and no test changes, `verification` is at least `partial`.
+- **`c` and `cpp` share the `.h` files.** Both languages read test headers, and both have the same patterns. So the order of the two names in the list changes nothing.
+- **`test_*` files in C and C++ still count.** A name such as `test_mode.c` can be a source file. So the guards read these files, but `diff_size` and the merge risk facts count them as source. In a test folder, the same name is a test file.
+- **The line that runs a test is a test, in C and CppUnit.** Without `RUN_TEST(test_adds);`, the function `test_adds` compiles but does not run. So when an agent removes that line, `deleted_tests` names `test_adds`. A Unity test with such a line counts two times, one for the function and one for the line.
+- **`DISABLED_` is not part of the name.** An added prefix is a skip, not a deleted test. An agent can remove the prefix, and the guards refute nothing.
+- **`#if 0` is a skip.** An added line `#if 0` in a C or C++ test file, or `#if false` in a C# test file, always turns off the code below it. So Loop refutes it as an added skip.
+- **`csharp`, `c` and `cpp` read past strings and comments.** They do not read a test, a skip or an assertion inside a string, a raw string, or a comment at the end of a line.
+- **More files count as source.** The merge risk facts now also read `mjs`, `cjs`, `mts`, `cts`, `cxx`, `hh` and `hxx` files as source, in every workflow. They already read `cs`, `c`, `h`, `cc`, `cpp`, `hpp`, `m` and `mm`. When such a file changes and no test changes, `verification` is at least `partial`.
 
 **Known limits,** beside those of the deny guards:
 
@@ -4660,10 +4669,20 @@ guards:
 - `rust` does not see doc tests, because they are comments, or tests that a macro writes. It reads an `assert!` in source code as an assertion of a test.
 - `rust` source with its unit tests in the same file counts as a change with no test changed in the merge risk facts. So `verification` is at least `partial`.
 - `php` does not see `@test` in a comment, except when the function name starts with `test` or `it_`. It does not see a condition in Pest, such as `->skip(PHP_OS === 'Linux')`.
+- `csharp` does not see an assertion with no class name, such as `Equal(4, sum)` after `using static Xunit.Assert;`. It does not see a skip attribute that a project defines, or `Assume.That(...)`.
+- `csharp`, `c` and `cpp` see `#if 0` and `#if false`, but not another condition that is never true, such as `#ifdef NEVER`. They do not see a test that moves into an `#if 0` block that already exists.
+- `csharp`, `c` and `cpp` read `skip` and `assertion` one line at a time. So a line inside a raw string of several lines reads as code there. `test` reads the whole file and does not have this limit.
+- `c` and `cpp` do not see a test or a skip that a macro of the project writes. They do not know Qt Test, CppUTest or Microsoft's CppUnitTest. They do not see the filters of a test runner.
+- `c` and `cpp` do not see that a whole suite is not registered any more, such as a removed `CPPUNIT_TEST_SUITE_REGISTRATION(...)` or `suite_add_tcase(...)`.
+- `c` and `cpp` take a source file with a test name as a test file, such as `self_test.c`. Its lines do not count in `diff_size`.
+- A test that moves from a `.c` file to a `.cpp` file reads as deleted, because two languages read the two files.
+- Loop does not read Objective-C tests, in `.m` and `.mm` files.
 
 A comparison with Python's own parser on 2026-12-22 used the 779 test files of Python 3.14. The `python` patterns find every one of the 28,968 tests and 88,772 assertion lines that the parser finds. The `rust` patterns find all 779 tests in the 70 source files of the `rubydex` gem. For `go` and `php`, the tests of Loop use only written examples.
 
-The tests are in `spec-core/src/test/kotlin/loop/core/verify/NamedTestLanguagesTest.kt` and `KindsConfigTest.kt`.
+A comparison on 2026-12-23 used 756 C, C++ and C# files of installed packages, such as Abseil, RE2 and OpenSSL. An independent count finds 6,002 tests, 148 skips and 21,243 assertions in them. The patterns find the same tests and skips, and at least these assertions in each file. These files use GoogleTest and plain C functions, and one file uses NUnit. For the other frameworks of `csharp`, `c` and `cpp`, the tests of Loop use only written examples.
+
+The tests are in `spec-core/src/test/kotlin/loop/core/verify/NamedTestLanguagesTest.kt`, `CFamilyTestLanguagesTest.kt` and `KindsConfigTest.kt`.
 
 ## Spec changes log
 

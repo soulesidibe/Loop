@@ -583,7 +583,8 @@ data class LineComment(
  * left out first, so commenting out a test or an assertion counts as removing it.
  *
  * [testFiles] are the globs of the files that hold nothing but tests, whose lines `diff_size` and the merge risk facts
- * leave out. They are [files], unless the language keeps tests inside its source files, which must still count.
+ * leave out. They are [files], unless the language keeps tests inside its source files, or in files whose name a source
+ * file can have too, which must still count.
  */
 data class TestLanguage(
     val name: String,
