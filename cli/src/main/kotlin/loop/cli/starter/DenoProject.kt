@@ -54,8 +54,22 @@ internal object DenoProject : ProjectType {
                         ),
                 ),
             runsTool = StarterCheck.uses("deno"),
+            protectedPaths = PROTECTED,
         )
     }
+
+    /** What steers the tests. `vendor/` holds the modules when `deno.json` turns it on, and nothing checks an edit there. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/deno.json",
+                "**/deno.jsonc",
+                "**/deno.lock",
+                "**/package.json",
+                "**/import_map.json",
+                "**/.npmrc",
+                "vendor/",
+            )
 
     /** The files `deno test` runs. */
     private val TEST = Regex("""(?:.+[._])?test\.(?:ts|tsx|mts|js|mjs|jsx)""")

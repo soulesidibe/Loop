@@ -74,6 +74,7 @@ internal object NodeProject : ProjectType {
                     hosts = listOf(SandboxHost(NPM_REGISTRY)),
                 ),
             runsTool = StarterCheck.startsWith("npm"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -251,6 +252,7 @@ internal object NodeProject : ProjectType {
             comment = if (problem == null) comment else listOf(problem, command),
             sandbox = sandbox,
             runsTool = StarterCheck.uses(tool),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -278,6 +280,49 @@ internal object NodeProject : ProjectType {
         val packages = bin?.takeIf { it.name == "bin" }?.resolveSibling("lib")?.resolve("node_modules")
         return (folder.host.toolFolders(node) + listOfNotNull(packages?.let(folder.host::underHome))).map(::yamlValue)
     }
+
+    /** What steers the install and the tests, for every tool, since a project may change it. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/package.json",
+                "**/package-lock.json",
+                "**/npm-shrinkwrap.json",
+                "**/yarn.lock",
+                "**/pnpm-lock.yaml",
+                "**/pnpm-workspace.yaml",
+                "**/bun.lock",
+                "**/bun.lockb",
+                "**/bunfig.toml",
+                "**/.npmrc",
+                // Yarn runs the program that yarn-path or yarnPath names in .yarnrc or .yarnrc.yml.
+                "**/.yarnrc",
+                "**/.yarnrc.yml",
+                ".yarn/",
+                // A hook of pnpm and a patch both change an installed package.
+                "**/.pnpmfile.*",
+                "**/*.patch",
+                // The settings of the compilers and of the test runners, with the usual names of the files they load first.
+                "**/tsconfig*.json",
+                "**/babel.config.*",
+                "**/.babelrc*",
+                "**/.swcrc",
+                "**/jest.*",
+                "**/vitest.*",
+                "**/setupTests.*",
+                "**/vite.config.*",
+                "**/playwright.config.*",
+                "**/cypress.config.*",
+                "**/karma.conf.*",
+                "**/.mocharc.*",
+                "**/.nycrc*",
+                // A test script often starts one of these, which choose the packages to test.
+                "**/angular.json",
+                "**/nx.json",
+                "**/turbo.json",
+                "**/.nvmrc",
+                "**/.node-version",
+            )
 
     private const val PACKAGE_JSON = "package.json"
     private const val YARN_LOCK = "yarn.lock"

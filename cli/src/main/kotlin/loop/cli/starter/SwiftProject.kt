@@ -23,6 +23,7 @@ internal object SwiftProject : ProjectType {
             sandbox = SandboxSetup.NONE + SandboxSetup(closedHosts = if (gitHub) GITHUB_CLOSED else emptyList()),
             nextSteps = if (gitHub && folder.sandboxed) listOf(OPEN_GITHUB) else emptyList(),
             runsTool = { "swift" in it.split(' ') },
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -53,6 +54,17 @@ internal object SwiftProject : ProjectType {
                 }
             }
         }
+
+    /** What steers the build and the tests. SwiftPM takes a `Package@swift-6.0.swift` before `Package.swift`. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/Package.swift",
+                "**/Package@swift-*.swift",
+                "**/Package.resolved",
+                "**/.swiftpm/configuration/",
+                "**/.swift-version",
+            )
 
     private val GITHUB_CLOSED =
         listOf(

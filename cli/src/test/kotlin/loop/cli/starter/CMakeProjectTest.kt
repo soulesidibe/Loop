@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [CMakeProject]. */
 internal class CMakeProjectTest : ProjectTypeFixture() {
@@ -230,5 +231,38 @@ internal class CMakeProjectTest : ProjectTypeFixture() {
 
         assertContains(PLACEHOLDER, check())
         assertFalse("cmake" in written(), written())
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a CMake project holds an auto merge`() {
+        val check = starterCheck("CMakeLists.txt" to "enable_testing()\n")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "CMakeLists.txt",
+                        "src/CMakeLists.txt",
+                        "cmake/Warnings.cmake",
+                        "cmake/CTestCustom.cmake.in",
+                        "CMakePresets.json",
+                        "cmake/linux-presets.json",
+                        "vcpkg.json",
+                        "vcpkg-configuration.json",
+                        "conanfile.txt",
+                        "conanfile.py",
+                        "conan.lock",
+                    ),
+            free =
+                listOf(
+                    "src/widget.cpp",
+                    "include/widgets/widget.h",
+                    "tests/widget_test.cpp",
+                    "src/cmake.cpp",
+                    "data/words.txt",
+                    "data/settings.json",
+                ),
+        )
+        assertNull(starterCheck("CMakeLists.txt" to "").also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
 }

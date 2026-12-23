@@ -48,6 +48,7 @@ internal object RustProject : ProjectType {
                     emptyList()
                 },
             runsTool = { "cargo" in it.split(' ') },
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -194,6 +195,19 @@ internal object RustProject : ProjectType {
 
     /** This TOML without its comment lines and the comments after a value. A `#` in a string cuts it, which finds less. */
     private fun String.withoutComments(): String = lines().joinToString("\n") { it.substringBefore('#') }
+
+    /** What steers the build and the tests. `vendor/` is where `cargo vendor` puts the crates, with hashes beside them. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/Cargo.toml",
+                "**/Cargo.lock",
+                "**/build.rs",
+                "**/rust-toolchain*",
+                "**/.cargo/",
+                "**/$NEXTEST_CONFIG",
+                "vendor/",
+            )
 
     private const val MANIFEST = "Cargo.toml"
     private const val LOCK = "Cargo.lock"

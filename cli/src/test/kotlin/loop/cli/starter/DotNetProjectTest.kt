@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [DotNetProject]. */
 internal class DotNetProjectTest : ProjectTypeFixture() {
@@ -252,5 +253,45 @@ internal class DotNetProjectTest : ProjectTypeFixture() {
 
         init("--force", stdin = "\nmake test\n")
         assertFalse("NUGET_PACKAGES" in sandboxBlock(), written())
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a NET project holds an auto merge`() {
+        val project = "<Project><PackageReference Include=\"Microsoft.NET.Test.Sdk\"/></Project>"
+        val check = starterCheck("Widgets.Tests.csproj" to project)
+        assertEquals("dotnet test -m:1", check.command)
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "Widgets.sln",
+                        "Widgets.slnx",
+                        "src/Widgets/Widgets.csproj",
+                        "src/Core/Core.fsproj",
+                        "src/Old/Old.vbproj",
+                        "Directory.Build.props",
+                        "Directory.Packages.props",
+                        "build/Common.props",
+                        "Directory.Build.targets",
+                        "build/Pack.targets",
+                        "Directory.Build.rsp",
+                        "global.json",
+                        "NuGet.Config",
+                        "src/Widgets/packages.lock.json",
+                        "tests/ci.runsettings",
+                        ".editorconfig",
+                        "src/.globalconfig",
+                    ),
+            free =
+                listOf(
+                    "src/Widgets/Widget.cs",
+                    "src/Widgets/appsettings.json",
+                    "src/Core/Project.fs",
+                    "tests/Widgets.Tests/WidgetTests.cs",
+                    "src/Widgets/Properties/launchSettings.json",
+                ),
+        )
+        assertNull(starterCheck("Widgets.csproj" to "<Project/>").also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
 }

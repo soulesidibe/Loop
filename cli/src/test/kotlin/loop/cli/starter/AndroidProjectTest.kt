@@ -175,4 +175,38 @@ internal class AndroidProjectTest : InitCommandFixture() {
         val other = init("--force", stdin = "\nmake check\n").let { written() }
         assertFalse("ANDROID" in other, other)
     }
+
+    @Test
+    fun `a change to what steers the build or the tests of an Android project holds an auto merge`() {
+        val check = starterCheck("build.gradle.kts" to "plugins { id(\"com.android.application\") }\n")
+        assertEquals("./gradlew --no-daemon testDebugUnitTest", check.command)
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "buildSrc/src/main/kotlin/Conventions.kt",
+                        "app/lint.xml",
+                        "app/proguard-rules.pro",
+                        "config/checkstyle/checkstyle.xml",
+                        "core/config/pmd/rules.xml",
+                        "config/codenarc/codenarc.xml",
+                        "config/detekt/detekt.yml",
+                        ".editorconfig",
+                        "app/src/test/resources/junit-platform.properties",
+                        "core/src/test/resources/kotest.properties",
+                        "app/src/test/resources/testng.xml",
+                    ),
+            free =
+                listOf(
+                    "app/src/main/kotlin/widgets/Widget.kt",
+                    "app/src/main/AndroidManifest.xml",
+                    "app/src/main/res/layout/main.xml",
+                    "core/src/test/kotlin/widgets/WidgetTest.kt",
+                    "app/src/main/resources/application.properties",
+                    "app/src/main/kotlin/widgets/config/Settings.kt",
+                    "README.md",
+                ),
+        )
+    }
 }

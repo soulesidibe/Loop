@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [GoProject]. */
 internal class GoProjectTest : InitCommandFixture() {
@@ -170,6 +171,36 @@ internal class GoProjectTest : InitCommandFixture() {
     private fun goMod(more: String = "") {
         project.resolve("go.mod").writeText("module example.com/widgets\n\ngo 1.27\n\n$more")
         gitRepository()
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Go project holds an auto merge`() {
+        val check = starterCheck("go.mod" to "module example.com/widgets\n")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "go.mod",
+                        "api/go.mod",
+                        "go.sum",
+                        "go.work",
+                        "go.work.sum",
+                        "vendor/modules.txt",
+                        "api/vendor/example.com/kit/kit.go",
+                    ),
+            free =
+                listOf(
+                    "main.go",
+                    "internal/widget/widget.go",
+                    "internal/widget/widget_test.go",
+                    "internal/vendors/vendor.go",
+                    "internal/widget/testdata/golden.txt",
+                ),
+        )
+        val outside = starterCheck("go.mod" to "module example.com/widgets\nreplace example.com/kit => ../kit\n")
+        assertNull(outside.command)
+        assertEquals(check.protectedPaths, outside.protectedPaths)
     }
 
     private companion object {

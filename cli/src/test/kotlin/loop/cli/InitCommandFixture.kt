@@ -4,8 +4,11 @@ import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import loop.cli.starter.StarterCheck
 import loop.core.secrets.KeychainSecrets
 import loop.core.template.TemplateEngine
+import loop.core.verify.ProtectedPaths
+import loop.core.workflow.AutoMergeConfig
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -19,6 +22,9 @@ import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.seconds
 import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
@@ -186,6 +192,42 @@ internal abstract class InitCommandFixture {
         assertLoads(osName)
         return checkCommand()
     }
+
+    /** The check that init offers, before any answer, for a new project that holds [written] alone. */
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    protected fun starterCheck(vararg written: Pair<String, String>): StarterCheck {
+        if (project.exists()) project.deleteRecursively()
+        project.createDirectories()
+        files(*written)
+        return StarterFound.read(project, host(MAC), { null }).check
+    }
+
+    /**
+     * With the protected paths of [check], a change to each of the [held] files makes an auto merge wait, and a change to
+     * one of the [free] files does not, as the matcher of the engine reads them. Each path holds one of [held], so that
+     * none is dead, and each of [held] needs one, since Loop's own list does not have it.
+     */
+    protected fun assertProtects(
+        check: StarterCheck,
+        held: List<String>,
+        free: List<String>,
+    ) {
+        val own = AutoMergeConfig.DEFAULT_PROTECTED_PATHS
+        // As AutoMerge reads them.
+        val extra = ProtectedPaths(check.protectedPaths, ignoreCase = true)
+        held.forEach { assertNotNull(extra.match(it), "$it is not protected") }
+        held.forEach { assertNull(ProtectedPaths(own, ignoreCase = true).match(it), "Loop's own list has $it") }
+        val all = ProtectedPaths(own + check.protectedPaths, ignoreCase = true)
+        free.forEach { assertNull(all.match(it), "$it is protected") }
+        check.protectedPaths.forEach { path ->
+            assertTrue(held.any { ProtectedPaths(listOf(path), ignoreCase = true).match(it) != null }, "$path holds none of the files")
+        }
+        assertEquals(check.protectedPaths.distinctBy { it.lowercase() }, check.protectedPaths)
+    }
+
+    /** The files that hold an auto merge in a project of any type. */
+    protected val heldInAnyProject =
+        listOf("Makefile", "tools/makefile", "GNUmakefile", "Dockerfile", "server/Dockerfile", ".tool-versions")
 
     /** The check command of the written workflow, with no YAML escapes, or null for the placeholder. */
     protected fun checkCommand(): String? =

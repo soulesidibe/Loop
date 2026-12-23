@@ -11,6 +11,8 @@ internal object XcodeProject : ProjectType {
                         "Set the check command, such as",
                         "xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'",
                     ),
+                // An Xcode project gets no auto merge yet.
+                protectedPaths = emptyList(),
             )
         } else {
             null

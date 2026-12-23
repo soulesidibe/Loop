@@ -52,6 +52,7 @@ internal object RubyProject : ProjectType {
             sandbox = sandbox(folder) + (closed?.setup ?: SandboxSetup()),
             nextSteps = if (closed != null && folder.sandboxed) listOf(closed.step) else emptyList(),
             runsTool = StarterCheck.uses("bundle", "rake", "rspec", "bin/rails", "bin/rake", "bin/rspec"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -136,6 +137,33 @@ internal object RubyProject : ProjectType {
 
     /** This Ruby or YAML without its comments. A `#` in a string, as in `"#{name}"`, starts none. */
     private fun String.withoutComments(): String = STRING_OR_COMMENT.replace(this) { if (it.value.startsWith('#')) "" else it.value }
+
+    /** What steers the install and the tests. Bundler 2 takes a `gems.rb` before a `Gemfile`. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/Gemfile",
+                "**/Gemfile.lock",
+                "**/gems.rb",
+                "**/gems.locked",
+                "**/*.gemspec",
+                "**/.bundle/",
+                "vendor/cache/",
+                "**/Rakefile",
+                "**/Rakefile.rb",
+                "**/*.rake",
+                "bin/rails",
+                "bin/rake",
+                "bin/rspec",
+                // What the tests load first.
+                "**/.rspec",
+                "**/.rspec-local",
+                "**/spec_helper.rb",
+                "**/rails_helper.rb",
+                "**/test_helper.rb",
+                "**/.simplecov",
+                "**/.ruby-version",
+            )
 
     private const val GEMFILE = "Gemfile"
     private const val LOCK = "Gemfile.lock"

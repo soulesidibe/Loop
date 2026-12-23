@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [NodeProject]. */
 internal class NodeProjectTest : InitCommandFixture() {
@@ -326,5 +327,73 @@ internal class NodeProjectTest : InitCommandFixture() {
         const val PNPM = "pnpm install --frozen-lockfile && pnpm test"
         const val YARN_1 = "export HOME=\"\$TMPDIR\" && yarn install --frozen-lockfile && yarn test"
         const val YARN_4 = "export HOME=\"\$TMPDIR\" YARN_HTTPS_PROXY=\"\$HTTPS_PROXY\" && yarn install --immutable && yarn test"
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Node project holds an auto merge, with each tool`() {
+        val test = """{"scripts": {"test": "vitest"}}"""
+        val check = starterCheck("package.json" to test)
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "package.json",
+                        "packages/web/package.json",
+                        "package-lock.json",
+                        "npm-shrinkwrap.json",
+                        "yarn.lock",
+                        "pnpm-lock.yaml",
+                        "pnpm-workspace.yaml",
+                        "bun.lock",
+                        "bun.lockb",
+                        "bunfig.toml",
+                        ".npmrc",
+                        ".yarnrc",
+                        ".yarnrc.yml",
+                        ".yarn/releases/yarn-4.6.0.cjs",
+                        ".pnpmfile.cjs",
+                        "patches/vitest@3.0.0.patch",
+                        "tsconfig.json",
+                        "packages/web/tsconfig.build.json",
+                        "jest.config.js",
+                        "jest.setup.ts",
+                        "packages/web/vitest.config.mts",
+                        "vitest.workspace.ts",
+                        "vitest.setup.ts",
+                        "vite.config.ts",
+                        "playwright.config.ts",
+                        "cypress.config.ts",
+                        "karma.conf.js",
+                        ".mocharc.yml",
+                        "src/setupTests.ts",
+                        "babel.config.js",
+                        ".babelrc",
+                        ".swcrc",
+                        ".nycrc.json",
+                        "angular.json",
+                        "nx.json",
+                        "turbo.json",
+                        ".nvmrc",
+                        ".node-version",
+                    ),
+            free =
+                listOf(
+                    "src/index.ts",
+                    "src/config.ts",
+                    "src/patches.ts",
+                    "src/package.ts",
+                    "src/vite.ts",
+                    "test/widget.test.ts",
+                    "src/__tests__/widget.spec.tsx",
+                    "src/__snapshots__/widget.test.ts.snap",
+                    "public/manifest.json",
+                    "index.html",
+                ),
+        )
+        assertNull(starterCheck("package.json" to "{}").also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
+        listOf("pnpm-lock.yaml", "yarn.lock", "bun.lock").forEach { lock ->
+            assertEquals(check.protectedPaths, starterCheck("package.json" to test, lock to "").protectedPaths, lock)
+        }
     }
 }

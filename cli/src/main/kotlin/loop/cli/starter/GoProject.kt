@@ -54,6 +54,7 @@ internal object GoProject : ProjectType {
                     closedHosts = if ("vendor" in folder.names) emptyList() else LARGE_MODULES,
                 ),
             runsTool = StarterCheck.startsWith("go"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -75,6 +76,17 @@ internal object GoProject : ProjectType {
             "through it an agent could reach any public bucket. If your build needs one, add this to the list below.",
             "- storage.googleapis.com:443",
         )
+
+    /** What steers the build and the tests. Go builds from a `vendor` folder without the hashes of `go.sum`. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/go.mod",
+                "**/go.sum",
+                "**/go.work",
+                "**/go.work.sum",
+                "**/vendor/",
+            )
 
     private const val GO_MOD = "go.mod"
     private const val GO_WORK = "go.work"

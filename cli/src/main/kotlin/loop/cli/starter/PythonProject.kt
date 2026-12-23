@@ -174,6 +174,7 @@ internal object PythonProject : ProjectType {
             comment = if (problem == null) emptyList() else listOf(problem, whole),
             sandbox = sandbox,
             runsTool = StarterCheck.uses(tool),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -234,6 +235,7 @@ internal object PythonProject : ProjectType {
                     hosts = PYPI,
                 ),
             runsTool = StarterCheck.uses("python3", ".venv/bin/pip", ".venv/bin/python", "pip", "pytest"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -313,6 +315,36 @@ internal object PythonProject : ProjectType {
     }
 
     private fun Path.real(): Path? = runCatching { toRealPath() }.getOrNull()
+
+    /** What steers the install and the tests, for every tool, since a project may change it. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/pyproject.toml",
+                "**/setup.cfg",
+                "**/setup.py",
+                "**/tox.ini",
+                "**/tox.toml",
+                "**/noxfile.py",
+                "**/pytest.ini",
+                "**/.pytest.ini",
+                "**/pytest.toml",
+                "**/.pytest.toml",
+                "**/conftest.py",
+                "**/.coveragerc",
+                "**/*requirements*.txt",
+                "**/requirements/*.txt",
+                "**/constraints*.txt",
+                "**/uv.lock",
+                "**/uv.toml",
+                "**/poetry.lock",
+                "**/poetry.toml",
+                "**/pdm.lock",
+                "**/pdm.toml",
+                "**/Pipfile",
+                "**/Pipfile.lock",
+                "**/.python-version",
+            )
 
     private const val UV_LOCK = "uv.lock"
     private const val POETRY_LOCK = "poetry.lock"

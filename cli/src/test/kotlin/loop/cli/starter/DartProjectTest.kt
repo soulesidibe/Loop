@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [DartProject]. */
 internal class DartProjectTest : ProjectTypeFixture() {
@@ -290,5 +291,35 @@ internal class DartProjectTest : ProjectTypeFixture() {
         }
         init("--force", stdin = "\nmake test\n")
         assertFalse("PUB_CACHE" in sandboxBlock(), written())
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Dart or Flutter project holds an auto merge`() {
+        val pubspec = "pubspec.yaml" to "dev_dependencies:\n  test: ^1.25.0\n"
+        val check = starterCheck(pubspec, "test/widget_test.dart" to "")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "pubspec.yaml",
+                        "packages/kit/pubspec.yaml",
+                        "pubspec.lock",
+                        "pubspec_overrides.yaml",
+                        "analysis_options.yaml",
+                        "dart_test.yaml",
+                        "build.yaml",
+                        "test/flutter_test_config.dart",
+                    ),
+            free =
+                listOf(
+                    "lib/main.dart",
+                    "lib/src/build.dart",
+                    "test/widget_test.dart",
+                    "android/app/src/main/AndroidManifest.xml",
+                    "assets/data.yaml",
+                ),
+        )
+        assertNull(starterCheck(pubspec).also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
 }

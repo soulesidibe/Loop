@@ -163,7 +163,8 @@ class InitCommand(
         val shown = default.command ?: "none found, a placeholder that fails until you set it"
         echo("Check command, which builds and tests the project [$shown]: ", trailingNewline = false)
         val answer = readAnswer() ?: return default
-        val check = if (answer.isEmpty() || answer == default.command) default else default.typed(answer)
+        val isDefault = answer.isEmpty() || answer == default.command
+        val check = if (isDefault) default else default.typed(answer, ProjectFolder(host.workingDir, host, tool))
         return if (check.custom && terminal.terminalInfo.inputInteractive) askTool(check, found.baseBranch) else check
     }
 
@@ -179,7 +180,7 @@ class InitCommand(
         // Without a sandbox, no host is closed and no cache is apart.
         if (!isMac(host)) {
             val guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord))
-            return StarterCheck(check.command, check.comment, custom = true, guards = guards)
+            return StarterCheck(check.command, check.comment, custom = true, guards = guards, protectedPaths = check.protectedPaths)
         }
         val custom = CustomTool(host, tool)
         echo("Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.")
@@ -194,6 +195,7 @@ class InitCommand(
             nextSteps = custom.closedTool(check.command),
             custom = true,
             guards = CustomTool.testsExample(),
+            protectedPaths = check.protectedPaths,
         )
     }
 
