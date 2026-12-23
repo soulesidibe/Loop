@@ -7,18 +7,20 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The deny guards on one test file at [path], read with the built in languages and [language]. No git. */
+/** The deny guards on one test file at [path], read with [language] and the built in languages it does not replace. No git. */
 internal class GuardedTestFile(
     private val language: TestLanguage,
     private val path: String,
 ) {
+    private val languages = TestLanguage.BUILT_IN.filter { it.name != language.replaces } + language
+
     fun find(
         old: String?,
         new: String?,
         vararg deny: DenyGuard,
     ): List<String> {
         val file = TestFile(path.takeIf { old != null }, old, path.takeIf { new != null }, new)
-        return DenyGuards.find(deny.toList(), TestLanguage.BUILT_IN + language, listOf(file)).map { it.message }
+        return DenyGuards.find(deny.toList(), languages, listOf(file)).map { it.message }
     }
 
     /** The names of the tests [text] holds, read from the finding of the deleted file. */

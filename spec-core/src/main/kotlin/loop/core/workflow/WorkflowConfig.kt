@@ -588,6 +588,9 @@ data class LineComment(
  *
  * [quoted] matches a comment or a string, whole. One that spans several lines is taken out before the lines are read, so
  * nothing in it reads as code and no comment starts in it. Null for a language that is read line by line.
+ *
+ * [replaces] names the built in language whose tests this one reads too. The first language whose globs match a file
+ * reads it alone, so when a workflow names this one, it takes the place of the built in one.
  */
 data class TestLanguage(
     val name: String,
@@ -598,6 +601,7 @@ data class TestLanguage(
     val lineComments: List<LineComment> = emptyList(),
     val blockComment: Pair<String, String>? = null,
     val testFiles: List<String> = files,
+    val replaces: String? = null,
     val quoted: String? = null,
 ) {
     companion object {
