@@ -29,6 +29,7 @@ import loop.core.delivery.CiVerdict
 import loop.core.delivery.CiWait
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
+import loop.core.delivery.RiskAssessment
 import loop.core.delivery.withBase
 import loop.core.events.AutoMergeFallback
 import loop.core.events.BaseFetched
@@ -944,6 +945,7 @@ internal class Merges(
                 is BaseRead.GoesOn -> read.skipped
             }
         var current = stillActive(wait) ?: return null
+        var passedRisk: RiskAssessment? = null
         // m2-28: an approval the auto policy gave itself merges only through the auto merge gate.
         if (wait.approvedBy == AutoMerge.AUTO) {
             val workspace =
@@ -972,6 +974,7 @@ internal class Merges(
             // Send back 4 of PR #75: the merge's sha guard covers only the head.
             val again = baseMoved(wait, executor, workflow, mergedHead, skipped)
             if (again is BaseRead.Moved) return again.next
+            passedRisk = passed.risk
         }
         // m5-29: the remote part of the audit again, just before the merge. A read that fails or that could not judge
         // everything is a failed merge step, refused for good unless it can pass with time.
@@ -984,6 +987,8 @@ internal class Merges(
         // Round 2 of PR #75 and Loop-560: a human may have moved the issue or removed a required label while the review,
         // the base read or the audit ran, so the issue is read again right before the merge call, for every wait.
         current = stillActive(wait) ?: return null
+        // Its acceptance criteria or judgment_calls may have changed since the gate read them, before the review.
+        passedRisk?.let { gate.judgmentCallsAfterReview(wait, current, workflow(), it) }?.let { return autoMergeFallBack(wait, it) }
         // bl-181: a wait that cannot say Loop called the merge is not merged now, the next tick tries again. Loop-560: the
         // write reads the stored wait again, so a wait sent back since is kept, and nothing is merged.
         val calling = wait.callingMerge()

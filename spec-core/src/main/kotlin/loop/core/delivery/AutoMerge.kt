@@ -73,19 +73,29 @@ data class FailedCondition(
 )
 
 /**
- * What [AutoMergeCondition.JUDGMENT_CALLS] reads: how many acceptance criteria the delivered verification read, [verified],
- * null when its verdict does not say, and how many of them hold no command, [judgmentCalls], with their text from its
- * evidence, [texts]; how many the issue had at its first dispatch, [first]; how many it has now, [now], and how many of
- * those hold no command, [judgmentCallsNow].
+ * What [AutoMergeCondition.JUDGMENT_CALLS] reads. The delivered verification read [verifiedCount] acceptance criteria,
+ * [verifiedCalls] of them with no command, each null when its verdict does not say, and [verifiedCallTexts] is their text
+ * from its evidence. The issue had [firstDispatchCount] criteria at its first dispatch. It has [currentCount] now, and
+ * [currentCalls] is the text of those with no command, redacted.
  */
 data class CriteriaFacts(
-    val verified: Int?,
-    val judgmentCalls: Int,
-    val texts: Result<List<String>>,
-    val first: Result<Int>,
-    val now: Int,
-    val judgmentCallsNow: Int,
-)
+    val verifiedCount: Int?,
+    val verifiedCalls: Int?,
+    val verifiedCallTexts: Result<List<String>>,
+    val firstDispatchCount: Result<Int>,
+    val currentCount: Int,
+    val currentCalls: List<String>,
+) {
+    /**
+     * The [currentCalls] that the verification did not read, a reworded one included. Without [verifiedCallTexts] they
+     * cannot be told apart, so only those over [verifiedCalls] count.
+     */
+    val addedCalls: List<String> =
+        verifiedCallTexts.fold({ currentCalls - it.toSet() }, { currentCalls.drop(verifiedCalls ?: 0) })
+
+    /** The judgment calls a human has to decide: those the verification read, then the added ones. */
+    val callsToJudge: List<String> = verifiedCallTexts.fold({ it + addedCalls }, { currentCalls })
+}
 
 /**
  * What the auto merge conditions read (m2-28), gathered by the auto merge gate right before the merge: the attempt's
@@ -156,43 +166,45 @@ object AutoMerge {
      */
     fun failures(facts: AutoMergeFacts): List<FailedCondition> =
         AutoMergeCondition.entries.filter { it !in READ_LAST }.mapNotNull { condition ->
-            reason(condition, facts)?.let { FailedCondition(condition, it, judgmentCallTexts(condition, facts)) }
+            if (condition == AutoMergeCondition.JUDGMENT_CALLS) {
+                facts.criteria?.let(::judgmentCallsFailure)
+            } else {
+                reason(condition, facts)?.let { FailedCondition(condition, it) }
+            }
         }
 
-    private fun judgmentCallTexts(
-        condition: AutoMergeCondition,
-        facts: AutoMergeFacts,
-    ): List<String> =
-        facts.criteria
-            ?.takeIf { condition == AutoMergeCondition.JUDGMENT_CALLS && it.judgmentCalls > 0 }
-            ?.texts
-            ?.getOrNull()
-            .orEmpty()
+    /**
+     * The [AutoMergeCondition.JUDGMENT_CALLS] condition on [criteria], null when it holds. Read with the other hard
+     * conditions, and once more right before the merge, since the issue can change while the reviewer runs.
+     */
+    fun judgmentCallsFailure(criteria: CriteriaFacts): FailedCondition? =
+        criteriaReason(criteria)?.let { FailedCondition(AutoMergeCondition.JUDGMENT_CALLS, it, criteria.callsToJudge) }
 
     /**
      * Why [criteria] do not let the merge go without a human, null when they do. The first dispatch froze the commands, so
      * with every criterion holding one, a lower count than then can only be a criterion someone deleted.
      */
     private fun criteriaReason(criteria: CriteriaFacts): String? {
-        val verified = criteria.verified ?: return "the verified verdict does not say how many acceptance criteria the issue had"
+        val verified = criteria.verifiedCount ?: return "the verified verdict does not say how many acceptance criteria the issue had"
+        val calls = criteria.verifiedCalls ?: return "the verified verdict does not say how many acceptance criteria have no command"
         val reasons = mutableListOf<String>()
-        if (criteria.judgmentCalls > 0) {
-            val proves = if (criteria.judgmentCalls == 1) "no check proves it" else "no check proves them"
-            reasons += "${withNoCommand(criteria.judgmentCalls)}, so $proves"
-            criteria.texts.exceptionOrNull()?.let { reasons += "the list cannot be read: ${firstLine(it)}" }
+        if (calls > 0) {
+            val proves = if (calls == 1) "no check proves it" else "no check proves them"
+            reasons += "${withNoCommand(calls)}, so $proves"
+            criteria.verifiedCallTexts.exceptionOrNull()?.let { reasons += "the list cannot be read: ${firstLine(it)}" }
         }
-        val added = criteria.judgmentCallsNow - criteria.judgmentCalls
+        val added = criteria.addedCalls.size
         if (added > 0) {
             val were = if (added == 1) "acceptance criterion with no command was" else "acceptance criteria with no command were"
             reasons += "$added $were added after the verification"
         }
-        val count = minOf(verified, criteria.now)
-        val first = criteria.first.getOrNull()
+        val count = minOf(verified, criteria.currentCount)
+        val first = criteria.firstDispatchCount.getOrNull()
         when {
             count == 0 -> reasons += "the issue has no acceptance criterion, so nothing says what the checks must prove"
             first == null ->
                 reasons += "cannot read how many acceptance criteria the issue had at its first dispatch: " +
-                    firstLine(checkNotNull(criteria.first.exceptionOrNull()))
+                    firstLine(checkNotNull(criteria.firstDispatchCount.exceptionOrNull()))
             count < first -> {
                 val has = if (count == 1) "1 acceptance criterion" else "$count acceptance criteria"
                 reasons += "the issue has $has, and it had $first at its first dispatch"
@@ -322,8 +334,7 @@ object AutoMerge {
                             "not the checked ${short(facts.mergedHead)}"
                     else -> null
                 }
-            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST -> null
-            AutoMergeCondition.JUDGMENT_CALLS -> facts.criteria?.let(::criteriaReason)
+            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST, AutoMergeCondition.JUDGMENT_CALLS -> null
             AutoMergeCondition.NO_LOST_TESTS -> {
                 val missing = DenyGuard.entries.filter { it !in facts.denyGuards }
                 if (missing.isEmpty()) {

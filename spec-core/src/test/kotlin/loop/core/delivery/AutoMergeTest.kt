@@ -432,12 +432,12 @@ class AutoMergeTest {
     /** An issue whose two criteria both hold a command, unchanged since its first dispatch. */
     private val proven =
         CriteriaFacts(
-            verified = 2,
-            judgmentCalls = 0,
-            texts = Result.success(emptyList()),
-            first = Result.success(2),
-            now = 2,
-            judgmentCallsNow = 0,
+            verifiedCount = 2,
+            verifiedCalls = 0,
+            verifiedCallTexts = Result.success(emptyList()),
+            firstDispatchCount = Result.success(2),
+            currentCount = 2,
+            currentCalls = emptyList(),
         )
 
     private fun judgmentFailure(criteria: CriteriaFacts): FailedCondition {
@@ -454,18 +454,18 @@ class AutoMergeTest {
 
     @Test
     fun `a criterion with no command fails judgment_calls and is carried for the comment`() {
-        val one = judgmentFailure(proven.copy(judgmentCalls = 1, texts = Result.success(listOf("The copy is clear."))))
+        val one = judgmentFailure(proven.copy(verifiedCalls = 1, verifiedCallTexts = Result.success(listOf("The copy is clear."))))
         assertEquals("1 acceptance criterion has no command, so no check proves it", one.reason)
         assertEquals(listOf("The copy is clear."), one.judgmentCalls)
 
-        val two = judgmentFailure(proven.copy(judgmentCalls = 2, texts = Result.success(listOf("A.", "B."))))
+        val two = judgmentFailure(proven.copy(verifiedCalls = 2, verifiedCallTexts = Result.success(listOf("A.", "B."))))
         assertEquals("2 acceptance criteria have no command, so no check proves them", two.reason)
         assertEquals(listOf("A.", "B."), two.judgmentCalls)
     }
 
     @Test
     fun `judgment calls whose evidence cannot be read still fail, and the reason says so`() {
-        val failure = judgmentFailure(proven.copy(judgmentCalls = 2, texts = Result.failure(IllegalStateException("no file"))))
+        val failure = judgmentFailure(proven.copy(verifiedCalls = 2, verifiedCallTexts = Result.failure(IllegalStateException("no file"))))
 
         assertEquals(
             "2 acceptance criteria have no command, so no check proves them, and the list cannot be read: no file",
@@ -478,23 +478,36 @@ class AutoMergeTest {
     fun `an issue with no criterion fails judgment_calls, at the verification or now`() {
         val reason = "the issue has no acceptance criterion, so nothing says what the checks must prove"
 
-        assertEquals(reason, judgmentFailure(proven.copy(verified = 0, first = Result.success(0), now = 0)).reason)
-        assertEquals(reason, judgmentFailure(proven.copy(now = 0)).reason)
+        assertEquals(
+            reason,
+            judgmentFailure(proven.copy(verifiedCount = 0, firstDispatchCount = Result.success(0), currentCount = 0)).reason,
+        )
+        assertEquals(reason, judgmentFailure(proven.copy(currentCount = 0)).reason)
     }
 
     @Test
     fun `fewer criteria than at the first dispatch fail judgment_calls`() {
         val reason = "the issue has 2 acceptance criteria, and it had 3 at its first dispatch"
 
-        assertEquals(reason, judgmentFailure(proven.copy(first = Result.success(3))).reason)
-        assertEquals(reason, judgmentFailure(proven.copy(verified = 3, first = Result.success(3))).reason, "deleted after the verification")
-        assertEquals(emptyList(), AutoMerge.failures(holding.copy(criteria = proven.copy(first = Result.success(1)))), "more is fine")
+        assertEquals(reason, judgmentFailure(proven.copy(firstDispatchCount = Result.success(3))).reason)
+        assertEquals(
+            reason,
+            judgmentFailure(proven.copy(verifiedCount = 3, firstDispatchCount = Result.success(3))).reason,
+            "deleted after the verification",
+        )
+        assertEquals(
+            emptyList(),
+            AutoMerge.failures(holding.copy(criteria = proven.copy(firstDispatchCount = Result.success(1)))),
+            "more is fine",
+        )
     }
 
     @Test
     fun `a deleted criterion is named beside the ones left with no command`() {
         val failure =
-            judgmentFailure(proven.copy(judgmentCalls = 1, texts = Result.success(listOf("A.")), first = Result.success(3)))
+            judgmentFailure(
+                proven.copy(verifiedCalls = 1, verifiedCallTexts = Result.success(listOf("A.")), firstDispatchCount = Result.success(3)),
+            )
 
         assertEquals(
             "1 acceptance criterion has no command, so no check proves it, and the issue has 2 acceptance criteria, " +
@@ -507,19 +520,78 @@ class AutoMergeTest {
     fun `a criterion with no command added after the verification fails judgment_calls`() {
         assertEquals(
             "1 acceptance criterion with no command was added after the verification",
-            judgmentFailure(proven.copy(now = 3, judgmentCallsNow = 1)).reason,
+            judgmentFailure(proven.copy(currentCount = 3, currentCalls = listOf("The copy is clear."))).reason,
+        )
+    }
+
+    @Test
+    fun `a criterion with no command added after the verification is carried for the comment, after those it read`() {
+        val added = judgmentFailure(proven.copy(currentCount = 3, currentCalls = listOf("The copy is clear.")))
+        assertEquals(listOf("The copy is clear."), added.judgmentCalls)
+
+        val beside =
+            judgmentFailure(
+                proven.copy(
+                    verifiedCalls = 1,
+                    verifiedCallTexts = Result.success(listOf("A.")),
+                    currentCount = 3,
+                    currentCalls = listOf("B.", "A."),
+                ),
+            )
+        assertEquals(listOf("A.", "B."), beside.judgmentCalls)
+        assertEquals(
+            "1 acceptance criterion has no command, so no check proves it, and " +
+                "1 acceptance criterion with no command was added after the verification",
+            beside.reason,
+        )
+    }
+
+    @Test
+    fun `a criterion with no command reworded after the verification is carried in both wordings`() {
+        val failure =
+            judgmentFailure(
+                proven.copy(
+                    verifiedCalls = 1,
+                    verifiedCallTexts = Result.success(listOf("The copy is clear.")),
+                    currentCalls = listOf("The copy is fine."),
+                ),
+            )
+
+        assertEquals(listOf("The copy is clear.", "The copy is fine."), failure.judgmentCalls)
+        assertContains(failure.reason, "1 acceptance criterion with no command was added after the verification")
+    }
+
+    @Test
+    fun `judgment calls whose evidence cannot be read are carried as the issue holds them now`() {
+        val failure =
+            judgmentFailure(
+                proven.copy(
+                    verifiedCalls = 1,
+                    verifiedCallTexts = Result.failure(IllegalStateException("no file")),
+                    currentCalls = listOf("The copy is clear."),
+                ),
+            )
+
+        assertEquals(listOf("The copy is clear."), failure.judgmentCalls)
+        assertEquals(
+            "1 acceptance criterion has no command, so no check proves it, and the list cannot be read: no file",
+            failure.reason,
         )
     }
 
     @Test
     fun `counts that Loop cannot read fail judgment_calls`() {
         assertEquals(
+            "the verified verdict does not say how many acceptance criteria have no command",
+            judgmentFailure(proven.copy(verifiedCalls = null)).reason,
+        )
+        assertEquals(
             "the verified verdict does not say how many acceptance criteria the issue had",
-            judgmentFailure(proven.copy(verified = null)).reason,
+            judgmentFailure(proven.copy(verifiedCount = null)).reason,
         )
         assertEquals(
             "cannot read how many acceptance criteria the issue had at its first dispatch: store is locked",
-            judgmentFailure(proven.copy(first = Result.failure(IllegalStateException("store is locked")))).reason,
+            judgmentFailure(proven.copy(firstDispatchCount = Result.failure(IllegalStateException("store is locked")))).reason,
         )
     }
 

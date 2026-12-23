@@ -1953,12 +1953,14 @@ With `wait`, the `judgment_calls` condition fails in each of these cases:
 - The verified result has one or more judgment calls.
 - The issue has no acceptance criterion, at the verification or at the merge.
 - The issue has fewer criteria than at its first dispatch. The frozen command list does not show a deleted judgment call, so Loop also records the number of criteria in `acceptance_commands_frozen`.
-- A judgment call was added to the issue after the verification.
-- Loop cannot read one of these numbers. An issue that an older Loop dispatched first has no recorded number, so its result waits.
+- Someone added a judgment call to the issue, or reworded one, after the verification.
+- Loop cannot read one of these numbers, or the number is not valid. An issue that an older Loop dispatched first has no recorded number, so its result waits.
 
 `loop resume --accept-commands` does not change the recorded number. If a human deletes a criterion and accepts the new list, the result waits.
 
-The fallback comment lists at most 10 of the judgment calls, redacted, each cut to 200 characters. The text comes from the evidence file of the verification. If Loop cannot read this file, the condition still fails, and its reason says so. The comment also shows an example of a criterion that Loop can run.
+The merge risk reviewer can run for minutes, and the issue or `WORKFLOW.md` can change during that time. Thus Loop reads the condition again right before the merge, with the issue and the effective workflow of that moment. A reload from `allow` to `wait` during the review applies to the same merge.
+
+The fallback comment lists at most 10 of the judgment calls, redacted, each cut to 200 characters. The list starts with the judgment calls in the evidence file of the verification. The judgment calls that the issue holds now and the file does not hold come after them. If Loop cannot read the file, the condition still fails, its reason says so, and the comment lists the judgment calls that the issue holds now. The comment also shows an example of a criterion that Loop can run.
 
 Tests: `AutoMergeTest.kt`, `AutoMergeOrchestratorTest.kt` and `AutoMergeConfigTest.kt`, the `judgment_calls` cases.
 
